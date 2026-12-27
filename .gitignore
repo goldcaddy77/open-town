@@ -17,3 +17,11 @@ proposal.md
 
 # Building models: downloaded photos, laser points and outputs stay local
 /building-models/work/
+
+# Agent worktrees
+.worktrees/
+
+# Open Town build output
+/dist/
+/.opentown/
+*.tsbuildinfo
