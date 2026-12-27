@@ -1,0 +1,65 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "bench_no": "B1",
+    "seats": 2,
+    "material": "steel"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7797837,
+     -41.2904298
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "bench_no": "B2",
+    "seats": 3,
+    "material": "timber"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7808581,
+     -41.2905711
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "bench_no": "B3",
+    "seats": 2,
+    "material": "steel"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7815744,
+     -41.2904136
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "bench_no": "B4",
+    "seats": 3,
+    "material": "timber"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7790674,
+     -41.2905702
+    ]
+   }
+  }
+ ]
+}

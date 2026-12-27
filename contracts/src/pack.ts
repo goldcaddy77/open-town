@@ -1,0 +1,249 @@
+// The pack manifest: one `pack.json` per folder, for every kind of data pack. A data layer is a source,
+// field mappings and a recipe name; it needs no code as long as an existing connector reads its source
+// and an existing recipe draws it. A new protocol or a new look is code: a connector or a recipe.
+import { z } from "zod";
+import { LENGTH_UNIT_NAMES } from "./units";
+import {
+  CONFIDENCE,
+  CONNECTORS,
+  GEOMETRY_ROLES,
+  GEOMETRY_TYPES,
+  LINK_RELS,
+  METHODS,
+  PACK_KINDS,
+  RECIPES,
+  REDISTRIBUTION,
+  VALUE_TYPES,
+} from "./vocab";
+
+const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "lowercase letters, digits and dashes");
+/** Attribute keys are dotted lowercase words: `height.top_elevation_m`, `roof.form`. */
+export const attributeKey = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/, "dotted lowercase key");
+const semver = z.string().regex(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/, "semantic version");
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "YYYY-MM-DD");
+
+export const License = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  url: z.string().url().optional(),
+  attribution_required: z.boolean().default(true),
+  share_alike: z.boolean().default(false),
+  redistribution: z.enum(REDISTRIBUTION),
+});
+export type License = z.infer<typeof License>;
+
+export const Source = z
+  .object({
+    key: slug,
+    connector: z.enum(CONNECTORS),
+    /** arcgis-featureserver: the layer URL. */
+    url: z.string().url().optional(),
+    /** geojson-file: a path inside the pack folder. */
+    path: z.string().optional(),
+    publisher: z.string().min(1),
+    title: z.string().optional(),
+    license: z.string().min(1),
+    attribution: z.string().min(1),
+    /** A source-side filter in the source's own query language (arcgis: a SQL where clause). */
+    where: z.string().optional(),
+  })
+  .refine((s) => (s.connector === "geojson-file" ? !!s.path : !!s.url), {
+    message: "geojson-file needs `path`; other connectors need `url`",
+  });
+export type Source = z.infer<typeof Source>;
+
+export const AttributeDef = z.object({
+  key: attributeKey,
+  type: z.enum(VALUE_TYPES),
+  /** Unit of the stored value. Lengths are always metres. */
+  unit: z.enum(["m", "deg", "m2", "year"]).optional(),
+  label: z.string().min(1),
+  description: z.string().optional(),
+  /** May a photo contribution claim this key (slice 4 onward). */
+  contributable: z.boolean().default(false),
+  /** Served in published chunks. Non-public keys stay in the database. */
+  public: z.boolean().default(true),
+});
+export type AttributeDef = z.infer<typeof AttributeDef>;
+
+/** How one source field becomes one attribute claim. */
+export const FieldMapping = z.object({
+  from: z.string().min(1),
+  type: z.enum(VALUE_TYPES).optional(),
+  /** The unit the source uses for a length; ingest converts to metres. */
+  unit: z.enum(LENGTH_UNIT_NAMES as [string, ...string[]]).optional(),
+  /** Value lookup applied after reading, e.g. a style code to a roof form. Unmapped values are dropped. */
+  map: z.record(z.string(), z.unknown()).optional(),
+  /** Values that mean "no data" in this source (0, "", "NA"). */
+  null_values: z.array(z.unknown()).optional(),
+  /** Keep only the leading number of a value like "15-17" (house numbers). */
+  leading_number: z.boolean().optional(),
+});
+export type FieldMapping = z.infer<typeof FieldMapping>;
+
+const scalar = z.union([z.string(), z.number(), z.boolean()]);
+/** A declarative condition on source fields (layers) or resolved attributes (areas). */
+export const Condition = z.union([
+  scalar,
+  z.object({ in: z.array(scalar) }),
+  z.object({ between: z.tuple([z.number(), z.number()]) }),
+]);
+export type Condition = z.infer<typeof Condition>;
+export const Where = z.record(z.string(), Condition);
+export type Where = z.infer<typeof Where>;
+
+export const LinkSpec = z.object({
+  rel: z.enum(LINK_RELS),
+  /** Layer key (in this or an included pack) holding the target entities. */
+  to_layer: z.string().min(1),
+  /** Source field on this layer whose value equals the target's stable key. */
+  on: z.string().min(1),
+});
+
+export const RenderSpec = z
+  .object({
+    recipe: z.enum(RECIPES),
+  })
+  .catchall(z.unknown());
+export type RenderSpec = z.infer<typeof RenderSpec>;
+
+export const InspectSpec = z.object({
+  /** A template over attribute keys, e.g. "{address.label}". */
+  title: z.string().min(1),
+  rows: z.array(attributeKey).default([]),
+});
+export type InspectSpec = z.infer<typeof InspectSpec>;
+
+export const LayerSpec = z.object({
+  key: slug,
+  title: z.string().optional(),
+  entity_kind: z.string().regex(/^[a-z][a-z0-9_]*$/),
+  geometry: z.enum(GEOMETRY_TYPES),
+  role: z.enum(GEOMETRY_ROLES).optional(),
+  from: slug,
+  /** Source field holding a stable identifier. */
+  id: z.string().min(1),
+  /** Keep only source records matching every condition (on source fields). */
+  where: Where.optional(),
+  fields: z.record(attributeKey, FieldMapping).default({}),
+  method: z.enum(METHODS),
+  confidence: z.enum(CONFIDENCE).default("medium"),
+  /**
+   * The date the geometry is known to be current as of. `"source_edit_date"` reads it from the
+   * source's own edit metadata; a date pins it.
+   */
+  geometry_as_of: z.union([z.literal("source_edit_date"), isoDate]).optional(),
+  links: z.array(LinkSpec).default([]),
+  render: RenderSpec.optional(),
+  inspect: InspectSpec.optional(),
+  /** Only entities inside the town boundary become the town's (default true). */
+  clip_to_town: z.boolean().default(true),
+});
+export type LayerSpec = z.infer<typeof LayerSpec>;
+
+/** Copy an attribute across a link, e.g. a parcel's year built onto each building on it. */
+export const DeriveRule = z.object({
+  entity_kind: z.string().min(1),
+  key: attributeKey,
+  via: z.enum(LINK_RELS),
+  from_key: attributeKey,
+  rule: z.enum(["unanimous_or_disputed"]),
+});
+export type DeriveRule = z.infer<typeof DeriveRule>;
+
+export const CameraSpec = z.object({
+  position: z.object({ e: z.number(), n: z.number(), u: z.number() }),
+  yaw_deg: z.number(),
+  pitch_deg: z.number().default(0),
+  roll_deg: z.number().default(0),
+  vfov_deg: z.number().positive().max(170).default(60),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+  distortion: z.array(z.number()).optional(),
+});
+export type CameraSpec = z.infer<typeof CameraSpec>;
+
+export const AreaSpec = z.object({
+  slug,
+  title: z.string().min(1),
+  /** Entities of `layer` whose resolved attributes match `where`, grown by `buffer_m`. */
+  select: z.object({
+    layer: slug,
+    where: Where.default({}),
+    buffer_m: z.number().nonnegative().default(40),
+  }),
+  published: z.boolean().default(false),
+  /** Shown on the town's list page. An unlisted area still opens by link. */
+  listed: z.boolean().default(false),
+  /** The default area opened at the town's address. */
+  default: z.boolean().default(false),
+  start_camera: CameraSpec.optional(),
+});
+export type AreaSpec = z.infer<typeof AreaSpec>;
+
+export const IncludeSpec = z.object({ pack: z.string().min(1), precedence: z.number().int() });
+
+export const TownSpec = z.object({
+  id: z.string().regex(/^[a-z]{2}(-[a-z0-9]+)+$/, "country-region-name, e.g. xx-yy-town"),
+  slug,
+  name: z.string().min(1),
+  region: z.string().min(1),
+  country: z.string().length(2),
+  /** A source whose features, unioned, are the town boundary. */
+  boundary: z.object({ from: slug, where: Where.optional() }),
+  frame: z.object({
+    /** A metric projected SRID used for distance and area work in the database. */
+    working_srid: z.number().int().positive(),
+    vertical_datum: z.string().min(1),
+  }),
+  includes: z.array(IncludeSpec).default([]),
+  features: z.array(z.string()).default(["walk"]),
+});
+export type TownSpec = z.infer<typeof TownSpec>;
+
+/** A single statement about one entity, for corrections and (later) contributions. */
+export const ClaimSpec = z.object({
+  entity: z.object({ kind: z.string(), stable_key: z.string() }),
+  key: attributeKey,
+  value: z.unknown(),
+  method: z.enum(METHODS),
+  confidence: z.enum(CONFIDENCE).default("medium"),
+  as_of: isoDate.optional(),
+  note: z.string().optional(),
+});
+
+export const PackManifest = z
+  .object({
+    $schema: z.string().optional(),
+    name: slug,
+    version: semver,
+    kind: z.enum(PACK_KINDS),
+    title: z.string().min(1),
+    description: z.string().optional(),
+    /** Towns this pack may add entities to: "*" (clipped by each town's boundary) or town ids. */
+    applies_to: z.object({ towns: z.union([z.literal("*"), z.array(z.string())]) }).optional(),
+    /** For kind `area`: the town the areas belong to. */
+    town_id: z.string().optional(),
+    licenses: z.array(License).default([]),
+    sources: z.array(Source).default([]),
+    attributes: z.array(AttributeDef).default([]),
+    layers: z.array(LayerSpec).default([]),
+    derive: z.array(DeriveRule).default([]),
+    town: TownSpec.optional(),
+    areas: z.array(AreaSpec).default([]),
+    settings: z.record(z.string(), z.unknown()).default({}),
+    claims: z.array(ClaimSpec).default([]),
+  })
+  .superRefine((p, ctx) => {
+    if (p.kind === "town" && !p.town) ctx.addIssue({ code: "custom", message: "a town pack needs `town`" });
+    if (p.kind !== "town" && p.town) ctx.addIssue({ code: "custom", message: "only a town pack has `town`" });
+    if (p.kind === "area" && !p.town_id)
+      ctx.addIssue({ code: "custom", message: "an area pack needs `town_id`" });
+    const sourceKeys = new Set(p.sources.map((s) => s.key));
+    for (const l of p.layers)
+      if (!sourceKeys.has(l.from))
+        ctx.addIssue({ code: "custom", message: `layer ${l.key} reads unknown source ${l.from}` });
+    if (p.town && !sourceKeys.has(p.town.boundary.from))
+      ctx.addIssue({ code: "custom", message: `boundary reads unknown source ${p.town.boundary.from}` });
+  });
+export type PackManifest = z.infer<typeof PackManifest>;
