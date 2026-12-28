@@ -194,3 +194,28 @@ test("another building's record whose unit equals this house number is not this 
     { number: "2", unit: null, label: "2 BIRCH LANE", storeys: null, type: null, span: null },
   ]);
 });
+
+test("a flat in a range on a corner takes the street of the point that carries any of its numbers", () => {
+  const h = estimateHomes(
+    base({
+      inside: [
+        { ...pt("25", 2), street: "OAK AVE" },
+        { ...pt("3", 8), street: "ELM ST" },
+      ],
+      records: [
+        { number: "23-25", unit: "1", storeys: 2, type: null },
+        { number: "3", unit: null, storeys: 2, type: null },
+      ],
+    }),
+  )!;
+  expect(h.homes.map((x) => x.label).sort()).toEqual(["23-25 OAK AVE", "3 ELM ST"]);
+});
+
+test("with no street on the building's point, every neighbour still votes on the sides", () => {
+  const noStreet = (label: string, e: number) => ({ ...pt(label, e), street: null });
+  const h = estimateHomes(
+    base({ inside: [noStreet("22-24", 0)], neighbours: [pt("20", -15), pt("26", 25)] }),
+  )!;
+  // Numbers rise eastward; the axis runs west, so 24 (east) comes first.
+  expect(h.homes.find((x) => x.number === "24")!.span).toEqual([0, 0.5]);
+});

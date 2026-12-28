@@ -96,12 +96,10 @@ export function estimateHomes(input: HomesInput): Homes | null {
   const tokenSet = new Set(tokens.map(norm));
   const estimated = new Set<Homes["estimated"][number]>();
   // The inside point a number came from: its street labels the home, its position places it.
-  const pointOf = (number: string) =>
-    inside.find((p) =>
-      splitNumbers(p.number_label)
-        .map(norm)
-        .includes(norm(numberPart(number))),
-    ) ?? null;
+  const pointOf = (number: string) => {
+    const want = splitNumbers(number).map(norm);
+    return inside.find((p) => splitNumbers(p.number_label).some((t) => want.includes(norm(t)))) ?? null;
+  };
   const fallbackStreet = inside.find((p) => p.street)?.street ?? null;
   const streetOf = (number: string) => pointOf(number)?.street ?? fallbackStreet;
 
@@ -195,7 +193,13 @@ export function estimateHomes(input: HomesInput): Homes | null {
   if (spread)
     ordered = [...unique].sort((p, q) => ownAlong[unique.indexOf(p)]! - ownAlong[unique.indexOf(q)]!);
   else {
-    const streets = new Set(unique.map((h) => norm(streetOf(h.number))));
+    // Only the streets the homes are on vote; with no street known, every neighbour does.
+    const streets = new Set(
+      unique
+        .map((h) => streetOf(h.number))
+        .filter((x): x is string => !!x)
+        .map(norm),
+    );
     const mean = unique.reduce((t, h) => t + (numeric(h.number) ?? 0), 0) / unique.length;
     let vote = 0;
     for (const p of input.neighbours) {
@@ -219,6 +223,3 @@ export function estimateHomes(input: HomesInput): Homes | null {
     estimated: [...estimated],
   };
 }
-
-/** "25-27" to "25": the first number of a range, for matching a home to its point. */
-const numberPart = (n: string) => splitNumbers(n)[0] ?? n;
