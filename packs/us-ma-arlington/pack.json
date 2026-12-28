@@ -1,6 +1,6 @@
 {
   "name": "us-ma-arlington",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "town",
   "title": "Arlington, Massachusetts",
   "licenses": [
@@ -40,6 +40,7 @@
     "features": ["walk"]
   },
   "settings": {
+    "display.length_units": ["m", "ft"],
     "estimate.palette": [
       { "wall_material": "wood", "wall_color": "#ece6d9", "trim_color": "#ffffff", "roof_color": "#4b4d52", "weight": 4 },
       { "wall_material": "wood", "wall_color": "#c7d1d4", "trim_color": "#f7f5ef", "roof_color": "#3e4045", "weight": 2 },

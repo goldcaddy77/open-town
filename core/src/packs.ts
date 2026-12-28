@@ -79,7 +79,9 @@ export function discoverPacks(roots: string[]): LoadedPack[] {
   const seen = new Map<string, string>();
   for (const root of roots) {
     if (!existsSync(root)) throw new Error(`pack directory ${root} does not exist`);
-    for (const name of readdirSync(root).sort()) {
+    // A root may be one pack folder, or a folder of pack folders.
+    const dirs = existsSync(join(root, "pack.json")) ? [""] : readdirSync(root).sort();
+    for (const name of dirs) {
       const dir = join(root, name);
       if (!statSync(dir).isDirectory() || !existsSync(join(dir, "pack.json"))) continue;
       const p = loadPack(dir);

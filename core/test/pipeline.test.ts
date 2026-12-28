@@ -11,7 +11,7 @@ import { localStore } from "../src/store";
 import { revokePackVersion, syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
-const PACKS = [join(ROOT, "packs"), join(ROOT, "tests/fixtures/packs")];
+const PACKS = [join(ROOT, "packs/core"), join(ROOT, "tests/fixtures/packs")];
 const TOWN = "zz-qq-testville";
 let db: TestDb;
 let out: string;

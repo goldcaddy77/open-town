@@ -18,6 +18,8 @@ const [townSlug, areaSlug] = location.pathname.split("/").filter(Boolean);
 declare global {
   interface Window {
     __opentown?: { ready: boolean; error?: string; stats?: unknown };
+    __opentownWhere?: () => [number, number];
+    __opentownInside?: (e: number, n: number) => boolean;
   }
 }
 
@@ -121,6 +123,9 @@ async function openTown(slug: string) {
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
   window.__opentown = { ready: true, stats: viewer.stats };
+  // For browser tests: where the walker stands, in local metres.
+  window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
+  window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
 }
 
 async function openIndex() {
