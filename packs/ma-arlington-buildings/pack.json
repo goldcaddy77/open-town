@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-buildings",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "building-set",
   "title": "Arlington building outlines and heights",
   "description": "Footprints with ground, eave and top elevations from the town's structures layer.",
@@ -35,7 +35,7 @@
       "id": "BldgID",
       "where": { "StrucType": { "in": ["Building", "Out Building"] } },
       "fields": {
-        "address.label": { "from": "FullAddr" },
+        "address.label": { "from": "FullAddr", "method": "reported" },
         "structure.kind": { "from": "StrucType", "map": { "Building": "building", "Out Building": "outbuilding" } },
         "height.base_elevation_m": { "from": "BaseElev", "unit": "us_ft", "null_values": [0] },
         "height.eave_elevation_m": { "from": "LowHeight", "unit": "us_ft", "null_values": [0] },
@@ -45,7 +45,11 @@
       "method": "measured",
       "confidence": "high",
       "geometry_as_of": "source_edit_date",
-      "links": [{ "rel": "on_parcel", "to_kind": "parcel", "match": "parcel.loc_id" }],
+      "links": [
+        { "rel": "on_parcel", "to_kind": "parcel", "match": "parcel.loc_id" },
+        { "rel": "contains", "to_kind": "address", "contains": true },
+        { "rel": "has_record", "to_kind": "home", "match": "parcel.loc_id" }
+      ],
       "render": { "recipe": "building" },
       "inspect": {
         "title": "{address.label}",
@@ -66,6 +70,7 @@
     }
   ],
   "derive": [
+    { "entity_kind": "building", "key": "address.label", "via": "contains", "from_key": "address.label", "rule": "join_distinct", "strength": "source" },
     { "entity_kind": "building", "key": "built.year", "via": "on_parcel", "from_key": "built.year", "rule": "unanimous_or_disputed" },
     { "entity_kind": "building", "key": "building.style", "via": "on_parcel", "from_key": "building.style", "rule": "unanimous_or_disputed" }
   ]

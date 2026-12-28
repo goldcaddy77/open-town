@@ -190,6 +190,32 @@ button {
   font-size: 24px;
   font-weight: 400;
 }
+.homes {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.homes li {
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--ink) 6%, transparent);
+  font-size: 15px;
+}
+.homes li.here {
+  background: color-mix(in oklch, var(--ink) 14%, transparent);
+}
+.homes .tag {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.homes .detail {
+  display: block;
+  font-size: 13px;
+  color: var(--muted);
+}
 .notes {
   list-style: none;
   margin: 0 0 6px;

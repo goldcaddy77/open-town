@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReleaseManifest } from "@opentown/contracts";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { splitNumbers } from "../src/estimators/homes";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
 import { localStore } from "../src/store";
@@ -42,7 +43,16 @@ test("sync installs packs, ingests the town clipped to its boundary, and is idem
   const [st] = await db.sql`SELECT last_analyze FROM pg_stat_user_tables WHERE relname = 'claims'`;
   expect(st!.last_analyze).not.toBeNull();
   const [src] = await db.sql`SELECT field_allowlist FROM sources WHERE key = 'structures'`;
-  expect(src!.field_allowlist).toEqual(["addr", "built", "eaves_m", "ground_m", "kind", "peak_m", "ref"]);
+  expect(src!.field_allowlist).toEqual([
+    "addr",
+    "built",
+    "eaves_m",
+    "ground_m",
+    "kind",
+    "lot",
+    "peak_m",
+    "ref",
+  ]);
 });
 
 test("resolve keeps measured heights and adds labelled estimates", async () => {
@@ -95,6 +105,50 @@ test("publish writes a valid release of the area only, with provenance on every 
   }
   const start = m.areas[0]!.start_camera;
   expect(start.position.u).toBeCloseTo(1.6);
+});
+
+test("a building shows the full number its address point gives, and knows its homes", async () => {
+  const live = read("data/testville/live.json");
+  const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
+  const features = m.chunks.flatMap((c) =>
+    c.layers.structures ? read(`data/${c.layers.structures.url}`).features : [],
+  ) as { properties: Record<string, unknown> & { _p: Record<string, unknown[]> } }[];
+  const byLabel = (l: string) => features.find((f) => f.properties["address.label"] === l)!;
+  // The buildings layer says only "11"; the address point inside says "11-13", and it wins by method.
+  const pair = byLabel("11-13 ORCHARD WAY");
+  expect(pair).toBeDefined();
+  expect(pair.properties._p["address.label"]![0]).toBe("recorded");
+  const homes = pair.properties.homes as {
+    arrangement: string;
+    homes: { number: string; storeys: number; span: number[] }[];
+  };
+  expect(homes.arrangement).toBe("side_by_side");
+  expect(homes.homes.map((h) => [h.number, h.storeys])).toEqual([
+    ["11", 2],
+    ["13", 2],
+  ]);
+  // Numbers rise eastward along the street, so 11 has the western half.
+  expect(pair.properties._p.homes![0]).toBe("estimated");
+  const flats = byLabel("8 ORCHARD WAY").properties.homes as { arrangement: string; homes: unknown[] };
+  expect(flats.arrangement).toBe("stacked");
+  expect(flats.homes.length).toBe(2);
+  const one = byLabel("9 ORCHARD WAY").properties.homes as { arrangement: string; homes: unknown[] };
+  expect(one.arrangement).toBe("single");
+  // A house whose address point is on the street, not inside it, reads exactly as before.
+  const plain = byLabel("1 ORCHARD WAY");
+  expect(plain.properties.homes).toBeUndefined();
+  expect(plain.properties._p["address.label"]![0]).toBe("reported");
+  // No published building shows fewer numbers than an address point inside it.
+  const inside = await db.sql`
+    SELECT r.value #>> '{}' AS building, a.value #>> '{}' AS point
+    FROM entity_links l
+    JOIN resolved r ON r.entity_id = l.from_entity_id AND r.key = 'address.label'
+    JOIN resolved a ON a.entity_id = l.to_entity_id AND a.key = 'address.label'
+    WHERE l.rel = 'contains'`;
+  expect(inside.length).toBeGreaterThan(2);
+  const numbers = (l: string) => splitNumbers(/^(\S+)/.exec(l)?.[1] ?? "").flatMap((x) => x.split(", "));
+  for (const row of inside)
+    for (const n of numbers(row.point)) expect(numbers(row.building.replace(/, /g, "-"))).toContain(n);
 });
 
 test("a detail cap clamps one building to its public-record massing", async () => {

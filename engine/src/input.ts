@@ -1,7 +1,13 @@
 // Touch first, mouse and keys too. One finger dragging on the scene looks around; a short tap
-// selects or walks to a spot; the thumb stick (or WASD and the arrows) walks.
+// selects or walks to a spot; the thumb stick (or WASD and the arrows) walks, and Shift runs.
 const TAP_MS = 300;
 const TAP_PX = 10;
+
+/**
+ * The movement intent keys alone ask for: a walk. Keys with Shift, or the stick at its rim, ask for
+ * 1, a run. A mode turns intent into a speed.
+ */
+export const WALK_INTENT = 0.7;
 
 export interface Input {
   look(): [number, number];
@@ -124,9 +130,23 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
       return out;
     },
     axes() {
-      const f = on("w", "arrowup") - on("s", "arrowdown") + stickAxes[0];
-      const r = on("d", "arrowright") - on("a", "arrowleft") + stickAxes[1];
-      return [Math.max(-1, Math.min(1, f)), Math.max(-1, Math.min(1, r))];
+      let kf = on("w", "arrowup") - on("s", "arrowdown");
+      let kr = on("d", "arrowright") - on("a", "arrowleft");
+      const kl = Math.hypot(kf, kr);
+      if (kl) {
+        // Diagonals are no faster than straight lines; Shift turns a walk into a run.
+        const want = keys.has("shift") ? 1 : WALK_INTENT;
+        kf = (kf / kl) * want;
+        kr = (kr / kl) * want;
+      }
+      let f = kf + stickAxes[0];
+      let r = kr + stickAxes[1];
+      const len = Math.hypot(f, r);
+      if (len > 1) {
+        f /= len;
+        r /= len;
+      }
+      return [f, r];
     },
     taps() {
       return taps.splice(0);

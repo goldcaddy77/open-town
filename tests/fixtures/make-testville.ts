@@ -84,6 +84,23 @@ const streetFeatures = streets.map((s) => ({
 // Houses on both sides of Orchard Way, numbered odd north, even south.
 const houses: unknown[] = [];
 const addresses: unknown[] = [];
+// Per-home rows from the council's rating roll, joined to a house by its lot. Three shapes:
+// a single house, a side-by-side pair with one number each (the buildings layer gives only the
+// first), and two flats one above the other under one number. Their address points sit inside the
+// house, as a town's address points do.
+const roll: unknown[] = [];
+const homesOf: Record<number, { acct: string; hno: string; flat: string; levels: string; use: string }[]> = {
+  9: [{ acct: "R-9", hno: "9", flat: "", levels: "2", use: "Detached" }],
+  11: [
+    { acct: "R-11", hno: "11", flat: "", levels: "2", use: "Semi" },
+    { acct: "R-13", hno: "13", flat: "", levels: "2", use: "Semi" },
+  ],
+  8: [
+    { acct: "R-8-1", hno: "8", flat: "1", levels: "1", use: "Flat" },
+    { acct: "R-8-2", hno: "8", flat: "2", levels: "1", use: "Flat" },
+  ],
+};
+const numberOf: Record<number, string> = { 11: "11-13" };
 let n = 0;
 for (const side of [1, -1]) {
   for (let i = 0; i < 13; i++) {
@@ -116,14 +133,32 @@ for (const side of [1, -1]) {
         peak_m: Math.round(peak * 100) / 100,
         addr: `${num} ORCHARD WAY`,
         built: 1950 + Math.floor(rand() * 60),
+        lot: `L-${num}`,
       },
       geometry: { type: "Polygon", coordinates: [ring(pts)] },
     });
+    const rows = homesOf[num];
+    const no = numberOf[num] ?? String(num);
     addresses.push({
       type: "Feature",
-      properties: { pid: `A-${num}`, no: String(num), road: "ORCHARD WAY", ref: `TV-${100 + n}` },
-      geometry: { type: "Point", coordinates: ll(along, side * 7.5 + tilt) },
+      properties: {
+        pid: `A-${num}`,
+        no,
+        full: `${no} ORCHARD WAY`,
+        road: "ORCHARD WAY",
+        ref: `TV-${100 + n}`,
+      },
+      geometry: {
+        type: "Point",
+        coordinates: rows ? ll(along, (n0 + n1) / 2) : ll(along, side * 7.5 + tilt),
+      },
     });
+    for (const r of rows ?? [])
+      roll.push({
+        type: "Feature",
+        properties: { ...r, lot: `L-${num}` },
+        geometry: { type: "Polygon", coordinates: [ring(pts)] },
+      });
     if (i === 2) {
       // A shed behind one house, for the outbuilding path.
       const s0 = n1 + side * 3;
@@ -265,6 +300,7 @@ writeFileSync(join(tv, "boundary.geojson"), fc([boundary]));
 writeFileSync(join(tv, "streets.geojson"), fc(streetFeatures));
 writeFileSync(join(tv, "structures.geojson"), fc(houses));
 writeFileSync(join(tv, "addresses.geojson"), fc(addresses));
+writeFileSync(join(tv, "roll.geojson"), fc(roll));
 const bz = join(root, "..", "extra-packs", "zz-benches", "data");
 mkdirSync(bz, { recursive: true });
 writeFileSync(join(bz, "benches.geojson"), fc(benches));

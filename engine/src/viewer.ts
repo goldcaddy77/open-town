@@ -237,9 +237,9 @@ export async function createViewer(opts: ViewerOptions) {
         const f = pk && idx >= 0 ? pk.features[idx] : undefined;
         return { entityId: f?.properties._id ?? "", layer: pk?.layer.key ?? "", point: p };
       },
-      inspect(id): Inspection | null {
+      inspect(id, point): Inspection | null {
         const e = byId.get(id);
-        return e ? inspectFeature(manifest, e.layer, e.feature) : null;
+        return e ? inspectFeature(manifest, e.layer, e.feature, point) : null;
       },
     },
     ui: opts.ui,

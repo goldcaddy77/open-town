@@ -10,6 +10,7 @@
     { "key": "limits", "connector": "geojson-file", "path": "data/boundary.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
     { "key": "structures", "connector": "geojson-file", "path": "data/structures.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council survey" },
     { "key": "addresses", "connector": "geojson-file", "path": "data/addresses.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
+    { "key": "roll", "connector": "geojson-file", "path": "data/roll.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville rating roll" },
     { "key": "streets", "connector": "geojson-file", "path": "data/streets.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" }
   ],
   "town": {
@@ -31,7 +32,8 @@
       "from": "structures",
       "id": "ref",
       "fields": {
-        "address.label": { "from": "addr" },
+        "address.label": { "from": "addr", "method": "reported" },
+        "parcel.loc_id": { "from": "lot" },
         "structure.kind": { "from": "kind", "map": { "house": "building", "shed": "outbuilding" } },
         "height.base_elevation_m": { "from": "ground_m" },
         "height.eave_elevation_m": { "from": "eaves_m" },
@@ -41,6 +43,10 @@
       "method": "measured",
       "confidence": "high",
       "geometry_as_of": "2001-06-30",
+      "links": [
+        { "rel": "contains", "to_kind": "address", "contains": true },
+        { "rel": "has_record", "to_kind": "home", "match": "parcel.loc_id" }
+      ],
       "render": { "recipe": "building" },
       "inspect": {
         "title": "{address.label}",
@@ -55,7 +61,25 @@
       "id": "pid",
       "fields": {
         "address.number": { "from": "no", "leading_number": true },
+        "address.number_label": { "from": "no" },
+        "address.label": { "from": "full" },
         "address.street": { "from": "road" }
+      },
+      "method": "recorded"
+    },
+    {
+      "key": "homes",
+      "entity_kind": "home",
+      "geometry": "polygon",
+      "role": "boundary",
+      "from": "roll",
+      "id": "acct",
+      "fields": {
+        "parcel.loc_id": { "from": "lot" },
+        "home.number": { "from": "hno" },
+        "home.unit": { "from": "flat" },
+        "home.storeys": { "from": "levels", "type": "number" },
+        "home.type": { "from": "use" }
       },
       "method": "recorded"
     },
@@ -77,6 +101,9 @@
       "render": { "recipe": "ribbon", "walkable": true },
       "inspect": { "title": "{road.name}", "rows": ["road.surface_width_m", "road.row_width_m"] }
     }
+  ],
+  "derive": [
+    { "entity_kind": "building", "key": "address.label", "via": "contains", "from_key": "address.label", "rule": "join_distinct", "strength": "source" }
   ],
   "areas": [
     {

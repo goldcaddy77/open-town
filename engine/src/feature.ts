@@ -14,12 +14,24 @@ export interface InspectRow {
   estimated: boolean;
 }
 
+/** One home in a building that holds several. */
+export interface InspectHome {
+  /** Its own address, e.g. "24 Elm St". */
+  title: string;
+  /** Unit, storeys and type, as known. */
+  detail: string;
+  /** The home on the side that was tapped (listed first). */
+  tapped: boolean;
+}
+
 export interface Inspection {
   entityId: string;
   layer: string;
   title: string;
   rows: InspectRow[];
   notes: string[];
+  /** Every home in the building, the tapped one first, when it holds more than one. */
+  homes: InspectHome[];
 }
 
 export interface Hit {
@@ -43,7 +55,10 @@ export interface FeatureContext {
   input: {
     /** Look delta in radians since the last frame (drag or mouse). */
     look(): [number, number];
-    /** Movement intent in [-1, 1]: forward, right. Thumb stick or keys. */
+    /**
+     * Movement intent: forward, right, at most 1 long. Keys alone give WALK_INTENT, keys with Shift
+     * or the thumb stick at its rim give 1 (a run).
+     */
     axes(): [number, number];
     /** Taps since the last frame, in canvas pixels. */
     taps(): { x: number; y: number }[];
@@ -60,7 +75,11 @@ export interface FeatureContext {
     ): { e: number; n: number; bearing_deg: number; name: string } | null;
     /** What is under a canvas pixel. */
     pick(x: number, y: number): Hit | null;
-    inspect(entityId: string): Inspection | null;
+    /**
+     * What is known about an entity. With the tapped point (local metres), a house holding several
+     * homes lists the home on that side first.
+     */
+    inspect(entityId: string, point?: readonly number[]): Inspection | null;
   };
   ui: {
     showInspection(i: Inspection | null): void;

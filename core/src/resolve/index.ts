@@ -15,7 +15,9 @@ import {
 } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { type EstimateInput, estimate } from "../estimators";
-import { type Candidate, pick, type Winner } from "./pick";
+import type { AddressPoint, HomeRecord } from "../estimators/homes";
+import { joinLabels } from "./join";
+import { type Candidate, compare, pick, type Winner } from "./pick";
 
 export interface ResolveResult {
   runId: string;
@@ -24,7 +26,13 @@ export interface ResolveResult {
   flagged: number;
 }
 
-const CODE_FILES = ["resolve/index.ts", "resolve/pick.ts", "estimators/index.ts"];
+const CODE_FILES = [
+  "resolve/index.ts",
+  "resolve/pick.ts",
+  "resolve/join.ts",
+  "estimators/index.ts",
+  "estimators/homes.ts",
+];
 export function codeFingerprint(): string {
   const h = createHash("sha256");
   for (const f of CODE_FILES) h.update(readFileSync(join(import.meta.dir, "..", f)));
@@ -173,19 +181,26 @@ function applyDerive(
         if (!t) targets.set(l.from, (t = []));
         t.push(l.to);
       }
+    const strong = rule.strength === "source";
     for (const [from, tos] of targets) {
-      if (base.get(from)?.has(rule.key)) continue;
-      const vals = tos.map((t) => base.get(t)?.get(rule.from_key)).filter((w): w is Winner => !!w);
+      // A derived copy only fills a gap; a copy as strong as its source competes with what is there.
+      if (!strong && base.get(from)?.has(rule.key)) continue;
+      const vals = tos
+        .map((t) => base.get(t)?.get(rule.from_key))
+        .filter((w): w is Winner => !!w)
+        // Strongest first, then by value, so the copy never depends on link order.
+        .sort(compare);
       if (!vals.length) continue;
       const distinct = new Set(vals.map((w) => JSON.stringify(w.value)));
-      const disputed = distinct.size > 1 || vals.some((w) => w.disputed);
+      const join = rule.rule === "join_distinct" && vals.every((w) => typeof w.value === "string");
+      const disputed = (!join && distinct.size > 1) || vals.some((w) => w.disputed);
       out.push({
         entity_id: from,
         key: rule.key,
-        value: vals[0]!.value,
-        method: "derived",
+        value: join ? joinLabels(vals.map((w) => w.value as string)) : vals[0]!.value,
+        method: strong ? vals[0]!.method : "derived",
         confidence: disputed ? "disputed" : vals[0]!.confidence,
-        note: `${rule.rule} over ${vals.length} ${rule.via} link(s)`,
+        note: `${rule.rule} over ${vals.length} ${rule.via} link(s)${strong ? ", as strong as its source" : ""}`,
         // A derived value keeps the source it came from: for credit, and for licence checks.
         source_id: vals[0]!.source_id ?? null,
       });
@@ -211,6 +226,8 @@ export async function resolveTown(
       ),
     )
     .update(JSON.stringify(settings))
+    // Links feed derived values and homes: a sync that linked after an earlier resolve re-derives.
+    .update(await linksFingerprint(sql, townId))
     .digest("hex");
   const [run] = await sql<
     { id: string }[]
@@ -241,23 +258,23 @@ export async function resolveTown(
     if (derived.fresh || estimates.fresh) {
       const base = resolveAll(await loadClaims(tx, townId, true), pins);
       const rules = versions.flatMap((v) => v.manifest.derive ?? []);
-      const links = await tx<{ from: string; to: string; rel: string }[]>`
-        SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
-        JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
-        JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
+      const links = await currentLinks(tx, townId);
       const d = applyDerive(rules, kinds, links, base);
       if (derived.fresh) await writeClaims(tx, derived.id, d);
       for (const r of d) {
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));
-        m.set(r.key, {
+        const copy: Winner = {
           id: "",
           ...r,
           precedence: 0,
           as_of: null,
           source_key: null,
           disputed: r.confidence === "disputed",
-        });
+        };
+        // The same ranking the final pass applies: a copy replaces what is there only if it outranks it.
+        const own = m.get(r.key);
+        if (!own || compare(copy, own) < 0) m.set(r.key, copy);
       }
       if (estimates.fresh) {
         const input = await estimateInput(tx, townId, versions, base, settings);
@@ -367,6 +384,7 @@ async function estimateInput(
           ST_ClosestPoint(r.geom, ST_Centroid(fp.geom))::geography))
         FROM roads r ORDER BY r.geom <-> fp.geom LIMIT 1) AS front
     FROM fp`;
+  const homes = await homesInput(sql, townId, layers, base, P);
   return {
     settings,
     buildings: rows.map((r) => {
@@ -375,7 +393,152 @@ async function estimateInput(
       );
       const vals: Record<string, unknown> = {};
       for (const [k, w] of base.get(r.id) ?? []) vals[k] = w.value;
-      return { entity_id: r.id, stable_key: r.stable_key, ring, front_bearing_deg: r.front, values: vals };
+      return {
+        entity_id: r.id,
+        stable_key: r.stable_key,
+        ring,
+        front_bearing_deg: r.front,
+        values: vals,
+        homes: homes(r.id, ring),
+      };
     }),
   };
+}
+
+/** How far around a building its neighbours' numbers are read, to tell which way numbers rise. */
+const NEIGHBOUR_M = 90;
+
+/**
+ * For each building: the per-home records it links to (`has_record`), the address points inside it
+ * (`contains`), and the other address points within reach, all from active pack versions.
+ */
+async function homesInput(
+  sql: Sql,
+  townId: string,
+  layers: PackManifest["layers"],
+  base: Map<string, Map<string, Winner>>,
+  P: ReturnType<typeof projector>,
+) {
+  const links = (await currentLinks(sql, townId)).filter(
+    (l) => l.rel === "contains" || l.rel === "has_record",
+  );
+  // Values from a source whose licence forbids redistribution, or under a key that is not public,
+  // never reach the published homes (publish's own filters cannot see inside a composed value).
+  const forbidden = new Set(
+    (
+      await sql<{ id: string }[]>`
+      SELECT s.id FROM sources s JOIN licenses li ON li.id = s.license_id
+      JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = s.pack_version_id AND tp.enabled
+      WHERE li.redistribution = 'forbidden'`
+    ).map((r) => r.id),
+  );
+  const hidden = new Set(
+    (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE NOT public`).map((r) => r.key),
+  );
+  const pointKinds = [
+    ...new Set(layers.flatMap((l) => l.links.filter((k) => k.contains).map((k) => k.to_kind))),
+  ];
+  const points = new Map<string, { e: number; n: number }>();
+  if (pointKinds.length)
+    for (const r of await sql<{ id: string; lon: number; lat: number }[]>`
+      SELECT rg.entity_id AS id, ST_X(ST_PointOnSurface(rg.geom)) AS lon, ST_Y(ST_PointOnSurface(rg.geom)) AS lat
+      FROM resolved_geometry rg JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
+        AND e.kind IN ${sql(pointKinds)}`) {
+      const [e, n] = P.toLocal(r.lon, r.lat, 0);
+      points.set(r.id, { e: e!, n: n! });
+    }
+  const val = (id: string, k: string) => {
+    const w = base.get(id)?.get(k);
+    if (!w || hidden.has(k) || (w.source_id && forbidden.has(w.source_id))) return undefined;
+    return w.value;
+  };
+  const sourceOf = (id: string, k: string) => base.get(id)?.get(k)?.source_id ?? null;
+  const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
+  const numOr = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const address = (id: string): AddressPoint | null => {
+    const at = points.get(id);
+    if (!at) return null;
+    return {
+      number_label:
+        str(val(id, "address.number_label")) ?? numOr(val(id, "address.number"))?.toString() ?? null,
+      number: numOr(val(id, "address.number")),
+      street: str(val(id, "address.street")),
+      ...at,
+    };
+  };
+  // A coarse grid over the address points, for the neighbour search.
+  const cell = NEIGHBOUR_M;
+  const grid = new Map<string, string[]>();
+  for (const [id, p] of points) {
+    const k = `${Math.floor(p.e / cell)},${Math.floor(p.n / cell)}`;
+    let list = grid.get(k);
+    if (!list) grid.set(k, (list = []));
+    list.push(id);
+  }
+  const inside = new Map<string, string[]>();
+  const records = new Map<string, string[]>();
+  for (const l of links) {
+    const m = l.rel === "contains" ? inside : records;
+    let list = m.get(l.from);
+    if (!list) m.set(l.from, (list = []));
+    list.push(l.to);
+  }
+  return (id: string, ring: [number, number][]) => {
+    const ins = (inside.get(id) ?? []).map(address).filter((a): a is AddressPoint => !!a);
+    if (!ins.length) return undefined;
+    const recIds = [...new Set(records.get(id) ?? [])].filter((r) => str(val(r, "home.number")) !== null);
+    const recs: HomeRecord[] = recIds.map((r) => ({
+      number: str(val(r, "home.number")),
+      unit: str(val(r, "home.unit")),
+      storeys: numOr(val(r, "home.storeys")),
+      type: str(val(r, "home.type")),
+    }));
+    // The homes value is credited to the records it rests on (or the address points, without any).
+    const source_id = recIds.length
+      ? sourceOf(recIds[0]!, "home.number")
+      : sourceOf((inside.get(id) ?? [])[0]!, "address.label");
+    const ce = ring.reduce((t, p) => t + p[0], 0) / ring.length;
+    const cn = ring.reduce((t, p) => t + p[1], 0) / ring.length;
+    const own = new Set(inside.get(id));
+    const neighbours: AddressPoint[] = [];
+    const gx = Math.floor(ce / cell);
+    const gy = Math.floor(cn / cell);
+    for (let x = gx - 1; x <= gx + 1; x++)
+      for (let y = gy - 1; y <= gy + 1; y++)
+        for (const pid of grid.get(`${x},${y}`) ?? []) {
+          if (own.has(pid)) continue;
+          const p = points.get(pid)!;
+          if (Math.hypot(p.e - ce, p.n - cn) > NEIGHBOUR_M) continue;
+          const a = address(pid);
+          if (a) neighbours.push(a);
+        }
+    // Records sorted so the estimate never depends on link order.
+    recs.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+    return { records: recs, inside: ins, neighbours, source_id };
+  };
+}
+
+/**
+ * The town's links from active pack versions. A `contains` link counts only while the outlines
+ * resolved now still hold the target: a corrected address point that moved out of a building stops
+ * counting there, though the link row (append-only) stays.
+ */
+async function currentLinks(sql: Sql, townId: string) {
+  return sql<{ from: string; to: string; rel: string }[]>`
+    SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+    JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}
+    WHERE l.rel <> 'contains' OR EXISTS (
+      SELECT 1 FROM resolved_geometry ga JOIN resolved_geometry gb ON ST_Contains(ga.geom, gb.geom)
+      WHERE ga.entity_id = l.from_entity_id AND gb.entity_id = l.to_entity_id)`;
+}
+
+/** A digest of the town's active links, so a resolve after new links re-derives. */
+async function linksFingerprint(sql: Sql, townId: string): Promise<string> {
+  const [r] = await sql<{ h: string | null }[]>`
+    SELECT md5(string_agg(l.from_entity_id::text || l.to_entity_id::text || l.rel, ',' ORDER BY l.from_entity_id, l.to_entity_id, l.rel)) AS h
+    FROM entity_links l
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+    JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
+  return r?.h ?? "";
 }
