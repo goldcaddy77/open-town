@@ -96,9 +96,14 @@ export function estimateHomes(input: HomesInput): Homes | null {
   const tokenSet = new Set(tokens.map(norm));
   const estimated = new Set<Homes["estimated"][number]>();
   // The inside point a number came from: its street labels the home, its position places it.
+  // The best match wins: the point carrying the most of the home's numbers, then the fixed order.
   const pointOf = (number: string) => {
     const want = splitNumbers(number).map(norm);
-    return inside.find((p) => splitNumbers(p.number_label).some((t) => want.includes(norm(t)))) ?? null;
+    const overlap = (p: AddressPoint) =>
+      splitNumbers(p.number_label).filter((t) => want.includes(norm(t))).length;
+    let best: AddressPoint | null = null;
+    for (const p of inside) if (overlap(p) > (best ? overlap(best) : 0)) best = p;
+    return best;
   };
   const fallbackStreet = inside.find((p) => p.street)?.street ?? null;
   const streetOf = (number: string) => pointOf(number)?.street ?? fallbackStreet;

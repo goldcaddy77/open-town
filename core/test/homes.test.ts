@@ -219,3 +219,19 @@ test("with no street on the building's point, every neighbour still votes on the
   // Numbers rise eastward; the axis runs west, so 24 (east) comes first.
   expect(h.homes.find((x) => x.number === "24")!.span).toEqual([0, 0.5]);
 });
+
+test("a point carrying a home's whole range beats one carrying part of it on another street", () => {
+  const h = estimateHomes(
+    base({
+      inside: [
+        { ...pt("23-25", 2), street: "OAK AVE" },
+        { ...pt("25", 8), street: "ALDER ST" },
+      ],
+      records: [
+        { number: "23-25", unit: "1", storeys: 1, type: null },
+        { number: "23-25", unit: "2", storeys: 1, type: null },
+      ],
+    }),
+  )!;
+  expect(h.homes.map((x) => x.label)).toEqual(["23-25 OAK AVE", "23-25 OAK AVE"]);
+});
