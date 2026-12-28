@@ -83,34 +83,54 @@ function byNumber(a: string, b: string): number {
 
 const norm = (s: string | null | undefined) => (s ?? "").trim().toUpperCase();
 
+/** Address points in a fixed order, so nothing downstream depends on the order links were read. */
+const byPoint = (a: AddressPoint, b: AddressPoint) =>
+  norm(a.street).localeCompare(norm(b.street)) ||
+  byNumber(a.number_label ?? "", b.number_label ?? "") ||
+  a.e - b.e ||
+  a.n - b.n;
+
 export function estimateHomes(input: HomesInput): Homes | null {
-  const street = input.inside.find((p) => p.street)?.street ?? null;
-  const tokens = [...new Set(input.inside.flatMap((p) => splitNumbers(p.number_label)))];
+  const inside = [...input.inside].sort(byPoint);
+  const tokens = [...new Set(inside.flatMap((p) => splitNumbers(p.number_label)))];
   const tokenSet = new Set(tokens.map(norm));
   const estimated = new Set<Homes["estimated"][number]>();
+  // The inside point a number came from: its street labels the home, its position places it.
+  const pointOf = (number: string) =>
+    inside.find((p) =>
+      splitNumbers(p.number_label)
+        .map(norm)
+        .includes(norm(numberPart(number))),
+    ) ?? null;
+  const fallbackStreet = inside.find((p) => p.street)?.street ?? null;
+  const streetOf = (number: string) => pointOf(number)?.street ?? fallbackStreet;
 
   // Records that belong to this building: the ones whose numbers it carries. A building with no
   // address point inside carries no homes (a garage, or a house the records cannot place).
   if (!tokens.length) return null;
   const mine = input.records.filter((r) => {
     const rt = splitNumbers(r.number).map(norm);
-    return rt.some((t) => tokenSet.has(t)) || (r.unit !== null && tokenSet.has(norm(r.unit)));
+    // A unit stands in for the number only on a record that has none of its own.
+    return rt.some((t) => tokenSet.has(t)) || (!rt.length && r.unit !== null && tokenSet.has(norm(r.unit)));
   });
 
   const homes: Omit<Home, "label" | "span">[] = [];
   for (const r of mine) {
     const rt = splitNumbers(r.number);
     const unit = r.unit?.trim() || null;
-    if (unit && (rt.map(norm).includes(norm(unit)) || tokenSet.has(norm(unit)))) {
+    if (unit && (rt.map(norm).includes(norm(unit)) || (!rt.length && tokenSet.has(norm(unit))))) {
       // A unit named by its own house number (a range "5-7", units 5 and 7).
       homes.push({ number: unit, unit: null, storeys: r.storeys, type: r.type });
     } else if (rt.length === 1) {
       homes.push({ number: rt[0]!, unit, storeys: r.storeys, type: r.type });
+    } else if (unit) {
+      // A flat in a range ("25-27", unit 1): one home under the whole range.
+      homes.push({ number: r.number!.trim(), unit, storeys: r.storeys, type: r.type });
     } else {
       // One record for the whole range: one home per number, the split estimated. The record's
       // storeys describe the building, not each home.
       estimated.add("number");
-      for (const t of rt) homes.push({ number: t, unit, storeys: null, type: r.type });
+      for (const t of rt) homes.push({ number: t, unit: null, storeys: null, type: r.type });
     }
   }
   // With no record to go by, each number on the address points is a home.
@@ -125,7 +145,10 @@ export function estimateHomes(input: HomesInput): Homes | null {
       return true;
     })
     .sort((a, b) => byNumber(a.number, b.number) || norm(a.unit).localeCompare(norm(b.unit)));
-  const label = (h: { number: string }) => (street ? `${h.number} ${street}` : h.number);
+  const label = (h: { number: string }) => {
+    const street = streetOf(h.number);
+    return street ? `${h.number} ${street}` : h.number;
+  };
 
   if (unique.length <= 1)
     return {
@@ -152,23 +175,35 @@ export function estimateHomes(input: HomesInput): Homes | null {
       estimated: [...estimated],
     };
 
-  // Side by side: split the front's run into equal shares, in number order, numbers rising the way
-  // they rise among the neighbours on the same street.
+  // Side by side: split the front's run into equal shares. When each home has its own address
+  // point inside, they go in the order of those points along the front; otherwise in number
+  // order, rising the way numbers rise among the neighbours on the same street.
   estimated.add("span");
   const axis = (input.front_bearing_deg + 90) % 360;
   const a = (axis * Math.PI) / 180;
   const ux = Math.sin(a);
   const uy = Math.cos(a);
+  const alongOf = (p: { e: number; n: number }) => p.e * ux + p.n * uy;
   const proj = input.ring.map(([e, n]) => e * ux + n * uy);
   const centre = (Math.min(...proj) + Math.max(...proj)) / 2;
-  const mean = unique.reduce((t, h) => t + (numeric(h.number) ?? 0), 0) / unique.length;
-  let vote = 0;
-  for (const p of input.neighbours) {
-    if (p.number === null || (street && norm(p.street) !== norm(street))) continue;
-    const along = p.e * ux + p.n * uy - centre;
-    vote += Math.sign(p.number - mean) * Math.sign(along);
+  const own = unique.map((h) => pointOf(h.number));
+  const ownAlong = own.map((p) => (p ? alongOf(p) : null));
+  const distinctPoints = new Set(own).size === own.length && own.every((p) => p !== null);
+  const spread =
+    distinctPoints && ownAlong.every((x, i) => ownAlong.every((y, j) => i === j || Math.abs(x! - y!) > 0.5));
+  let ordered: typeof unique;
+  if (spread)
+    ordered = [...unique].sort((p, q) => ownAlong[unique.indexOf(p)]! - ownAlong[unique.indexOf(q)]!);
+  else {
+    const streets = new Set(unique.map((h) => norm(streetOf(h.number))));
+    const mean = unique.reduce((t, h) => t + (numeric(h.number) ?? 0), 0) / unique.length;
+    let vote = 0;
+    for (const p of input.neighbours) {
+      if (p.number === null || (streets.size && !streets.has(norm(p.street)))) continue;
+      vote += Math.sign(p.number - mean) * Math.sign(alongOf(p) - centre);
+    }
+    ordered = vote < 0 ? [...unique].reverse() : unique;
   }
-  const ordered = vote < 0 ? [...unique].reverse() : unique;
   const k = ordered.length;
   return {
     arrangement: "side_by_side",
@@ -184,3 +219,6 @@ export function estimateHomes(input: HomesInput): Homes | null {
     estimated: [...estimated],
   };
 }
+
+/** "25-27" to "25": the first number of a range, for matching a home to its point. */
+const numberPart = (n: string) => splitNumbers(n)[0] ?? n;

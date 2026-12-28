@@ -200,11 +200,11 @@ button {
 .homes li {
   padding: 8px 10px;
   border-radius: 10px;
-  background: rgb(0 0 0 / 0.04);
+  background: color-mix(in oklch, var(--ink) 6%, transparent);
   font-size: 15px;
 }
 .homes li.here {
-  background: rgb(0 0 0 / 0.08);
+  background: color-mix(in oklch, var(--ink) 14%, transparent);
 }
 .homes .tag {
   margin-left: 8px;

@@ -109,6 +109,9 @@ export const LinkSpec = z
   })
   .refine((l) => (l.match === undefined) !== (l.contains === undefined), {
     message: "a link names exactly one of `match` or `contains`",
+  })
+  .refine((l) => (l.rel === "contains") === (l.contains === true), {
+    message: "a `contains` link uses rel `contains`, and only it",
   });
 export type LinkSpec = z.infer<typeof LinkSpec>;
 

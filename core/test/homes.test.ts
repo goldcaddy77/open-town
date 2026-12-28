@@ -133,3 +133,64 @@ test("units named by their own house numbers are those homes, even when the addr
   ]);
   expect(h.arrangement).toBe("side_by_side");
 });
+
+test("flats in a range are one home each under the range, one above the other, storeys kept", () => {
+  const h = estimateHomes(
+    base({
+      inside: [pt("25-27", 0)],
+      records: [
+        { number: "25-27", unit: "1", storeys: 1, type: "Flat" },
+        { number: "25-27", unit: "2", storeys: 1, type: "Flat" },
+      ],
+    }),
+  )!;
+  expect(h.arrangement).toBe("stacked");
+  expect(h.homes.map((x) => [x.label, x.unit, x.storeys])).toEqual([
+    ["25-27 BIRCH LANE", "1", 1],
+    ["25-27 BIRCH LANE", "2", 1],
+  ]);
+});
+
+test("a corner building's homes keep their own streets, whatever order the points come in", () => {
+  const ash = { ...pt("2", -3), street: "ASH ST" };
+  const oak = { ...pt("40", 3), street: "OAK AVE" };
+  const records = [
+    { number: "2", unit: null, storeys: 2, type: null },
+    { number: "40", unit: null, storeys: 2, type: null },
+  ];
+  const a = estimateHomes(base({ inside: [ash, oak], records }))!;
+  const b = estimateHomes(base({ inside: [oak, ash], records }))!;
+  expect(a.homes.map((x) => x.label)).toEqual(["2 ASH ST", "40 OAK AVE"]);
+  expect(b).toEqual(a);
+});
+
+test("homes with their own points inside take the sides those points are on", () => {
+  // 22's point is to the east, against what the neighbours would suggest.
+  const h = estimateHomes(
+    base({
+      inside: [pt("22", 4), pt("24", -4)],
+      records: [
+        { number: "22", unit: null, storeys: 2, type: null },
+        { number: "24", unit: null, storeys: 2, type: null },
+      ],
+    }),
+  )!;
+  // The axis runs west (270): further east is earlier along it.
+  expect(h.homes.find((x) => x.number === "22")!.span).toEqual([0, 0.5]);
+  expect(h.homes.find((x) => x.number === "24")!.span).toEqual([0.5, 1]);
+});
+
+test("another building's record whose unit equals this house number is not this home", () => {
+  const h = estimateHomes(
+    base({
+      inside: [pt("2", 0)],
+      records: [
+        { number: "4", unit: "2", storeys: 3, type: "Condo" },
+        { number: "4", unit: "1", storeys: 3, type: "Condo" },
+      ],
+    }),
+  )!;
+  expect(h.homes).toEqual([
+    { number: "2", unit: null, label: "2 BIRCH LANE", storeys: null, type: null, span: null },
+  ]);
+});

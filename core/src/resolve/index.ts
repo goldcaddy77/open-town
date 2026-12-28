@@ -226,6 +226,8 @@ export async function resolveTown(
       ),
     )
     .update(JSON.stringify(settings))
+    // Links feed derived values and homes: a sync that linked after an earlier resolve re-derives.
+    .update(await linksFingerprint(sql, townId))
     .digest("hex");
   const [run] = await sql<
     { id: string }[]
@@ -256,10 +258,7 @@ export async function resolveTown(
     if (derived.fresh || estimates.fresh) {
       const base = resolveAll(await loadClaims(tx, townId, true), pins);
       const rules = versions.flatMap((v) => v.manifest.derive ?? []);
-      const links = await tx<{ from: string; to: string; rel: string }[]>`
-        SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
-        JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
-        JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
+      const links = await currentLinks(tx, townId);
       const d = applyDerive(rules, kinds, links, base);
       if (derived.fresh) await writeClaims(tx, derived.id, d);
       for (const r of d) {
@@ -420,11 +419,22 @@ async function homesInput(
   base: Map<string, Map<string, Winner>>,
   P: ReturnType<typeof projector>,
 ) {
-  const links = await sql<{ from: string; to: string; rel: string }[]>`
-    SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
-    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
-    JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}
-    WHERE l.rel IN ('contains', 'has_record')`;
+  const links = (await currentLinks(sql, townId)).filter(
+    (l) => l.rel === "contains" || l.rel === "has_record",
+  );
+  // Values from a source whose licence forbids redistribution, or under a key that is not public,
+  // never reach the published homes (publish's own filters cannot see inside a composed value).
+  const forbidden = new Set(
+    (
+      await sql<{ id: string }[]>`
+      SELECT s.id FROM sources s JOIN licenses li ON li.id = s.license_id
+      JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = s.pack_version_id AND tp.enabled
+      WHERE li.redistribution = 'forbidden'`
+    ).map((r) => r.id),
+  );
+  const hidden = new Set(
+    (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE NOT public`).map((r) => r.key),
+  );
   const pointKinds = [
     ...new Set(layers.flatMap((l) => l.links.filter((k) => k.contains).map((k) => k.to_kind))),
   ];
@@ -437,7 +447,12 @@ async function homesInput(
       const [e, n] = P.toLocal(r.lon, r.lat, 0);
       points.set(r.id, { e: e!, n: n! });
     }
-  const val = (id: string, k: string) => base.get(id)?.get(k)?.value;
+  const val = (id: string, k: string) => {
+    const w = base.get(id)?.get(k);
+    if (!w || hidden.has(k) || (w.source_id && forbidden.has(w.source_id))) return undefined;
+    return w.value;
+  };
+  const sourceOf = (id: string, k: string) => base.get(id)?.get(k)?.source_id ?? null;
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
   const numOr = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   const address = (id: string): AddressPoint | null => {
@@ -471,12 +486,17 @@ async function homesInput(
   return (id: string, ring: [number, number][]) => {
     const ins = (inside.get(id) ?? []).map(address).filter((a): a is AddressPoint => !!a);
     if (!ins.length) return undefined;
-    const recs: HomeRecord[] = [...new Set(records.get(id) ?? [])].map((r) => ({
+    const recIds = [...new Set(records.get(id) ?? [])].filter((r) => str(val(r, "home.number")) !== null);
+    const recs: HomeRecord[] = recIds.map((r) => ({
       number: str(val(r, "home.number")),
       unit: str(val(r, "home.unit")),
       storeys: numOr(val(r, "home.storeys")),
       type: str(val(r, "home.type")),
     }));
+    // The homes value is credited to the records it rests on (or the address points, without any).
+    const source_id = recIds.length
+      ? sourceOf(recIds[0]!, "home.number")
+      : sourceOf((inside.get(id) ?? [])[0]!, "address.label");
     const ce = ring.reduce((t, p) => t + p[0], 0) / ring.length;
     const cn = ring.reduce((t, p) => t + p[1], 0) / ring.length;
     const own = new Set(inside.get(id));
@@ -494,6 +514,31 @@ async function homesInput(
         }
     // Records sorted so the estimate never depends on link order.
     recs.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    return { records: recs, inside: ins, neighbours };
+    return { records: recs, inside: ins, neighbours, source_id };
   };
+}
+
+/**
+ * The town's links from active pack versions. A `contains` link counts only while the outlines
+ * resolved now still hold the target: a corrected address point that moved out of a building stops
+ * counting there, though the link row (append-only) stays.
+ */
+async function currentLinks(sql: Sql, townId: string) {
+  return sql<{ from: string; to: string; rel: string }[]>`
+    SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+    JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}
+    WHERE l.rel <> 'contains' OR EXISTS (
+      SELECT 1 FROM resolved_geometry ga JOIN resolved_geometry gb ON ST_Contains(ga.geom, gb.geom)
+      WHERE ga.entity_id = l.from_entity_id AND gb.entity_id = l.to_entity_id)`;
+}
+
+/** A digest of the town's active links, so a resolve after new links re-derives. */
+async function linksFingerprint(sql: Sql, townId: string): Promise<string> {
+  const [r] = await sql<{ h: string | null }[]>`
+    SELECT md5(string_agg(l.from_entity_id::text || l.to_entity_id::text || l.rel, ',' ORDER BY l.from_entity_id, l.to_entity_id, l.rel)) AS h
+    FROM entity_links l
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+    JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
+  return r?.h ?? "";
 }
