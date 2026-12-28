@@ -1,6 +1,6 @@
 {
   "name": "zz-testville",
-  "version": "1.0.1",
+  "version": "1.0.0",
   "kind": "town",
   "title": "Testville, an invented town for tests",
   "licenses": [
@@ -71,6 +71,7 @@
       "key": "homes",
       "entity_kind": "home",
       "geometry": "polygon",
+      "role": "boundary",
       "from": "roll",
       "id": "acct",
       "fields": {

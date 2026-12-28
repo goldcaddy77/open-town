@@ -128,9 +128,15 @@ test("walking moves along the street and never enters a house", async () => {
   };
   const where = () => page.evaluate(() => window.__opentownWhere!());
   const start = await where();
-  // Forward along the street (east), to the front of the first house.
-  await hold("w", 3500);
+  // Forward along the street (east) at a walk, then running with Shift: the run covers far more.
+  await hold("w", 1500);
+  const walked = await where();
+  expect(walked[0] - start[0]).toBeGreaterThan(1.5);
+  await page.keyboard.down("Shift");
+  await hold("w", 1500);
+  await page.keyboard.up("Shift");
   const along = await where();
+  expect(along[0] - walked[0]).toBeGreaterThan(2 * (walked[0] - start[0]));
   expect(along[0] - start[0]).toBeGreaterThan(8);
   // Sideways (north), toward the houses, for far longer than a front garden is deep. Sampled as it
   // goes: the walker may slide along a wall and round a corner, but is never inside a house.
@@ -147,6 +153,43 @@ test("walking moves along the street and never enters a house", async () => {
   );
   expect(inside).toBe(0);
   expect(samples.at(-1)![1] - along[1]).toBeGreaterThan(5);
+  await page.close();
+}, 60_000);
+
+test("on a phone, tapping each half of a two-family shows that half's home first", async () => {
+  // Standing in the street in front of the pair, facing it (north).
+  const cam = { position: { e: -30, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
+  const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
+  const tapAt = async (x: number) => {
+    await page.mouse.click(x, 320);
+    await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 5000 });
+    const r = await page.evaluate(() => ({
+      title: document.getElementById("inspect-title")!.textContent,
+      homes: [...document.querySelectorAll("#inspect-homes li strong")].map((e) => e.textContent),
+    }));
+    await page.click("#inspect .close");
+    return r;
+  };
+  // Numbers rise eastward, so the western (left) half is 11 and the eastern (right) half is 13.
+  const left = await tapAt(390 * 0.3);
+  const right = await tapAt(390 * 0.7);
+  expect(left.title).toBe("11 Orchard Way");
+  expect(left.homes).toEqual(["11 Orchard Way", "13 Orchard Way"]);
+  expect(right.title).toBe("13 Orchard Way");
+  expect(right.homes).toEqual(["13 Orchard Way", "11 Orchard Way"]);
+  await page.close();
+}, 60_000);
+
+test("a single house reads as before: its own address and no homes list", async () => {
+  const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
+  const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
+  await page.mouse.click(195, 320);
+  await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 5000 });
+  const r = await page.evaluate(() => ({
+    title: document.getElementById("inspect-title")!.textContent,
+    homes: document.querySelectorAll("#inspect-homes li").length,
+  }));
+  expect(r).toEqual({ title: "1 Orchard Way", homes: 0 });
   await page.close();
 }, 60_000);
 

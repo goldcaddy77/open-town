@@ -45,6 +45,7 @@
       "title": "Homes",
       "entity_kind": "home",
       "geometry": "polygon",
+      "role": "boundary",
       "from": "assessor-parcels",
       "id": "CAMA_ID",
       "fields": {
