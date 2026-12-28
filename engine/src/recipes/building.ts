@@ -7,6 +7,7 @@ import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geo
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
 import { FOOT_M } from "../adapters/frame";
 import { buildingSolid, type RoofForm } from "./building-form";
+import { entranceMeshes } from "./entrances";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
 
 const facadeCache = new Map<string, THREE.Material>();
@@ -128,6 +129,17 @@ export const building = defineRecipe({
       const own = b.owners;
       pickables.push({ mesh, owner: (face) => own[face] ?? -1 });
     }
-    return { object: group, pickables, features, solids };
+    // Doors and walks are metres, not the carried feet: a sibling group, so tapping them taps the house.
+    const root = new THREE.Group();
+    root.name = "building-root";
+    root.add(group);
+    features.forEach((f, i) => {
+      if (f.properties["structure.kind"] === "outbuilding") return;
+      for (const { mesh, owner } of entranceMeshes(f, ctx.frame, i)) {
+        root.add(mesh);
+        pickables.push({ mesh, owner: () => owner });
+      }
+    });
+    return { object: root, pickables, features, solids };
   },
 });

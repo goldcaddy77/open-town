@@ -148,6 +148,18 @@ function inspectHomes(
   return { homes, notes, title: at !== null ? homes[0]!.title : null };
 }
 
+/** Says which of the door and the walk are estimates; nothing when both are measured or absent. */
+export function entranceNote(prov: Record<string, readonly unknown[] | undefined>): string | null {
+  const door = prov["door.positions"];
+  const walk = prov["front_walk.paths"];
+  const d = !!door && door[0] === "estimated";
+  const w = !!walk && walk[0] === "estimated";
+  if (d && w) return "Door and walk are estimated.";
+  if (d) return "Door is estimated.";
+  if (w) return "Walk is estimated.";
+  return null;
+}
+
 export function inspectFeature(
   manifest: ReleaseManifest,
   layer: ReleaseLayer,
@@ -190,6 +202,8 @@ export function inspectFeature(
       `Outline: ${(METHOD_WORDS[geom[0]] ?? geom[0]).toLowerCase()}${s ? `, ${s.title.toLowerCase()}` : ""}.`,
     );
   }
+  const entrance = entranceNote(p._p);
+  if (entrance) notes.push(entrance);
   const homes = inspectHomes(manifest, f, point);
   return {
     entityId: p._id,

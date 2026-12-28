@@ -15,6 +15,7 @@ import {
 } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { type EstimateInput, estimate } from "../estimators";
+import { type NearRoad, nearOnLine } from "../estimators/entrances";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { joinLabels } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
@@ -32,6 +33,7 @@ const CODE_FILES = [
   "resolve/join.ts",
   "estimators/index.ts",
   "estimators/homes.ts",
+  "estimators/entrances.ts",
 ];
 export function codeFingerprint(): string {
   const h = createHash("sha256");
@@ -385,15 +387,21 @@ async function estimateInput(
         FROM roads r ORDER BY r.geom <-> fp.geom LIMIT 1) AS front
     FROM fp`;
   const homes = await homesInput(sql, townId, layers, base, P);
+  const rings = rows.map((r) =>
+    (JSON.parse(r.ring).coordinates as [number, number][]).map(
+      ([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
+    ),
+  );
+  const site = await siteInput(sql, townId, roadKinds, base, P, rings);
   return {
     settings,
-    buildings: rows.map((r) => {
-      const ring = (JSON.parse(r.ring).coordinates as [number, number][]).map(
-        ([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
-      );
+    frame: P,
+    buildings: rows.map((r, i) => {
+      const ring = rings[i]!;
       const vals: Record<string, unknown> = {};
       for (const [k, w] of base.get(r.id) ?? []) vals[k] = w.value;
       return {
+        site: site(i),
         entity_id: r.id,
         stable_key: r.stable_key,
         ring,
@@ -402,6 +410,69 @@ async function estimateInput(
         homes: homes(r.id, ring),
       };
     }),
+  };
+}
+
+/** How far around a building its doors and walks look for other buildings and roads. */
+const SITE_M = 60;
+
+/**
+ * For each building (by row): the other footprints and the roads within reach, in local metres,
+ * for placing its walk. Roads carry the widths that put the sidewalk's edge.
+ */
+async function siteInput(
+  sql: Sql,
+  townId: string,
+  roadKinds: string[],
+  base: Map<string, Map<string, Winner>>,
+  P: ReturnType<typeof projector>,
+  rings: [number, number][][],
+) {
+  const roads: NearRoad[] = [];
+  if (roadKinds.length)
+    for (const r of await sql<{ id: string; geom: string }[]>`
+      SELECT rg.entity_id AS id, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom
+      FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(roadKinds)}`) {
+      const g = r.geom
+        ? (JSON.parse(r.geom) as { type: string; coordinates: number[][] | number[][][] })
+        : null;
+      if (!g) continue;
+      const lines =
+        g.type === "LineString"
+          ? [g.coordinates as number[][]]
+          : g.type === "MultiLineString"
+            ? (g.coordinates as number[][][])
+            : [];
+      const w = (k: string) => {
+        const v = base.get(r.id)?.get(k)?.value;
+        return typeof v === "number" && Number.isFinite(v) ? v : null;
+      };
+      const sides = [w("road.sidewalk_left_m"), w("road.sidewalk_right_m")].filter(
+        (x): x is number => x !== null,
+      );
+      for (const l of lines)
+        roads.push({
+          line: l.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
+          surface_width_m: w("road.surface_width_m"),
+          sidewalk_m: sides.length ? Math.max(...sides) : null,
+        });
+    }
+  const centre = rings.map(
+    (r) =>
+      [r.reduce((t, p) => t + p[0], 0) / r.length, r.reduce((t, p) => t + p[1], 0) / r.length] as [
+        number,
+        number,
+      ],
+  );
+  return (i: number) => {
+    const c = centre[i]!;
+    return {
+      others: rings.filter(
+        (_o, j) => j !== i && Math.hypot(centre[j]![0] - c[0], centre[j]![1] - c[1]) <= SITE_M + 40,
+      ),
+      roads: roads.filter((r) => (nearOnLine(c, r.line)?.d ?? Infinity) <= SITE_M),
+    };
   };
 }
 

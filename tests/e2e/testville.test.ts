@@ -5,10 +5,11 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Chunk, ReleaseManifest } from "@opentown/contracts";
+import { type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
 import { connect } from "../../core/src/db";
+import { pointInRing } from "../../core/src/estimators/entrances";
 import { publishTown } from "../../core/src/publish";
 import { resolveTown } from "../../core/src/resolve";
 import { localStore } from "../../core/src/store";
@@ -177,6 +178,62 @@ test("on a phone, tapping each half of a two-family shows that half's home first
   expect(left.homes).toEqual(["11 Orchard Way", "13 Orchard Way"]);
   expect(right.title).toBe("13 Orchard Way");
   expect(right.homes).toEqual(["13 Orchard Way", "11 Orchard Way"]);
+  await page.close();
+}, 60_000);
+
+test("every home has an estimated door and a walk to the sidewalk that crosses no building", () => {
+  const live = read("data/testville/live.json");
+  const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
+  const P = projector(m.frame.origin);
+  const local = ([lon, lat]: number[]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number];
+  const feats = m.chunks.flatMap((c) =>
+    c.layers.structures ? (read(`data/${c.layers.structures.url}`) as Chunk).features : [],
+  );
+  const rings = new Map(
+    feats.map((f) => {
+      const g = f.geometry as { type: string; coordinates: number[][][] | number[][][][] };
+      const outer = (
+        g.type === "Polygon" ? g.coordinates[0] : (g.coordinates as number[][][][])[0]![0]
+      ) as number[][];
+      return [f.properties._id, outer.map(local)] as const;
+    }),
+  );
+  const houses = feats.filter((f) => f.properties["structure.kind"] !== "outbuilding");
+  expect(houses.length).toBeGreaterThan(0);
+  for (const f of houses) {
+    const p = f.properties as Record<string, any>;
+    const homes = p.homes?.homes?.length ?? 1;
+    expect(p["door.positions"]).toHaveLength(homes);
+    expect(p["front_walk.paths"]).toHaveLength(homes);
+    expect(p._p["door.positions"][0]).toBe("estimated");
+    expect(p._p["front_walk.paths"][0]).toBe("estimated");
+    for (const w of p["front_walk.paths"] as { path: number[][]; reaches_sidewalk: boolean }[]) {
+      expect(w.reaches_sidewalk).toBe(true);
+      const pts = w.path.map(local);
+      for (const [id, ring] of rings) {
+        if (id === p._id) continue;
+        for (let i = 0; i + 1 < pts.length; i++)
+          for (let t = 0; t <= 1; t += 0.05)
+            expect(
+              pointInRing(
+                [
+                  pts[i]![0] + (pts[i + 1]![0] - pts[i]![0]) * t,
+                  pts[i]![1] + (pts[i + 1]![1] - pts[i]![1]) * t,
+                ],
+                ring,
+              ),
+            ).toBe(false);
+      }
+    }
+  }
+});
+
+test("tapping a house says its door and walk are estimated", async () => {
+  const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
+  const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
+  await page.mouse.click(195, 320);
+  await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 5000 });
+  expect(await page.locator("#inspect").innerText()).toContain("Door and walk are estimated");
   await page.close();
 }, 60_000);
 

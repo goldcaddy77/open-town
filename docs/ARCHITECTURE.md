@@ -143,6 +143,16 @@ there before). No building is named anywhere; the data surfaces them.
 | `openings.front` | A window per bay along the front wall, one door. In this slice the facade texture draws the windows. |
 | `homes` | The homes in a building: one per per-home record it links to (`has_record`), matched by the numbers on the address points inside it, with number, unit and storeys each. A record for a whole range ("1-3") splits into one home per number, marked estimated. Homes sharing one street number, or each with fewer storeys than the building, are `stacked`; otherwise `side_by_side`, and each gets an equal share (`span`) of the front's run, ordered the way numbers rise among the neighbours on the same street. Arrangement and sides are always estimated. |
 
+Doors and walks are three fields of their own, so a measured or photographed value under the same
+key replaces the estimate with no code change (a walk estimated after a door is replaced starts
+from the replacement). Positions are longitude and latitude.
+
+| Key | Rule |
+| --- | --- |
+| `door.positions` | One door per home (one for a building without homes), on the wall facing the street at the middle of the home's share of the front, with the steps up to a floor that sits above the ground (`estimate.foundation_m` over `estimate.step_rise_m`). |
+| `door.style` | From the `estimate.door` setting: a plain wooden door. |
+| `front_walk.paths` | A straight run from the foot of the steps to the sidewalk's lot-side edge (half the road surface plus the sidewalk), shifted along the street until it clears every other building and stays on the building's own side: inside its lot when a source gives one, otherwise nearer this building than any neighbour beside it. Style from `estimate.walk`: a light concrete walk a metre wide. A walk with no clear way stops short and says it does not reach the sidewalk. |
+
 A photo-checked correction is a claim on the same key with method `observed_photo`; it outranks the
 estimate by rank alone, and revoking it brings the estimate back.
 
@@ -182,7 +192,7 @@ is known, tap the street to walk there. Keys walk (2.2 m/s), Shift or the stick'
 100 m in about ten seconds), and the stick ramps between them; tap to walk reaches 150 m and runs
 to a far spot. The town's `walk.speed_mps` and `walk.run_mps` settings override the speeds. The
 carried collision steps a foot at a time, so the top speed on a slow frame cannot pass a wall.
-Tapping a house that holds several homes lists them, the home on the tapped side first.
+Tapping a house that holds several homes lists them, the home on the tapped side first. The panel says when the door and the walk are estimated.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
