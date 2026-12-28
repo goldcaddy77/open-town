@@ -72,7 +72,9 @@ test("an ingest that fails part way leaves nothing to duplicate on retry", async
     connectors["geojson-file"].fetch = real;
   }
   expect(await dupes(db)).toBe(0);
-  const [g] = await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE role = 'footprint'`;
+  // Buildings only: the town's lots are footprints of their own kind.
+  const [g] = await db.sql`SELECT count(*)::int AS n FROM geometry_claims gc
+    JOIN entities e ON e.id = gc.entity_id WHERE gc.role = 'footprint' AND e.kind = 'building'`;
   expect(g!.n).toBe(28);
 });
 
