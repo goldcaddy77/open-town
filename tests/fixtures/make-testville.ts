@@ -89,6 +89,8 @@ const addresses: unknown[] = [];
 // first), and two flats one above the other under one number. Their address points sit inside the
 // house, as a town's address points do.
 const roll: unknown[] = [];
+// Accounts for the property-card connector: a point inside three houses (the cards pack is separate).
+const cardPoints: unknown[] = [];
 // Each house's lot: from the edge of the right of way (7 m off the street's line) to well behind the
 // house, a little wider than the house, with a gap to the next lot. The sidewalk lies in the strip
 // between the lot and the street.
@@ -172,6 +174,12 @@ for (const side of [1, -1]) {
         coordinates: rows ? ll(along, (n0 + n1) / 2) : ll(along, side * 7.5 + tilt),
       },
     });
+    if (side > 0 && i >= 1 && i <= 3)
+      cardPoints.push({
+        type: "Feature",
+        properties: { account: String(7000 + num) },
+        geometry: { type: "Point", coordinates: ll(along, (n0 + n1) / 2) },
+      });
     for (const r of rows ?? [])
       roll.push({
         type: "Feature",
@@ -321,6 +329,9 @@ writeFileSync(join(tv, "structures.geojson"), fc(houses));
 writeFileSync(join(tv, "addresses.geojson"), fc(addresses));
 writeFileSync(join(tv, "roll.geojson"), fc(roll));
 writeFileSync(join(tv, "lots.geojson"), fc(lots));
+const cz = join(root, "..", "card-packs", "zz-cards", "data");
+mkdirSync(cz, { recursive: true });
+writeFileSync(join(cz, "accounts.geojson"), fc(cardPoints));
 const bz = join(root, "..", "extra-packs", "zz-benches", "data");
 mkdirSync(bz, { recursive: true });
 writeFileSync(join(bz, "benches.geojson"), fc(benches));

@@ -1,0 +1,44 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "account": "7003"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7790913,
+     -41.2902979
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "account": "7005"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7793539,
+     -41.2902869
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "account": "7007"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7796166,
+     -41.2902936
+    ]
+   }
+  }
+ ]
+}

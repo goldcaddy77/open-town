@@ -1,0 +1,224 @@
+{
+  "name": "ma-arlington-cards",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Arlington property cards: house colour, siding, roof, storeys and basement garages",
+  "description": "A fixed list of building fields from each home's public card, for homes in published areas only; read slowly, cached, and never owner, sale, value or mailing fields. The town's colour word is kept beside the palette colour. data/accounts.geojson lists the accounts (point inside each building); the shipped list is empty and a deployment supplies its own (see README).",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "property-cards",
+      "connector": "property-cards",
+      "url": "https://arlington.patriotproperties.com",
+      "path": "data/accounts.geojson",
+      "title": "Town property cards",
+      "publisher": "Town of Arlington Assessor",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA Assessor property cards"
+    }
+  ],
+  "layers": [
+    {
+      "key": "cards",
+      "title": "Property cards",
+      "entity_kind": "card",
+      "geometry": "point",
+      "from": "property-cards",
+      "id": "account",
+      "fields": {
+        "wall.color": {
+          "from": "house_color",
+          "map": {
+            "white": "#ebe7dd",
+            "ivory": "#e8dfc8",
+            "cream": "#e8dfc8",
+            "beige": "#d6c8a8",
+            "tan": "#d0bf9c",
+            "yellow": "#dccb8c",
+            "gray": "#b3b7b8",
+            "grey": "#b3b7b8",
+            "dark gray": "#8b8f91",
+            "blue": "#90a7b9",
+            "green": "#9fb09b",
+            "brown": "#8b705b",
+            "red": "#a65f50",
+            "black": "#4b4b4d"
+          }
+        },
+        "wall.color_word": {
+          "from": "house_color"
+        },
+        "wall.material": {
+          "from": "siding",
+          "map": {
+            "wood": "wood",
+            "clapboard": "wood",
+            "wood shingle": "wood",
+            "shingle": "wood",
+            "vinyl": "wood",
+            "vinyl siding": "wood",
+            "brick": "brick",
+            "brick veneer": "brick",
+            "stucco": "stucco",
+            "stone": "stone",
+            "aluminum": "metal",
+            "aluminum siding": "metal",
+            "asbestos": "wood"
+          }
+        },
+        "wall.siding_word": {
+          "from": "siding"
+        },
+        "stories": {
+          "from": "storeys",
+          "type": "number"
+        },
+        "roof.color": {
+          "from": "roof_cover",
+          "map": {
+            "asphalt": "#4d4f55",
+            "asph/fgls/cmp": "#4d4f55",
+            "asphalt shingle": "#4d4f55",
+            "composition": "#4d4f55",
+            "slate": "#5d646b",
+            "wood": "#6b5b4b",
+            "wood shingle": "#6b5b4b",
+            "metal": "#7b8085",
+            "tile": "#9b5c46",
+            "rubber": "#3f4146",
+            "membrane": "#3f4146"
+          }
+        },
+        "roof.cover": {
+          "from": "roof_cover"
+        },
+        "roof.structure": {
+          "from": "roof_structure"
+        },
+        "building.frame": {
+          "from": "frame"
+        },
+        "building.foundation": {
+          "from": "foundation"
+        },
+        "building.living_units": {
+          "from": "living_units",
+          "type": "integer"
+        },
+        "basement.garages": {
+          "from": "basement_garages",
+          "type": "integer"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "geometry_as_of": "source_edit_date"
+    }
+  ],
+  "derive": [
+    {
+      "entity_kind": "building",
+      "key": "wall.color",
+      "via": "contains",
+      "from_key": "wall.color",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "wall.color_word",
+      "via": "contains",
+      "from_key": "wall.color_word",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "wall.material",
+      "via": "contains",
+      "from_key": "wall.material",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "wall.siding_word",
+      "via": "contains",
+      "from_key": "wall.siding_word",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "stories",
+      "via": "contains",
+      "from_key": "stories",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "roof.color",
+      "via": "contains",
+      "from_key": "roof.color",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "roof.cover",
+      "via": "contains",
+      "from_key": "roof.cover",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "roof.structure",
+      "via": "contains",
+      "from_key": "roof.structure",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "building.frame",
+      "via": "contains",
+      "from_key": "building.frame",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "building.foundation",
+      "via": "contains",
+      "from_key": "building.foundation",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "building.living_units",
+      "via": "contains",
+      "from_key": "building.living_units",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "basement.garages",
+      "via": "contains",
+      "from_key": "basement.garages",
+      "rule": "unanimous_or_disputed",
+      "strength": "source"
+    }
+  ]
+}
