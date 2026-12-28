@@ -215,6 +215,15 @@ export function inspectFeature(
     });
   }
   const notes: string[] = [];
+  // A value in the title that someone has seen is not a row, so its source and date are said here.
+  const seenInTitle = [...(layer.inspect?.title ?? "").matchAll(/\{([^}]+)\}/g)]
+    .map((m) => m[1]!)
+    .filter((k) => p._p[k]?.[0] === "seen");
+  for (const k of seenInTitle) {
+    const prov = p._p[k];
+    const label = manifest.attributes[k]?.label ?? k;
+    notes.push(`${label}: ${provenanceWords(prov, prov?.[2] ? sources.get(prov[2]) : undefined)}.`);
+  }
   if (p._f?.currency === "possibly_outdated") notes.push(OLD_OUTLINE);
   if (p._f?.detail_cap) notes.push("Shown at public-record detail only, at the owner's request.");
   const geom = p._p._geometry;
@@ -226,7 +235,10 @@ export function inspectFeature(
   }
   const entrance = entranceNote(p._p);
   if (entrance) notes.push(entrance);
-  const homes = inspectHomes(manifest, f, point);
+  // The town's numbers for the homes inside never override what someone has seen on the house.
+  const homes = seenInTitle.length
+    ? { homes: [] as InspectHome[], notes: [] as string[], title: null }
+    : inspectHomes(manifest, f, point);
   return {
     entityId: p._id,
     layer: layer.key,

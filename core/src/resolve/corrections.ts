@@ -3,6 +3,9 @@
 // edited: when a newer town record agrees, the correction is retired (resolve leaves it out and
 // says so); when a newer record disagrees, the correction stays and the pair is listed for a person.
 
+import type { Confidence, Method } from "@opentown/contracts";
+import { pick } from "./pick";
+
 export interface ReviewClaim {
   id: string;
   entity_id: string;
@@ -12,6 +15,10 @@ export interface ReviewClaim {
   as_of: string | null;
   /** The pack that carries the claim; the town's own records come from other packs. */
   pack: string;
+  /** The kind of that pack, when known: corrections and contributions are never the town's record. */
+  pack_kind?: string;
+  confidence?: string;
+  precedence?: number;
 }
 
 export interface Retired {
@@ -53,19 +60,27 @@ export function sameValue(a: unknown, b: unknown): boolean {
 
 /** Packs whose claims are guesses, never a town's record. */
 const NOT_A_RECORD = new Set(["core-estimates"]);
+/** Packs that carry people's corrections and contributions, not what the town recorded. */
+const NOT_TOWN_KINDS = new Set(["corrections", "contribution"]);
 
 /**
- * For each `seen` claim, the town's records on the same value that are dated after the day it was
- * seen. Of those, the newest date decides: any record that day agreeing retires the correction;
- * otherwise it is a conflict. A record without a date cannot be told from the stale one, so it
- * never retires or contests anything.
+ * For each `seen` claim, the town's own record is what wins among the claims that are not seen,
+ * estimated or photo-observed, on the same value. When that record is dated after the day it was
+ * seen, it decides: agreeing retires the correction, otherwise it is a conflict. A record without
+ * a date cannot be told from the stale one, so it never retires or contests anything. Judging by
+ * the record that actually wins means retiring never lets a weaker newer claim bring back an older one.
  */
 export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
   const records = new Map<string, ReviewClaim[]>();
   const seen: ReviewClaim[] = [];
   for (const c of claims) {
     if (c.method === "seen") seen.push(c);
-    else if (c.as_of && !NOT_A_RECORD.has(c.pack) && c.method !== "estimated") {
+    else if (
+      !NOT_A_RECORD.has(c.pack) &&
+      !(c.pack_kind && NOT_TOWN_KINDS.has(c.pack_kind)) &&
+      c.method !== "estimated" &&
+      c.method !== "observed_photo"
+    ) {
       const k = `${c.entity_id}\u0000${c.key}`;
       const list = records.get(k);
       if (list) list.push(c);
@@ -75,19 +90,27 @@ export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
   const out: CorrectionReview = { retired: [], conflicts: [] };
   for (const s of seen.sort((a, b) => a.id.localeCompare(b.id))) {
     if (!s.as_of) continue;
-    const newer = (records.get(`${s.entity_id}\u0000${s.key}`) ?? []).filter((r) => r.as_of! > s.as_of!);
-    if (!newer.length) continue;
-    const latest = newer.reduce((m, r) => (r.as_of! > m ? r.as_of! : m), "");
-    const today = newer.filter((r) => r.as_of === latest).sort((a, b) => a.id.localeCompare(b.id));
-    const agree = today.find((r) => sameValue(r.value, s.value));
-    if (agree)
+    const list = records.get(`${s.entity_id}\u0000${s.key}`);
+    if (!list) continue;
+    const won = pick(
+      list.map((r) => ({
+        ...r,
+        method: r.method as Method,
+        confidence: (r.confidence ?? "medium") as Confidence,
+        precedence: r.precedence ?? 0,
+        source_key: null,
+      })),
+    );
+    if (!won || !won.as_of || won.as_of <= s.as_of) continue;
+    const latest = won.as_of;
+    if (sameValue(won.value, s.value))
       out.retired.push({
         correction_id: s.id,
         entity_id: s.entity_id,
         key: s.key,
         value: s.value,
         seen_on: s.as_of,
-        record_id: agree.id,
+        record_id: won.id,
         record_as_of: latest,
         note: `Retired: the town's record of ${latest} now agrees with what was seen on ${s.as_of}.`,
       });
@@ -98,8 +121,8 @@ export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
         key: s.key,
         value: s.value,
         seen_on: s.as_of,
-        record_id: today[0]!.id,
-        record_value: today[0]!.value,
+        record_id: won.id,
+        record_value: won.value,
         record_as_of: latest,
       });
   }

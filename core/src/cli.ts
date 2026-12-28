@@ -5,6 +5,7 @@
 //   opentown sync [--packs DIR]...            install every pack found, ingest what is new, link
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
+//   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
 //   opentown build-site --out DIR             all of the above into DIR, plus the site shell
 //

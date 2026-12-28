@@ -325,6 +325,7 @@ test("what someone has seen beats the town's record until the town catches up", 
           method: "seen",
           as_of: "2026-11-20",
           source: "visit",
+          note: "Three floors counted from the street.",
         },
       ],
     }),
@@ -363,19 +364,19 @@ test("what someone has seen beats the town's record until the town catches up", 
   // The town catches up on one house (the same number) and disagrees on the other.
   const town = mkdtempSync(join(tmpdir(), "opentown-update-"));
   made.push(town);
-  const points = JSON.parse(
-    readFileSync(join(ROOT, "tests/fixtures/packs/zz-testville/data/addresses.geojson"), "utf8"),
+  const outlines = JSON.parse(
+    readFileSync(join(ROOT, "tests/fixtures/packs/zz-testville/data/structures.geojson"), "utf8"),
   );
-  const newer: Record<string, string> = { "A-1": "1A ORCHARD WAY", "A-3": "3B ORCHARD WAY" };
+  const newer: Record<string, string> = { "TV-100": "1A ORCHARD WAY", "TV-101": "3B ORCHARD WAY" };
   await Bun.write(
-    join(town, "update", "data", "addresses.geojson"),
+    join(town, "update", "data", "structures.geojson"),
     JSON.stringify({
       type: "FeatureCollection",
-      features: points.features
-        .filter((f: { properties: { pid: string } }) => f.properties.pid in newer)
-        .map((f: { properties: { pid: string } }) => ({
+      features: outlines.features
+        .filter((f: { properties: { ref: string } }) => f.properties.ref in newer)
+        .map((f: { properties: { ref: string } }) => ({
           ...f,
-          properties: { ...f.properties, full: newer[f.properties.pid] },
+          properties: { ...f.properties, addr: newer[f.properties.ref] },
         })),
     }),
   );
@@ -387,13 +388,14 @@ test("what someone has seen beats the town's record until the town catches up", 
       kind: "layer",
       title: "A newer town record",
       applies_to: { towns: [TOWN] },
-      precedence: 90,
+      // Above the town's own pack, so the newer record is the one that counts.
+      precedence: 110,
       licenses,
       sources: [
         {
-          key: "addresses",
+          key: "structures",
           connector: "geojson-file",
-          path: "data/addresses.geojson",
+          path: "data/structures.geojson",
           publisher: "Testville Council",
           license: "testville-open",
           attribution: "Testville Council",
@@ -401,12 +403,12 @@ test("what someone has seen beats the town's record until the town catches up", 
       ],
       layers: [
         {
-          key: "addresses",
-          entity_kind: "address",
-          geometry: "point",
-          from: "addresses",
-          id: "pid",
-          fields: { "address.label": { from: "full" } },
+          key: "structures",
+          entity_kind: "building",
+          geometry: "polygon",
+          from: "structures",
+          id: "ref",
+          fields: { "address.label": { from: "addr" } },
           method: "recorded",
           geometry_as_of: "2026-12-01",
         },
@@ -443,7 +445,7 @@ test("what someone has seen beats the town's record until the town catches up", 
   expect(report.retired[0]!.note).toContain("now agrees");
   // The town's own claims were never edited: the old number is still on record.
   const [old] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
-    WHERE e.stable_key = 'A-1' AND c.key = 'address.label' AND c.value = '"1 ORCHARD WAY"'::jsonb`;
+    WHERE e.stable_key = 'TV-100' AND c.key = 'address.label' AND c.value = '"1 ORCHARD WAY"'::jsonb AND c.method <> 'seen'`;
   expect(old!.n).toBe(1);
 
   // A house rebuilt after its outline was recorded is listed, and published as the possibly old shape.
@@ -457,5 +459,5 @@ test("what someone has seen beats the town's record until the town catches up", 
   expect(rebuilt.properties._p._geometry![0]).toBe("estimated");
   const note = inspectFeature(m2, m2.layers.find((l) => l.key === "structures")!, rebuilt).notes;
   expect(note).toContain("The town's outline may show the house that stood here before.");
-  expect(note).toContain("Outline: estimated.");
+  expect(note).toContain("Outline: estimated, structures.");
 });

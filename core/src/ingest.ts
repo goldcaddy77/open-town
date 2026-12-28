@@ -165,6 +165,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       layer,
       records: kept,
       asOf,
+      claimsAsOf: asOf ?? r.editedAt?.toISOString().slice(0, 10) ?? null,
       attrTypes,
     });
     ctx.log?.(`layer ${layer.key}: ${counts[layer.key]} entities in town of ${kept.length} records`);
@@ -197,6 +198,8 @@ interface LayerJob {
   layer: LayerSpec;
   records: SourceRecord[];
   asOf: string | null;
+  /** When the values were last edited at the source: what a `seen` correction is dated against. */
+  claimsAsOf: string | null;
   attrTypes: Map<string, string>;
 }
 
@@ -250,7 +253,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
         ${job.asOf}::date
       FROM stage s JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
     await tx`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence, as_of)
-      SELECT e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence}, ${job.asOf}::date
+      SELECT e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence}, ${job.claimsAsOf}::date
       FROM stage_claims c JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = c.k
       WHERE EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
     const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;

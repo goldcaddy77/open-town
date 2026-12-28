@@ -57,6 +57,7 @@ interface ClaimRow {
   method: Method;
   confidence: Confidence;
   as_of: string | null;
+  pack_kind?: string;
   precedence: number;
   source_key: string | null;
   source_id: string | null;
@@ -87,7 +88,7 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   return sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
-      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack
+      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
     JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = c.pack_version_id AND tp.enabled

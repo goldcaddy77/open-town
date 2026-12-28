@@ -72,3 +72,21 @@ test("a record on another key or another house is not about the correction", () 
   ]);
   expect(r).toEqual({ retired: [], conflicts: [] });
 });
+
+test("a newer weaker record does not retire a correction when an older stronger one would come back", () => {
+  const r = reviewCorrections([
+    seen(),
+    claim({ id: "t0", value: "5 Elm Way", as_of: "2026-01-01", method: "recorded", precedence: 100 }),
+    claim({ id: "t1", value: "7 Elm Way", as_of: "2026-12-01", method: "reported", precedence: 100 }),
+  ]);
+  expect(r.retired).toEqual([]);
+});
+
+test("a photo observation or a corrections pack is not the town's record", () => {
+  const r = reviewCorrections([
+    seen(),
+    claim({ id: "t1", value: "9 Elm Way", method: "observed_photo" }),
+    claim({ id: "t2", value: "9 Elm Way", pack_kind: "corrections" }),
+  ]);
+  expect(r).toEqual({ retired: [], conflicts: [] });
+});

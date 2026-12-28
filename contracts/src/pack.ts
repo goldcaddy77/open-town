@@ -280,10 +280,10 @@ export const PackManifest = z
     p.claims.forEach((c, i) => {
       if (c.source && !sourceKeys.has(c.source))
         ctx.addIssue({ code: "custom", message: `claim ${i} names unknown source ${c.source}` });
-      if (c.method === "seen" && !(c.source && c.as_of))
+      if (c.method === "seen" && !(c.source && c.as_of && c.note?.trim()))
         ctx.addIssue({
           code: "custom",
-          message: `claim ${i} is seen: it needs \`source\` (who) and \`as_of\` (when)`,
+          message: `claim ${i} is seen: it needs \`source\` (who), \`as_of\` (when) and \`note\` (why)`,
         });
     });
     if (p.town && !sourceKeys.has(p.town.boundary.from))

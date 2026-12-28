@@ -50,3 +50,29 @@ test("an outline older than the house says so, and is called an estimate, never 
   expect(old.notes).toContain("Outline: estimated.");
   expect(inspectFeature(manifest, layer as never, feature({})).notes).not.toContain(OLD_OUTLINE);
 });
+
+test("a corrected number in the title names its source and date, and the town's home numbers do not override it", () => {
+  const manifest = {
+    attribution: [{ key: "visit", title: "Field visit" }],
+    attributes: { "address.label": { label: "Address" } },
+    settings: {},
+    frame: { origin: { lon: 0, lat: 0, h_m: 0 } },
+  } as unknown as ReleaseManifest;
+  const layer = { key: "structures", title: "Buildings", inspect: { title: "{address.label}", rows: [] } };
+  const home = (label: string) => ({ label, number: label });
+  const f = {
+    type: "Feature",
+    geometry: { type: "Point", coordinates: [0, 0] },
+    properties: {
+      _id: "e1",
+      _kind: "building",
+      "address.label": "1A ORCHARD WAY",
+      homes: { arrangement: "side_by_side", estimated: [], homes: [home("11 ORCHARD WAY"), home("13 ORCHARD WAY")] },
+      _p: { "address.label": ["seen", "high", "visit", "2026-11-20"] },
+    },
+  } as unknown as ChunkFeature;
+  const i = inspectFeature(manifest, layer as never, f);
+  expect(i.title).toBe("1A Orchard Way");
+  expect(i.notes).toContain("Address: Seen on site, Field visit, 20 Nov 2026.");
+  expect(i.homes).toEqual([]);
+});

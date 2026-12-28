@@ -171,6 +171,9 @@ export async function publishTown(
         byEntity.set(v.entity_id, list);
       }
       for (const r of rows) {
+        // A house someone has seen is gone: the town's outline stays in the database, not on the map.
+        if ((byEntity.get(r.id) ?? []).some((v) => v.key === "building.standing" && v.value === false))
+          continue;
         // An outline from a source whose licence forbids redistribution is never published.
         if (r.source_key && forbidden.has(r.source_key)) continue;
         const geom = JSON.parse(r.geom);
@@ -191,8 +194,6 @@ export async function publishTown(
             ? [v.method as never, v.confidence as never, v.source_key, v.seen_on]
             : [v.method as never, v.confidence as never, v.source_key];
         }
-        // A house someone has seen is gone: the town's outline stays in the database, not on the map.
-        if (props["building.standing"] === false) continue;
         const flags: Record<string, unknown> = { ...((r.flags as object) ?? {}) };
         // An outline older than the house may show the one before it: drawn as an estimate, never measured.
         props._p._geometry =
