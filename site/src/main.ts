@@ -69,7 +69,7 @@ function showInspection(i: Inspection | null) {
     ...i.notes.map((n) => {
       const li = document.createElement("li");
       li.textContent = n;
-      if (n.startsWith("Outline may be out of date")) li.className = "warn";
+      if (n.startsWith("The town's outline may show")) li.className = "warn";
       return li;
     }),
   );

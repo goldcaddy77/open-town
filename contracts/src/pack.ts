@@ -47,9 +47,12 @@ export const Source = z
     /** A source-side filter in the source's own query language (arcgis: a SQL where clause). */
     where: z.string().optional(),
   })
-  .refine((s) => (s.connector === "geojson-file" ? !!s.path : !!s.url), {
-    message: "geojson-file needs `path`; other connectors need `url`",
-  });
+  .refine(
+    (s) => (s.connector === "observation" ? true : s.connector === "geojson-file" ? !!s.path : !!s.url),
+    {
+      message: "geojson-file needs `path`; arcgis-featureserver needs `url`",
+    },
+  );
 export type Source = z.infer<typeof Source>;
 
 export const AttributeDef = z.object({
@@ -235,7 +238,10 @@ export const ClaimSpec = z.object({
   method: z.enum(METHODS),
   confidence: z.enum(CONFIDENCE).default("medium"),
   as_of: isoDate.optional(),
+  /** Why: for a `seen` claim, what was looked at and what it showed. */
   note: z.string().optional(),
+  /** Who: the key of one of this pack's sources (connector `observation`), credited on the value. */
+  source: slug.optional(),
 });
 
 export const PackManifest = z
@@ -271,6 +277,15 @@ export const PackManifest = z
     for (const l of p.layers)
       if (!sourceKeys.has(l.from))
         ctx.addIssue({ code: "custom", message: `layer ${l.key} reads unknown source ${l.from}` });
+    p.claims.forEach((c, i) => {
+      if (c.source && !sourceKeys.has(c.source))
+        ctx.addIssue({ code: "custom", message: `claim ${i} names unknown source ${c.source}` });
+      if (c.method === "seen" && !(c.source && c.as_of && c.note?.trim()))
+        ctx.addIssue({
+          code: "custom",
+          message: `claim ${i} is seen: it needs \`source\` (who), \`as_of\` (when) and \`note\` (why)`,
+        });
+    });
     if (p.town && !sourceKeys.has(p.town.boundary.from))
       ctx.addIssue({ code: "custom", message: `boundary reads unknown source ${p.town.boundary.from}` });
   });

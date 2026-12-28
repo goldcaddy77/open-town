@@ -8,6 +8,7 @@ import { inspectFeature } from "../../engine/src/inspect";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { splitNumbers } from "../src/estimators/homes";
 import { publishTown } from "../src/publish";
+import { flaggedReport } from "../src/report";
 import { resolveTown } from "../src/resolve";
 import { localStore } from "../src/store";
 import { revokePackVersion, syncPacks } from "../src/sync";
@@ -269,4 +270,194 @@ test("a door and a walk from a corrections pack replace the estimates, and the t
   expect(inspectFeature(m, layer, other).notes).toContain("Door and walk are estimated.");
   await revokePackVersion(db.sql, "zz-doors", "1.0.0", "test");
   await resolveTown(db.sql, TOWN);
+});
+
+test("what someone has seen beats the town's record until the town catches up", async () => {
+  const licenses = [
+    { id: "testville-open", name: "Testville Open Data (invented)", redistribution: "allowed" },
+  ];
+  const label = async (key: string) => {
+    const [r] =
+      await db.sql`SELECT r.value, r.method, r.source_key FROM resolved r JOIN entities e ON e.id = r.entity_id
+      WHERE e.stable_key = ${key} AND r.key = 'address.label'`;
+    return r!;
+  };
+  // Two houses are seen to carry a new number; the town's record still says the old one.
+  const visits = mkdtempSync(join(tmpdir(), "opentown-seen-"));
+  made.push(visits);
+  const seenClaim = (key: string, value: string) => ({
+    entity: { kind: "building", stable_key: key },
+    key: "address.label",
+    value,
+    method: "seen",
+    confidence: "high",
+    as_of: "2026-11-20",
+    source: "visit",
+    note: "The new number is on the door.",
+  });
+  await Bun.write(
+    join(visits, "seen", "pack.json"),
+    JSON.stringify({
+      name: "zz-seen",
+      version: "1.0.0",
+      kind: "corrections",
+      title: "Seen on site",
+      applies_to: { towns: [TOWN] },
+      precedence: 50,
+      licenses,
+      sources: [
+        {
+          key: "visit",
+          connector: "observation",
+          publisher: "Field visit",
+          title: "Field visit",
+          license: "testville-open",
+          attribution: "Seen on site",
+        },
+      ],
+      claims: [
+        seenClaim("TV-100", "1A ORCHARD WAY"),
+        seenClaim("TV-101", "3A ORCHARD WAY"),
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "stories",
+          value: 3,
+          method: "seen",
+          as_of: "2026-11-20",
+          source: "visit",
+          note: "Three floors counted from the street.",
+        },
+      ],
+    }),
+  );
+  await syncPacks(db.sql, [...PACKS, visits]);
+  const before = await resolveTown(db.sql, TOWN);
+  expect(before.retired).toBe(0);
+  expect(before.conflicts).toBe(0);
+  expect(await label("TV-100")).toMatchObject({
+    value: "1A ORCHARD WAY",
+    method: "seen",
+    source_key: "visit",
+  });
+  await publishTown(db.sql, TOWN, localStore(out));
+  const live = read("data/testville/live.json");
+  const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
+  const layer = m.layers.find((l) => l.key === "structures")!;
+  const features = () =>
+    m.chunks.flatMap((c) =>
+      c.layers.structures ? read(`data/${c.layers.structures.url}`).features : [],
+    ) as ChunkFeature[];
+  const byLabel = (l: string) => features().find((f) => f.properties["address.label"] === l)!;
+  const shown = byLabel("1A ORCHARD WAY");
+  expect((shown.properties._p as Record<string, unknown[]>)["address.label"]).toEqual([
+    "seen",
+    "high",
+    "visit",
+    "2026-11-20",
+  ]);
+  expect(inspectFeature(m, layer, shown).title).toBe("1A Orchard Way");
+  const stories = inspectFeature(m, layer, shown).rows.find((r) => r.key === "stories")!;
+  expect(stories.value).toBe("3");
+  expect(stories.provenance).toBe("Seen on site, Field visit, 20 Nov 2026");
+  expect(stories.estimated).toBe(false);
+
+  // The town catches up on one house (the same number) and disagrees on the other.
+  const town = mkdtempSync(join(tmpdir(), "opentown-update-"));
+  made.push(town);
+  const outlines = JSON.parse(
+    readFileSync(join(ROOT, "tests/fixtures/packs/zz-testville/data/structures.geojson"), "utf8"),
+  );
+  const newer: Record<string, string> = { "TV-100": "1A ORCHARD WAY", "TV-101": "3B ORCHARD WAY" };
+  await Bun.write(
+    join(town, "update", "data", "structures.geojson"),
+    JSON.stringify({
+      type: "FeatureCollection",
+      features: outlines.features
+        .filter((f: { properties: { ref: string } }) => f.properties.ref in newer)
+        .map((f: { properties: { ref: string } }) => ({
+          ...f,
+          properties: { ...f.properties, addr: newer[f.properties.ref] },
+        })),
+    }),
+  );
+  await Bun.write(
+    join(town, "update", "pack.json"),
+    JSON.stringify({
+      name: "zz-town-update",
+      version: "1.0.0",
+      kind: "layer",
+      title: "A newer town record",
+      applies_to: { towns: [TOWN] },
+      // Above the town's own pack, so the newer record is the one that counts.
+      precedence: 110,
+      licenses,
+      sources: [
+        {
+          key: "structures",
+          connector: "geojson-file",
+          path: "data/structures.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+      ],
+      layers: [
+        {
+          key: "structures",
+          entity_kind: "building",
+          geometry: "polygon",
+          from: "structures",
+          id: "ref",
+          fields: { "address.label": { from: "addr" } },
+          method: "recorded",
+          geometry_as_of: "2026-12-01",
+        },
+      ],
+    }),
+  );
+  await syncPacks(db.sql, [...PACKS, visits, town]);
+  const after = await resolveTown(db.sql, TOWN);
+  expect(after.retired).toBe(1);
+  expect(after.conflicts).toBe(1);
+  // The matching one is retired: the town's own record shows again.
+  expect((await label("TV-100")).method).not.toBe("seen");
+  expect((await label("TV-100")).value).toBe("1A ORCHARD WAY");
+  // The conflicting one stays, and is listed for a person.
+  expect(await label("TV-101")).toMatchObject({ value: "3A ORCHARD WAY", method: "seen" });
+  // What was seen about storeys has no town record to catch up with.
+  const [st] = await db.sql`SELECT r.method FROM resolved r JOIN entities e ON e.id = r.entity_id
+    WHERE e.stable_key = 'TV-100' AND r.key = 'stories'`;
+  expect(st!.method).toBe("seen");
+  const report = await flaggedReport(db.sql, TOWN);
+  expect(report.conflicts).toEqual([
+    {
+      stable_key: "TV-101",
+      key: "address.label",
+      seen_value: "3A ORCHARD WAY",
+      seen_on: "2026-11-20",
+      seen_by: "Field visit",
+      why: "The new number is on the door.",
+      town_value: "3B ORCHARD WAY",
+      town_as_of: "2026-12-01",
+    },
+  ]);
+  expect(report.retired.map((r) => r.stable_key)).toEqual(["TV-100"]);
+  expect(report.retired[0]!.note).toContain("now agrees");
+  // The town's own claims were never edited: the old number is still on record.
+  const [old] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'address.label' AND c.value = '"1 ORCHARD WAY"'::jsonb AND c.method <> 'seen'`;
+  expect(old!.n).toBe(1);
+
+  // A house rebuilt after its outline was recorded is listed, and published as the possibly old shape.
+  expect(report.outlines.map((o) => o.stable_key)).toContain("TV-104");
+  await publishTown(db.sql, TOWN, localStore(out));
+  const live2 = read("data/testville/live.json");
+  const m2 = ReleaseManifest.parse(read(`data/${live2.manifest.url}`));
+  const rebuilt = m2.chunks
+    .flatMap((c) => (c.layers.structures ? read(`data/${c.layers.structures.url}`).features : []))
+    .find((f: ChunkFeature) => f.properties["address.label"] === "9 ORCHARD WAY") as ChunkFeature;
+  expect(rebuilt.properties._p._geometry![0]).toBe("estimated");
+  const note = inspectFeature(m2, m2.layers.find((l) => l.key === "structures")!, rebuilt).notes;
+  expect(note).toContain("The town's outline may show the house that stood here before.");
+  expect(note).toContain("Outline: estimated, structures.");
 });

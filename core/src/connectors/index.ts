@@ -142,4 +142,10 @@ const geojsonFile = defineConnector({
 export const connectors: Record<ConnectorName, Connector> = {
   "arcgis-featureserver": arcgis,
   "geojson-file": geojsonFile,
+  // A person's observation has nothing to fetch: its claims sit in the pack.
+  observation: defineConnector({
+    fetch: async () => {
+      throw new Error("an observation source has no records to fetch");
+    },
+  }),
 };

@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "kind": "core",
   "title": "Open Town core attributes and defaults",
   "description": "The attribute keys the engine's recipes and the estimators read, and default settings a town pack may override.",
@@ -19,6 +19,7 @@
     { "key": "parcel.loc_id", "type": "string", "label": "Parcel location id", "public": false },
     { "key": "building.style", "type": "string", "label": "Building type" },
     { "key": "built.year", "type": "integer", "unit": "year", "label": "Year built" },
+    { "key": "building.standing", "type": "boolean", "label": "Still standing" },
     { "key": "stories", "type": "number", "label": "Storeys" },
     { "key": "height.base_elevation_m", "type": "number", "unit": "m", "label": "Ground elevation" },
     { "key": "height.eave_elevation_m", "type": "number", "unit": "m", "label": "Eave elevation" },

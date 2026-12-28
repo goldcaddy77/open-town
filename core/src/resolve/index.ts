@@ -17,6 +17,7 @@ import type { Sql } from "../db";
 import { type EstimateInput, estimate } from "../estimators";
 import { type NearRoad, pointInRing } from "../estimators/entrances";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
+import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./corrections";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
@@ -26,6 +27,10 @@ export interface ResolveResult {
   entities: number;
   values: number;
   flagged: number;
+  /** Corrections the town has caught up with, left out of the values. */
+  retired: number;
+  /** Corrections a newer town record disagrees with: kept, and listed for a person. */
+  conflicts: number;
 }
 
 const CODE_FILES = [
@@ -33,6 +38,7 @@ const CODE_FILES = [
   "resolve/pick.ts",
   "resolve/join.ts",
   "resolve/grid.ts",
+  "resolve/corrections.ts",
   "estimators/index.ts",
   "estimators/homes.ts",
   "estimators/entrances.ts",
@@ -51,9 +57,11 @@ interface ClaimRow {
   method: Method;
   confidence: Confidence;
   as_of: string | null;
+  pack_kind?: string;
   precedence: number;
   source_key: string | null;
   source_id: string | null;
+  pack: string;
 }
 
 async function activeVersions(sql: Sql, townId: string) {
@@ -80,7 +88,7 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   return sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
-      tp.precedence, s.key AS source_key, c.source_id
+      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
     JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = c.pack_version_id AND tp.enabled
@@ -88,6 +96,13 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
     WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name LIKE 'core-%')`;
+}
+
+/** The claims that count: a correction the town has caught up with is left out. */
+function withoutRetired(rows: ClaimRow[], review: CorrectionReview): ClaimRow[] {
+  if (!review.retired.length) return rows;
+  const gone = new Set(review.retired.map((r) => r.correction_id));
+  return rows.filter((r) => !gone.has(r.id));
 }
 
 function resolveAll(rows: ClaimRow[], pins: Map<string, string>): Map<string, Map<string, Winner>> {
@@ -149,16 +164,17 @@ async function writeClaims(
     confidence: Confidence;
     note?: string;
     source_id?: string | null;
+    as_of?: string | null;
   }[],
 ) {
   for (let i = 0; i < rows.length; i += 5000) {
     const b = rows.slice(i, i + 5000);
-    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, note, source_id)
-      SELECT e, k, v::jsonb, ${versionId}::uuid, m, c, n, src
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, note, source_id, as_of)
+      SELECT e, k, v::jsonb, ${versionId}::uuid, m, c, n, src, d
       FROM unnest(${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
         ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[],
-        ${b.map((r) => r.source_id ?? null)}::uuid[])
-        AS t(e, k, v, m, c, n, src)`;
+        ${b.map((r) => r.source_id ?? null)}::uuid[], ${b.map((r) => r.as_of ?? null)}::date[])
+        AS t(e, k, v, m, c, n, src, d)`;
   }
 }
 
@@ -235,6 +251,7 @@ export function applyDerive(
     confidence: Confidence;
     note?: string;
     source_id?: string | null;
+    as_of?: string | null;
   }[] = [];
   for (const rule of rules) {
     const targets = new Map<string, string[]>();
@@ -277,10 +294,17 @@ export function applyDerive(
         note: `${rule.rule} over ${vals.length} ${rule.via} link(s)${strong ? ", as strong as its source" : ""}`,
         // A derived value keeps the source it came from: for credit, and for licence checks.
         source_id: vals[0]!.source_id ?? null,
+        // ...and its date, so a newer town record can be told from an older one.
+        as_of: vals[0]!.as_of ?? null,
       });
     }
   }
   return out;
+}
+
+/** The review of what has been seen against the town's records, as resolve would make it now. */
+export async function townReview(sql: Sql, townId: string): Promise<CorrectionReview> {
+  return reviewCorrections(await loadClaims(sql, townId, false));
 }
 
 export async function resolveTown(
@@ -330,21 +354,41 @@ export async function resolveTown(
     const derived = await seederVersion(tx, townId, "core-derived", fp);
     const estimates = await seederVersion(tx, townId, "core-estimates", fp);
     if (derived.fresh || estimates.fresh) {
-      const base = resolveAll(await loadClaims(tx, townId, true), pins);
+      const rows = await loadClaims(tx, townId, true);
+      // Derived values come from the town's records alone: what someone has seen is laid over them.
+      const base = resolveAll(
+        rows.filter((r) => r.method !== "seen"),
+        pins,
+      );
       const rules = versions.flatMap((v) => v.manifest.derive ?? []);
       const links = await currentLinks(tx, townId);
       const corners = cornerBuildings(rules, kinds, links, base);
       const facing = await facingStreets(tx, townId, roadKindsOf(versions), base, corners);
       const d = applyDerive(rules, kinds, links, base, facing);
       if (derived.fresh) await writeClaims(tx, derived.id, d);
+      // A seen value the town has caught up with is retired; the rest still count for the estimates.
+      const derivedRows: ReviewClaim[] = d.map((r, i) => ({
+        ...r,
+        id: `derived-${i}`,
+        pack: "core-derived",
+        as_of: r.as_of ?? null,
+      }));
+      const review = reviewCorrections([...rows, ...derivedRows]);
+      for (const r of withoutRetired(rows, review).filter((r) => r.method === "seen")) {
+        let m = base.get(r.entity_id);
+        if (!m) base.set(r.entity_id, (m = new Map()));
+        const own = m.get(r.key);
+        const seenCopy: Winner = { ...r, disputed: false };
+        if (!own || compare(seenCopy, own) < 0) m.set(r.key, seenCopy);
+      }
       for (const r of d) {
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));
         const copy: Winner = {
           id: "",
           ...r,
+          as_of: r.as_of ?? null,
           precedence: 0,
-          as_of: null,
           source_key: null,
           disputed: r.confidence === "disputed",
         };
@@ -366,7 +410,9 @@ export async function resolveTown(
   });
 
   // Final pass over everything, seeders included.
-  const winners = resolveAll(await loadClaims(sql, townId, false), pins);
+  const allRows = await loadClaims(sql, townId, false);
+  const review = reviewCorrections(allRows);
+  const winners = resolveAll(withoutRetired(allRows, review), pins);
   let values = 0;
   await sql.begin(async (tx) => {
     await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
@@ -384,7 +430,18 @@ export async function resolveTown(
   });
   const flagged = await currencyCheck(sql, townId);
   await sql`UPDATE resolve_runs SET finished_at = now() WHERE id = ${run!.id}`;
-  return { runId: run!.id, entities: winners.size, values, flagged };
+  if (review.retired.length || review.conflicts.length)
+    log?.(
+      `corrections: ${review.retired.length} retired, ${review.conflicts.length} in conflict with a newer town record`,
+    );
+  return {
+    runId: run!.id,
+    entities: winners.size,
+    values,
+    flagged,
+    retired: review.retired.length,
+    conflicts: review.conflicts.length,
+  };
 }
 
 /** Geometry first: it never depends on seeders, and the estimators read it. */
