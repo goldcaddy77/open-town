@@ -44,18 +44,44 @@ const cellText = (html: string) =>
 /** A value is a short plain word or number; anything else is dropped rather than stored. */
 const SAFE_VALUE = /^[A-Za-z0-9][A-Za-z0-9 /.,&'()+-]{0,39}$/;
 
-/** The allowed fields of one page: the cell after a known label is its value. Nothing else is kept. */
+/** Fields that must be plain numbers; a placeholder such as "N/A" is no value and is listed as missing. */
+const NUMERIC: Record<string, RegExp> = {
+  storeys: /^\d+(?:\.\d+)?$/,
+  living_units: /^\d+$/,
+  basement_garages: /^\d+$/,
+};
+
+/**
+ * The allowed fields of one page: the cell after a known label, in the same table row, is its value.
+ * Only innermost cells count (a layout table wrapping a data table adds no text to a label), and a
+ * label at the end of a row never reads the next row. Nothing else is kept.
+ */
 export function parseCardPage(html: string, labels: Record<string, string[]>): Record<string, string> {
   const wanted = new Map<string, string>();
   for (const [field, names] of Object.entries(labels)) for (const n of names) wanted.set(n, field);
-  const cells = [...html.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((m) => cellText(m[1]!));
+  const rowStarts = [...html.matchAll(/<tr\b/gi)].map((m) => m.index!);
+  const rowOf = (at: number) => {
+    let lo = 0;
+    let hi = rowStarts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rowStarts[mid]! <= at) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const cells = [...html.matchAll(/<t[dh]\b[^>]*>((?:(?!<t[dh]\b)[\s\S])*?)<\/t[dh]>/gi)].map((m) => ({
+    text: cellText(m[1]!),
+    row: rowOf(m.index!),
+  }));
   const norm = (c: string) => c.toLowerCase().replace(/\s*:\s*$/, "");
   const out: Record<string, string> = {};
   for (let i = 0; i < cells.length - 1; i++) {
-    const field = wanted.get(norm(cells[i]!));
-    if (!field || field in out) continue;
-    const value = cells[i + 1]!;
+    const field = wanted.get(norm(cells[i]!.text));
+    if (!field || field in out || cells[i + 1]!.row !== cells[i]!.row) continue;
+    const value = cells[i + 1]!.text;
     if (wanted.has(norm(value)) || !SAFE_VALUE.test(value)) continue;
+    if (NUMERIC[field] && !NUMERIC[field]!.test(value)) continue;
     out[field] = value;
   }
   return out;
@@ -162,7 +188,10 @@ export function createCardConnector(deps: CardDeps): Connector {
 /** One request every few seconds by default; OPENTOWN_CARD_DELAY_MS changes it, OPENTOWN_CARD_CACHE_DIR moves the cache. */
 export const propertyCards = createCardConnector({
   fetchFn: (url, init) => fetch(url, init),
-  delayMs: () => Number(process.env.OPENTOWN_CARD_DELAY_MS ?? 3000),
+  delayMs: () => {
+    const n = Number(process.env.OPENTOWN_CARD_DELAY_MS);
+    return process.env.OPENTOWN_CARD_DELAY_MS?.trim() && Number.isFinite(n) && n >= 0 ? n : 3000;
+  },
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   cacheDir: (packDir) => process.env.OPENTOWN_CARD_CACHE_DIR ?? join(packDir, ".card-cache"),
   today: () => new Date().toISOString().slice(0, 10),

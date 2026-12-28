@@ -5,7 +5,12 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FieldMapping, Source } from "@opentown/contracts";
-import { createCardConnector, parseCardPage } from "../src/connectors/cards";
+import {
+  createCardConnector,
+  EXTERIOR_LABELS,
+  INTERIOR_LABELS,
+  parseCardPage,
+} from "../src/connectors/cards";
 import { convertValue } from "../src/ingest";
 import { discoverPacks, loadPack } from "../src/packs";
 
@@ -247,4 +252,21 @@ test("the shipped packs load, map only fields on the fixed list, and never owner
   expect(loadPack(join(ROOT, "tests/fixtures/card-packs/zz-cards")).manifest.sources[0]!.connector).toBe(
     "property-cards",
   );
+});
+
+test("a label ending a row never reads the next row, and nested layout tables still parse", () => {
+  const trailing = `<table><tr><td colspan="2">Exterior Wall</td></tr><tr><td>${OWNER}</td><td>Gray</td></tr></table>`;
+  expect(parseCardPage(trailing, EXTERIOR_LABELS)).toEqual({});
+  const header = `<table><tr><th>Siding</th></tr><tr><td>${OWNER}</td></tr></table>`;
+  expect(parseCardPage(header, EXTERIOR_LABELS)).toEqual({});
+  const nested = `<table><tr><td>Banner text <table><tr><td>House Color:</td><td>Gray</td></tr>
+    <tr><td>Siding:</td><td>Vinyl</td></tr></table></td></tr></table>`;
+  expect(parseCardPage(nested, EXTERIOR_LABELS)).toEqual({ house_color: "Gray", siding: "Vinyl" });
+});
+
+test("a non-numeric count is no value, so the home is listed as missing", () => {
+  const page = (v: string) => `<table><tr><td>Basement Garages:</td><td>${v}</td></tr></table>`;
+  for (const v of ["N/A", "None", "TBD"]) expect(parseCardPage(page(v), INTERIOR_LABELS)).toEqual({});
+  expect(parseCardPage(page("2"), INTERIOR_LABELS)).toEqual({ basement_garages: "2" });
+  expect(parseCardPage(page("0"), INTERIOR_LABELS)).toEqual({ basement_garages: "0" });
 });

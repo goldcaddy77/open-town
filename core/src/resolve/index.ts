@@ -429,6 +429,7 @@ export async function resolveTown(
     }
   });
   const flagged = await currencyCheck(sql, townId);
+  await cardPhotoCheck(sql, townId, log);
   await sql`UPDATE resolve_runs SET finished_at = now() WHERE id = ${run!.id}`;
   if (review.retired.length || review.conflicts.length)
     log?.(
@@ -481,6 +482,30 @@ export async function currencyCheck(sql: Sql, townId: string): Promise<number> {
       AND g.as_of IS NOT NULL AND jsonb_typeof(r.value) = 'number'
       AND extract(year FROM g.as_of) <= (r.value #>> '{}')::int`;
   return r.count;
+}
+
+/**
+ * Where a property card and a confirmed photo disagree on a wall colour or material, the photo wins
+ * by rank, but the disagreement is logged, one line per building and key, for Dan to settle. Returns the number of disagreements.
+ */
+export async function cardPhotoCheck(sql: Sql, townId: string, log?: (m: string) => void): Promise<number> {
+  const rows = await sql<{ stable_key: string; key: string; card: unknown; photo: unknown }[]>`
+    SELECT DISTINCT e.stable_key, r.key, rec.value AS card, ph.value AS photo
+    FROM resolved r
+    JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId}
+    JOIN claims rec ON rec.entity_id = r.entity_id AND rec.key = r.key AND rec.method = 'recorded'
+    JOIN claims ph ON ph.entity_id = r.entity_id AND ph.key = r.key AND ph.method = 'observed_photo'
+    JOIN town_packs tp1 ON tp1.town_id = ${townId} AND tp1.active_version_id = rec.pack_version_id AND tp1.enabled
+    JOIN town_packs tp2 ON tp2.town_id = ${townId} AND tp2.active_version_id = ph.pack_version_id AND tp2.enabled
+    JOIN pack_versions v1 ON v1.id = rec.pack_version_id AND v1.status <> 'revoked'
+    JOIN pack_versions v2 ON v2.id = ph.pack_version_id AND v2.status <> 'revoked'
+    WHERE r.key IN ('wall.color', 'wall.material') AND rec.value IS DISTINCT FROM ph.value
+    ORDER BY e.stable_key, r.key`;
+  for (const x of rows)
+    log?.(
+      `card and photo disagree on ${x.key} for ${x.stable_key}: card ${JSON.stringify(x.card)}, photo ${JSON.stringify(x.photo)}`,
+    );
+  return rows.length;
 }
 
 /** Entity kinds drawn as roads. */
@@ -700,7 +725,9 @@ async function homesInput(
     (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE NOT public`).map((r) => r.key),
   );
   const pointKinds = [
-    ...new Set(layers.flatMap((l) => l.links.filter((k) => k.contains).map((k) => k.to_kind))),
+    ...new Set(
+      layers.flatMap((l) => l.links.filter((k) => k.contains && k.to_kind !== "card").map((k) => k.to_kind)),
+    ),
   ];
   const points = new Map<string, { e: number; n: number }>();
   if (pointKinds.length)
@@ -742,6 +769,8 @@ async function homesInput(
   const inside = new Map<string, string[]>();
   const records = new Map<string, string[]>();
   for (const l of links) {
+    // Only address points count as "inside"; a card is also contained by its building but is no address.
+    if (l.rel === "contains" && !points.has(l.to)) continue;
     const m = l.rel === "contains" ? inside : records;
     let list = m.get(l.from);
     if (!list) m.set(l.from, (list = []));

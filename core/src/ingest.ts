@@ -58,7 +58,9 @@ export function convertValue(raw: unknown, f: FieldMapping, type: string): unkno
   if (f.map) {
     // A town's words vary in case ("Gray", "GRAY"): an exact key wins, else the same word in any case.
     const key = String(v);
-    const hit = key in f.map ? key : Object.keys(f.map).find((k) => k.toLowerCase() === key.toLowerCase());
+    const hit = Object.hasOwn(f.map, key)
+      ? key
+      : Object.keys(f.map).find((k) => k.toLowerCase() === key.toLowerCase());
     if (hit === undefined) return undefined;
     v = f.map[hit];
   }

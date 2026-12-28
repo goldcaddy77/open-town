@@ -158,10 +158,11 @@ async function main(argv: string[]) {
     }
     case "card-accounts": {
       const out = arg(all, "--out");
-      if (!out) throw new Error("usage: opentown card-accounts --town ID --out FILE");
+      const only = arg(all, "--town");
+      if (!out || !only) throw new Error("usage: opentown card-accounts --town ID --out FILE");
       const sql = connect(databaseUrl());
       try {
-        for (const t of await towns(sql, arg(all, "--town"))) {
+        for (const t of await towns(sql, only)) {
           const list = await cardAccounts(sql, t);
           writeFileSync(resolvePath(out), `${JSON.stringify(list)}\n`);
           log(`${t}: ${list.features.length} accounts`);

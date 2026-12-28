@@ -26,8 +26,11 @@ function facadeMaterial(kind: string, variant: number, blank: boolean): THREE.Ma
 }
 
 const ROOF_FORMS = new Set<RoofForm>(["flat", "gable", "hip", "shed"]);
+// A stated wall colour tints the texture, so it needs a light base: the painted variants would turn it muddy.
+const LIGHT_VARIANT: Record<string, number> = { brick: 3, wood: 0, stucco: 0, stone: 0, metal: 2, glass: 0 };
+const HEX = /^#[0-9a-f]{6}$/i;
 const color = (v: unknown, fallback: string) =>
-  new THREE.Color(typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+  new THREE.Color(typeof v === "string" && HEX.test(v) ? v : fallback);
 
 class Batch {
   pos: number[] = [];
@@ -72,7 +75,10 @@ export const building = defineRecipe({
           : "wood";
         looks.push({
           kind,
-          variant: ctx.hash(p._id) % 4,
+          variant:
+            typeof p["wall.color"] === "string" && HEX.test(p["wall.color"])
+              ? (LIGHT_VARIANT[kind] ?? 0)
+              : ctx.hash(p._id) % 4,
           wall: color(p["wall.color"], "#e8e4da"),
           // The carried shingle texture is dark; lift the tint so the stated colour shows.
           roof: color(p["roof.color"], "#4b4d52").multiplyScalar(1.6),
