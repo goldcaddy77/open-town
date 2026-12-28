@@ -140,7 +140,8 @@ test("tapping a carded house names the card as the source", async () => {
 
 test("cardAccounts lists one account per carded home, and cardPhotoCheck compares colours without regard to case", async () => {
   // The fixture's homes carry no card account of their own: record one on a home inside the area.
-  const [home] = await db.sql`SELECT e.id, (SELECT c.pack_version_id FROM claims c WHERE c.entity_id = e.id LIMIT 1) AS version
+  const [home] =
+    await db.sql`SELECT e.id, (SELECT c.pack_version_id FROM claims c WHERE c.entity_id = e.id LIMIT 1) AS version
     FROM entities e WHERE e.town_id = ${TOWN} AND e.stable_key = 'R-9'`;
   expect(home?.version).toBeDefined();
   await db.sql`INSERT INTO claims (entity_id, key, value, method, pack_version_id, confidence)
