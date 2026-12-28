@@ -1,0 +1,405 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-1",
+    "no": "1",
+    "road": "ORCHARD WAY",
+    "ref": "TV-100"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7788287,
+     -41.2904325
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-3",
+    "no": "3",
+    "road": "ORCHARD WAY",
+    "ref": "TV-101"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7790913,
+     -41.2904325
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-5",
+    "no": "5",
+    "road": "ORCHARD WAY",
+    "ref": "TV-102"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7793539,
+     -41.2904325
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-7",
+    "no": "7",
+    "road": "ORCHARD WAY",
+    "ref": "TV-103"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7796166,
+     -41.2904325
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-9",
+    "no": "9",
+    "road": "ORCHARD WAY",
+    "ref": "TV-104"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7798792,
+     -41.2904325
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-11",
+    "no": "11",
+    "road": "ORCHARD WAY",
+    "ref": "TV-105"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7801419,
+     -41.2904325
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-15",
+    "no": "15",
+    "road": "ORCHARD WAY",
+    "ref": "TV-106"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7806671,
+     -41.2904295
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-17",
+    "no": "17",
+    "road": "ORCHARD WAY",
+    "ref": "TV-107"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7809298,
+     -41.2904248
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-19",
+    "no": "19",
+    "road": "ORCHARD WAY",
+    "ref": "TV-108"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7811924,
+     -41.2904202
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-21",
+    "no": "21",
+    "road": "ORCHARD WAY",
+    "ref": "TV-109"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7814551,
+     -41.2904155
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-23",
+    "no": "23",
+    "road": "ORCHARD WAY",
+    "ref": "TV-110"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7817177,
+     -41.2904109
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-25",
+    "no": "25",
+    "road": "ORCHARD WAY",
+    "ref": "TV-111"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7819803,
+     -41.2904062
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-2",
+    "no": "2",
+    "road": "ORCHARD WAY",
+    "ref": "TV-112"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7788286,
+     -41.2905675
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-4",
+    "no": "4",
+    "road": "ORCHARD WAY",
+    "ref": "TV-113"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7790913,
+     -41.2905675
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-6",
+    "no": "6",
+    "road": "ORCHARD WAY",
+    "ref": "TV-114"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7793539,
+     -41.2905675
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-8",
+    "no": "8",
+    "road": "ORCHARD WAY",
+    "ref": "TV-115"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7796166,
+     -41.2905675
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-10",
+    "no": "10",
+    "road": "ORCHARD WAY",
+    "ref": "TV-116"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7798792,
+     -41.2905675
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-12",
+    "no": "12",
+    "road": "ORCHARD WAY",
+    "ref": "TV-117"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7801419,
+     -41.2905675
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-16",
+    "no": "16",
+    "road": "ORCHARD WAY",
+    "ref": "TV-118"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7806671,
+     -41.2905646
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-18",
+    "no": "18",
+    "road": "ORCHARD WAY",
+    "ref": "TV-119"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7809298,
+     -41.2905599
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-20",
+    "no": "20",
+    "road": "ORCHARD WAY",
+    "ref": "TV-120"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7811924,
+     -41.2905552
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-22",
+    "no": "22",
+    "road": "ORCHARD WAY",
+    "ref": "TV-121"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7814551,
+     -41.2905506
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-24",
+    "no": "24",
+    "road": "ORCHARD WAY",
+    "ref": "TV-122"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7817177,
+     -41.2905459
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-26",
+    "no": "26",
+    "road": "ORCHARD WAY",
+    "ref": "TV-123"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7819803,
+     -41.2905413
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "pid": "A-K4",
+    "no": "4",
+    "road": "KILN ROAD",
+    "ref": "TV-900"
+   },
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     174.7805597,
+     -41.2903019
+    ]
+   }
+  }
+ ]
+}

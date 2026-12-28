@@ -1,4 +1,4 @@
-name: Contributor checks
+name: check
 on:
   pull_request:
   push:
@@ -10,17 +10,30 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgis/postgis:17-3.5
+        env:
+          POSTGRES_USER: opentown
+          POSTGRES_PASSWORD: opentown
+          POSTGRES_DB: opentown
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U opentown" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      OPENTOWN_TEST_DATABASE_URL: postgres://opentown:opentown@localhost:5432/opentown_ci_test
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - name: Refuse to run outside the Open Town repository
+        if: github.repository != 'goldcaddy77/open-town'
+        run: |
+          echo "This check only runs in goldcaddy77/open-town." && exit 1
+      - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: oven-sh/setup-bun@v2
         with:
-          python-version: "3.13"
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: "24"
-          package-manager-cache: false
-      - run: npm ci --prefix viewer --ignore-scripts --no-audit --no-fund
-      - run: python3 check_project.py --viewer
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: cd site && bunx playwright-core install --with-deps chromium-headless-shell
+      - run: bun run check

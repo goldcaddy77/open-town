@@ -1,0 +1,99 @@
+{
+  "name": "zz-testville",
+  "version": "1.0.0",
+  "kind": "town",
+  "title": "Testville, an invented town for tests",
+  "licenses": [
+    { "id": "testville-open", "name": "Testville Open Data (invented)", "redistribution": "allowed", "attribution_required": false }
+  ],
+  "sources": [
+    { "key": "limits", "connector": "geojson-file", "path": "data/boundary.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
+    { "key": "structures", "connector": "geojson-file", "path": "data/structures.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council survey" },
+    { "key": "addresses", "connector": "geojson-file", "path": "data/addresses.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
+    { "key": "streets", "connector": "geojson-file", "path": "data/streets.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" }
+  ],
+  "town": {
+    "id": "zz-qq-testville",
+    "slug": "testville",
+    "name": "Testville",
+    "region": "QQ",
+    "country": "ZZ",
+    "boundary": { "from": "limits", "where": { "nm": "Testville" } },
+    "frame": { "working_srid": 32760, "vertical_datum": "invented mean sea level" },
+    "features": ["walk"]
+  },
+  "layers": [
+    {
+      "key": "structures",
+      "title": "Buildings",
+      "entity_kind": "building",
+      "geometry": "polygon",
+      "from": "structures",
+      "id": "ref",
+      "fields": {
+        "address.label": { "from": "addr" },
+        "structure.kind": { "from": "kind", "map": { "house": "building", "shed": "outbuilding" } },
+        "height.base_elevation_m": { "from": "ground_m" },
+        "height.eave_elevation_m": { "from": "eaves_m" },
+        "height.top_elevation_m": { "from": "peak_m" },
+        "built.year": { "from": "built" }
+      },
+      "method": "measured",
+      "confidence": "high",
+      "geometry_as_of": "2001-06-30",
+      "render": { "recipe": "building" },
+      "inspect": {
+        "title": "{address.label}",
+        "rows": ["structure.kind", "height.base_elevation_m", "height.eave_elevation_m", "height.top_elevation_m", "built.year", "roof.form", "stories", "wall.material", "wall.color", "openings.front"]
+      }
+    },
+    {
+      "key": "addresses",
+      "entity_kind": "address",
+      "geometry": "point",
+      "from": "addresses",
+      "id": "pid",
+      "fields": {
+        "address.number": { "from": "no", "leading_number": true },
+        "address.street": { "from": "road" }
+      },
+      "method": "recorded"
+    },
+    {
+      "key": "streets",
+      "title": "Streets",
+      "entity_kind": "road",
+      "geometry": "line",
+      "from": "streets",
+      "id": "seg",
+      "fields": {
+        "road.name": { "from": "label" },
+        "road.surface_width_m": { "from": "carriage_m" },
+        "road.row_width_m": { "from": "reserve_m" },
+        "road.sidewalk_left_m": { "from": "footpath_l" },
+        "road.sidewalk_right_m": { "from": "footpath_r" }
+      },
+      "method": "recorded",
+      "render": { "recipe": "ribbon", "walkable": true },
+      "inspect": { "title": "{road.name}", "rows": ["road.surface_width_m", "road.row_width_m"] }
+    }
+  ],
+  "areas": [
+    {
+      "slug": "main",
+      "title": "Orchard Way",
+      "select": { "layer": "addresses", "where": { "address.street": "ORCHARD WAY", "address.number": { "between": [1, 12] } }, "buffer_m": 30 },
+      "published": true,
+      "listed": true,
+      "default": true
+    }
+  ],
+  "settings": {
+    "publish.chunk_size_m": 120,
+    "estimate.palette": [
+      { "wall_material": "stucco", "wall_color": "#f2e3c8", "trim_color": "#ffffff", "roof_color": "#8a4b38", "weight": 2 },
+      { "wall_material": "brick", "wall_color": "#ffffff", "trim_color": "#f0ece4", "roof_color": "#3b3d42", "weight": 1 },
+      { "wall_material": "wood", "wall_color": "#b9cfd9", "trim_color": "#ffffff", "roof_color": "#4a4c52", "weight": 1 }
+    ]
+  }
+}

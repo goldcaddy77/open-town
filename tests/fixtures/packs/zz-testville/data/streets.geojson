@@ -1,0 +1,101 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "seg": "S1",
+    "label": "ORCHARD WAY",
+    "carriage_m": 7.5,
+    "reserve_m": 14,
+    "footpath_l": 1.8,
+    "footpath_r": 1.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      174.7785899,
+      -41.2905
+     ],
+     [
+      174.7805,
+      -41.2905
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "seg": "S2",
+    "label": "ORCHARD WAY",
+    "carriage_m": 7.5,
+    "reserve_m": 14,
+    "footpath_l": 1.8,
+    "footpath_r": 1.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      174.7805,
+      -41.2905
+     ],
+     [
+      174.7825295,
+      -41.290464
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "seg": "S3",
+    "label": "KILN ROAD",
+    "carriage_m": 9,
+    "reserve_m": 16,
+    "footpath_l": 1.8,
+    "footpath_r": 1.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      174.7805,
+      -41.2915805
+     ],
+     [
+      174.7805,
+      -41.2905
+     ]
+    ]
+   }
+  },
+  {
+   "type": "Feature",
+   "properties": {
+    "seg": "S4",
+    "label": "KILN ROAD",
+    "carriage_m": 9,
+    "reserve_m": 16,
+    "footpath_l": 1.8,
+    "footpath_r": 1.8
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      174.7805,
+      -41.2905
+     ],
+     [
+      174.7805,
+      -41.2895095
+     ]
+    ]
+   }
+  }
+ ]
+}

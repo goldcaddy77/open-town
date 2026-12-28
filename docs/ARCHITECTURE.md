@@ -1,0 +1,291 @@
+# Open Town architecture
+
+Open Town is a hosted, database-backed, walkable 3D model of a town, built from public data. One
+app serves many towns, one address per town. It began as a fork of
+[Open Cambridge](https://github.com/burhanazeem/open-cambridge) (see `NOTICE.md`) and keeps that
+project's renderer modules, but none of its city-specific code paths.
+
+Three rules hold everywhere:
+
+1. **Nothing about a town lives in code.** Town, streets, projection, units, defaults, palettes,
+   coverage areas and special cases are rows in the database, loaded from data packs. A guard test
+   fails if code names any town, street or coordinate (`tests/guards/no-place-names.test.ts`), and
+   an invented town on the other side of the world runs the whole pipeline in CI.
+2. **Claims are append-only.** Every value and every outline is a claim owned by an immutable pack
+   version. Nothing is edited or deleted; withdrawing a pack version and resolving again restores
+   the earlier state exactly.
+3. **Estimates are labelled.** What no source gives (roof shape, wall material, colours, windows)
+   is filled by generic rules, stored as claims with method `estimated`, and shown as estimated.
+   No owner names, mailing addresses or editor usernames are ever fetched.
+
+## Words
+
+| Term | Meaning |
+| --- | --- |
+| Town | One municipality: slug, boundary, local frame. |
+| Entity | One placed thing: a building, road segment, address point, parcel, tree, pole. |
+| Layer | A set of entities of one kind from one source, with field mappings and a render recipe. |
+| Claim | One statement about one entity: key, value, how it is known, source, pack version. Outlines are claims too. |
+| Pack | A versioned folder with one `pack.json`. Kinds: `core`, `town`, `layer`, `building-set`, `corrections`, `contribution`, `area`. Data only. |
+| Feature | Code: a mode (walk, later bike), a panel. One folder under `features/`. |
+| Recipe | Code: how a layer looks (`building`, `ribbon`, `prop`, `tree`). |
+| Connector | Code: how a source is read (`arcgis-featureserver`, `geojson-file`). |
+| Resolve | The pure function from active pack versions to one winning claim per entity and key. |
+| Release | An immutable, numbered, published snapshot of one town. |
+
+## Layout
+
+```
+contracts/   Zod schemas, the single source for every contract: pack, release, chunk, camera, vocabularies, units, frame
+core/        database schema and migrations, connectors, install, ingest, resolve, estimators, publish, store, CLI
+engine/      the renderer: loader, recipes, viewer, input, inspect, sun
+engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
+features/    code features, one folder each (walk)
+packs/       data packs, one folder each (core, and one town's packs)
+site/        the static shell (Vite) and build-site
+tests/       guards, the invented test town, end-to-end and golden-image tests
+```
+
+## Data packs
+
+A pack is a folder with `pack.json` (schema: `contracts/src/pack.ts`). A data layer is a source, a
+field mapping and a recipe name. Adding one needs no code as long as an existing connector reads
+the source and an existing recipe draws it; a new protocol or a new look is a connector or a recipe,
+written once and reused.
+
+```json
+{
+  "name": "example-benches",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Benches",
+  "applies_to": { "towns": "*" },
+  "licenses": [{ "id": "example-open", "name": "Example open data", "redistribution": "allowed" }],
+  "sources": [
+    { "key": "benches", "connector": "geojson-file", "path": "data/benches.geojson",
+      "publisher": "Example Parks", "license": "example-open", "attribution": "Example Parks" }
+  ],
+  "attributes": [{ "key": "bench.seats", "type": "integer", "label": "Seats" }],
+  "layers": [
+    {
+      "key": "benches", "entity_kind": "bench", "geometry": "point", "from": "benches", "id": "bench_no",
+      "fields": { "bench.seats": { "from": "seats" } },
+      "method": "recorded",
+      "render": { "recipe": "prop", "model": "kit:bench" },
+      "inspect": { "title": "Bench", "rows": ["bench.seats"] }
+    }
+  ]
+}
+```
+
+- **Field allowlist by construction.** A connector requests only the fields a layer maps (plus its
+  id and filter fields). Source fields that look personal or free-text (owner, mail, editor,
+  notes, comments) are refused at install. Every mapped key must be registered as an attribute.
+- **Units at the boundary.** A field declares its source unit (`"unit": "us_ft"`); ingest converts
+  to metres. Published contracts are metres and WGS84.
+- **Links and derive rules.** Entities link when they share an attribute value (`match`), many to
+  many. A derive rule copies a value across links with `unanimous_or_disputed`: two condo records
+  that disagree produce `confidence: disputed`, not a silent pick.
+- **Towns.** A town pack names its boundary source, its working projection (metric, for database
+  distance work), its vertical datum, the packs it includes with their precedence, settings that
+  override the core defaults, and the features it enables.
+- **Areas.** What gets published is a coverage area: a declarative selector over resolved
+  attributes, grown by a buffer. An area may live in a separate `area` pack, kept outside the
+  repository and found through `OPENTOWN_PACK_DIRS`, so a deployment can choose what to publish
+  without publishing that choice. Areas can be unlisted: they open by link but are not on the town
+  list.
+
+## Database
+
+Postgres with PostGIS, one database per deployment. Schema: `core/src/db/schema.ts`; migrations are
+generated, applied by content hash, and never edited (`core/drizzle/`). Closed value sets are code
+constants checked on write, never database enums.
+
+The main tables: `packs`, `pack_versions` (immutable; status `installed`, `active` or `revoked`),
+`towns`, `town_packs` (precedence), `town_settings`, `town_features`, `coverage_areas`, `sources`
+(with a mandatory field allowlist), `attribute_defs` (type, unit, `contributable`, `public`),
+`layers`, `entities`, `claims` and `geometry_claims` (append-only, enforced by triggers),
+`entity_links`, `resolution_pins`, `entity_restrictions`, `resolve_runs`, `resolved`,
+`resolved_geometry`, `releases`, `release_packs`, `ingest_runs`, and `evidence` (empty until photo
+contributions arrive).
+
+### Resolve
+
+For each entity and key: a pin wins; else the strongest method (`surveyed`, `measured`,
+`observed_photo`, `recorded`, `reported`, `derived`, `estimated`); then the higher pack precedence;
+then the newest `as_of`; then the claim id. An estimate in a high-precedence pack can never beat a
+measurement in a lower one. Equally ranked claims that disagree mark the winner `disputed`.
+
+Derived values and estimates are derived data. They are written as claims of seeder pack versions
+(`core-derived`, `core-estimates`) keyed by a fingerprint of their inputs and code, so a rule fix
+re-derives everywhere, a rerun with nothing changed writes nothing, and nothing is ever edited.
+
+Resolve runs generic checks that write flags. The first: when an outline was recorded in or before
+the year the building is dated, it is flagged `possibly_outdated` (the outline may show what stood
+there before). No building is named anywhere; the data surfaces them.
+
+### Estimates
+
+| Key | Rule (tables and numbers come from settings) |
+| --- | --- |
+| `roof.form` | Ridge minus eave of a metre or more gives `gable`, else `flat`; a style table may override. |
+| `roof.ridge_bearing_deg` | Long axis of the footprint's minimum-area rectangle. Roof heights stay measured. |
+| `stories` | Eave height above ground, less a foundation, over a storey height. |
+| `wall.material`, `wall.color`, `trim.color`, `roof.color` | A weighted palette (optionally by era), picked by a hash of the entity's stable key, so it holds across releases. |
+| `frame.front_bearing_deg` | True bearing to the nearest walkable road centreline. |
+| `openings.front` | A window per bay along the front wall, one door. In this slice the facade texture draws the windows. |
+
+A photo-checked correction is a claim on the same key with method `observed_photo`; it outranks the
+estimate by rank alone, and revoking it brings the estimate back.
+
+## Publish
+
+`publish` writes, for each published coverage area, whole entities (polygons and points by a point on
+their surface; road centrelines cut at the area edge so the walk ends where the area ends) into
+GeoJSON chunks on a fixed square grid in the town frame, one FeatureCollection per layer per chunk.
+Every value carries its provenance (`_p`: method, confidence, source key) and any flags (`_f`). The
+release manifest lists the frame, layers with their recipes and inspect templates, attribute labels,
+areas with start cameras, the chunk index, enabled features, credits and the pack versions used.
+
+Files are content-addressed (`data/blobs/<sha256>.json`, cacheable forever). The one mutable file is
+`data/<town>/live.json`, pointing at the live manifest. The store is a local folder or any
+S3-compatible bucket.
+
+Why semantic chunks and not baked meshes or vector tiles: the payload stays small, every surface
+keeps its provenance, the same code renders proofs headlessly, and the files are open data anyone
+can read. Vector tiles clip polygons at tile edges, which breaks procedural buildings; baked 3D
+tiles lose per-value provenance. A 2D overview and far-field massing for whole-town scale come later.
+
+## Renderer
+
+`engine/` loads a town's live release, builds each layer with the recipe it names, lights it with
+the sun for the town's place and time (daylight and shadows), and runs the first mode feature the
+town enables. The carried modules (`engine/oc/`) work in feet and positional records; one adapter
+(`engine/src/adapters/frame.ts`) converts at the boundary. Building solids use measured eave and top
+heights with the carried roof clipper, so a ridge never bridges a notch.
+
+Features are found by a build-time glob of `features/*/src/feature.ts`; adding one edits no core
+file. The feature context (`engine/src/feature.ts`) is the whole surface a feature may touch: scene,
+camera, town, clock, input, queries (ground height, movement with collision, nearest road point,
+picking, inspection) and UI hooks.
+
+Walk mode: drag to look, a thumb stick or keys to walk, tap a house to see every value with how it
+is known, tap the street to walk there.
+
+The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
+device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
+
+## Commands
+
+```sh
+export DATABASE_URL=postgres://...            # any Postgres with PostGIS available
+export OPENTOWN_PACK_DIRS=/path/to/more/packs # optional, ":"-separated
+bun run opentown db provision                 # create if missing, enable PostGIS, migrate
+bun run opentown sync                         # install packs, ingest what is new, link
+bun run opentown resolve                      # resolved values, estimates, checks
+ARTIFACT_STORE_URL=file:///tmp/out bun run opentown publish
+bun run opentown build-site --out dist        # all of the above plus the static shell, in one folder
+bun scripts/serve.ts dist                     # serve it locally
+```
+
+`build-site` writes `version.json` (`{"sha": ...}`), `_headers` (immutable blobs, short-lived
+pointers) and, with `OPENTOWN_NOINDEX=1`, noindex headers and a disallowing `robots.txt`. Any static
+host that serves the folder with a fallback to `index.html` can host it.
+
+`OPENTOWN_CACHE_DIR` keeps raw source responses on disk so repeated local runs need no network.
+
+## Tests
+
+- `bun run check`: lint, typecheck, unit tests, guards, and the end-to-end test (needs
+  `OPENTOWN_TEST_DATABASE_URL` pointing at a disposable Postgres server; every test makes its own
+  database named `*_test` and drops it).
+- **Behavioural proof of no hard-coding:** Testville (`tests/fixtures/packs/zz-testville`) is an
+  invented town in another hemisphere, with a different projection, metric fields and its own field
+  names. It runs from an empty database to a served, walkable site.
+- **A layer needs no code:** the end-to-end test adds `tests/fixtures/extra-packs/zz-benches` with
+  the same code and checks the new layer is published, drawn (the render changes) and inspectable.
+- **Golden image:** the deterministic render of Testville is identical twice in a row and matches
+  `tests/golden/testville-cam1.png` within a tolerance for software GL differences between
+  platforms.
+
+## Built so far, and what changed from the first plan
+
+Slice 1 (the steel thread) is built: contracts, schema, connectors, install, ingest, resolve with
+estimates and the currency check, publish, the renderer with four recipes, walk mode, the site
+shell and the guards. Changes made while building, and why:
+
+- **Links match on a shared attribute** instead of a target's stable key, because real parcel data
+  has one record per unit and outbuildings that carry a neighbour's parcel id.
+- **Road centrelines are cut at the area edge**, so a walk ends where the published area ends.
+  Polygons and points stay whole.
+- **Openings are a per-face bay count** in this slice, drawn by the facade texture, not boxes.
+- **The site is one static folder** (shell and data together) so any static host serves it; the
+  store also writes to an S3-compatible bucket for when data outgrows a folder.
+- **Display length units are a town setting**, so a town can show feet beside metres without code.
+
+## Later slices
+
+| Slice | Contents |
+| --- | --- |
+| 2. Ground truth and look | Terrain from public elevation data, detailed trees, lighting modes, roof planes from lidar, scheduled source refresh. |
+| 3. Open the contracts | More connectors (bike share, transit), bike mode, a second town from packs alone, a pack check command, contributor docs, whole-town publishing with far-field massing and a 2D overview. |
+| 4. Evidence and proof render | A headless render service with colour, class and depth passes, evidence and camera tables in use, a server-side camera solve, maintainer corrections from photos, a side-by-side page. |
+| 5. Contributions, shadow mode | Accounts, an upload page, an API and MCP server, a contribution state machine; every decision held for a maintainer while the pipeline's verdict is recorded beside it. |
+| 6. Automatic merging | Calibration against a truth set, a policy switch per town, takedown and detail-cap flows, cost limits. |
+
+## Photo contributions (slices 4 to 6)
+
+Neighbours improve their street with their own photos and their own Claude subscription.
+
+1. A contributor signs in to Open Town, accepts the photo terms and gets an Open Town token. Open
+   Town never sees a Claude login, key or session.
+2. They upload photos on a phone page (pick the house on the map). Photos always reach Open Town
+   first; their Claude reads them back through Open Town's server.
+3. Ingest scrubs each photo (strip metadata, keep only capture day, focal length and a coarse
+   location in a private table, blur faces and plates, re-encode) and opens a job.
+4. Their Claude connects to the Open Town MCP server, takes a job, marks reference points in each
+   photo against named 3D anchors from measured claims, proposes changes to contributable keys,
+   previews, and submits.
+5. The pipeline re-solves every camera against the base release's measured anchors (and freezes it
+   before scoring), renders the base and the change from the same camera, scores both against the
+   photo, and decides: merge, hold for a person, or reject with machine-readable reasons.
+
+Rules that make this safe:
+
+- A contribution may only claim keys marked `contributable`, with values from closed vocabularies.
+  Photos are evidence, never render inputs, so a photo-textured wall is impossible by schema.
+- Measured facts outrank photos: a contribution cannot move an outline or exceed measured heights;
+  such a change is always held.
+- Previews return scores only for tuning photos; held-out photos are scored once at submission;
+  attempts per building per day are capped.
+- All gates must pass for an automatic merge (policy, real photo, camera solve, right building,
+  structure match after the change, improvement over before, held-out photos, and a judge model's
+  veto). Thresholds live in a policy table, not code. Automatic merging turns on per town only after
+  a shadow period where every decision is also made by a maintainer and the pipeline agrees often
+  enough, with a set of deliberately bad cases that must never merge.
+- One merged contribution is one pack version: reverting is a revoke, a resolve and a new release.
+- Contributor photos are private by default; the public sees "checked against a photo" and a date.
+  An owner or resident asking for less detail gets an entity restriction, honoured without proof of
+  ownership because it only removes fidelity: publish clamps that entity to its public-record
+  massing.
+
+### What slice 1 already provides so this is not a retrofit
+
+1. Claims and outline claims are append-only, owned by a pack version, and carry a nullable
+   evidence id; the evidence table exists, empty.
+2. Pack versions can be revoked, and resolve ignores revoked versions; a test proves revoking
+   restores the prior resolved state exactly.
+3. Releases are immutable, numbered, content-addressed, and record the pack versions they used.
+4. Estimates are claims in a low-ranked seeder pack, and the openings key is per face (`openings.front`).
+5. The camera contract lives in `contracts/` (position in the town frame in metres, orientation,
+   vertical field of view, image size, optional distortion) and is used for start cameras.
+6. The engine has the deterministic headless entry, used by the golden-image test.
+7. Published entities carry stable ids, and the mesh builder keeps per-entity triangle ranges.
+8. Attribute definitions carry `contributable` and `public`; entity restrictions exist and publish
+   honours the detail cap.
+
+## Licences
+
+Code is MIT (see `LICENSE` and `NOTICE.md`). Each source's licence is a row; publish refuses a
+source whose licence forbids redistribution, and a source whose terms are not yet confirmed is
+published with credit and listed on the town's credits panel.

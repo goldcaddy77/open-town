@@ -64,3 +64,5 @@ film/*.mp4 binary export-ignore
 # Postcard drawing utilities and the compact street tree map.
 postcards/library.mjs linguist-generated=true -diff
 trees/map.json.gz binary linguist-generated=true
+EXTRACTION.md linguist-generated=true
+*.sql text eol=lf

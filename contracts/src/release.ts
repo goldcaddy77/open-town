@@ -1,0 +1,125 @@
+// What a browser loads: one release manifest per town release, and per chunk one GeoJSON
+// FeatureCollection per layer. Geometry is WGS84; the client projects it into the town frame.
+import { z } from "zod";
+import { CameraSpec, InspectSpec, RenderSpec } from "./pack";
+import { CONFIDENCE, GEOMETRY_TYPES, METHODS } from "./vocab";
+
+export const RELEASE_SCHEMA = 1;
+
+export const Frame = z.object({
+  origin: z.object({ lon: z.number(), lat: z.number(), h_m: z.number() }),
+  working_srid: z.number().int(),
+  vertical_datum: z.string(),
+});
+export type Frame = z.infer<typeof Frame>;
+
+export const BlobRef = z.object({ url: z.string(), sha256: z.string().length(64), bytes: z.number().int() });
+export type BlobRef = z.infer<typeof BlobRef>;
+
+export const ReleaseLayer = z.object({
+  key: z.string(),
+  title: z.string(),
+  entity_kind: z.string(),
+  geometry: z.enum(GEOMETRY_TYPES),
+  render: RenderSpec.nullable(),
+  inspect: InspectSpec.nullable(),
+});
+export type ReleaseLayer = z.infer<typeof ReleaseLayer>;
+
+export const ReleaseAttribute = z.object({
+  label: z.string(),
+  type: z.string(),
+  unit: z.string().nullable(),
+});
+
+export const ChunkIndex = z.object({
+  id: z.string(),
+  /** [west, south, east, north] in WGS84. */
+  bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+  layers: z.record(z.string(), BlobRef.extend({ count: z.number().int() })),
+});
+export type ChunkIndex = z.infer<typeof ChunkIndex>;
+
+export const ReleaseArea = z.object({
+  slug: z.string(),
+  title: z.string(),
+  bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+  /** The area polygon in WGS84 rings; entities outside it are not in this release's chunks. */
+  outline: z.array(z.array(z.tuple([z.number(), z.number()]))),
+  start_camera: CameraSpec,
+  chunks: z.array(z.string()),
+  default: z.boolean(),
+  listed: z.boolean(),
+});
+export type ReleaseArea = z.infer<typeof ReleaseArea>;
+
+export const Attribution = z.object({
+  /** The source key provenance tuples refer to. */
+  key: z.string(),
+  title: z.string(),
+  publisher: z.string(),
+  license: z.string(),
+  license_url: z.string().nullable(),
+  redistribution: z.string(),
+  attribution: z.string(),
+  url: z.string().nullable(),
+});
+
+export const ReleaseManifest = z.object({
+  schema: z.literal(RELEASE_SCHEMA),
+  town: z.object({ id: z.string(), slug: z.string(), name: z.string() }),
+  release: z.object({ id: z.string(), seq: z.number().int(), created_at: z.string() }),
+  frame: Frame,
+  chunk_size_m: z.number(),
+  layers: z.array(ReleaseLayer),
+  attributes: z.record(z.string(), ReleaseAttribute),
+  areas: z.array(ReleaseArea),
+  chunks: z.array(ChunkIndex),
+  features: z.array(z.object({ id: z.string(), settings: z.record(z.string(), z.unknown()) })),
+  settings: z.record(z.string(), z.unknown()),
+  attribution: z.array(Attribution),
+  packs: z.array(z.object({ name: z.string(), version: z.string(), precedence: z.number() })),
+});
+export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
+
+/** `live.json`: the one mutable file per town, pointing at its live release manifest. */
+export const LivePointer = z.union([
+  z.object({ town: z.string(), seq: z.number().int(), manifest: BlobRef }),
+  /** The town has no published area any more: nothing is served for it. */
+  z.object({ town: z.string(), withdrawn: z.literal(true) }),
+]);
+export type LivePointer = z.infer<typeof LivePointer>;
+
+/** Provenance of one published value: method, confidence, source key (or null for estimates). */
+export const Provenance = z.tuple([z.enum(METHODS), z.enum(CONFIDENCE), z.string().nullable()]);
+export type Provenance = z.infer<typeof Provenance>;
+
+export const ChunkFeatureProps = z
+  .object({
+    _id: z.string(),
+    _kind: z.string(),
+    _p: z.record(z.string(), Provenance),
+    /** Flags from resolve's generic checks, e.g. `{ "currency": "possibly_outdated" }`. */
+    _f: z.record(z.string(), z.unknown()).optional(),
+  })
+  .catchall(z.unknown());
+export type ChunkFeatureProps = z.infer<typeof ChunkFeatureProps>;
+
+export type Position = [number, number] | [number, number, number];
+export type Geometry =
+  | { type: "Point"; coordinates: Position }
+  | { type: "LineString"; coordinates: Position[] }
+  | { type: "MultiLineString"; coordinates: Position[][] }
+  | { type: "Polygon"; coordinates: Position[][] }
+  | { type: "MultiPolygon"; coordinates: Position[][][] };
+
+export interface ChunkFeature {
+  type: "Feature";
+  geometry: Geometry;
+  properties: ChunkFeatureProps;
+}
+export interface Chunk {
+  type: "FeatureCollection";
+  layer: string;
+  features: ChunkFeature[];
+}

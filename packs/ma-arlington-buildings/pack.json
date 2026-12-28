@@ -1,0 +1,72 @@
+{
+  "name": "ma-arlington-buildings",
+  "version": "1.0.0",
+  "kind": "building-set",
+  "title": "Arlington building outlines and heights",
+  "description": "Footprints with ground, eave and top elevations from the town's structures layer.",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "structures",
+      "connector": "arcgis-featureserver",
+      "url": "https://services2.arcgis.com/s1Sh73K7qtP9JdrG/arcgis/rest/services/Arlington_Structures_(view)/FeatureServer/4",
+      "title": "Town buildings layer",
+      "publisher": "Town of Arlington GIS",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA GIS",
+      "where": "IsActive = 'Y'"
+    }
+  ],
+  "layers": [
+    {
+      "key": "buildings",
+      "title": "Buildings",
+      "entity_kind": "building",
+      "geometry": "polygon",
+      "from": "structures",
+      "id": "BldgID",
+      "where": { "StrucType": { "in": ["Building", "Out Building"] } },
+      "fields": {
+        "address.label": { "from": "FullAddr" },
+        "structure.kind": { "from": "StrucType", "map": { "Building": "building", "Out Building": "outbuilding" } },
+        "height.base_elevation_m": { "from": "BaseElev", "unit": "us_ft", "null_values": [0] },
+        "height.eave_elevation_m": { "from": "LowHeight", "unit": "us_ft", "null_values": [0] },
+        "height.top_elevation_m": { "from": "TopHeight", "unit": "us_ft", "null_values": [0] },
+        "parcel.loc_id": { "from": "LOC_ID" }
+      },
+      "method": "measured",
+      "confidence": "high",
+      "geometry_as_of": "source_edit_date",
+      "links": [{ "rel": "on_parcel", "to_kind": "parcel", "match": "parcel.loc_id" }],
+      "render": { "recipe": "building" },
+      "inspect": {
+        "title": "{address.label}",
+        "rows": [
+          "structure.kind",
+          "height.base_elevation_m",
+          "height.eave_elevation_m",
+          "height.top_elevation_m",
+          "built.year",
+          "building.style",
+          "roof.form",
+          "stories",
+          "wall.material",
+          "wall.color",
+          "openings.front"
+        ]
+      }
+    }
+  ],
+  "derive": [
+    { "entity_kind": "building", "key": "built.year", "via": "on_parcel", "from_key": "built.year", "rule": "unanimous_or_disputed" },
+    { "entity_kind": "building", "key": "building.style", "via": "on_parcel", "from_key": "building.style", "rule": "unanimous_or_disputed" }
+  ]
+}

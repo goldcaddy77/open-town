@@ -1,0 +1,381 @@
+// Resolve: claims from a town's active pack versions to one winning value per (entity, key) and
+// one geometry per (entity, role), plus derived values, estimates and the generic checks.
+// Derive and estimate output are derived data: written as claims of a seeder pack version keyed by
+// a fingerprint of their inputs and code, so a rule fix re-derives everywhere and nothing is edited.
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+  type Confidence,
+  type DeriveRule,
+  METHODS,
+  type Method,
+  type PackManifest,
+  projector,
+} from "@opentown/contracts";
+import type { Sql } from "../db";
+import { type EstimateInput, estimate } from "../estimators";
+import { type Candidate, pick, type Winner } from "./pick";
+
+export interface ResolveResult {
+  runId: string;
+  entities: number;
+  values: number;
+  flagged: number;
+}
+
+const CODE_FILES = ["resolve/index.ts", "resolve/pick.ts", "estimators/index.ts"];
+export function codeFingerprint(): string {
+  const h = createHash("sha256");
+  for (const f of CODE_FILES) h.update(readFileSync(join(import.meta.dir, "..", f)));
+  return h.digest("hex");
+}
+
+interface ClaimRow {
+  id: string;
+  entity_id: string;
+  key: string;
+  value: unknown;
+  method: Method;
+  confidence: Confidence;
+  as_of: string | null;
+  precedence: number;
+  source_key: string | null;
+  source_id: string | null;
+}
+
+async function activeVersions(sql: Sql, townId: string) {
+  return sql<
+    { id: string; precedence: number; name: string; content_sha256: string; manifest: PackManifest }[]
+  >`
+    SELECT v.id, tp.precedence, p.name, v.content_sha256, v.manifest
+    FROM town_packs tp JOIN pack_versions v ON v.id = tp.active_version_id JOIN packs p ON p.id = tp.pack_id
+    WHERE tp.town_id = ${townId} AND tp.enabled AND v.status <> 'revoked'
+    ORDER BY p.name`;
+}
+
+export async function townSettings(sql: Sql, townId: string): Promise<Record<string, unknown>> {
+  const versions = await activeVersions(sql, townId);
+  const out: Record<string, unknown> = {};
+  // Core defaults first, then every other pack's settings by ascending precedence: the town wins.
+  for (const v of [...versions].sort((a, b) => a.precedence - b.precedence))
+    if (v.manifest.kind === "core") Object.assign(out, v.manifest.settings);
+  for (const v of [...versions].sort((a, b) => a.precedence - b.precedence))
+    if (v.manifest.kind !== "core") Object.assign(out, v.manifest.settings);
+  return out;
+}
+
+async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
+  return sql<ClaimRow[]>`
+    SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
+      tp.precedence, s.key AS source_key, c.source_id
+    FROM claims c
+    JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = c.pack_version_id AND tp.enabled
+    JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
+    JOIN packs p ON p.id = v.pack_id
+    LEFT JOIN sources s ON s.id = c.source_id
+    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name LIKE 'core-%')`;
+}
+
+function resolveAll(rows: ClaimRow[], pins: Map<string, string>): Map<string, Map<string, Winner>> {
+  const groups = new Map<string, Candidate[]>();
+  for (const r of rows) {
+    const g = `${r.entity_id}\u0000${r.key}`;
+    let list = groups.get(g);
+    if (!list) groups.set(g, (list = []));
+    list.push({ ...r, pinned: pins.get(g) === r.id });
+  }
+  const out = new Map<string, Map<string, Winner>>();
+  for (const [g, list] of groups) {
+    const [entity, key] = g.split("\u0000") as [string, string];
+    const w = pick(list)!;
+    let m = out.get(entity);
+    if (!m) out.set(entity, (m = new Map()));
+    m.set(key, w);
+  }
+  return out;
+}
+
+/** Creates (or finds) the seeder pack version for this fingerprint and makes it the town's active one. */
+async function seederVersion(
+  sql: Sql,
+  townId: string,
+  name: string,
+  fingerprint: string,
+): Promise<{ id: string; fresh: boolean }> {
+  const version = `0.0.0-${townId}.${fingerprint.slice(0, 16)}`;
+  const [p] = await sql<
+    { id: string }[]
+  >`INSERT INTO packs (name, kind, title) VALUES (${name}, 'core', ${name})
+    ON CONFLICT (name) DO UPDATE SET title = EXCLUDED.title RETURNING id`;
+  const [existing] = await sql<
+    { id: string }[]
+  >`SELECT id FROM pack_versions WHERE pack_id = ${p!.id} AND version = ${version}`;
+  let id = existing?.id;
+  if (!id) {
+    const manifest = { name, version, kind: "core", title: name, generated: true };
+    const [v] = await sql<
+      { id: string }[]
+    >`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status)
+      VALUES (${p!.id}, ${version}, ${sql.json(manifest)}, ${fingerprint}, ${fingerprint}, 'active') RETURNING id`;
+    id = v!.id;
+  }
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES (${townId}, ${p!.id}, ${id}, 0)
+    ON CONFLICT (town_id, pack_id) DO UPDATE SET active_version_id = EXCLUDED.active_version_id`;
+  return { id, fresh: !existing };
+}
+
+async function writeClaims(
+  sql: Sql,
+  versionId: string,
+  rows: {
+    entity_id: string;
+    key: string;
+    value: unknown;
+    method: Method;
+    confidence: Confidence;
+    note?: string;
+    source_id?: string | null;
+  }[],
+) {
+  for (let i = 0; i < rows.length; i += 5000) {
+    const b = rows.slice(i, i + 5000);
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, note, source_id)
+      SELECT e, k, v::jsonb, ${versionId}::uuid, m, c, n, src
+      FROM unnest(${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
+        ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[],
+        ${b.map((r) => r.source_id ?? null)}::uuid[])
+        AS t(e, k, v, m, c, n, src)`;
+  }
+}
+
+function applyDerive(
+  rules: DeriveRule[],
+  kinds: Map<string, string>,
+  links: { from: string; to: string; rel: string }[],
+  base: Map<string, Map<string, Winner>>,
+) {
+  const out: {
+    entity_id: string;
+    key: string;
+    value: unknown;
+    method: Method;
+    confidence: Confidence;
+    note?: string;
+    source_id?: string | null;
+  }[] = [];
+  for (const rule of rules) {
+    const targets = new Map<string, string[]>();
+    for (const l of links)
+      if (l.rel === rule.via && kinds.get(l.from) === rule.entity_kind) {
+        let t = targets.get(l.from);
+        if (!t) targets.set(l.from, (t = []));
+        t.push(l.to);
+      }
+    for (const [from, tos] of targets) {
+      if (base.get(from)?.has(rule.key)) continue;
+      const vals = tos.map((t) => base.get(t)?.get(rule.from_key)).filter((w): w is Winner => !!w);
+      if (!vals.length) continue;
+      const distinct = new Set(vals.map((w) => JSON.stringify(w.value)));
+      const disputed = distinct.size > 1 || vals.some((w) => w.disputed);
+      out.push({
+        entity_id: from,
+        key: rule.key,
+        value: vals[0]!.value,
+        method: "derived",
+        confidence: disputed ? "disputed" : vals[0]!.confidence,
+        note: `${rule.rule} over ${vals.length} ${rule.via} link(s)`,
+        // A derived value keeps the source it came from: for credit, and for licence checks.
+        source_id: vals[0]!.source_id ?? null,
+      });
+    }
+  }
+  return out;
+}
+
+export async function resolveTown(
+  sql: Sql,
+  townId: string,
+  log?: (m: string) => void,
+): Promise<ResolveResult> {
+  const versions = await activeVersions(sql, townId);
+  const settings = await townSettings(sql, townId);
+  const code = codeFingerprint();
+  const inputs = createHash("sha256")
+    .update(
+      JSON.stringify(
+        versions
+          .filter((v) => !v.name.startsWith("core-"))
+          .map((v) => [v.name, v.content_sha256, v.precedence]),
+      ),
+    )
+    .update(JSON.stringify(settings))
+    .digest("hex");
+  const [run] = await sql<
+    { id: string }[]
+  >`INSERT INTO resolve_runs (town_id, inputs_fingerprint, code_fingerprint)
+    VALUES (${townId}, ${inputs}, ${code}) RETURNING id`;
+  const pins = new Map(
+    (
+      await sql<{ entity_id: string; key: string; claim_id: string }[]>`
+      SELECT p.entity_id, p.key, p.claim_id FROM resolution_pins p JOIN entities e ON e.id = p.entity_id WHERE e.town_id = ${townId}`
+    ).map((p) => [`${p.entity_id}\u0000${p.key}`, p.claim_id] as const),
+  );
+  const kinds = new Map(
+    (await sql<{ id: string; kind: string }[]>`SELECT id, kind FROM entities WHERE town_id = ${townId}`).map(
+      (r) => [r.id, r.kind] as const,
+    ),
+  );
+
+  await resolveGeometry(sql, townId, run!.id);
+
+  // Seeders: derived values, then estimates, each only when their fingerprint is new.
+  const fp = createHash("sha256").update(code).update(inputs).digest("hex");
+  // A seeder version and its claims are written together: a crash between them would leave a
+  // version that looks current with no claims, and its values would never be written.
+  await sql.begin(async (txRaw) => {
+    const tx = txRaw as unknown as Sql;
+    const derived = await seederVersion(tx, townId, "core-derived", fp);
+    const estimates = await seederVersion(tx, townId, "core-estimates", fp);
+    if (derived.fresh || estimates.fresh) {
+      const base = resolveAll(await loadClaims(tx, townId, true), pins);
+      const rules = versions.flatMap((v) => v.manifest.derive ?? []);
+      const links = await tx<{ from: string; to: string; rel: string }[]>`
+        SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
+        JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+        JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
+      const d = applyDerive(rules, kinds, links, base);
+      if (derived.fresh) await writeClaims(tx, derived.id, d);
+      for (const r of d) {
+        let m = base.get(r.entity_id);
+        if (!m) base.set(r.entity_id, (m = new Map()));
+        m.set(r.key, {
+          id: "",
+          ...r,
+          precedence: 0,
+          as_of: null,
+          source_key: null,
+          disputed: r.confidence === "disputed",
+        });
+      }
+      if (estimates.fresh) {
+        const input = await estimateInput(tx, townId, versions, base, settings);
+        const e = estimate(input);
+        await writeClaims(
+          tx,
+          estimates.id,
+          e.map((c) => ({ ...c, method: "estimated" as const, confidence: "low" as const })),
+        );
+        log?.(`estimates: ${e.length} values for ${input.buildings.length} buildings`);
+      }
+    }
+  });
+
+  // Final pass over everything, seeders included.
+  const winners = resolveAll(await loadClaims(sql, townId, false), pins);
+  let values = 0;
+  await sql.begin(async (tx) => {
+    await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
+    const flat: { e: string; k: string; w: Winner }[] = [];
+    for (const [e, m] of winners) for (const [k, w] of m) flat.push({ e, k, w });
+    values = flat.length;
+    for (let i = 0; i < flat.length; i += 5000) {
+      const b = flat.slice(i, i + 5000);
+      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, resolve_run_id)
+        SELECT e, k, c, v::jsonb, m, cf, s, ${run!.id}::uuid
+        FROM unnest(${b.map((r) => r.e)}::uuid[], ${b.map((r) => r.k)}::text[], ${b.map((r) => r.w.id)}::uuid[],
+          ${b.map((r) => JSON.stringify(r.w.value))}::text[], ${b.map((r) => r.w.method)}::text[],
+          ${b.map((r) => r.w.confidence)}::text[], ${b.map((r) => r.w.source_key)}::text[]) AS t(e, k, c, v, m, cf, s)`;
+    }
+  });
+  const flagged = await currencyCheck(sql, townId);
+  await sql`UPDATE resolve_runs SET finished_at = now() WHERE id = ${run!.id}`;
+  return { runId: run!.id, entities: winners.size, values, flagged };
+}
+
+/** Geometry first: it never depends on seeders, and the estimators read it. */
+async function resolveGeometry(sql: Sql, townId: string, runId: string) {
+  await sql.begin(async (tx) => {
+    await tx`DELETE FROM resolved_geometry r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
+    // Geometry: same precedence, in SQL. Strongest method, then pack precedence, newest, claim id.
+    const rank = `array_position(ARRAY[${METHODS.map((m) => `'${m}'`).join(",")}], g.method)`;
+    await tx.unsafe(
+      `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
+       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, s.key, $2::uuid
+       FROM geometry_claims g
+       JOIN entities e ON e.id = g.entity_id AND e.town_id = $1
+       JOIN town_packs tp ON tp.town_id = $1 AND tp.active_version_id = g.pack_version_id AND tp.enabled
+       JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
+       LEFT JOIN sources s ON s.id = g.source_id
+       ORDER BY g.entity_id, g.role, ${rank}, tp.precedence DESC, g.as_of DESC NULLS LAST, g.id`,
+      [townId, runId],
+    );
+  });
+}
+
+/**
+ * The generic currency check: an outline recorded on or before the year the building was built may
+ * show what stood there before. Flags it; never changes it.
+ */
+export async function currencyCheck(sql: Sql, townId: string): Promise<number> {
+  const r = await sql`
+    UPDATE resolved_geometry rg SET flags = jsonb_build_object(
+        'currency', 'possibly_outdated',
+        'geometry_as_of', to_char(g.as_of, 'YYYY-MM-DD'),
+        'built_year', (r.value #>> '{}')::int,
+        'claims', jsonb_build_array(rg.geometry_claim_id, r.claim_id))
+    FROM geometry_claims g, resolved r, entities e
+    WHERE g.id = rg.geometry_claim_id AND r.entity_id = rg.entity_id AND r.key = 'built.year'
+      AND e.id = rg.entity_id AND e.town_id = ${townId}
+      AND g.as_of IS NOT NULL AND jsonb_typeof(r.value) = 'number'
+      AND extract(year FROM g.as_of) <= (r.value #>> '{}')::int`;
+  return r.count;
+}
+
+async function estimateInput(
+  sql: Sql,
+  townId: string,
+  versions: { manifest: PackManifest }[],
+  base: Map<string, Map<string, Winner>>,
+  settings: Record<string, unknown>,
+): Promise<EstimateInput> {
+  const layers = versions.flatMap((v) => v.manifest.layers ?? []);
+  const buildingKinds = [
+    ...new Set(layers.filter((l) => l.render?.recipe === "building").map((l) => l.entity_kind)),
+  ];
+  const roadKinds = [
+    ...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
+  ];
+  if (!buildingKinds.length) return { buildings: [], settings };
+  const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
+  const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
+  // Footprints in WGS84 (projected exactly below), and the true bearing to the nearest road centreline.
+  const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
+    WITH fp AS (
+      SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, e.stable_key, ST_GeometryN(ST_Multi(rg.geom), 1) AS geom
+      FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(buildingKinds)}
+      WHERE rg.role = 'footprint'
+    ), roads AS (
+      SELECT rg.geom FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
+        AND e.kind IN ${sql(roadKinds.length ? roadKinds : ["-"])}
+    )
+    SELECT fp.id, fp.stable_key, ST_AsGeoJSON(ST_ExteriorRing(fp.geom)) AS ring,
+      (SELECT degrees(ST_Azimuth(ST_Centroid(fp.geom)::geography,
+          ST_ClosestPoint(r.geom, ST_Centroid(fp.geom))::geography))
+        FROM roads r ORDER BY r.geom <-> fp.geom LIMIT 1) AS front
+    FROM fp`;
+  return {
+    settings,
+    buildings: rows.map((r) => {
+      const ring = (JSON.parse(r.ring).coordinates as [number, number][]).map(
+        ([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
+      );
+      const vals: Record<string, unknown> = {};
+      for (const [k, w] of base.get(r.id) ?? []) vals[k] = w.value;
+      return { entity_id: r.id, stable_key: r.stable_key, ring, front_bearing_deg: r.front, values: vals };
+    }),
+  };
+}

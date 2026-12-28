@@ -1,0 +1,166 @@
+// The site shell. `/` lists towns with a listed area; `/<town>` and `/<town>/<area>` open the walk.
+// Feature folders are found by a build-time glob, so a new feature needs no edit here.
+import { CameraSpec } from "@opentown/contracts";
+import { createViewer, type FeatureDefinition, type Inspection } from "@opentown/engine";
+
+const DATA = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
+const found = import.meta.glob<{ default: FeatureDefinition }>("../../features/*/src/feature.ts");
+const features: Record<string, () => Promise<FeatureDefinition>> = {};
+for (const [path, load] of Object.entries(found)) {
+  const id = path.split("/").at(-3)!;
+  features[id] = async () => (await load()).default;
+}
+
+const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const params = new URLSearchParams(location.search);
+const [townSlug, areaSlug] = location.pathname.split("/").filter(Boolean);
+
+declare global {
+  interface Window {
+    __opentown?: { ready: boolean; error?: string; stats?: unknown };
+    __opentownWhere?: () => [number, number];
+    __opentownInside?: (e: number, n: number) => boolean;
+  }
+}
+
+/** A share link's camera, or null when it is missing or malformed (the area's start camera is used). */
+function parseCamera(text: string | null): CameraSpec | null {
+  if (!text) return null;
+  try {
+    const r = CameraSpec.safeParse(JSON.parse(text));
+    return r.success ? r.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function showInspection(i: Inspection | null) {
+  const sheet = $("inspect");
+  if (!i) {
+    sheet.hidden = true;
+    return;
+  }
+  $("inspect-title").textContent = i.title;
+  const notes = $("inspect-notes");
+  notes.replaceChildren(
+    ...i.notes.map((n) => {
+      const li = document.createElement("li");
+      li.textContent = n;
+      if (n.startsWith("Outline may be out of date")) li.className = "warn";
+      return li;
+    }),
+  );
+  const dl = $("inspect-rows");
+  dl.replaceChildren();
+  let lastHow = "";
+  for (const r of i.rows) {
+    const dt = document.createElement("dt");
+    dt.textContent = r.label;
+    const dd = document.createElement("dd");
+    if (r.estimated) dd.className = "est";
+    if (/^#[0-9A-F]{6}$/.test(r.value)) {
+      const sw = document.createElement("span");
+      sw.className = "swatch";
+      sw.style.background = r.value;
+      dd.append(sw);
+    }
+    dd.append(r.value);
+    // Say how a value is known once, where it changes, not on every row.
+    if (r.provenance !== lastHow) {
+      const how = document.createElement("span");
+      how.className = "how";
+      how.textContent = r.provenance;
+      dd.append(how);
+      lastHow = r.provenance;
+    }
+    dl.append(dt, dd);
+  }
+  sheet.hidden = false;
+  sheet.scrollTop = 0;
+  $("hint").hidden = true;
+}
+
+async function openTown(slug: string) {
+  $("town").hidden = false;
+  const det = params.get("render") === "1";
+  const camera = params.get("camera");
+  const hint = $("hint");
+  const perf = $("perf");
+  perf.hidden = params.get("perf") !== "1";
+  $("inspect")
+    .querySelector(".close")!
+    .addEventListener("click", () => showInspection(null));
+  const viewer = await createViewer({
+    canvas: $("scene") as HTMLCanvasElement,
+    dataBase: DATA,
+    town: slug,
+    area: areaSlug ?? null,
+    features,
+    stick: det ? null : $("stick"),
+    start: det ? null : parseCamera(camera),
+    deterministic: det
+      ? {
+          time: params.get("time") ?? "2026-06-21T16:00:00Z",
+          camera: parseCamera(camera) ?? undefined,
+        }
+      : null,
+    ui: {
+      showInspection,
+      setHint(text) {
+        hint.hidden = det || !text;
+        hint.textContent = text ?? "";
+      },
+    },
+    onStats(s) {
+      if (!perf.hidden)
+        perf.textContent = `${s.fps.toFixed(0)} fps\n${s.drawCalls} draws\n${(s.triangles / 1000).toFixed(0)}k tris\n${(s.bytes / 1024).toFixed(0)} KB data\nbuilt ${s.buildMs.toFixed(0)} ms`;
+      window.__opentown = { ready: true, stats: s };
+    },
+  });
+  const { manifest, area } = viewer;
+  document.title = `${area.title}, ${manifest.town.name}`;
+  $("town-name").textContent = manifest.town.name;
+  $("area-title").textContent = area.title;
+  if (det) for (const id of ["stick", "hint"]) $(id).hidden = true;
+  if (det) document.querySelector<HTMLElement>(".bar")!.hidden = params.get("chrome") !== "1";
+  const list = $("credits-list");
+  list.replaceChildren(
+    ...manifest.attribution.map((a) => {
+      const li = document.createElement("li");
+      li.textContent = `${a.title}: ${a.attribution}. ${a.redistribution === "unconfirmed" ? "Reuse terms not yet confirmed with the publisher." : a.license}`;
+      return li;
+    }),
+  );
+  const dialog = $("credits") as HTMLDialogElement;
+  $("credits-open").addEventListener("click", () => dialog.showModal());
+  $("cover").hidden = true;
+  window.__opentown = { ready: true, stats: viewer.stats };
+  // For browser tests: where the walker stands, in local metres.
+  window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
+  window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
+}
+
+async function openIndex() {
+  $("index").hidden = false;
+  const res = await fetch(new URL("towns.json", DATA));
+  const towns = res.ok ? ((await res.json()) as { slug: string; name: string; region: string }[]) : [];
+  $("towns").replaceChildren(
+    ...towns.map((t) => {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.href = `/${t.slug}`;
+      a.textContent = `${t.name}, ${t.region}`;
+      li.append(a);
+      return li;
+    }),
+  );
+  $("cover").hidden = true;
+  window.__opentown = { ready: true };
+}
+
+(townSlug ? openTown(townSlug) : openIndex()).catch((e: unknown) => {
+  const msg = e instanceof Error ? e.message : String(e);
+  $("cover-text").textContent = `This town could not be loaded. ${msg}`;
+  window.__opentown = { ready: false, error: msg };
+  console.error(e);
+});

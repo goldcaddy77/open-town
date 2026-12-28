@@ -1,0 +1,34 @@
+{
+  "name": "zz-benches",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Benches (invented), the layer that proves a layer needs no code",
+  "applies_to": { "towns": "*" },
+  "licenses": [
+    { "id": "testville-open", "name": "Testville Open Data (invented)", "redistribution": "allowed", "attribution_required": false }
+  ],
+  "sources": [
+    { "key": "benches", "connector": "geojson-file", "path": "data/benches.geojson", "publisher": "Testville Parks", "license": "testville-open", "attribution": "Testville Parks" }
+  ],
+  "attributes": [
+    { "key": "bench.seats", "type": "integer", "label": "Seats" },
+    { "key": "bench.material", "type": "string", "label": "Material" }
+  ],
+  "layers": [
+    {
+      "key": "benches",
+      "title": "Benches",
+      "entity_kind": "bench",
+      "geometry": "point",
+      "from": "benches",
+      "id": "bench_no",
+      "fields": {
+        "bench.seats": { "from": "seats" },
+        "bench.material": { "from": "material" }
+      },
+      "method": "recorded",
+      "render": { "recipe": "prop", "model": "kit:bench" },
+      "inspect": { "title": "Bench", "rows": ["bench.seats", "bench.material"] }
+    }
+  ]
+}

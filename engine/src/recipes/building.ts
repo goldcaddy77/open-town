@@ -1,0 +1,133 @@
+// The `building` recipe: measured footprint and heights, an estimated or recorded roof form, and
+// facade textures by wall material. Each building sits on its own ground, so heights are measured
+// from its base. Built with the carried shell builder, which keeps per-building triangle ranges.
+import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
+import * as THREE from "three";
+import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
+import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
+import { FOOT_M } from "../adapters/frame";
+import { buildingSolid, type RoofForm } from "./building-form";
+import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
+
+const facadeCache = new Map<string, THREE.Material>();
+function facadeMaterial(kind: string, variant: number, blank: boolean): THREE.Material {
+  const k = `${kind}:${variant}:${blank}`;
+  let m = facadeCache.get(k);
+  if (!m) {
+    const tex = new THREE.CanvasTexture(facadeCanvas(kind, variant, blank) as HTMLCanvasElement);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    m = new THREE.MeshLambertMaterial({ map: tex, vertexColors: true, side: THREE.DoubleSide });
+    facadeCache.set(k, m);
+  }
+  return m;
+}
+
+const ROOF_FORMS = new Set<RoofForm>(["flat", "gable", "hip", "shed"]);
+const color = (v: unknown, fallback: string) =>
+  new THREE.Color(typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v) ? v : fallback);
+
+class Batch {
+  pos: number[] = [];
+  uv: number[] = [];
+  col: number[] = [];
+  owners: number[] = [];
+  constructor(readonly material: THREE.Material) {}
+}
+
+export const building = defineRecipe({
+  name: "building",
+  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+    const inputs: unknown[] = [];
+    const looks: { kind: string; variant: number; wall: THREE.Color; roof: THREE.Color }[] = [];
+    const owners: number[] = [];
+    const solids: Solid[] = [];
+    features.forEach((f, i) => {
+      const p = f.properties;
+      const base = num(f, spec, "base", "height.base_elevation_m") ?? 0;
+      const top = num(f, spec, "top", "height.top_elevation_m");
+      const eave = num(f, spec, "eave", "height.eave_elevation_m");
+      if (top === null) return;
+      const roof = (ROOF_FORMS.has(p["roof.form"] as RoofForm) ? p["roof.form"] : "flat") as RoofForm;
+      const ridge =
+        typeof p["roof.ridge_bearing_deg"] === "number" ? (p["roof.ridge_bearing_deg"] as number) : null;
+      const outbuilding = p["structure.kind"] === "outbuilding";
+      for (const ring of ringsOf(f, ctx.frame)) {
+        if (ring.length < 4) continue;
+        const model = buildingSolid({
+          ring,
+          eave_m: (eave ?? top) - base,
+          top_m: top - base,
+          roof,
+          ridge_bearing_deg: ridge,
+        });
+        if (!model.vertices.length) continue;
+        const stories = typeof p.stories === "number" ? (p.stories as number) : undefined;
+        inputs.push({ row: inputs.length, model, building: !outbuilding, stories, modern: false });
+        owners.push(i);
+        const kind = FACADE_KINDS.includes(p["wall.material"] as string)
+          ? (p["wall.material"] as string)
+          : "wood";
+        looks.push({
+          kind,
+          variant: ctx.hash(p._id) % 4,
+          wall: color(p["wall.color"], "#e8e4da"),
+          // The carried shingle texture is dark; lift the tint so the stated colour shows.
+          roof: color(p["roof.color"], "#4b4d52").multiplyScalar(1.6),
+        });
+        solids.push({ id: p._id, ring });
+      }
+    });
+    const shells = buildShells(inputs);
+    const batches = new Map<string, Batch>();
+    const roofMat = ctx.materials.shingle?.mat ?? new THREE.MeshLambertMaterial({ vertexColors: true });
+    const batchFor = (key: string, mat: () => THREE.Material) => {
+      let b = batches.get(key);
+      if (!b) batches.set(key, (b = new Batch(mat())));
+      return b;
+    };
+    const v = shells.vertices as Float32Array;
+    for (const [row, range] of shells.rows as Map<number, { start: number; end: number }>) {
+      const look = looks[row]!;
+      for (let t = range.start; t < range.end; t++) {
+        const surface = shells.surfaces[t];
+        const b =
+          surface === ROOF
+            ? batchFor("roof", () => roofMat)
+            : batchFor(`${look.kind}:${look.variant}:${surface === BLANK}`, () =>
+                facadeMaterial(look.kind, look.variant, surface === BLANK),
+              );
+        const tint = surface === ROOF ? look.roof : look.wall;
+        const k = t * TRIANGLE_FLOATS;
+        for (let j = 0; j < 3; j++) {
+          const o = k + j * 6;
+          b.pos.push(v[o]!, v[o + 1]!, v[o + 2]!);
+          b.uv.push(v[o + 3]!, v[o + 4]!);
+          // The carried builder bakes a fixed shade into roofs; real sunlight shades them here.
+          const shade = surface === ROOF ? 1 : v[o + 5]!;
+          b.col.push(tint.r * shade, tint.g * shade, tint.b * shade);
+        }
+        b.owners.push(owners[row]!);
+      }
+    }
+    const group = new THREE.Group();
+    group.name = "building";
+    group.scale.setScalar(FOOT_M);
+    const pickables: Built["pickables"] = [];
+    for (const b of batches.values()) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
+      g.setAttribute("uv", new THREE.Float32BufferAttribute(b.uv, 2));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(b.col, 3));
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, b.material);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      const own = b.owners;
+      pickables.push({ mesh, owner: (face) => own[face] ?? -1 });
+    }
+    return { object: group, pickables, features, solids };
+  },
+});

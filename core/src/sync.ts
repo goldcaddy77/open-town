@@ -1,0 +1,86 @@
+// Sync: install every pack found in the pack directories, then ingest whatever each town has not
+// ingested yet, then link. Idempotent: a second run with nothing changed does nothing.
+import type { Sql } from "./db";
+import { ingestPackForTown, linkTown } from "./ingest";
+import { attachWidePack, installPack } from "./install";
+import { discoverPacks, installOrder, KIND_ORDER, type LoadedPack } from "./packs";
+
+export interface SyncResult {
+  installed: string[];
+  ingested: { town: string; pack: string; counts: Record<string, number> }[];
+  links: number;
+}
+
+export async function syncPacks(
+  sql: Sql,
+  roots: string[],
+  log: (m: string) => void = () => {},
+): Promise<SyncResult> {
+  const packs = installOrder(discoverPacks(roots));
+  const byName = new Map<string, LoadedPack>(packs.map((p) => [p.manifest.name, p]));
+  const installed: string[] = [];
+  for (const p of packs) {
+    const r = await installPack(sql, p);
+    if (r.created) {
+      installed.push(`${p.manifest.name}@${p.manifest.version}`);
+      log(`installed ${p.manifest.name}@${p.manifest.version}`);
+    }
+    if (p.manifest.applies_to) await attachWidePack(sql, r, p.manifest);
+  }
+  const ingested: SyncResult["ingested"] = [];
+  let links = 0;
+  const towns = await sql<{ id: string; town_pack: string }[]>`
+    SELECT t.id, p.name AS town_pack FROM towns t JOIN pack_versions v ON v.id = t.town_pack_version_id
+    JOIN packs p ON p.id = v.pack_id ORDER BY t.id`;
+  for (const t of towns) {
+    const attached = await sql<{ name: string; kind: string; version_id: string; version: string }[]>`
+      SELECT p.name, p.kind, v.id AS version_id, v.version FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+      JOIN pack_versions v ON v.id = tp.active_version_id
+      WHERE tp.town_id = ${t.id} AND tp.enabled AND v.status = 'active'`;
+    // The town's own pack first (it sets the boundary every layer is clipped to), then by kind in
+    // install order, so corrections and contributions always find the entities they name.
+    attached.sort(
+      (a, b) =>
+        Number(b.name === t.town_pack) - Number(a.name === t.town_pack) ||
+        (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) ||
+        a.name.localeCompare(b.name),
+    );
+    for (const a of attached) {
+      const p = byName.get(a.name);
+      if (!p) continue;
+      if (p.manifest.version !== a.version) continue;
+      const counts = await ingestPackForTown({
+        sql,
+        townId: t.id,
+        versionId: a.version_id,
+        manifest: p.manifest,
+        packDir: p.dir,
+        log: (m) => log(`${t.id} ${a.name}: ${m}`),
+      });
+      if (Object.keys(counts).length) ingested.push({ town: t.id, pack: a.name, counts });
+    }
+    links += await linkTown(sql, t.id);
+  }
+  return { installed, ingested, links };
+}
+
+/** Withdraws a pack version: its claims stop counting, and the pack falls back to its newest earlier version. */
+export async function revokePackVersion(
+  sql: Sql,
+  name: string,
+  version: string,
+  reason: string,
+): Promise<void> {
+  await sql.begin(async (tx) => {
+    const [v] = await tx`SELECT v.id, v.pack_id FROM pack_versions v JOIN packs p ON p.id = v.pack_id
+      WHERE p.name = ${name} AND v.version = ${version}`;
+    if (!v) throw new Error(`no pack version ${name}@${version}`);
+    await tx`UPDATE pack_versions SET status = 'revoked', revoked_at = now(), revoked_reason = ${reason} WHERE id = ${v.id}`;
+    const [prev] = await tx`SELECT id FROM pack_versions WHERE pack_id = ${v.pack_id} AND status <> 'revoked'
+      ORDER BY installed_at DESC LIMIT 1`;
+    if (prev) {
+      await tx`UPDATE pack_versions SET status = 'active' WHERE id = ${prev.id}`;
+      await tx`UPDATE town_packs SET active_version_id = ${prev.id} WHERE pack_id = ${v.pack_id}`;
+    } else await tx`UPDATE town_packs SET enabled = false WHERE pack_id = ${v.pack_id}`;
+  });
+}

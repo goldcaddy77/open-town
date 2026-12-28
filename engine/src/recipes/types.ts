@@ -1,0 +1,77 @@
+// The recipe contract. A recipe turns one layer's published features into scene objects, plus what
+// the walk needs from them: solids to collide with and paths to walk along. A layer names its
+// recipe in data; a new look is a new recipe, written once and reused by every layer that wants it.
+import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
+import type * as THREE from "three";
+
+export interface RecipeContext {
+  frame: Projector;
+  settings: Record<string, unknown>;
+  /** Shared materials from the carried finishes module, keyed by name. */
+  materials: Record<string, { mat: THREE.Material; w: number; h: number }>;
+  /** A small, stable integer from a string, for deterministic variety. */
+  hash(s: string): number;
+  /** Lower quality for phones: fewer shadow casters, simpler props. */
+  lowPower: boolean;
+}
+
+/** A footprint the walker cannot enter, as a ring in local metres. */
+export interface Solid {
+  id: string;
+  ring: [number, number][];
+}
+
+/** A walkable centreline in local metres. */
+export interface Walkway {
+  id: string;
+  name: string;
+  line: [number, number][];
+}
+
+export interface Built {
+  object: THREE.Object3D;
+  /** For picking: which feature a mesh triangle belongs to. */
+  pickables: { mesh: THREE.Mesh; owner(faceIndex: number): number }[];
+  features: ChunkFeature[];
+  solids?: Solid[];
+  walkways?: Walkway[];
+}
+
+export interface Recipe {
+  name: string;
+  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built;
+}
+
+export function defineRecipe(r: Recipe): Recipe {
+  return r;
+}
+
+/** Number attribute named by the spec (falling back to a standard key), or null. */
+export function num(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: string): number | null {
+  const key = typeof spec[specKey] === "string" ? (spec[specKey] as string) : fallbackKey;
+  const v = f.properties[key];
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+/** Outer rings of a polygon feature in local metres (east, north). */
+export function ringsOf(f: ChunkFeature, frame: Projector): [number, number][][] {
+  const g = f.geometry;
+  const polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+  return polys.map((p) =>
+    p[0]!.map(([lon, lat]) => frame.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
+  );
+}
+
+export function linesOf(f: ChunkFeature, frame: Projector): [number, number][][] {
+  const g = f.geometry;
+  const lines = g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+  return lines.map((l) =>
+    l.map(([lon, lat]) => frame.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
+  );
+}
+
+export function pointOf(f: ChunkFeature, frame: Projector): [number, number] | null {
+  const g = f.geometry;
+  if (g.type !== "Point") return null;
+  return frame.toLocal(g.coordinates[0]!, g.coordinates[1]!, 0).slice(0, 2) as [number, number];
+}
