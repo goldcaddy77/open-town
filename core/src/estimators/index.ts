@@ -2,10 +2,21 @@
 // Generic rules only; every table and number comes from settings (core defaults, overridden by the
 // town pack). A pick that needs variety is seeded by the entity's stable key, so it holds across
 // releases. Measured values are never touched: an estimate is written only where nothing else is.
+import type { Projector } from "@opentown/contracts";
+import {
+  type Door,
+  type DoorStyle,
+  estimateDoors,
+  estimateWalks,
+  type NearRoad,
+  type WalkStyle,
+} from "./entrances";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 
 export interface EstimateInput {
   settings: Record<string, unknown>;
+  /** The town's frame; doors and walks are stored as longitude and latitude. */
+  frame?: Projector;
   buildings: {
     entity_id: string;
     stable_key: string;
@@ -13,6 +24,8 @@ export interface EstimateInput {
     ring: [number, number][];
     /** True bearing from the building to its nearest road centreline, degrees. */
     front_bearing_deg: number | null;
+    /** What stands and runs around the building, in local metres, for doors and walks. */
+    site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
     /** Per-home records linked to the building, address points inside it, and nearby ones. */
@@ -158,6 +171,8 @@ export function estimate(input: EstimateInput): Estimate[] {
       });
       if (h) add("homes", h, "records and address points; arrangement and sides estimated", source_id);
     }
+    if (input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
+      addEntrances(b, input.frame, s, add);
     const year = num(v["built.year"]);
     const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
     const swatches = era?.length ? era : palette;
@@ -188,4 +203,112 @@ export function estimate(input: EstimateInput): Estimate[] {
     }
   }
   return out;
+}
+
+type Add = (key: string, value: unknown, note: string, source_id?: string | null) => void;
+
+const DEFAULT_DOOR: DoorStyle = { material: "wood", color: "#7a5a3c", width_m: 1, height_m: 2.1 };
+const DEFAULT_WALK: WalkStyle = { material: "concrete", color: "#c9c9c4", width_m: 1 };
+
+/** A published door: where it is (longitude, latitude), which way it faces, and its steps. */
+export interface PublishedDoor {
+  home: number | null;
+  position: [number, number];
+  bearing_deg: number;
+  steps: number;
+  rise_m: number;
+}
+
+/**
+ * Door positions, door style and walk paths, each its own field. A field that already has a value
+ * (measured, photographed, or corrected) is kept, and a walk is estimated from the doors as they
+ * stand, so replacing a door moves its walk too.
+ */
+function addEntrances(
+  b: EstimateInput["buildings"][number],
+  frame: Projector,
+  s: Record<string, unknown>,
+  add: Add,
+) {
+  const v = b.values;
+  const site = b.site!;
+  const homes = (v.homes as { homes?: { span: [number, number] | null }[] } | undefined)?.homes ?? [];
+  const toLocal = (p: [number, number]): [number, number] =>
+    frame.toLocal(p[0], p[1], 0).slice(0, 2) as [number, number];
+  const toGeo = (p: [number, number]): [number, number] => {
+    const g = frame.toLonLat(p[0], p[1], 0);
+    return [Math.round(g[0]! * 1e8) / 1e8, Math.round(g[1]! * 1e8) / 1e8];
+  };
+  const input = {
+    ring: b.ring,
+    front_bearing_deg: num(v["frame.front_bearing_deg"]),
+    homes,
+    others: site.others,
+    roads: site.roads,
+    lots: site.lots,
+    walk_width_m: Math.max(
+      0.3,
+      Number((s["estimate.walk"] as WalkStyle | undefined)?.width_m) || DEFAULT_WALK.width_m,
+    ),
+    foundation_m: num(s["estimate.foundation_m"]) ?? 0.6,
+    step_rise_m: num(s["estimate.step_rise_m"]) ?? 0.18,
+    default_surface_m: num(s["estimate.road_surface_m"]) ?? 7,
+  };
+  let doors: Door[];
+  const given = v["door.positions"];
+  if (Array.isArray(given)) {
+    doors = (given as PublishedDoor[])
+      .filter(
+        (d) =>
+          d &&
+          Array.isArray(d.position) &&
+          Number.isFinite(d.position[0]) &&
+          Number.isFinite(d.position[1]) &&
+          Number.isFinite(d.bearing_deg),
+      )
+      .map((d) => {
+        const [e, n] = toLocal(d.position);
+        return {
+          home: d.home ?? null,
+          e,
+          n,
+          bearing_deg: d.bearing_deg,
+          steps: d.steps ?? 0,
+          rise_m: d.rise_m ?? 0,
+        };
+      });
+  } else {
+    doors = estimateDoors(input);
+    if (doors.length)
+      add(
+        "door.positions",
+        doors.map(
+          (d): PublishedDoor => ({
+            home: d.home,
+            position: toGeo([d.e, d.n]),
+            bearing_deg: d.bearing_deg,
+            steps: d.steps,
+            rise_m: d.rise_m,
+          }),
+        ),
+        "on the wall facing the street, one per home",
+      );
+  }
+  if (!doors.length) return;
+  const style = (s["estimate.door"] ?? {}) as Partial<DoorStyle>;
+  add("door.style", { ...DEFAULT_DOOR, ...style }, "a plain wooden door");
+  const walkStyle = { ...DEFAULT_WALK, ...((s["estimate.walk"] ?? {}) as Partial<WalkStyle>) };
+  if (v["front_walk.paths"] === undefined) {
+    const walks = estimateWalks(input, doors);
+    add(
+      "front_walk.paths",
+      walks.map((w) => ({
+        home: w.home,
+        path: w.path.map(toGeo),
+        reaches_sidewalk: w.reaches_sidewalk,
+        ...walkStyle,
+      })),
+      "from each door straight to the sidewalk, clear of other buildings",
+    );
+  }
 }

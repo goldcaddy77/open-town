@@ -15,8 +15,10 @@ import {
 } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { type EstimateInput, estimate } from "../estimators";
+import { type NearRoad, pointInRing } from "../estimators/entrances";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
-import { joinLabels } from "./join";
+import { boxOf, Grid } from "./grid";
+import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
 
 export interface ResolveResult {
@@ -30,8 +32,10 @@ const CODE_FILES = [
   "resolve/index.ts",
   "resolve/pick.ts",
   "resolve/join.ts",
+  "resolve/grid.ts",
   "estimators/index.ts",
   "estimators/homes.ts",
+  "estimators/entrances.ts",
 ];
 export function codeFingerprint(): string {
   const h = createHash("sha256");
@@ -158,11 +162,70 @@ async function writeClaims(
   }
 }
 
-function applyDerive(
+const STREET_KEY = "address.street";
+
+/** The street name a record's value carries, as text. */
+const streetOf = (base: Map<string, Map<string, Winner>>, id: string, key: string) => {
+  const v = base.get(id)?.get(key)?.value;
+  return typeof v === "string" && v.trim() ? v : null;
+};
+
+/** Buildings whose joined records sit on more than one street: the corners. */
+export function cornerBuildings(
   rules: DeriveRule[],
   kinds: Map<string, string>,
   links: { from: string; to: string; rel: string }[],
   base: Map<string, Map<string, Winner>>,
+): string[] {
+  const joined = new Set(
+    rules.filter((r) => r.rule === "join_distinct").map((r) => `${r.via}\u0000${r.entity_kind}`),
+  );
+  const streets = new Map<string, Set<string>>();
+  for (const l of links) {
+    if (!joined.has(`${l.rel}\u0000${kinds.get(l.from)}`)) continue;
+    const st = streetOf(base, l.to, STREET_KEY);
+    if (!st) continue;
+    let set = streets.get(l.from);
+    if (!set) streets.set(l.from, (set = new Set()));
+    set.add(st.trim().toUpperCase().replace(/\s+/g, " "));
+  }
+  return [...streets].filter(([, set]) => set.size > 1).map(([id]) => id);
+}
+
+/**
+ * For each building, the name of the street it faces: the nearest road's name. A corner building
+ * joins only the address points on this street, so its title stays short.
+ */
+async function facingStreets(
+  sql: Sql,
+  townId: string,
+  roadKinds: string[],
+  base: Map<string, Map<string, Winner>>,
+  ids: string[],
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  if (!ids.length || !roadKinds.length) return out;
+  const rows = await sql<{ id: string; road: string | null }[]>`
+    SELECT b.id::text AS id, (
+      SELECT rg.entity_id::text FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(roadKinds)}
+      ORDER BY rg.geom <-> fp.geom LIMIT 1) AS road
+    FROM unnest(${ids}::uuid[]) AS b(id)
+    JOIN LATERAL (SELECT geom FROM resolved_geometry WHERE entity_id = b.id AND role = 'footprint' LIMIT 1) fp ON true`;
+  for (const r of rows) {
+    const name = r.road ? streetOf(base, r.road, "road.name") : null;
+    if (name) out.set(r.id, name);
+  }
+  return out;
+}
+
+export function applyDerive(
+  rules: DeriveRule[],
+  kinds: Map<string, string>,
+  links: { from: string; to: string; rel: string }[],
+  base: Map<string, Map<string, Winner>>,
+  /** The street each building faces, where known (see `facingStreets`). */
+  facing: Map<string, string> = new Map(),
 ) {
   const out: {
     entity_id: string;
@@ -185,9 +248,20 @@ function applyDerive(
     for (const [from, tos] of targets) {
       // A derived copy only fills a gap; a copy as strong as its source competes with what is there.
       if (!strong && base.get(from)?.has(rule.key)) continue;
-      const vals = tos
-        .map((t) => base.get(t)?.get(rule.from_key))
-        .filter((w): w is Winner => !!w)
+      let cands = tos
+        .map((t) => ({ t, w: base.get(t)?.get(rule.from_key) }))
+        .filter((c): c is { t: string; w: Winner } => !!c.w);
+      // A corner building joins only the points on the street it faces (when any are).
+      const front = rule.rule === "join_distinct" ? facing.get(from) : undefined;
+      if (front) {
+        const onFront = cands.filter((c) => {
+          const st = streetOf(base, c.t, STREET_KEY);
+          return st !== null && sameStreet(st, front);
+        });
+        if (onFront.length) cands = onFront;
+      }
+      const vals = cands
+        .map((c) => c.w)
         // Strongest first, then by value, so the copy never depends on link order.
         .sort(compare);
       if (!vals.length) continue;
@@ -259,7 +333,9 @@ export async function resolveTown(
       const base = resolveAll(await loadClaims(tx, townId, true), pins);
       const rules = versions.flatMap((v) => v.manifest.derive ?? []);
       const links = await currentLinks(tx, townId);
-      const d = applyDerive(rules, kinds, links, base);
+      const corners = cornerBuildings(rules, kinds, links, base);
+      const facing = await facingStreets(tx, townId, roadKindsOf(versions), base, corners);
+      const d = applyDerive(rules, kinds, links, base, facing);
       if (derived.fresh) await writeClaims(tx, derived.id, d);
       for (const r of d) {
         let m = base.get(r.entity_id);
@@ -350,6 +426,12 @@ export async function currencyCheck(sql: Sql, townId: string): Promise<number> {
   return r.count;
 }
 
+/** Entity kinds drawn as roads. */
+function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
+  const layers = versions.flatMap((v) => v.manifest.layers ?? []);
+  return [...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind))];
+}
+
 async function estimateInput(
   sql: Sql,
   townId: string,
@@ -361,9 +443,7 @@ async function estimateInput(
   const buildingKinds = [
     ...new Set(layers.filter((l) => l.render?.recipe === "building").map((l) => l.entity_kind)),
   ];
-  const roadKinds = [
-    ...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
-  ];
+  const roadKinds = roadKindsOf(versions);
   if (!buildingKinds.length) return { buildings: [], settings };
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
@@ -385,15 +465,37 @@ async function estimateInput(
         FROM roads r ORDER BY r.geom <-> fp.geom LIMIT 1) AS front
     FROM fp`;
   const homes = await homesInput(sql, townId, layers, base, P);
+  const rings = rows.map((r) =>
+    (JSON.parse(r.ring).coordinates as [number, number][]).map(
+      ([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
+    ),
+  );
+  const parcelKinds = [
+    ...new Set(
+      layers
+        .filter((l) => l.render?.recipe === "building")
+        .flatMap((l) => l.links.filter((k) => k.rel === "on_parcel").map((k) => k.to_kind)),
+    ),
+  ];
+  const site = await siteInput(
+    sql,
+    townId,
+    roadKinds,
+    parcelKinds,
+    base,
+    P,
+    rows.map((r) => r.id),
+    rings,
+  );
   return {
     settings,
-    buildings: rows.map((r) => {
-      const ring = (JSON.parse(r.ring).coordinates as [number, number][]).map(
-        ([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
-      );
+    frame: P,
+    buildings: rows.map((r, i) => {
+      const ring = rings[i]!;
       const vals: Record<string, unknown> = {};
       for (const [k, w] of base.get(r.id) ?? []) vals[k] = w.value;
       return {
+        site: site(i),
         entity_id: r.id,
         stable_key: r.stable_key,
         ring,
@@ -402,6 +504,111 @@ async function estimateInput(
         homes: homes(r.id, ring),
       };
     }),
+  };
+}
+
+/** How far around a building its doors and walks look for other buildings, lots and roads. */
+const SITE_M = 60;
+
+type Pt = [number, number];
+
+/**
+ * For each building (by row): the other footprints, the neighbours' lots and the roads within reach,
+ * in local metres, for placing its walk. Lots are the outlines of the parcels buildings stand on
+ * (`on_parcel`); a parcel the building is linked to, or stands inside, is its own and not listed.
+ * Roads carry the widths that put the sidewalk's edge. Everything is looked up on a grid by box.
+ */
+async function siteInput(
+  sql: Sql,
+  townId: string,
+  roadKinds: string[],
+  parcelKinds: string[],
+  base: Map<string, Map<string, Winner>>,
+  P: ReturnType<typeof projector>,
+  ids: string[],
+  rings: Pt[][],
+) {
+  const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
+  const roads: { road: NearRoad; box: ReturnType<typeof boxOf> }[] = [];
+  const roadGrid = new Grid<(typeof roads)[number]>(100);
+  if (roadKinds.length)
+    for (const r of await sql<{ id: string; geom: string }[]>`
+      SELECT rg.entity_id AS id, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom
+      FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(roadKinds)}`) {
+      const g = r.geom
+        ? (JSON.parse(r.geom) as { type: string; coordinates: number[][] | number[][][] })
+        : null;
+      if (!g) continue;
+      const lines =
+        g.type === "LineString"
+          ? [g.coordinates as number[][]]
+          : g.type === "MultiLineString"
+            ? (g.coordinates as number[][][])
+            : [];
+      const w = (k: string) => {
+        const v = base.get(r.id)?.get(k)?.value;
+        return typeof v === "number" && Number.isFinite(v) ? v : null;
+      };
+      for (const l of lines) {
+        const line = local(l);
+        const item = {
+          road: {
+            line,
+            surface_width_m: w("road.surface_width_m"),
+            sidewalk_left_m: w("road.sidewalk_left_m"),
+            sidewalk_right_m: w("road.sidewalk_right_m"),
+          },
+          box: boxOf(line),
+        };
+        roads.push(item);
+        roadGrid.add(item, item.box);
+      }
+    }
+  // Lots: each parcel's outer rings, and which parcels each building is linked to.
+  const lots: { id: string; rings: Pt[][]; box: ReturnType<typeof boxOf> }[] = [];
+  const lotGrid = new Grid<(typeof lots)[number]>(100);
+  const own = new Map<string, Set<string>>();
+  if (parcelKinds.length) {
+    for (const r of await sql<{ id: string; geom: string }[]>`
+      SELECT rg.entity_id AS id, ST_AsGeoJSON(ST_Multi(rg.geom)) AS geom
+      FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(parcelKinds)}`) {
+      const g = JSON.parse(r.geom) as { type: string; coordinates: number[][][][] };
+      if (g.type !== "MultiPolygon") continue;
+      const outer = g.coordinates.map((poly) => local(poly[0]!));
+      const lot = { id: r.id, rings: outer, box: boxOf(outer.flat()) };
+      lots.push(lot);
+      lotGrid.add(lot, lot.box);
+    }
+    for (const l of await currentLinks(sql, townId))
+      if (l.rel === "on_parcel") {
+        let set = own.get(l.from);
+        if (!set) own.set(l.from, (set = new Set()));
+        set.add(l.to);
+      }
+  }
+  const boxes = rings.map((r) => boxOf(r));
+  const ringGrid = new Grid<number>(100);
+  for (const [j, b] of boxes.entries()) ringGrid.add(j, b);
+  const centre = rings.map(
+    (r) => [r.reduce((t, p) => t + p[0], 0) / r.length, r.reduce((t, p) => t + p[1], 0) / r.length] as Pt,
+  );
+  return (i: number) => {
+    const c = centre[i]!;
+    const mine = own.get(ids[i]!);
+    return {
+      others: ringGrid
+        .near(boxes[i]!, SITE_M + 40)
+        .filter((j) => j !== i)
+        .map((j) => rings[j]!),
+      // The roads whose boxes come within reach of any part of the building, not just its middle.
+      roads: roadGrid.near(boxes[i]!, SITE_M).map((x) => x.road),
+      lots: lotGrid
+        .near(boxes[i]!, SITE_M)
+        .filter((l) => !mine?.has(l.id) && !l.rings.some((r) => pointInRing(c, r)))
+        .flatMap((l) => l.rings),
+    };
   };
 }
 

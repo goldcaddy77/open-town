@@ -89,6 +89,10 @@ const addresses: unknown[] = [];
 // first), and two flats one above the other under one number. Their address points sit inside the
 // house, as a town's address points do.
 const roll: unknown[] = [];
+// Each house's lot: from the edge of the right of way (7 m off the street's line) to well behind the
+// house, a little wider than the house, with a gap to the next lot. The sidewalk lies in the strip
+// between the lot and the street.
+const lots: unknown[] = [];
 const homesOf: Record<number, { acct: string; hno: string; flat: string; levels: string; use: string }[]> = {
   9: [{ acct: "R-9", hno: "9", flat: "", levels: "2", use: "Detached" }],
   11: [
@@ -136,6 +140,21 @@ for (const side of [1, -1]) {
         lot: `L-${num}`,
       },
       geometry: { type: "Polygon", coordinates: [ring(pts)] },
+    });
+    lots.push({
+      type: "Feature",
+      properties: { lot: `L-${num}` },
+      geometry: {
+        type: "Polygon",
+        coordinates: [
+          ring([
+            [along - w / 2 - 1.5, side * 7 + tilt],
+            [along + w / 2 + 1.5, side * 7 + tilt],
+            [along + w / 2 + 1.5, n1 + side * 8],
+            [along - w / 2 - 1.5, n1 + side * 8],
+          ]),
+        ],
+      },
     });
     const rows = homesOf[num];
     const no = numberOf[num] ?? String(num);
@@ -301,6 +320,7 @@ writeFileSync(join(tv, "streets.geojson"), fc(streetFeatures));
 writeFileSync(join(tv, "structures.geojson"), fc(houses));
 writeFileSync(join(tv, "addresses.geojson"), fc(addresses));
 writeFileSync(join(tv, "roll.geojson"), fc(roll));
+writeFileSync(join(tv, "lots.geojson"), fc(lots));
 const bz = join(root, "..", "extra-packs", "zz-benches", "data");
 mkdirSync(bz, { recursive: true });
 writeFileSync(join(bz, "benches.geojson"), fc(benches));

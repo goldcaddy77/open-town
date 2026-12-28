@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "kind": "core",
   "title": "Open Town core attributes and defaults",
   "description": "The attribute keys the engine's recipes and the estimators read, and default settings a town pack may override.",
@@ -31,6 +31,9 @@
     { "key": "trim.color", "type": "string", "label": "Trim colour", "contributable": true },
     { "key": "frame.front_bearing_deg", "type": "number", "unit": "deg", "label": "Facing", "contributable": true },
     { "key": "openings.front", "type": "json", "label": "Windows and door (front)", "contributable": true },
+    { "key": "door.positions", "type": "json", "label": "Front doors", "contributable": true },
+    { "key": "door.style", "type": "json", "label": "Door style", "contributable": true },
+    { "key": "front_walk.paths", "type": "json", "label": "Front walks", "contributable": true },
     { "key": "road.name", "type": "string", "label": "Street" },
     { "key": "road.surface_width_m", "type": "number", "unit": "m", "label": "Road width" },
     { "key": "road.row_width_m", "type": "number", "unit": "m", "label": "Right of way" },
@@ -49,6 +52,10 @@
     "estimate.default_height_m": 7,
     "estimate.eave_share_of_height": 0.72,
     "estimate.foundation_m": 0.6,
+    "estimate.step_rise_m": 0.18,
+    "estimate.road_surface_m": 7,
+    "estimate.door": { "material": "wood", "color": "#7a5a3c", "width_m": 1, "height_m": 2.1 },
+    "estimate.walk": { "material": "concrete", "color": "#c9c9c4", "width_m": 1 },
     "estimate.palette": [
       { "wall_material": "wood", "wall_color": "#e9e4d8", "trim_color": "#ffffff", "roof_color": "#4d4f55", "weight": 3 },
       { "wall_material": "wood", "wall_color": "#c9d3d6", "trim_color": "#f6f4ee", "roof_color": "#3f4146", "weight": 2 },

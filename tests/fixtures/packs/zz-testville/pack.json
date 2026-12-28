@@ -11,6 +11,7 @@
     { "key": "structures", "connector": "geojson-file", "path": "data/structures.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council survey" },
     { "key": "addresses", "connector": "geojson-file", "path": "data/addresses.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
     { "key": "roll", "connector": "geojson-file", "path": "data/roll.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville rating roll" },
+    { "key": "lots", "connector": "geojson-file", "path": "data/lots.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
     { "key": "streets", "connector": "geojson-file", "path": "data/streets.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" }
   ],
   "town": {
@@ -45,7 +46,8 @@
       "geometry_as_of": "2001-06-30",
       "links": [
         { "rel": "contains", "to_kind": "address", "contains": true },
-        { "rel": "has_record", "to_kind": "home", "match": "parcel.loc_id" }
+        { "rel": "has_record", "to_kind": "home", "match": "parcel.loc_id" },
+        { "rel": "on_parcel", "to_kind": "parcel", "match": "parcel.loc_id" }
       ],
       "render": { "recipe": "building" },
       "inspect": {
@@ -80,6 +82,18 @@
         "home.unit": { "from": "flat" },
         "home.storeys": { "from": "levels", "type": "number" },
         "home.type": { "from": "use" }
+      },
+      "method": "recorded"
+    },
+    {
+      "key": "lots",
+      "title": "Lots",
+      "entity_kind": "parcel",
+      "geometry": "polygon",
+      "from": "lots",
+      "id": "lot",
+      "fields": {
+        "parcel.loc_id": { "from": "lot" }
       },
       "method": "recorded"
     },
