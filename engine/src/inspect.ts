@@ -14,11 +14,35 @@ const METHOD_WORDS: Record<string, string> = {
   surveyed: "Surveyed",
   measured: "Measured",
   observed_photo: "Checked against a photo",
+  seen: "Seen on site",
   recorded: "Recorded",
   reported: "Reported",
   derived: "From linked records",
   estimated: "Estimated",
 };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** 2026-12-20 as "20 Dec 2026"; anything else as written. */
+export function plainDate(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  return m && MONTHS[Number(m[2]) - 1] ? `${Number(m[3])} ${MONTHS[Number(m[2]) - 1]} ${m[1]}` : iso;
+}
+
+/** "Seen on site, field visit, 20 Dec 2026": who saw it keeps its own capitals; a source's title does not. */
+export function provenanceWords(
+  prov: readonly (string | null | undefined)[] | undefined,
+  source: { title: string } | undefined,
+): string {
+  const method = prov?.[0] ?? "recorded";
+  const seen = method === "seen";
+  return [
+    METHOD_WORDS[method] ?? method,
+    source ? (seen ? source.title : source.title.toLowerCase()) : null,
+    seen && prov?.[3] ? plainDate(prov[3]) : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
 
 function formatValue(v: unknown, unit: string | null, lengths: LengthUnit[]): string {
   if (v === null || v === undefined) return "";
@@ -160,6 +184,9 @@ export function entranceNote(prov: Record<string, readonly unknown[] | undefined
   return null;
 }
 
+/** Said when the town's outline was recorded in or before the year the house was built. */
+export const OLD_OUTLINE = "The town's outline may show the house that stood here before.";
+
 export function inspectFeature(
   manifest: ReleaseManifest,
   layer: ReleaseLayer,
@@ -178,9 +205,7 @@ export function inspectFeature(
     const prov = p._p[key];
     const method = prov?.[0] ?? "recorded";
     const source = prov?.[2] ? sources.get(prov[2]) : undefined;
-    const provenance = [METHOD_WORDS[method] ?? method, source ? source.title.toLowerCase() : null]
-      .filter(Boolean)
-      .join(", ");
+    const provenance = provenanceWords(prov, source);
     rows.push({
       key,
       label: def?.label ?? key,
@@ -190,10 +215,7 @@ export function inspectFeature(
     });
   }
   const notes: string[] = [];
-  if (p._f?.currency === "possibly_outdated")
-    notes.push(
-      `Outline may be out of date: the outline was recorded ${String(p._f.geometry_as_of ?? "").slice(0, 7)} and the building is dated ${String(p._f.built_year ?? "")}.`,
-    );
+  if (p._f?.currency === "possibly_outdated") notes.push(OLD_OUTLINE);
   if (p._f?.detail_cap) notes.push("Shown at public-record detail only, at the owner's request.");
   const geom = p._p._geometry;
   if (geom) {

@@ -174,9 +174,9 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     let n = 0;
     for (const c of manifest.claims) {
       const r =
-        await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note)
+        await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note, source_id)
         SELECT e.id, ${c.key}, ${sql.json(c.value as never)}, ${versionId}, ${c.method}, ${c.confidence}, ${c.as_of ?? null},
-          ${c.note ?? null}
+          ${c.note ?? null}, ${c.source ? (sourceIds.get(c.source) ?? null) : null}
         FROM entities e WHERE e.town_id = ${townId} AND e.kind = ${c.entity.kind} AND e.stable_key = ${c.entity.stable_key}`;
       n += r.count;
     }

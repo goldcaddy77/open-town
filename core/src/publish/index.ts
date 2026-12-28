@@ -153,9 +153,12 @@ export async function publishTown(
           method: string;
           confidence: string;
           source_key: string | null;
+          seen_on: string | null;
         }[]
       >`
-        SELECT entity_id, key, value, method, confidence, source_key FROM resolved WHERE entity_id IN ${sql(ids)} ORDER BY key`;
+        SELECT r.entity_id, r.key, r.value, r.method, r.confidence, r.source_key,
+          CASE WHEN r.method = 'seen' THEN to_char(c.as_of, 'YYYY-MM-DD') END AS seen_on
+        FROM resolved r JOIN claims c ON c.id = r.claim_id WHERE r.entity_id IN ${sql(ids)} ORDER BY r.key`;
       const capped = new Set(
         (
           await sql`SELECT entity_id FROM entity_restrictions WHERE active AND kind = 'detail_cap' AND entity_id IN ${sql(ids)}`
@@ -177,14 +180,25 @@ export async function publishTown(
           if (!publicKeys.has(v.key) || (v.source_key && forbidden.has(v.source_key))) continue;
           if (
             capped.has(r.id) &&
-            (!MASSING.test(v.key) || v.method === "estimated" || v.method === "observed_photo")
+            (!MASSING.test(v.key) ||
+              v.method === "estimated" ||
+              v.method === "observed_photo" ||
+              v.method === "seen")
           )
             continue;
           props[v.key] = v.value;
-          props._p[v.key] = [v.method as never, v.confidence as never, v.source_key];
+          props._p[v.key] = v.seen_on
+            ? [v.method as never, v.confidence as never, v.source_key, v.seen_on]
+            : [v.method as never, v.confidence as never, v.source_key];
         }
-        props._p._geometry = [r.method as never, r.confidence as never, r.source_key];
+        // A house someone has seen is gone: the town's outline stays in the database, not on the map.
+        if (props["building.standing"] === false) continue;
         const flags: Record<string, unknown> = { ...((r.flags as object) ?? {}) };
+        // An outline older than the house may show the one before it: drawn as an estimate, never measured.
+        props._p._geometry =
+          flags.currency === "possibly_outdated"
+            ? ["estimated", "low", r.source_key]
+            : [r.method as never, r.confidence as never, r.source_key];
         if (capped.has(r.id)) flags.detail_cap = true;
         if (Object.keys(flags).length) props._f = flags;
         const feature: ChunkFeature = {

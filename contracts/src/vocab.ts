@@ -1,11 +1,16 @@
 // Closed value sets. Each tuple owns its type union; database columns holding them are plain text,
 // checked by the code that writes them.
 
-/** How a value is known, strongest first. Resolution ranks claims in exactly this order. */
+/**
+ * How a value is known, strongest first. `seen`: a person who has looked at the house says so (a
+ * correction, with who and when); it outranks the town's record until the town catches up.
+ * Resolution ranks claims in exactly this order.
+ */
 export const METHODS = [
   "surveyed",
   "measured",
   "observed_photo",
+  "seen",
   "recorded",
   "reported",
   "derived",
@@ -63,5 +68,5 @@ export const RECIPES = ["building", "ribbon", "prop", "tree"] as const;
 export type RecipeName = (typeof RECIPES)[number];
 
 /** Source protocols the core ships. A new protocol is a new connector (code, reviewed). */
-export const CONNECTORS = ["arcgis-featureserver", "geojson-file"] as const;
+export const CONNECTORS = ["arcgis-featureserver", "geojson-file", "observation"] as const;
 export type ConnectorName = (typeof CONNECTORS)[number];

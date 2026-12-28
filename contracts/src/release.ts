@@ -90,8 +90,11 @@ export const LivePointer = z.union([
 ]);
 export type LivePointer = z.infer<typeof LivePointer>;
 
-/** Provenance of one published value: method, confidence, source key (or null for estimates). */
-export const Provenance = z.tuple([z.enum(METHODS), z.enum(CONFIDENCE), z.string().nullable()]);
+/** Provenance of one published value: method, confidence, source key (or null for estimates), and for a seen value its date. */
+export const Provenance = z
+  .tuple([z.enum(METHODS), z.enum(CONFIDENCE), z.string().nullable()])
+  /** For a value someone has seen: the date they saw it (YYYY-MM-DD). */
+  .rest(z.string());
 export type Provenance = z.infer<typeof Provenance>;
 
 export const ChunkFeatureProps = z

@@ -14,6 +14,7 @@
 import { resolve as resolvePath } from "node:path";
 import { connect, provision } from "./db";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
+import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
 import { storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
@@ -64,7 +65,9 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
     const out = [];
     for (const t of await towns(sql, opts.town)) {
       const r = await resolveTown(sql, t, log);
-      log(`resolve ${t}: ${r.entities} entities, ${r.values} values, ${r.flagged} flagged`);
+      log(
+        `resolve ${t}: ${r.entities} entities, ${r.values} values, ${r.flagged} flagged, ${r.retired} corrections retired, ${r.conflicts} in conflict`,
+      );
       if (!(await publishedAreaCount(sql, t))) {
         const [row] = await sql`SELECT live_release_id IS NOT NULL AS live FROM towns WHERE id = ${t}`;
         // An area taken down must come off the web, not linger at its last release.
@@ -114,6 +117,17 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "flagged": {
+      // The houses whose outline may be older than the house, and the corrections in conflict with the town.
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, arg(all, "--town")))
+          console.log(JSON.stringify({ town: t, ...(await flaggedReport(sql, t)) }, null, 2));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
     case "publish": {
       const store = process.env.ARTIFACT_STORE_URL;
       if (!store) throw new Error("set ARTIFACT_STORE_URL");
@@ -156,7 +170,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | sync | resolve | publish | revoke | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | sync | resolve | flagged | publish | revoke | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
