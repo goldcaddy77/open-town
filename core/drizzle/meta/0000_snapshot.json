@@ -1,5 +1,5 @@
 {
-  "id": "1991661e-c877-442a-8704-49beb0af475d",
+  "id": "d0607137-e2e1-40d6-9024-f50b3875dbc5",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -945,6 +945,93 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.ingest_runs": {
+      "name": "ingest_runs",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "town_id": {
+          "name": "town_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pack_version_id": {
+          "name": "pack_version_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "counts": {
+          "name": "counts",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "ingest_runs_town_id_towns_id_fk": {
+          "name": "ingest_runs_town_id_towns_id_fk",
+          "tableFrom": "ingest_runs",
+          "tableTo": "towns",
+          "columnsFrom": [
+            "town_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "ingest_runs_pack_version_id_pack_versions_id_fk": {
+          "name": "ingest_runs_pack_version_id_pack_versions_id_fk",
+          "tableFrom": "ingest_runs",
+          "tableTo": "pack_versions",
+          "columnsFrom": [
+            "pack_version_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "ingest_runs_town_id_pack_version_id_unique": {
+          "name": "ingest_runs_town_id_pack_version_id_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "town_id",
+            "pack_version_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.layers": {
       "name": "layers",
       "schema": "",
@@ -1160,8 +1247,8 @@
           "primaryKey": false,
           "notNull": false
         },
-        "created_at": {
-          "name": "created_at",
+        "installed_at": {
+          "name": "installed_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,
@@ -1240,6 +1327,12 @@
           "primaryKey": false,
           "notNull": true
         },
+        "default_license_id": {
+          "name": "default_license_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -1249,7 +1342,21 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "packs_default_license_id_licenses_id_fk": {
+          "name": "packs_default_license_id_licenses_id_fk",
+          "tableFrom": "packs",
+          "tableTo": "licenses",
+          "columnsFrom": [
+            "default_license_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "packs_name_unique": {
@@ -1544,8 +1651,8 @@
           "primaryKey": false,
           "notNull": true
         },
-        "created_at": {
-          "name": "created_at",
+        "started_at": {
+          "name": "started_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": true,

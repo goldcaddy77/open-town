@@ -1,0 +1,379 @@
+// Publish: for each published coverage area, select whole entities, assign each to the grid chunk
+// holding its centroid, and write chunks and a release manifest as content-addressed blobs. Then
+// flip the town's one mutable pointer. A release is immutable and records what it was built from.
+import { createHash } from "node:crypto";
+import {
+  type CameraSpec,
+  type Chunk,
+  type ChunkFeature,
+  type ChunkIndex,
+  type PackManifest,
+  projector,
+  RELEASE_SCHEMA,
+  type ReleaseArea,
+  type ReleaseLayer,
+  ReleaseManifest,
+  type Where,
+} from "@opentown/contracts";
+import type { Sql } from "../db";
+import { matchesWhere } from "../ingest";
+import { townSettings } from "../resolve";
+import type { Store } from "../store";
+
+export interface PublishResult {
+  seq: number;
+  releaseId: string;
+  manifestUrl: string;
+  areas: { slug: string; entities: Record<string, number> }[];
+  bytes: number;
+}
+
+const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
+const round7 = (n: number) => Math.round(n * 1e7) / 1e7;
+
+function roundCoords(g: unknown): unknown {
+  if (Array.isArray(g))
+    return typeof g[0] === "number" ? g.map((n) => round7(n as number)) : g.map(roundCoords);
+  return g;
+}
+
+interface LayerRow {
+  key: string;
+  title: string;
+  entity_kind: string;
+  geometry_type: "point" | "line" | "polygon";
+  render: ReleaseLayer["render"];
+  inspect: ReleaseLayer["inspect"];
+}
+
+/** Keys an entity under a detail cap keeps: its public-record massing, nothing estimated or contributed. */
+const MASSING = /^height\./;
+
+export async function publishTown(
+  sql: Sql,
+  townId: string,
+  store: Store,
+  log?: (m: string) => void,
+): Promise<PublishResult> {
+  const [town] = await sql`SELECT * FROM towns WHERE id = ${townId}`;
+  if (!town) throw new Error(`no town ${townId}`);
+  if (town.origin_lon === null)
+    throw new Error(`town ${townId} has no boundary yet: ingest its town pack first`);
+  const [run] = await sql`SELECT id FROM resolve_runs WHERE town_id = ${townId} AND finished_at IS NOT NULL
+    ORDER BY finished_at DESC LIMIT 1`;
+  if (!run) throw new Error(`town ${townId} has not been resolved`);
+  const settings = await townSettings(sql, townId);
+  const P = projector({ lon: town.origin_lon, lat: town.origin_lat, h_m: 0 });
+  const chunkSize = Number(settings["publish.chunk_size_m"] ?? 200);
+  const eye = Number(settings["walk.eye_height_m"] ?? 1.6);
+
+  const versions = await sql<
+    { id: string; name: string; version: string; precedence: number; manifest: PackManifest }[]
+  >`
+    SELECT v.id, p.name, v.version, tp.precedence, v.manifest FROM town_packs tp
+    JOIN pack_versions v ON v.id = tp.active_version_id JOIN packs p ON p.id = tp.pack_id
+    WHERE tp.town_id = ${townId} AND tp.enabled AND v.status <> 'revoked' ORDER BY tp.precedence DESC, p.name`;
+  const versionIds = versions.map((v) => v.id);
+  const layers = await sql<LayerRow[]>`
+    SELECT key, title, entity_kind, geometry_type, render, inspect FROM layers
+    WHERE pack_version_id IN ${sql(versionIds)} ORDER BY key`;
+  const drawn = layers.filter((l) => l.render);
+  const sources =
+    await sql`SELECT s.key, s.title, s.publisher, s.url, s.attribution, l.id AS license, l.url AS license_url,
+      l.redistribution
+    FROM sources s JOIN licenses l ON l.id = s.license_id WHERE s.pack_version_id IN ${sql(versionIds)} ORDER BY s.key`;
+  const forbidden = new Set(
+    sources.filter((s) => s.redistribution === "forbidden").map((s) => s.key as string),
+  );
+  const attrs = await sql<
+    { key: string; label: string; value_type: string; unit: string | null; public: boolean }[]
+  >`
+    SELECT key, label, value_type, unit, public FROM attribute_defs`;
+  const publicKeys = new Set(attrs.filter((a) => a.public).map((a) => a.key));
+
+  const areaRows = await sql`SELECT * FROM coverage_areas WHERE town_id = ${townId} AND published
+    AND pack_version_id IN ${sql(versionIds)} ORDER BY is_default DESC, slug`;
+  if (!areaRows.length) throw new Error(`town ${townId} has no published coverage area`);
+
+  const chunks = new Map<string, Map<string, ChunkFeature[]>>();
+  const areas: ReleaseArea[] = [];
+  const counts: PublishResult["areas"] = [];
+  const placed = new Set<string>();
+
+  for (const a of areaRows) {
+    const sel = a.selector as { layer: string; where: Where; buffer_m: number };
+    const selLayer = layers.find((l) => l.key === sel.layer);
+    if (!selLayer) throw new Error(`area ${a.slug} selects from unknown layer ${sel.layer}`);
+    // Attribute conditions are evaluated in code against resolved values, the same function ingest uses.
+    const cands = await sql<{ id: string; vals: Record<string, unknown> }[]>`
+      SELECT e.id, COALESCE(jsonb_object_agg(r.key, r.value) FILTER (WHERE r.key IS NOT NULL), '{}') AS vals
+      FROM entities e LEFT JOIN resolved r ON r.entity_id = e.id
+      WHERE e.town_id = ${townId} AND e.kind = ${selLayer.entity_kind} GROUP BY e.id`;
+    const chosen = cands.filter((c) => matchesWhere(c.vals, sel.where)).map((c) => c.id);
+    if (!chosen.length) throw new Error(`area ${a.slug}: its selector matches nothing`);
+    const [geo] = await sql`
+      WITH u AS (
+        SELECT ST_Union(ST_Buffer(rg.geom::geography, ${sel.buffer_m})::geometry) AS g
+        FROM resolved_geometry rg WHERE rg.entity_id IN ${sql(chosen)}
+      )
+      SELECT ST_AsGeoJSON(g) AS area, ST_XMin(g) AS w, ST_YMin(g) AS s, ST_XMax(g) AS e, ST_YMax(g) AS n FROM u`;
+    await sql`UPDATE coverage_areas SET area = ST_SetSRID(ST_GeomFromGeoJSON(${geo!.area}), 4326) WHERE id = ${a.id}`;
+    const areaIds = new Set<string>();
+    const perLayer: Record<string, number> = {};
+    for (const l of drawn) {
+      // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
+      // so a walk ends where the published area ends.
+      const rows = await sql<
+        {
+          id: string;
+          stable_key: string;
+          geom: string;
+          flags: unknown;
+          method: string;
+          confidence: string;
+          source_key: string | null;
+        }[]
+      >`
+        SELECT e.id, e.stable_key, rg.flags, rg.method, rg.confidence, rg.source_key,
+          ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom
+        FROM resolved_geometry rg
+        JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind = ${l.entity_kind}
+        JOIN coverage_areas ca ON ca.id = ${a.id}
+        WHERE CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
+          ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END
+        ORDER BY e.stable_key`;
+      perLayer[l.key] = rows.length;
+      if (!rows.length) continue;
+      const ids = rows.map((r) => r.id);
+      const vals = await sql<
+        {
+          entity_id: string;
+          key: string;
+          value: unknown;
+          method: string;
+          confidence: string;
+          source_key: string | null;
+        }[]
+      >`
+        SELECT entity_id, key, value, method, confidence, source_key FROM resolved WHERE entity_id IN ${sql(ids)} ORDER BY key`;
+      const capped = new Set(
+        (
+          await sql`SELECT entity_id FROM entity_restrictions WHERE active AND kind = 'detail_cap' AND entity_id IN ${sql(ids)}`
+        ).map((r) => r.entity_id as string),
+      );
+      const byEntity = new Map<string, (typeof vals)[number][]>();
+      for (const v of vals) {
+        const list = byEntity.get(v.entity_id) ?? [];
+        list.push(v);
+        byEntity.set(v.entity_id, list);
+      }
+      for (const r of rows) {
+        const geom = JSON.parse(r.geom);
+        if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) continue;
+        const props: ChunkFeature["properties"] = { _id: r.id, _kind: l.entity_kind, _p: {} };
+        for (const v of byEntity.get(r.id) ?? []) {
+          if (!publicKeys.has(v.key) || (v.source_key && forbidden.has(v.source_key))) continue;
+          if (capped.has(r.id) && !MASSING.test(v.key)) continue;
+          props[v.key] = v.value;
+          props._p[v.key] = [v.method as never, v.confidence as never, v.source_key];
+        }
+        props._p._geometry = [r.method as never, r.confidence as never, r.source_key];
+        const flags: Record<string, unknown> = { ...((r.flags as object) ?? {}) };
+        if (capped.has(r.id)) flags.detail_cap = true;
+        if (Object.keys(flags).length) props._f = flags;
+        const feature: ChunkFeature = {
+          type: "Feature",
+          geometry: { ...geom, coordinates: roundCoords(geom.coordinates) },
+          properties: props,
+        };
+        // Each entity lands in exactly one chunk, even when two areas overlap.
+        const placeKey = `${l.key}\u0000${r.id}`;
+        areaIds.add(chunkOf(geom, P, chunkSize));
+        if (placed.has(placeKey)) continue;
+        placed.add(placeKey);
+        const cid = chunkOf(geom, P, chunkSize);
+        let c = chunks.get(cid);
+        if (!c) chunks.set(cid, (c = new Map()));
+        let list = c.get(l.key);
+        if (!list) c.set(l.key, (list = []));
+        list.push(feature);
+      }
+    }
+    counts.push({ slug: a.slug, entities: perLayer });
+    const outline = JSON.parse(geo!.area);
+    const polys = outline.type === "MultiPolygon" ? outline.coordinates : [outline.coordinates];
+    areas.push({
+      slug: a.slug,
+      title: a.title,
+      bounds: [geo!.w, geo!.s, geo!.e, geo!.n],
+      outline: polys.map((p: number[][][]) =>
+        p[0]!.map(([x, y]) => [round7(x!), round7(y!)] as [number, number]),
+      ),
+      start_camera:
+        (a.start_camera as CameraSpec) ?? (await startCamera(sql, townId, chosen, drawn, a.id, P, eye)),
+      chunks: [...areaIds].sort(),
+      default: a.is_default,
+      listed: a.listed,
+    });
+    log?.(`area ${a.slug}: ${JSON.stringify(perLayer)}`);
+  }
+  if (!areas.some((a) => a.default)) areas[0]!.default = true;
+
+  let bytes = 0;
+  const put = async (obj: unknown) => {
+    const text = JSON.stringify(obj);
+    const h = sha256(text);
+    await store.put(`data/blobs/${h}.json`, text, "application/json");
+    bytes += text.length;
+    return { url: `blobs/${h}.json`, sha256: h, bytes: text.length };
+  };
+  const index: ChunkIndex[] = [];
+  for (const [cid, byLayer] of [...chunks].sort(([a], [b]) => a.localeCompare(b))) {
+    const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };
+    for (const [lk, features] of [...byLayer].sort(([a], [b]) => a.localeCompare(b))) {
+      const chunk: Chunk = { type: "FeatureCollection", layer: lk, features };
+      entry.layers[lk] = { ...(await put(chunk)), count: features.length };
+    }
+    index.push(entry);
+  }
+
+  const usedKeys = new Set<string>();
+  for (const l of layers) for (const k of l.inspect?.rows ?? []) usedKeys.add(k);
+  const [{ seq }] =
+    (await sql`SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM releases WHERE town_id = ${townId}`) as unknown as [
+      { seq: number },
+    ];
+  const releaseId = crypto.randomUUID();
+  const features =
+    await sql`SELECT feature_id, settings FROM town_features WHERE town_id = ${townId} AND enabled ORDER BY feature_id`;
+  const manifest = ReleaseManifest.parse({
+    schema: RELEASE_SCHEMA,
+    town: { id: town.id, slug: town.slug, name: town.name },
+    release: { id: releaseId, seq, created_at: new Date().toISOString() },
+    frame: {
+      origin: { lon: town.origin_lon, lat: town.origin_lat, h_m: town.origin_h_m ?? 0 },
+      working_srid: town.working_srid,
+      vertical_datum: town.vertical_datum,
+    },
+    chunk_size_m: chunkSize,
+    layers: drawn.map((l) => ({
+      key: l.key,
+      title: l.title,
+      entity_kind: l.entity_kind,
+      geometry: l.geometry_type,
+      render: l.render,
+      inspect: l.inspect,
+    })),
+    attributes: Object.fromEntries(
+      attrs.filter((a) => a.public).map((a) => [a.key, { label: a.label, type: a.value_type, unit: a.unit }]),
+    ),
+    areas,
+    chunks: index,
+    features: features.map((f) => ({ id: f.feature_id, settings: f.settings })),
+    settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !k.startsWith("estimate."))),
+    attribution: sources
+      .filter((s) => !forbidden.has(s.key))
+      .map((s) => ({
+        key: s.key,
+        title: s.title,
+        publisher: s.publisher,
+        license: s.license,
+        license_url: s.license_url,
+        redistribution: s.redistribution,
+        attribution: s.attribution,
+        url: s.url,
+      })),
+    packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
+  });
+  const ref = await put(manifest);
+  await sql.begin(async (tx) => {
+    await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
+    await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status)
+      VALUES (${releaseId}, ${townId}, ${seq}, ${run.id}, ${RELEASE_SCHEMA}, ${ref.sha256}, ${ref.url}, 'live')`;
+    for (const v of versions)
+      await tx`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${releaseId}, ${v.id}, ${v.precedence})`;
+    await tx`UPDATE towns SET live_release_id = ${releaseId}, status = 'published' WHERE id = ${townId}`;
+  });
+  await store.put(
+    `data/${town.slug}/live.json`,
+    JSON.stringify({ town: town.slug, seq, manifest: ref }),
+    "application/json",
+  );
+  return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes };
+}
+
+function centroidOf(geom: { type: string; coordinates: unknown }): [number, number] {
+  const pts: number[][] = [];
+  const walk = (c: unknown) => {
+    if (Array.isArray(c) && typeof c[0] === "number") pts.push(c as number[]);
+    else if (Array.isArray(c)) for (const x of c) walk(x);
+  };
+  walk(geom.coordinates);
+  const lon = pts.reduce((s, p) => s + p[0]!, 0) / pts.length;
+  const lat = pts.reduce((s, p) => s + p[1]!, 0) / pts.length;
+  return [lon, lat];
+}
+
+function chunkOf(
+  geom: { type: string; coordinates: unknown },
+  P: ReturnType<typeof projector>,
+  size: number,
+): string {
+  const [lon, lat] = centroidOf(geom);
+  const [e, n] = P.toLocal(lon, lat, 0);
+  return `${Math.floor(e / size)}_${Math.floor(n / size)}`;
+}
+
+function chunkBounds(
+  id: string,
+  P: ReturnType<typeof projector>,
+  size: number,
+): [number, number, number, number] {
+  const [i, j] = id.split("_").map(Number) as [number, number];
+  const [w, s] = P.toLonLat(i * size, j * size, 0);
+  const [e, n] = P.toLonLat((i + 1) * size, (j + 1) * size, 0);
+  return [round7(w), round7(s), round7(e), round7(n)];
+}
+
+/** On the walkable road nearest the selection's centre, facing along it. */
+async function startCamera(
+  sql: Sql,
+  townId: string,
+  chosen: string[],
+  drawn: LayerRow[],
+  areaId: string,
+  P: ReturnType<typeof projector>,
+  eye: number,
+): Promise<CameraSpec> {
+  const walkKinds = drawn.filter((l) => l.render?.walkable).map((l) => l.entity_kind);
+  const [c] = await sql`SELECT ST_X(c) AS lon, ST_Y(c) AS lat FROM (SELECT ST_Centroid(ST_Collect(geom)) AS c
+    FROM resolved_geometry WHERE entity_id IN ${sql(chosen)}) t`;
+  let at: [number, number] = [c!.lon, c!.lat];
+  let yaw = 0;
+  if (walkKinds.length) {
+    const [road] = await sql`
+      SELECT ST_AsGeoJSON(ST_Intersection(rg.geom, ca.area)) AS g FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(walkKinds)}
+      JOIN coverage_areas ca ON ca.id = ${areaId}
+      WHERE ST_Intersects(rg.geom, ca.area)
+      ORDER BY ST_Length(ST_Intersection(rg.geom, ca.area)::geography) DESC LIMIT 1`;
+    if (road) {
+      const g = JSON.parse(road.g);
+      const lines: number[][][] =
+        g.type === "MultiLineString" ? g.coordinates : g.type === "LineString" ? [g.coordinates] : [];
+      const pts = lines.flat().map(([lon, lat]) => P.toLocal(lon!, lat!, 0));
+      if (pts.length >= 2) {
+        // Start a step in from one end of the longest walkable road in the area, looking along it.
+        const a = pts[0]!;
+        const b = pts[1]!;
+        yaw = (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180) / Math.PI;
+        const step =
+          Math.min(4, Math.hypot(b[0] - a[0], b[1] - a[1]) / 2) / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1);
+        const [lon, lat] = P.toLonLat(a[0] + (b[0] - a[0]) * step, a[1] + (b[1] - a[1]) * step, 0);
+        at = [lon, lat];
+      }
+    }
+  }
+  const [e, n] = P.toLocal(at[0], at[1], 0);
+  return { position: { e, n, u: eye }, yaw_deg: yaw, pitch_deg: 0, roll_deg: 0, vfov_deg: 60 };
+}

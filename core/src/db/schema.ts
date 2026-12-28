@@ -23,7 +23,7 @@ const geometry = (name: string, kind = "Geometry") =>
   customType<{ data: string; driverData: string }>({ dataType: () => `geometry(${kind},4326)` })(name);
 
 const id = () => uuid("id").primaryKey().default(sql`gen_random_uuid()`);
-const created = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
+const created = (name = "created_at") => timestamp(name, { withTimezone: true }).notNull().defaultNow();
 
 export const licenses = pgTable("licenses", {
   id: text("id").primaryKey(),
@@ -39,6 +39,7 @@ export const packs = pgTable("packs", {
   name: text("name").notNull().unique(),
   kind: text("kind").notNull(),
   title: text("title").notNull(),
+  default_license_id: text("default_license_id").references(() => licenses.id),
   created_at: created(),
 });
 
@@ -55,7 +56,7 @@ export const pack_versions = pgTable(
     content_sha256: text("content_sha256").notNull(),
     status: text("status").notNull().default("installed"),
     base_release_id: uuid("base_release_id"),
-    installed_at: created(),
+    installed_at: created("installed_at"),
     revoked_at: timestamp("revoked_at", { withTimezone: true }),
     revoked_reason: text("revoked_reason"),
   },
@@ -346,7 +347,7 @@ export const resolve_runs = pgTable("resolve_runs", {
     .references(() => towns.id),
   inputs_fingerprint: text("inputs_fingerprint").notNull(),
   code_fingerprint: text("code_fingerprint").notNull(),
-  started_at: created(),
+  started_at: created("started_at"),
   finished_at: timestamp("finished_at", { withTimezone: true }),
 });
 
@@ -429,4 +430,22 @@ export const release_packs = pgTable(
     precedence: integer("precedence").notNull(),
   },
   (t) => [primaryKey({ columns: [t.release_id, t.pack_version_id] })],
+);
+
+/** One row per (town, pack version) once its layers are ingested for that town. */
+export const ingest_runs = pgTable(
+  "ingest_runs",
+  {
+    id: id(),
+    town_id: text("town_id")
+      .notNull()
+      .references(() => towns.id),
+    pack_version_id: uuid("pack_version_id")
+      .notNull()
+      .references(() => pack_versions.id),
+    started_at: created("started_at"),
+    finished_at: timestamp("finished_at", { withTimezone: true }),
+    counts: jsonb("counts"),
+  },
+  (t) => [unique().on(t.town_id, t.pack_version_id)],
 );

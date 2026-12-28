@@ -1,0 +1,110 @@
+// Reading pack folders: discovery, validation, hashing, and the personal-data gate.
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+import { type LayerSpec, PackManifest } from "@opentown/contracts";
+
+export interface LoadedPack {
+  dir: string;
+  manifest: PackManifest;
+  manifestSha256: string;
+  contentSha256: string;
+}
+
+/**
+ * Source fields that carry personal data are refused outright, whatever key they map to: owner and
+ * mailing fields, editor and creator usernames, and free text, which can hold anything.
+ */
+const PERSONAL_FIELD =
+  /owner|mail|m_addr|editor|edited_user|created_user|creator|last_edit|notes?$|remarks|comment|editreason|phone|email/i;
+
+export function sourceFieldsOf(manifest: PackManifest, sourceKey: string): string[] {
+  const fields = new Set<string>();
+  for (const l of manifest.layers.filter((l) => l.from === sourceKey))
+    for (const f of layerFields(l)) fields.add(f);
+  if (manifest.town?.boundary.from === sourceKey)
+    for (const k of Object.keys(manifest.town.boundary.where ?? {})) fields.add(k);
+  return [...fields].sort();
+}
+
+export function layerFields(l: LayerSpec): string[] {
+  return [l.id, ...Object.values(l.fields).map((f) => f.from), ...Object.keys(l.where ?? {})];
+}
+
+function hashDir(dir: string): string {
+  const h = createHash("sha256");
+  const walk = (d: string) => {
+    for (const name of readdirSync(d).sort()) {
+      if (name.startsWith(".")) continue;
+      const p = join(d, name);
+      if (statSync(p).isDirectory()) walk(p);
+      else
+        h.update(`${relative(dir, p)}\0`)
+          .update(readFileSync(p))
+          .update("\0");
+    }
+  };
+  walk(dir);
+  return h.digest("hex");
+}
+
+export function loadPack(dir: string): LoadedPack {
+  const path = join(dir, "pack.json");
+  const text = readFileSync(path, "utf8");
+  const parsed = PackManifest.safeParse(JSON.parse(text));
+  if (!parsed.success)
+    throw new Error(
+      `${path}: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")}`,
+    );
+  const manifest = parsed.data;
+  for (const s of manifest.sources) {
+    const fields = sourceFieldsOf(manifest, s.key);
+    const personal = fields.filter((f) => PERSONAL_FIELD.test(f));
+    if (personal.length)
+      throw new Error(`${path}: source ${s.key} maps personal or free-text fields: ${personal.join(", ")}`);
+    if (s.connector === "geojson-file" && !existsSync(join(dir, s.path!)))
+      throw new Error(`${path}: source ${s.key} file ${s.path} is missing`);
+  }
+  return {
+    dir,
+    manifest,
+    manifestSha256: createHash("sha256").update(text).digest("hex"),
+    contentSha256: hashDir(dir),
+  };
+}
+
+/** Every folder holding a pack.json, directly under each root. */
+export function discoverPacks(roots: string[]): LoadedPack[] {
+  const out: LoadedPack[] = [];
+  const seen = new Map<string, string>();
+  for (const root of roots) {
+    if (!existsSync(root)) throw new Error(`pack directory ${root} does not exist`);
+    for (const name of readdirSync(root).sort()) {
+      const dir = join(root, name);
+      if (!statSync(dir).isDirectory() || !existsSync(join(dir, "pack.json"))) continue;
+      const p = loadPack(dir);
+      const prior = seen.get(p.manifest.name);
+      if (prior) throw new Error(`pack ${p.manifest.name} found twice: ${prior} and ${dir}`);
+      seen.set(p.manifest.name, dir);
+      out.push(p);
+    }
+  }
+  return out;
+}
+
+const ORDER: Record<string, number> = {
+  core: 0,
+  layer: 1,
+  "building-set": 1,
+  corrections: 2,
+  contribution: 2,
+  town: 3,
+  area: 4,
+};
+/** Install order: core first, data packs, then towns (which include them), then areas. */
+export const installOrder = (packs: LoadedPack[]) =>
+  [...packs].sort(
+    (a, b) =>
+      (ORDER[a.manifest.kind] ?? 9) - (ORDER[b.manifest.kind] ?? 9) ||
+      a.manifest.name.localeCompare(b.manifest.name),
+  );

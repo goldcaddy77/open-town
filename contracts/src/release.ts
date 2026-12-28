@@ -54,6 +54,8 @@ export const ReleaseArea = z.object({
 export type ReleaseArea = z.infer<typeof ReleaseArea>;
 
 export const Attribution = z.object({
+  /** The source key provenance tuples refer to. */
+  key: z.string(),
   title: z.string(),
   publisher: z.string(),
   license: z.string(),

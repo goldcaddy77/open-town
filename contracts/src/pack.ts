@@ -222,6 +222,8 @@ export const PackManifest = z
     description: z.string().optional(),
     /** Towns this pack may add entities to: "*" (clipped by each town's boundary) or town ids. */
     applies_to: z.object({ towns: z.union([z.literal("*"), z.array(z.string())]) }).optional(),
+    /** Precedence when a town picks this pack up through `applies_to` rather than an explicit include. */
+    precedence: z.number().int().default(10),
     /** For kind `area`: the town the areas belong to. */
     town_id: z.string().optional(),
     licenses: z.array(License).default([]),

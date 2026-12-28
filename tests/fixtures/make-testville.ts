@@ -265,7 +265,7 @@ writeFileSync(join(tv, "boundary.geojson"), fc([boundary]));
 writeFileSync(join(tv, "streets.geojson"), fc(streetFeatures));
 writeFileSync(join(tv, "structures.geojson"), fc(houses));
 writeFileSync(join(tv, "addresses.geojson"), fc(addresses));
-const bz = join(root, "zz-benches", "data");
+const bz = join(root, "..", "extra-packs", "zz-benches", "data");
 mkdirSync(bz, { recursive: true });
 writeFileSync(join(bz, "benches.geojson"), fc(benches));
 console.log(

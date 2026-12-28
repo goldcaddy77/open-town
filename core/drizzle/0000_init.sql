@@ -96,6 +96,16 @@ CREATE TABLE "geometry_claims" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+CREATE TABLE "ingest_runs" (
+	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
+	"town_id" text NOT NULL,
+	"pack_version_id" uuid NOT NULL,
+	"started_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"finished_at" timestamp with time zone,
+	"counts" jsonb,
+	CONSTRAINT "ingest_runs_town_id_pack_version_id_unique" UNIQUE("town_id","pack_version_id")
+);
+--> statement-breakpoint
 CREATE TABLE "layers" (
 	"id" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,
 	"pack_version_id" uuid NOT NULL,
@@ -128,7 +138,7 @@ CREATE TABLE "pack_versions" (
 	"content_sha256" text NOT NULL,
 	"status" text DEFAULT 'installed' NOT NULL,
 	"base_release_id" uuid,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"installed_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"revoked_at" timestamp with time zone,
 	"revoked_reason" text,
 	CONSTRAINT "pack_versions_pack_id_version_unique" UNIQUE("pack_id","version")
@@ -139,6 +149,7 @@ CREATE TABLE "packs" (
 	"name" text NOT NULL,
 	"kind" text NOT NULL,
 	"title" text NOT NULL,
+	"default_license_id" text,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "packs_name_unique" UNIQUE("name")
 );
@@ -177,7 +188,7 @@ CREATE TABLE "resolve_runs" (
 	"town_id" text NOT NULL,
 	"inputs_fingerprint" text NOT NULL,
 	"code_fingerprint" text NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"started_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"finished_at" timestamp with time zone
 );
 --> statement-breakpoint
@@ -288,9 +299,12 @@ ALTER TABLE "geometry_claims" ADD CONSTRAINT "geometry_claims_entity_id_entities
 ALTER TABLE "geometry_claims" ADD CONSTRAINT "geometry_claims_pack_version_id_pack_versions_id_fk" FOREIGN KEY ("pack_version_id") REFERENCES "public"."pack_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "geometry_claims" ADD CONSTRAINT "geometry_claims_source_id_sources_id_fk" FOREIGN KEY ("source_id") REFERENCES "public"."sources"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "geometry_claims" ADD CONSTRAINT "geometry_claims_evidence_id_evidence_id_fk" FOREIGN KEY ("evidence_id") REFERENCES "public"."evidence"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "ingest_runs" ADD CONSTRAINT "ingest_runs_town_id_towns_id_fk" FOREIGN KEY ("town_id") REFERENCES "public"."towns"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "ingest_runs" ADD CONSTRAINT "ingest_runs_pack_version_id_pack_versions_id_fk" FOREIGN KEY ("pack_version_id") REFERENCES "public"."pack_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "layers" ADD CONSTRAINT "layers_pack_version_id_pack_versions_id_fk" FOREIGN KEY ("pack_version_id") REFERENCES "public"."pack_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "layers" ADD CONSTRAINT "layers_source_id_sources_id_fk" FOREIGN KEY ("source_id") REFERENCES "public"."sources"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "pack_versions" ADD CONSTRAINT "pack_versions_pack_id_packs_id_fk" FOREIGN KEY ("pack_id") REFERENCES "public"."packs"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "packs" ADD CONSTRAINT "packs_default_license_id_licenses_id_fk" FOREIGN KEY ("default_license_id") REFERENCES "public"."licenses"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "release_packs" ADD CONSTRAINT "release_packs_release_id_releases_id_fk" FOREIGN KEY ("release_id") REFERENCES "public"."releases"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "release_packs" ADD CONSTRAINT "release_packs_pack_version_id_pack_versions_id_fk" FOREIGN KEY ("pack_version_id") REFERENCES "public"."pack_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "releases" ADD CONSTRAINT "releases_town_id_towns_id_fk" FOREIGN KEY ("town_id") REFERENCES "public"."towns"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint

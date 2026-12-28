@@ -66,7 +66,7 @@ test("navigation follows the invented streets and turns at the crossing", () => 
     return [s.properties.label, ringToTenths(pts), 0, node(pts[0]!), node(pts.at(-1)!)];
   });
   const nav = createNavigator(paths);
-  const at = nav.nearest(toEngine(-100), toEngine(1));
+  const at = nav.nearest(toEngine(-100), toEngine(1))!;
   expect(at.dist).toBeLessThan(toEngine(2));
   const pos = { i: at.i, d: at.d, dir: 1 };
   const ahead = nav.advance(pos, toEngine(150));
