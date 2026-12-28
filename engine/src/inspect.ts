@@ -4,10 +4,11 @@ import {
   type ChunkFeature,
   LENGTH_UNITS,
   type LengthUnit,
+  projector,
   type ReleaseLayer,
   type ReleaseManifest,
 } from "@opentown/contracts";
-import type { Inspection, InspectRow } from "./feature";
+import type { InspectHome, Inspection, InspectRow } from "./feature";
 
 const METHOD_WORDS: Record<string, string> = {
   surveyed: "Surveyed",
@@ -63,7 +64,96 @@ export function fillTemplate(t: string, props: Record<string, unknown>): string 
   });
 }
 
-export function inspectFeature(manifest: ReleaseManifest, layer: ReleaseLayer, f: ChunkFeature): Inspection {
+/** The published shape of a building's `homes` value (written by the homes estimator). */
+interface HomesValue {
+  arrangement: "single" | "side_by_side" | "stacked";
+  axis_bearing_deg: number | null;
+  homes: {
+    number: string;
+    unit: string | null;
+    label: string;
+    storeys: number | null;
+    type: string | null;
+    span: [number, number] | null;
+  }[];
+  estimated: string[];
+}
+
+const isHomes = (v: unknown): v is HomesValue =>
+  !!v && typeof v === "object" && Array.isArray((v as HomesValue).homes);
+
+/** The outer ring of a polygon feature, in local metres. */
+function outerRing(manifest: ReleaseManifest, f: ChunkFeature): [number, number][] {
+  const g = f.geometry as { type: string; coordinates: unknown };
+  const coords =
+    g.type === "Polygon"
+      ? (g.coordinates as number[][][])[0]
+      : g.type === "MultiPolygon"
+        ? (g.coordinates as number[][][][])[0]?.[0]
+        : undefined;
+  if (!coords) return [];
+  const P = projector(manifest.frame.origin);
+  return coords.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]);
+}
+
+/**
+ * Which home of a side-by-side building a point (local metres) falls on: the share of the front's
+ * run the point lies at, matched against each home's span. Null when the homes have no sides.
+ */
+export function homeAt(h: HomesValue, ring: [number, number][], point: readonly number[]): number | null {
+  if (h.axis_bearing_deg === null || !ring.length || !h.homes.some((x) => x.span)) return null;
+  const a = (h.axis_bearing_deg * Math.PI) / 180;
+  const along = (e: number, n: number) => e * Math.sin(a) + n * Math.cos(a);
+  const proj = ring.map(([e, n]) => along(e, n));
+  const lo = Math.min(...proj);
+  const hi = Math.max(...proj);
+  if (hi - lo < 1e-6) return null;
+  const t = Math.max(0, Math.min(1, (along(point[0]!, point[1]!) - lo) / (hi - lo)));
+  const i = h.homes.findIndex((x) => x.span && t >= x.span[0] && t <= x.span[1]);
+  return i >= 0 ? i : null;
+}
+
+function homeDetail(h: HomesValue["homes"][number]): string {
+  const parts: string[] = [];
+  if (h.unit) parts.push(`Unit ${h.unit}`);
+  if (h.storeys !== null) parts.push(`${h.storeys} ${h.storeys === 1 ? "storey" : "storeys"}`);
+  if (h.type) parts.push(calm(h.type));
+  return parts.join(", ");
+}
+
+function inspectHomes(
+  manifest: ReleaseManifest,
+  f: ChunkFeature,
+  point: readonly number[] | undefined,
+): { homes: InspectHome[]; notes: string[]; title: string | null } {
+  const v = f.properties.homes;
+  if (!isHomes(v) || v.homes.length < 2) return { homes: [], notes: [], title: null };
+  const at = point ? homeAt(v, outerRing(manifest, f), point) : null;
+  const order = v.homes.map((_, i) => i);
+  if (at !== null) order.sort((a, b) => Number(b === at) - Number(a === at) || a - b);
+  const homes = order.map((i) => ({
+    title: calm(v.homes[i]!.label),
+    detail: homeDetail(v.homes[i]!),
+    tapped: i === at,
+  }));
+  const notes: string[] = [];
+  const how =
+    v.arrangement === "stacked"
+      ? "one above the other (estimated)"
+      : v.estimated.includes("span")
+        ? "side by side; which side each is on is estimated from the neighbours' numbers"
+        : "side by side (estimated)";
+  notes.push(`${homes.length} homes, ${how}.`);
+  if (v.estimated.includes("number")) notes.push("The homes are split from the address range (estimated).");
+  return { homes, notes, title: at !== null ? homes[0]!.title : null };
+}
+
+export function inspectFeature(
+  manifest: ReleaseManifest,
+  layer: ReleaseLayer,
+  f: ChunkFeature,
+  point?: readonly number[],
+): Inspection {
   const p = f.properties;
   const sources = new Map(manifest.attribution.map((a) => [a.key, a]));
   const rows: InspectRow[] = [];
@@ -100,11 +190,14 @@ export function inspectFeature(manifest: ReleaseManifest, layer: ReleaseLayer, f
       `Outline: ${(METHOD_WORDS[geom[0]] ?? geom[0]).toLowerCase()}${s ? `, ${s.title.toLowerCase()}` : ""}.`,
     );
   }
+  const homes = inspectHomes(manifest, f, point);
   return {
     entityId: p._id,
     layer: layer.key,
-    title: fillTemplate(layer.inspect?.title ?? layer.title, p).trim() || layer.title,
+    // The tapped home's own address leads; otherwise the building's.
+    title: homes.title ?? (fillTemplate(layer.inspect?.title ?? layer.title, p).trim() || layer.title),
     rows,
-    notes,
+    notes: [...homes.notes, ...notes],
+    homes: homes.homes,
   };
 }

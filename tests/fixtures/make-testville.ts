@@ -141,7 +141,13 @@ for (const side of [1, -1]) {
     const no = numberOf[num] ?? String(num);
     addresses.push({
       type: "Feature",
-      properties: { pid: `A-${num}`, no, full: `${no} ORCHARD WAY`, road: "ORCHARD WAY", ref: `TV-${100 + n}` },
+      properties: {
+        pid: `A-${num}`,
+        no,
+        full: `${no} ORCHARD WAY`,
+        road: "ORCHARD WAY",
+        ref: `TV-${100 + n}`,
+      },
       geometry: {
         type: "Point",
         coordinates: rows ? ll(along, (n0 + n1) / 2) : ll(along, side * 7.5 + tilt),

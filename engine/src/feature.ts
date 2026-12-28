@@ -14,12 +14,24 @@ export interface InspectRow {
   estimated: boolean;
 }
 
+/** One home in a building that holds several. */
+export interface InspectHome {
+  /** Its own address, e.g. "24 Elm St". */
+  title: string;
+  /** Unit, storeys and type, as known. */
+  detail: string;
+  /** The home on the side that was tapped (listed first). */
+  tapped: boolean;
+}
+
 export interface Inspection {
   entityId: string;
   layer: string;
   title: string;
   rows: InspectRow[];
   notes: string[];
+  /** Every home in the building, the tapped one first, when it holds more than one. */
+  homes: InspectHome[];
 }
 
 export interface Hit {

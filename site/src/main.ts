@@ -41,6 +41,29 @@ function showInspection(i: Inspection | null) {
     return;
   }
   $("inspect-title").textContent = i.title;
+  // A building with several homes lists them, the tapped side first.
+  $("inspect-homes").replaceChildren(
+    ...i.homes.map((h) => {
+      const li = document.createElement("li");
+      if (h.tapped) li.className = "here";
+      const name = document.createElement("strong");
+      name.textContent = h.title;
+      li.append(name);
+      if (h.tapped) {
+        const tag = document.createElement("span");
+        tag.className = "tag";
+        tag.textContent = "this side";
+        li.append(tag);
+      }
+      if (h.detail) {
+        const d = document.createElement("span");
+        d.className = "detail";
+        d.textContent = h.detail;
+        li.append(d);
+      }
+      return li;
+    }),
+  );
   const notes = $("inspect-notes");
   notes.replaceChildren(
     ...i.notes.map((n) => {
