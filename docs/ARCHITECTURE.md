@@ -83,9 +83,16 @@ written once and reused.
   notes, comments) are refused at install. Every mapped key must be registered as an attribute.
 - **Units at the boundary.** A field declares its source unit (`"unit": "us_ft"`); ingest converts
   to metres. Published contracts are metres and WGS84.
+- **Field methods.** A field may say how it is known when that differs from its layer
+  (`"method": "reported"`): a buildings layer measures heights but only repeats an address.
 - **Links and derive rules.** Entities link when they share an attribute value (`match`), many to
-  many. A derive rule copies a value across links with `unanimous_or_disputed`: two condo records
-  that disagree produce `confidence: disputed`, not a silent pick.
+  many, or when one's outline holds the other (`contains`: the address points inside a building).
+  A derive rule copies a value across links with `unanimous_or_disputed` (two condo records that
+  disagree produce `confidence: disputed`, not a silent pick) or `join_distinct` (two address
+  points in one building read `43-45 ELM ST`). By default a copy is `derived` and only fills a gap;
+  with `"strength": "source"` it keeps the method of what it copies and competes under the usual
+  ranking, which is how an address point's recorded label beats the label a buildings layer only
+  reports.
 - **Towns.** A town pack names its boundary source, its working projection (metric, for database
   distance work), its vertical datum, the packs it includes with their precedence, settings that
   override the core defaults, and the features it enables.
@@ -134,6 +141,7 @@ there before). No building is named anywhere; the data surfaces them.
 | `wall.material`, `wall.color`, `trim.color`, `roof.color` | A weighted palette (optionally by era), picked by a hash of the entity's stable key, so it holds across releases. |
 | `frame.front_bearing_deg` | True bearing to the nearest walkable road centreline. |
 | `openings.front` | A window per bay along the front wall, one door. In this slice the facade texture draws the windows. |
+| `homes` | The homes in a building: one per per-home record it links to (`has_record`), matched by the numbers on the address points inside it, with number, unit and storeys each. A record for a whole range ("1-3") splits into one home per number, marked estimated. Homes sharing one street number, or each with fewer storeys than the building, are `stacked`; otherwise `side_by_side`, and each gets an equal share (`span`) of the front's run, ordered the way numbers rise among the neighbours on the same street. Arrangement and sides are always estimated. |
 
 A photo-checked correction is a claim on the same key with method `observed_photo`; it outranks the
 estimate by rank alone, and revoking it brings the estimate back.
@@ -170,7 +178,11 @@ camera, town, clock, input, queries (ground height, movement with collision, nea
 picking, inspection) and UI hooks.
 
 Walk mode: drag to look, a thumb stick or keys to walk, tap a house to see every value with how it
-is known, tap the street to walk there.
+is known, tap the street to walk there. Keys walk (2.2 m/s), Shift or the stick's rim runs (10 m/s,
+100 m in about ten seconds), and the stick ramps between them; tap to walk reaches 150 m and runs
+to a far spot. The town's `walk.speed_mps` and `walk.run_mps` settings override the speeds. The
+carried collision steps a foot at a time, so the top speed on a slow frame cannot pass a wall.
+Tapping a house that holds several homes lists them, the home on the tapped side first.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
