@@ -29,7 +29,7 @@ Three rules hold everywhere:
 | Pack | A versioned folder with one `pack.json`. Kinds: `core`, `town`, `layer`, `building-set`, `corrections`, `contribution`, `area`. Data only. |
 | Feature | Code: a mode (walk, later bike), a panel. One folder under `features/`. |
 | Recipe | Code: how a layer looks (`building`, `ribbon`, `prop`, `tree`). |
-| Connector | Code: how a source is read (`arcgis-featureserver`, `geojson-file`). |
+| Connector | Code: how a source is read (`arcgis-featureserver`, `geojson-file`, `property-cards`). |
 | Resolve | The pure function from active pack versions to one winning claim per entity and key. |
 | Release | An immutable, numbered, published snapshot of one town. |
 
@@ -116,6 +116,23 @@ The main tables: `packs`, `pack_versions` (immutable; status `installed`, `activ
 `entity_links`, `resolution_pins`, `entity_restrictions`, `resolve_runs`, `resolved`,
 `resolved_geometry`, `releases`, `release_packs`, `ingest_runs`, and `evidence` (empty until photo
 contributions arrive).
+
+### Property cards
+
+The `property-cards` connector reads a town's public per-home cards (two pages each) for the accounts
+listed in the pack's `data/accounts.geojson`: a point inside each building, written by
+`opentown card-accounts` from the published areas, so only published homes are ever read. It keeps a
+fixed list of building fields (colour, siding, frame, storeys, roof structure and cover, foundation,
+living units, basement garages). Owner, sale, value and mailing fields are never looked for, so they
+reach no table, cache file or log; the card's photo and sketch are never requested. One request every
+few seconds (`OPENTOWN_CARD_DELAY_MS`); a card is fetched once and kept on disk
+(`OPENTOWN_CARD_CACHE_DIR`), so a rerun makes no requests. Cards become `card` entities whose
+outline is that point; `derive` rules with `"strength": "source"` copy their values to the building
+that contains the point as `recorded` claims, so they replace the estimates by rank alone, and a
+home that disagrees with its neighbour in the building shows as disputed. The pack's `map` turns the
+town's colour, siding and roof words into a small muted palette (matched in any case); the town's own
+word is kept beside it (`wall.color_word`). A field a card does not give is not written and is listed
+in the sync log and the ingest counts (`missing_basement_garages`); nothing is guessed.
 
 ### Resolve
 

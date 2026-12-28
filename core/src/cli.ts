@@ -7,12 +7,15 @@
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
+//   opentown card-accounts --town ID --out FILE   the property-card accounts of the published areas
 //   opentown build-site --out DIR             all of the above into DIR, plus the site shell
 //
 // Environment: DATABASE_URL (required), OPENTOWN_PACK_DIRS (extra pack directories, separated by
 // ":"), ARTIFACT_STORE_URL (file:///path or s3://bucket/prefix), OPENTOWN_CACHE_DIR (optional cache
 // of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site).
+import { writeFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { cardAccounts } from "./card-accounts";
 import { connect, provision } from "./db";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { flaggedReport } from "./report";
@@ -153,6 +156,22 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "card-accounts": {
+      const out = arg(all, "--out");
+      const only = arg(all, "--town");
+      if (!out || !only) throw new Error("usage: opentown card-accounts --town ID --out FILE");
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, only)) {
+          const list = await cardAccounts(sql, t);
+          writeFileSync(resolvePath(out), `${JSON.stringify(list)}\n`);
+          log(`${t}: ${list.features.length} accounts`);
+        }
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
     case "build-site": {
       const out = arg(all, "--out");
       if (!out) throw new Error("usage: opentown build-site --out DIR [--packs DIR]...");
@@ -171,7 +190,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | sync | resolve | flagged | publish | revoke | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | sync | resolve | flagged | publish | revoke | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

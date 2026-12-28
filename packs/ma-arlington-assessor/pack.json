@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-assessor",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "kind": "layer",
   "title": "Arlington assessor facts by parcel and by home (year built, building type, number, unit, storeys)",
   "description": "Only non-personal fields; never owner, mailing or sale columns. One record per unit, so a condo parcel carries one claim per unit and disagreement shows as disputed. The homes layer keeps each record as its own home.",
@@ -60,7 +60,8 @@
             "3": 3, "3.0": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "11": 11
           }
         },
-        "home.type": { "from": "BuildingType" }
+        "home.type": { "from": "BuildingType" },
+        "home.card_account": { "from": "AssessorURL", "pattern": "[?&]anum=(\\d+)" }
       },
       "method": "recorded",
       "confidence": "medium"

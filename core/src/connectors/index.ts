@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ConnectorName, Geometry, Source } from "@opentown/contracts";
+import { propertyCards } from "./cards";
 
 export interface SourceRecord {
   props: Record<string, unknown>;
@@ -17,6 +18,8 @@ export interface FetchResult {
   editedAt: Date | null;
   retrievedAt: Date;
   rawSha256: string;
+  /** Source fields a record did not give, by field name: the accounts to list as missing. */
+  missing?: Record<string, string[]>;
 }
 
 export interface FetchOptions {
@@ -140,6 +143,7 @@ const geojsonFile = defineConnector({
 });
 
 export const connectors: Record<ConnectorName, Connector> = {
+  "property-cards": propertyCards,
   "arcgis-featureserver": arcgis,
   "geojson-file": geojsonFile,
   // A person's observation has nothing to fetch: its claims sit in the pack.

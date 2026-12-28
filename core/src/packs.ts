@@ -73,15 +73,16 @@ export function loadPack(dir: string): LoadedPack {
     const personal = fields.filter((f) => PERSONAL_FIELD.test(f));
     if (personal.length)
       throw new Error(`${path}: source ${s.key} maps personal or free-text fields: ${personal.join(", ")}`);
+    const hasFile = s.connector === "geojson-file" || s.connector === "property-cards";
     if (
-      s.connector === "geojson-file" &&
+      hasFile &&
       (isAbsolute(s.path!) ||
         normalize(s.path!)
           .split(/[\\/]/)
           .some((x) => x === ".." || (x.startsWith(".") && x !== ".")))
     )
       throw new Error(`${path}: source ${s.key} path ${s.path} must stay inside the pack folder`);
-    if (s.connector === "geojson-file" && !existsSync(join(dir, s.path!)))
+    if (hasFile && !existsSync(join(dir, s.path!)))
       throw new Error(`${path}: source ${s.key} file ${s.path} is missing`);
   }
   return {

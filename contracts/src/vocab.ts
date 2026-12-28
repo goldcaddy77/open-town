@@ -68,5 +68,5 @@ export const RECIPES = ["building", "ribbon", "prop", "tree"] as const;
 export type RecipeName = (typeof RECIPES)[number];
 
 /** Source protocols the core ships. A new protocol is a new connector (code, reviewed). */
-export const CONNECTORS = ["arcgis-featureserver", "geojson-file", "observation"] as const;
+export const CONNECTORS = ["arcgis-featureserver", "geojson-file", "observation", "property-cards"] as const;
 export type ConnectorName = (typeof CONNECTORS)[number];

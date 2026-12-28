@@ -45,15 +45,24 @@ export function convertValue(raw: unknown, f: FieldMapping, type: string): unkno
   if (f.null_values?.some((n) => n === raw || String(n) === String(raw).trim())) return undefined;
   // Postgres text cannot hold NUL; a stray one in a source would fail the whole ingest.
   let v: unknown = typeof raw === "string" ? raw.replaceAll("\u0000", "").trim() : raw;
+  if (f.pattern) {
+    const m = new RegExp(f.pattern, "i").exec(String(v));
+    if (!m?.[1]) return undefined;
+    v = m[1];
+  }
   if (f.leading_number) {
     const m = /^\s*(\d+)/.exec(String(v));
     if (!m) return undefined;
     v = Number(m[1]);
   }
   if (f.map) {
+    // A town's words vary in case ("Gray", "GRAY"): an exact key wins, else the same word in any case.
     const key = String(v);
-    if (!(key in f.map)) return undefined;
-    v = f.map[key];
+    const hit = Object.hasOwn(f.map, key)
+      ? key
+      : Object.keys(f.map).find((k) => k.toLowerCase() === key.toLowerCase());
+    if (hit === undefined) return undefined;
+    v = f.map[hit];
   }
   const t = f.type ?? type;
   switch (t) {
@@ -105,6 +114,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
   if (done?.finished_at) return {};
   await sql`INSERT INTO ingest_runs (town_id, pack_version_id) VALUES (${townId}, ${versionId}) ON CONFLICT DO NOTHING`;
   const fetched = new Map<string, FetchResult>();
+  const missing: Record<string, number> = {};
   const sourceIds = new Map(
     (
       await sql<
@@ -123,6 +133,11 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
         bbox: await townBbox(sql, townId),
       });
       fetched.set(s.key, r);
+      // Fields a source did not give are listed, never guessed (account numbers only).
+      for (const [field, accounts] of Object.entries(r.missing ?? {})) {
+        missing[`missing_${field}`] = (missing[`missing_${field}`] ?? 0) + accounts.length;
+        ctx.log?.(`${s.key}: no ${field} for ${accounts.length}: ${accounts.join(", ")}`);
+      }
       await sql`UPDATE sources SET retrieved_at = ${r.retrievedAt}, source_updated_at = ${r.editedAt},
         raw_sha256 = ${r.rawSha256}, raw_uri = ${s.url ?? s.path ?? null} WHERE id = ${sourceIds.get(s.key)!}`;
     }
@@ -149,7 +164,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       (r) => [r.key, r.value_type] as const,
     ),
   );
-  const counts: Record<string, number> = {};
+  const counts: Record<string, number> = missing;
   for (const layer of manifest.layers) {
     const s = source(layer.from);
     const r = await fetchSource(s);

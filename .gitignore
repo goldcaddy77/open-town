@@ -29,3 +29,6 @@ proposal.md
 # Local environment
 .env
 .env.*
+
+# Property cards read by a local run
+.card-cache/

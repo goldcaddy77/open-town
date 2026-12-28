@@ -36,9 +36,9 @@ export const Source = z
   .object({
     key: slug,
     connector: z.enum(CONNECTORS),
-    /** arcgis-featureserver: the layer URL. */
+    /** arcgis-featureserver: the layer URL. property-cards: the card site's address. */
     url: z.string().url().optional(),
-    /** geojson-file: a path inside the pack folder. */
+    /** geojson-file: a path inside the pack folder. property-cards: the list of accounts to read. */
     path: z.string().optional(),
     publisher: z.string().min(1),
     title: z.string().optional(),
@@ -48,9 +48,17 @@ export const Source = z
     where: z.string().optional(),
   })
   .refine(
-    (s) => (s.connector === "observation" ? true : s.connector === "geojson-file" ? !!s.path : !!s.url),
+    (s) =>
+      s.connector === "observation"
+        ? true
+        : s.connector === "geojson-file"
+          ? !!s.path
+          : s.connector === "property-cards"
+            ? !!s.path && !!s.url
+            : !!s.url,
     {
-      message: "geojson-file needs `path`; arcgis-featureserver needs `url`",
+      message:
+        "geojson-file needs `path`; property-cards needs `path` and `url`; other connectors need `url`",
     },
   );
 export type Source = z.infer<typeof Source>;
@@ -79,6 +87,8 @@ export const FieldMapping = z.object({
   map: z.record(z.string(), z.unknown()).optional(),
   /** Values that mean "no data" in this source (0, "", "NA"). */
   null_values: z.array(z.unknown()).optional(),
+  /** A regular expression with one group: keep what the group captures (a number in a link's query). */
+  pattern: z.string().optional(),
   /** Keep only the leading number of a value like "15-17" (house numbers). */
   leading_number: z.boolean().optional(),
   /**
