@@ -22,3 +22,8 @@ export function joinLabels(values: string[]): string {
   }
   return distinct.sort((a, b) => byNumber(a, b) || a.localeCompare(b)).join(" & ");
 }
+
+const normal = (s: string) => s.trim().toUpperCase().replace(/\s+/g, " ");
+
+/** Whether two street names are the same street, ignoring case and spacing. */
+export const sameStreet = (a: string, b: string) => normal(a) === normal(b);

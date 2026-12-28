@@ -129,17 +129,17 @@ export const building = defineRecipe({
       const own = b.owners;
       pickables.push({ mesh, owner: (face) => own[face] ?? -1 });
     }
-    // Doors and walks are metres, not the carried feet: a sibling group, so tapping them taps the house.
+    // Doors and walks are metres, not the carried engine units: a sibling group, so tapping them taps the house.
     const root = new THREE.Group();
     root.name = "building-root";
     root.add(group);
-    features.forEach((f, i) => {
-      if (f.properties["structure.kind"] === "outbuilding") return;
-      for (const { mesh, owner } of entranceMeshes(f, ctx.frame, i)) {
-        root.add(mesh);
-        pickables.push({ mesh, owner: () => owner });
-      }
-    });
+    const homes = features
+      .map((f, owner) => ({ f, owner }))
+      .filter(({ f }) => f.properties["structure.kind"] !== "outbuilding");
+    for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower)) {
+      root.add(mesh);
+      pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+    }
     return { object: root, pickables, features, solids };
   },
 });

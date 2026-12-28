@@ -181,7 +181,7 @@ test("on a phone, tapping each half of a two-family shows that half's home first
   await page.close();
 }, 60_000);
 
-test("every home has an estimated door and a walk to the sidewalk that crosses no building", () => {
+test("every home has an estimated door and a walk to the sidewalk that crosses no building or neighbour's lot", () => {
   const live = read("data/testville/live.json");
   const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
   const P = projector(m.frame.origin);
@@ -200,6 +200,17 @@ test("every home has an estimated door and a walk to the sidewalk that crosses n
   );
   const houses = feats.filter((f) => f.properties["structure.kind"] !== "outbuilding");
   expect(houses.length).toBeGreaterThan(0);
+  // The lots the town's council records, each a ring in local metres.
+  const lots = (
+    JSON.parse(
+      readFileSync(join(import.meta.dir, "../fixtures/packs/zz-testville/data/lots.geojson"), "utf8"),
+    ).features as { geometry: { coordinates: number[][][] } }[]
+  ).map((l) => l.geometry.coordinates[0]!.map(local));
+  expect(lots.length).toBeGreaterThan(houses.length - 3);
+  const mean = (r: [number, number][]): [number, number] => [
+    r.reduce((t, q) => t + q[0], 0) / r.length,
+    r.reduce((t, q) => t + q[1], 0) / r.length,
+  ];
   for (const f of houses) {
     const p = f.properties as Record<string, any>;
     const homes = p.homes?.homes?.length ?? 1;
@@ -210,6 +221,24 @@ test("every home has an estimated door and a walk to the sidewalk that crosses n
     for (const w of p["front_walk.paths"] as { path: number[][]; reaches_sidewalk: boolean }[]) {
       expect(w.reaches_sidewalk).toBe(true);
       const pts = w.path.map(local);
+      // A building's own lot is the one it stands in; every other lot is a neighbour's.
+      const centre = mean(rings.get(p._id)!);
+      const neighbours = lots.filter((l) => !pointInRing(centre, l));
+      expect(neighbours.length).toBeGreaterThan(0);
+      for (let i = 0; i + 1 < pts.length; i++)
+        for (let t = 0; t <= 1; t += 0.05) {
+          const a = pts[i]!;
+          const b = pts[i + 1]!;
+          const x = a[0] + (b[0] - a[0]) * t;
+          const y = a[1] + (b[1] - a[1]) * t;
+          const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+          // The centre line and both edges of the 1 m strip.
+          for (const side of [-0.5, 0, 0.5])
+            for (const lot of neighbours)
+              expect(
+                pointInRing([x - ((b[1] - a[1]) / len) * side, y + ((b[0] - a[0]) / len) * side], lot),
+              ).toBe(false);
+        }
       for (const [id, ring] of rings) {
         if (id === p._id) continue;
         for (let i = 0; i + 1 < pts.length; i++)

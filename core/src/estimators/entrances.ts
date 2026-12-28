@@ -24,7 +24,9 @@ export interface WalkStyle {
 export interface NearRoad {
   line: Pt[];
   surface_width_m: number | null;
-  sidewalk_m: number | null;
+  /** Sidewalk widths left and right of the line's direction; null when the road records none. */
+  sidewalk_left_m: number | null;
+  sidewalk_right_m: number | null;
 }
 
 export interface Door {
@@ -54,8 +56,10 @@ export interface EntranceInput {
   /** Footprints of the buildings around; never walked through. */
   others: Pt[][];
   roads: NearRoad[];
-  /** The building's own lot, when a source gives it; otherwise the neighbours' reach is inferred. */
-  lot?: Pt[] | null;
+  /** Lots of the neighbours, when a source gives them; otherwise the neighbours' reach is inferred. */
+  lots?: Pt[][] | null;
+  /** Width of a walk, metres: it keeps half of that clear of every other building and lot. */
+  walk_width_m?: number;
   /** Doors from another source; when set the estimate keeps them and only walks are estimated. */
   doors?: Door[] | null;
   /** Height of the ground floor above the ground, metres. */
@@ -66,6 +70,7 @@ export interface EntranceInput {
 }
 
 const RAD = Math.PI / 180;
+const MIN_DOOR_GAP_M = 1.8;
 const closed = (r: Pt[]) =>
   r.length > 1 && r[0]![0] === r.at(-1)![0] && r[0]![1] === r.at(-1)![1] ? r : [...r, r[0]!];
 
@@ -109,10 +114,13 @@ export function nearOnLine(p: Pt, line: Pt[]): { pt: Pt; d: number; tangent: Pt 
   return best;
 }
 
-/** Where a ray from far outside, heading back along the facing, first meets the wall at a given spot. */
-function wallPoint(ring: Pt[], f: Pt, u: Pt, c: number): Pt | null {
+/**
+ * Where a line along the front's run, at a given spot, meets the wall nearest the street, and the
+ * bearing that wall faces (its outward normal, which may differ from the facing on a turned house).
+ */
+function wallPoint(ring: Pt[], f: Pt, u: Pt, c: number, minEdge: number): { p: Pt; bearing: number } | null {
   const r = closed(ring);
-  let best: Pt | null = null;
+  let best: { p: Pt; edge: [Pt, Pt] } | null = null;
   let bestF = Number.NEGATIVE_INFINITY;
   for (let i = 0; i + 1 < r.length; i++) {
     const a = r[i]!;
@@ -125,10 +133,21 @@ function wallPoint(ring: Pt[], f: Pt, u: Pt, c: number): Pt | null {
     const depth = p[0] * f[0] + p[1] * f[1];
     if (depth > bestF) {
       bestF = depth;
-      best = p;
+      best = { p, edge: [a, b] };
     }
   }
-  return best;
+  if (!best) return null;
+  const [a, b] = best.edge;
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const facing = Math.atan2(f[0], f[1]) / RAD;
+  if (len < minEdge) return { p: best.p, bearing: (facing + 360) % 360 };
+  let nx = (b[1] - a[1]) / len;
+  let ny = -(b[0] - a[0]) / len;
+  if (nx * f[0] + ny * f[1] < 0) {
+    nx = -nx;
+    ny = -ny;
+  }
+  return { p: best.p, bearing: (Math.atan2(nx, ny) / RAD + 360) % 360 };
 }
 
 /** One door per home, on the wall facing the street, with the steps up from the ground. */
@@ -141,22 +160,27 @@ export function estimateDoors(input: EntranceInput): Door[] {
   const proj = input.ring.map(([e, n]) => e * u[0] + n * u[1]);
   const lo = Math.min(...proj);
   const hi = Math.max(...proj);
-  const k = Math.max(1, input.homes.length);
+  const homesN = Math.max(1, input.homes.length);
+  // Homes stacked behind one front can outnumber what the wall fits (a stoop is 1.6 m wide): then
+  // they share the doors that fit, and a shared door belongs to no one home.
+  const spanned = input.homes.some((h) => h.span);
+  const k = spanned ? homesN : Math.min(homesN, Math.max(1, Math.floor((hi - lo) / MIN_DOOR_GAP_M)));
+  const shared = k < homesN;
   const rise = Math.max(0, input.foundation_m);
   const stepRise = input.step_rise_m ?? 0.18;
   // A floor within a hand's breadth of the ground needs no step.
   const steps = rise >= 0.1 ? Math.ceil(rise / stepRise - 1e-9) : 0;
   const doors: Door[] = [];
   for (let i = 0; i < k; i++) {
-    const span = input.homes[i]?.span;
+    const span = spanned ? input.homes[i]?.span : null;
     const t = span ? (span[0] + span[1]) / 2 : (i + 0.5) / k;
-    const wall = wallPoint(input.ring, f, u, lo + t * (hi - lo));
+    const wall = wallPoint(input.ring, f, u, lo + t * (hi - lo), 1);
     if (!wall) continue;
     doors.push({
-      home: input.homes.length ? i : null,
-      e: round(wall[0]),
-      n: round(wall[1]),
-      bearing_deg: Math.round(input.front_bearing_deg * 10) / 10,
+      home: input.homes.length && !shared ? i : null,
+      e: round(wall.p[0]),
+      n: round(wall.p[1]),
+      bearing_deg: Math.round(wall.bearing * 10) / 10,
       steps,
       rise_m: steps ? round(rise) : 0,
     });
@@ -175,13 +199,15 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
   const surface = input.default_surface_m ?? 6.5;
   const sidewalk = input.default_sidewalk_m ?? 1.5;
   const others = input.others;
+  const lots = input.lots ?? [];
+  const half = (input.walk_width_m ?? 1) / 2;
   const walks: Walk[] = [];
   for (const d of doors) {
     const facing = d.bearing_deg * RAD;
     const f: Pt = [Math.sin(facing), Math.cos(facing)];
     const reach = d.steps ? d.steps * 0.28 + 0.1 : 0.4;
     const start: Pt = [d.e + f[0] * reach, d.n + f[1] * reach];
-    // The road whose line passes nearest the foot of the stoop.
+    // The road whose line passes nearest the base of the stoop.
     let road: NearRoad | null = null;
     let near: ReturnType<typeof nearOnLine> = null;
     for (const r of input.roads) {
@@ -196,14 +222,20 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
       walks.push({ home: d.home, path: [door, start], reaches_sidewalk: false });
       continue;
     }
-    const edge = (road.surface_width_m ?? surface) / 2 + (road.sidewalk_m ?? sidewalk);
+    // The sidewalk on the house's side of the road: a recorded road without one has none.
+    const onLeft = near.tangent[0] * (start[1] - near.pt[1]) - near.tangent[1] * (start[0] - near.pt[0]) > 0;
+    const recorded = onLeft ? road.sidewalk_left_m : road.sidewalk_right_m;
+    const edge =
+      (road.surface_width_m ?? surface) / 2 + (recorded ?? (road.surface_width_m === null ? sidewalk : 0));
     // The neighbours that could own the ground beside this walk: any not wholly beyond the street.
     const frontLimit = Math.max(start[0] * f[0] + start[1] * f[1], near.pt[0] * f[0] + near.pt[1] * f[1]);
     const beside = others.filter((o) => o.some((p) => p[0] * f[0] + p[1] * f[1] <= frontLimit));
     const clear = (p: Pt, fromStart: boolean): boolean => {
-      if (others.some((o) => pointInRing(p, o) || distToRing(p, o) < 0.3)) return false;
+      // The whole strip stays clear: half its width, and a hand's breadth more.
+      if (others.some((o) => pointInRing(p, o) || distToRing(p, o) < half + 0.1)) return false;
       if (!fromStart && pointInRing(p, input.ring)) return false;
-      if (input.lot?.length) return pointInRing(p, input.lot) || distToRing(p, input.lot) < 0.6;
+      // A neighbour's lot is never entered; the public strip between a lot and the sidewalk is open.
+      if (lots.length) return !lots.some((l) => pointInRing(p, l) || distToRing(p, l) < half + 0.05);
       const own = distToRing(p, input.ring);
       return beside.every((o) => own <= distToRing(p, o));
     };
@@ -228,7 +260,7 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
     let best: { path: Pt[]; share: number; reaches: boolean } | null = null;
     if (near.d <= edge) {
       // The door is already on the sidewalk's side of its edge: the stoop is the whole walk.
-      best = { path: [door, start], share: 1, reaches: true };
+      best = { path: [door, start], share: 1, reaches: clear(start, true) };
     } else {
       for (const shift of [0, 1.5, -1.5, 3, -3, 4.5, -4.5, 6, -6]) {
         const target = targetAt(shift);
@@ -243,7 +275,7 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
             start[0] + (target[0] - start[0]) * share,
             start[1] + (target[1] - start[1]) * share,
           ];
-          best = { path: [door, start, cut], share, reaches: false };
+          best = { path: share > 0 ? [door, start, cut] : [door, start], share, reaches: false };
         }
       }
     }

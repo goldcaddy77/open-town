@@ -25,7 +25,7 @@ export interface EstimateInput {
     /** True bearing from the building to its nearest road centreline, degrees. */
     front_bearing_deg: number | null;
     /** What stands and runs around the building, in local metres, for doors and walks. */
-    site?: { others: [number, number][][]; roads: NearRoad[]; lot?: [number, number][] | null };
+    site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
     /** Per-home records linked to the building, address points inside it, and nearby ones. */
@@ -245,7 +245,11 @@ function addEntrances(
     homes,
     others: site.others,
     roads: site.roads,
-    lot: site.lot,
+    lots: site.lots,
+    walk_width_m: Math.max(
+      0.3,
+      Number((s["estimate.walk"] as WalkStyle | undefined)?.width_m) || DEFAULT_WALK.width_m,
+    ),
     foundation_m: num(s["estimate.foundation_m"]) ?? 0.6,
     step_rise_m: num(s["estimate.step_rise_m"]) ?? 0.18,
     default_surface_m: num(s["estimate.road_surface_m"]) ?? 6.5,
@@ -254,17 +258,26 @@ function addEntrances(
   let doors: Door[];
   const given = v["door.positions"];
   if (Array.isArray(given)) {
-    doors = (given as PublishedDoor[]).map((d) => {
-      const [e, n] = toLocal(d.position);
-      return {
-        home: d.home ?? null,
-        e,
-        n,
-        bearing_deg: d.bearing_deg,
-        steps: d.steps ?? 0,
-        rise_m: d.rise_m ?? 0,
-      };
-    });
+    doors = (given as PublishedDoor[])
+      .filter(
+        (d) =>
+          d &&
+          Array.isArray(d.position) &&
+          Number.isFinite(d.position[0]) &&
+          Number.isFinite(d.position[1]) &&
+          Number.isFinite(d.bearing_deg),
+      )
+      .map((d) => {
+        const [e, n] = toLocal(d.position);
+        return {
+          home: d.home ?? null,
+          e,
+          n,
+          bearing_deg: d.bearing_deg,
+          steps: d.steps ?? 0,
+          rise_m: d.rise_m ?? 0,
+        };
+      });
   } else {
     doors = estimateDoors(input);
     if (doors.length)

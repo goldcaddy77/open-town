@@ -1,12 +1,14 @@
 // Front doors, their steps and the walks to the sidewalk, drawn from a building's `door.positions`,
 // `door.style` and `front_walk.paths` values. Whether those are estimates or measured makes no
 // difference here: the recipe draws whatever the fields hold. Everything is in metres, y up,
-// z south, like the ribbon recipe.
+// z south, like the ribbon recipe. All the buildings of a layer batch into two meshes (the flat
+// walks, and the doors with their steps), each triangle answering to the feature that owns it.
 import type { ChunkFeature, Projector } from "@opentown/contracts";
 import * as THREE from "three";
 
 const RAD = Math.PI / 180;
 const TREAD_M = 0.28;
+const WALK_Y = 0.04;
 
 interface DoorValue {
   position: [number, number];
@@ -25,98 +27,168 @@ interface StyleValue {
   height_m?: number;
 }
 
-const isPoint = (p: unknown): p is [number, number] =>
+type Pt = [number, number];
+type V3 = [number, number, number];
+
+const isPoint = (p: unknown): p is Pt =>
   Array.isArray(p) && p.length >= 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]);
 const colour = (c: unknown, fallback: string) =>
   new THREE.Color(typeof c === "string" && /^#[0-9a-f]{6}$/i.test(c) ? c : fallback);
 
-/** Meshes for one building's doors and walks, with the owner index each triangle answers to. */
+/** Triangles with a colour each vertex and an owner each triangle. */
+class Batch {
+  pos: number[] = [];
+  col: number[] = [];
+  owners: number[] = [];
+  /** A quad whose front faces the way `out` points, whatever order its corners come in. */
+  quad(a: V3, b: V3, c: V3, d: V3, out: V3, color: THREE.Color, owner: number) {
+    const ab: V3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const ac: V3 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n: V3 = [
+      ab[1] * ac[2] - ab[2] * ac[1],
+      ab[2] * ac[0] - ab[0] * ac[2],
+      ab[0] * ac[1] - ab[1] * ac[0],
+    ];
+    const flip = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0;
+    const tris = flip ? [a, c, b, a, d, c] : [a, b, c, a, c, d];
+    for (const v of tris) {
+      this.pos.push(v[0], v[1], v[2]);
+      this.col.push(color.r, color.g, color.b);
+    }
+    this.owners.push(owner, owner);
+  }
+  /** A box standing on the ground at (e, n), `d` deep along the facing `b` and `w` wide across it. */
+  box(
+    e: number,
+    n: number,
+    y0: number,
+    y1: number,
+    w: number,
+    d: number,
+    b: number,
+    color: THREE.Color,
+    owner: number,
+  ) {
+    const f: Pt = [Math.sin(b), Math.cos(b)];
+    const s: Pt = [Math.cos(b), -Math.sin(b)];
+    const at = (sw: number, fd: number, y: number): V3 => [
+      e + s[0] * sw * (w / 2) + f[0] * fd * (d / 2),
+      y,
+      -(n + s[1] * sw * (w / 2) + f[1] * fd * (d / 2)),
+    ];
+    type Corner = [number, number, number];
+    const face = (a: Corner, bb: Corner, c: Corner, dd: Corner, out: V3) =>
+      this.quad(at(...a), at(...bb), at(...c), at(...dd), out, color, owner);
+    const ws: V3 = [s[0], 0, -s[1]];
+    const wf: V3 = [f[0], 0, -f[1]];
+    face([-1, -1, y1], [1, -1, y1], [1, 1, y1], [-1, 1, y1], [0, 1, 0]);
+    face([-1, 1, y0], [1, 1, y0], [1, 1, y1], [-1, 1, y1], wf);
+    face([-1, -1, y0], [1, -1, y0], [1, -1, y1], [-1, -1, y1], [-wf[0], 0, -wf[2]]);
+    face([1, -1, y0], [1, 1, y0], [1, 1, y1], [1, -1, y1], ws);
+    face([-1, -1, y0], [-1, 1, y0], [-1, 1, y1], [-1, -1, y1], [-ws[0], 0, -ws[2]]);
+  }
+  mesh(material: THREE.Material, shadow: boolean): { mesh: THREE.Mesh; owners: number[] } | null {
+    if (!this.pos.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, material);
+    mesh.receiveShadow = true;
+    mesh.castShadow = shadow;
+    return { mesh, owners: this.owners };
+  }
+}
+
+/** Left and right edges of a strip along a path, joined at the corners so bends leave no gap. */
+function edges(path: Pt[], half: number): { l: Pt; r: Pt }[] {
+  const normals: Pt[] = [];
+  for (let i = 0; i + 1 < path.length; i++) {
+    const dx = path[i + 1]![0] - path[i]![0];
+    const dy = path[i + 1]![1] - path[i]![1];
+    const len = Math.hypot(dx, dy);
+    normals.push(len < 0.01 ? [0, 0] : [-dy / len, dx / len]);
+  }
+  return path.map((p, i) => {
+    const a = normals[i - 1];
+    const b = normals[i];
+    const ns = [a, b].filter((q): q is Pt => !!q && (q[0] !== 0 || q[1] !== 0));
+    if (!ns.length) return { l: p, r: p };
+    const sum: Pt = [ns.reduce((t, q) => t + q[0], 0), ns.reduce((t, q) => t + q[1], 0)];
+    const len = Math.hypot(sum[0], sum[1]) || 1;
+    const m: Pt = [sum[0] / len, sum[1] / len];
+    // The miter's length, held in check on sharp turns.
+    const k = half / Math.max(0.5, m[0] * ns[0]![0] + m[1] * ns[0]![1]);
+    return { l: [p[0] + m[0] * k, p[1] + m[1] * k], r: [p[0] - m[0] * k, p[1] - m[1] * k] };
+  });
+}
+
+/**
+ * Meshes for the doors, steps and walks of a layer's buildings, with the owner (feature index) each
+ * triangle answers to. `lowPower` drops the steps' shadows.
+ */
 export function entranceMeshes(
-  f: ChunkFeature,
+  features: { f: ChunkFeature; owner: number }[],
   frame: Projector,
-  owner: number,
-): { mesh: THREE.Mesh; owner: number }[] {
-  const p = f.properties;
-  const doors = Array.isArray(p["door.positions"]) ? (p["door.positions"] as DoorValue[]) : [];
-  const walks = Array.isArray(p["front_walk.paths"]) ? (p["front_walk.paths"] as WalkValue[]) : [];
-  const style = (p["door.style"] ?? {}) as StyleValue;
-  const local = (g: [number, number]): [number, number] => {
+  lowPower: boolean,
+): { mesh: THREE.Mesh; owners: number[] }[] {
+  const local = (g: Pt): Pt => {
     const l = frame.toLocal(g[0], g[1], 0);
     return [l[0]!, l[1]!];
   };
-  const out: { mesh: THREE.Mesh; owner: number }[] = [];
-  const add = (geo: THREE.BufferGeometry, mat: THREE.Material, shadow: boolean) => {
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true;
-    mesh.castShadow = shadow;
-    out.push({ mesh, owner });
-    return mesh;
-  };
-
-  // Walks: a flat strip along each path, just above the ground.
-  const pos: number[] = [];
-  let walkColor = "#c9c9c4";
-  for (const w of walks) {
-    if (!Array.isArray(w.path)) continue;
-    walkColor = typeof w.color === "string" ? w.color : walkColor;
-    const half = (w.width_m ?? 1) / 2;
-    const pts = w.path.filter(isPoint).map(local);
-    for (let i = 0; i + 1 < pts.length; i++) {
-      const a = pts[i]!;
-      const b = pts[i + 1]!;
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (len < 0.01) continue;
-      const nx = (-(b[1] - a[1]) / len) * half;
-      const ny = ((b[0] - a[0]) / len) * half;
-      const q = [
-        [a[0] + nx, a[1] + ny],
-        [b[0] + nx, b[1] + ny],
-        [b[0] - nx, b[1] - ny],
-        [a[0] - nx, a[1] - ny],
-      ] as const;
-      for (const k of [0, 1, 2, 0, 2, 3]) pos.push(q[k]![0], 0.04, -q[k]![1]);
+  const walks = new Batch();
+  const solids = new Batch();
+  for (const { f, owner } of features) {
+    const p = f.properties;
+    const doors = Array.isArray(p["door.positions"]) ? (p["door.positions"] as DoorValue[]) : [];
+    const paths = Array.isArray(p["front_walk.paths"]) ? (p["front_walk.paths"] as WalkValue[]) : [];
+    const style = (p["door.style"] ?? {}) as StyleValue;
+    let stepColor = colour(undefined, "#c9c9c4");
+    for (const w of paths) {
+      if (!Array.isArray(w.path)) continue;
+      const color = colour(w.color, "#c9c9c4");
+      stepColor = color;
+      const half = (Number.isFinite(w.width_m) ? w.width_m! : 1) / 2;
+      const pts = w.path.filter(isPoint).map(local);
+      const e = edges(pts, half);
+      for (let i = 0; i + 1 < pts.length; i++) {
+        if (Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]) < 0.01) continue;
+        const v = (q: Pt): V3 => [q[0], WALK_Y, -q[1]];
+        walks.quad(v(e[i]!.l), v(e[i + 1]!.l), v(e[i + 1]!.r), v(e[i]!.r), [0, 1, 0], color, owner);
+      }
+    }
+    const doorColor = colour(style.color, "#7a5a3c");
+    const width = style.width_m ?? 1;
+    const height = style.height_m ?? 2.1;
+    for (const d of doors) {
+      if (!d || !isPoint(d.position) || !Number.isFinite(d.bearing_deg)) continue;
+      const [e, n] = local(d.position);
+      const b = d.bearing_deg * RAD;
+      const steps = Math.max(0, Math.floor(d.steps ?? 0));
+      const rise = d.rise_m ?? 0;
+      const out = (m: number): Pt => [e + Math.sin(b) * m, n + Math.cos(b) * m];
+      const door = out(0.04);
+      solids.box(door[0], door[1], rise, rise + height, width, 0.08, b, doorColor, owner);
+      // Each step is its own slice of the stair, so no two share a face.
+      for (let j = 1; j <= steps; j++) {
+        const top = (rise * (steps - j + 1)) / steps;
+        const c = out(TREAD_M * (j - 0.5));
+        solids.box(c[0], c[1], 0, top, width + 0.6, TREAD_M, b, stepColor, owner);
+      }
     }
   }
-  if (pos.length) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    g.computeVertexNormals();
-    // Triangles wind either way depending on the run's direction; draw both faces.
-    add(
-      g,
-      new THREE.MeshLambertMaterial({
-        color: colour(walkColor, "#c9c9c4"),
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      }),
-      false,
-    );
-  }
-
-  // Doors and their steps: boxes placed at the wall, turned to face the street.
-  const doorMat = new THREE.MeshLambertMaterial({ color: colour(style.color, "#7a5a3c") });
-  const stepMat = new THREE.MeshLambertMaterial({ color: colour(walkColor, "#c9c9c4") });
-  const width = style.width_m ?? 1;
-  const height = style.height_m ?? 2.1;
-  for (const d of doors) {
-    if (!isPoint(d.position) || !Number.isFinite(d.bearing_deg)) continue;
-    const [e, n] = local(d.position);
-    const b = d.bearing_deg * RAD;
-    const steps = Math.max(0, Math.floor(d.steps ?? 0));
-    const rise = d.rise_m ?? 0;
-    const place = (mesh: THREE.Mesh, out_m: number, y: number) => {
-      mesh.position.set(e + Math.sin(b) * out_m, y, -(n + Math.cos(b) * out_m));
-      mesh.rotation.y = -b;
-    };
-    place(add(new THREE.BoxGeometry(width, height, 0.08), doorMat, false), 0.04, rise + height / 2);
-    for (let j = 1; j <= steps; j++) {
-      const top = (rise * (steps - j + 1)) / steps;
-      const depth = TREAD_M * j;
-      const m = add(new THREE.BoxGeometry(width + 0.6, top, depth), stepMat, true);
-      place(m, depth / 2, top / 2);
-    }
-  }
+  const out: { mesh: THREE.Mesh; owners: number[] }[] = [];
+  const flat = walks.mesh(
+    new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+    false,
+  );
+  if (flat) out.push(flat);
+  const stood = solids.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), !lowPower);
+  if (stood) out.push(stood);
   return out;
 }

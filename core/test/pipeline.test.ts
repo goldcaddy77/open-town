@@ -3,7 +3,8 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ReleaseManifest } from "@opentown/contracts";
+import { type ChunkFeature, projector, ReleaseManifest } from "@opentown/contracts";
+import { inspectFeature } from "../../engine/src/inspect";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { splitNumbers } from "../src/estimators/homes";
 import { publishTown } from "../src/publish";
@@ -204,4 +205,68 @@ test("revoking a pack version restores the prior resolved state exactly", async 
   await revokePackVersion(db.sql, "zz-fix", "1.0.0", "test");
   await resolveTown(db.sql, TOWN);
   expect(await snapshot()).toEqual(before);
+});
+
+test("a door and a walk from a corrections pack replace the estimates, and the tap panel stops calling them estimated", async () => {
+  const P = projector({ lon: 174.7805, lat: -41.2905, h_m: 0 });
+  const at = (e: number, n: number) => P.toLonLat(e, n, 0).slice(0, 2) as [number, number];
+  const door = [{ home: 0, position: at(-82, -5.6), bearing_deg: 180, steps: 2, rise_m: 0.36 }];
+  const walk = [
+    {
+      home: 0,
+      path: [at(-82, -5.6), at(-82, -9), at(-84, -10.4)],
+      reaches_sidewalk: true,
+      material: "brick",
+      color: "#a85a44",
+      width_m: 1.2,
+    },
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "opentown-door-"));
+  made.push(dir);
+  await Bun.write(
+    join(dir, "doors", "pack.json"),
+    JSON.stringify({
+      name: "zz-doors",
+      version: "1.0.0",
+      kind: "corrections",
+      title: "A measured door and walk",
+      applies_to: { towns: [TOWN] },
+      precedence: 50,
+      claims: [
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "door.positions",
+          value: door,
+          method: "measured",
+        },
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "front_walk.paths",
+          value: walk,
+          method: "measured",
+        },
+      ],
+    }),
+  );
+  await syncPacks(db.sql, [...PACKS, dir]);
+  await resolveTown(db.sql, TOWN);
+  await publishTown(db.sql, TOWN, localStore(out));
+  const live = read("data/testville/live.json");
+  const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
+  const layer = m.layers.find((l) => l.key === "structures")!;
+  const features = m.chunks.flatMap((c) =>
+    c.layers.structures ? read(`data/${c.layers.structures.url}`).features : [],
+  ) as ChunkFeature[];
+  const byLabel = (l: string) => features.find((f) => f.properties["address.label"] === l)!;
+  // The given door and walk are what is published, and no longer estimated.
+  const one = byLabel("1 ORCHARD WAY");
+  expect(one.properties["door.positions"]).toEqual(door);
+  expect(one.properties["front_walk.paths"]).toEqual(walk);
+  expect((one.properties._p as Record<string, string[]>)["door.positions"]![0]).toBe("measured");
+  expect(inspectFeature(m, layer, one).notes.join(" ")).not.toContain("estimated.");
+  // A house nobody corrected still says so.
+  const other = byLabel("3 ORCHARD WAY");
+  expect(inspectFeature(m, layer, other).notes).toContain("Door and walk are estimated.");
+  await revokePackVersion(db.sql, "zz-doors", "1.0.0", "test");
+  await resolveTown(db.sql, TOWN);
 });

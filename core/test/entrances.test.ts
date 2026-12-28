@@ -27,7 +27,8 @@ const street: NearRoad = {
     [60, 0],
   ],
   surface_width_m: 6,
-  sidewalk_m: 1.5,
+  sidewalk_left_m: 1.5,
+  sidewalk_right_m: 1.5,
 };
 const houses = [box(-26, 8, -14, 18), box(-6, 8, 6, 18), box(14, 8, 26, 18)];
 const base = (over: Partial<EntranceInput> = {}): EntranceInput => ({
@@ -88,13 +89,20 @@ test("every walk reaches the sidewalk's edge and crosses no building", () => {
 
 test("a walk shifts along the street to clear a building in its way, and never enters a neighbour's lot", () => {
   // A shed stands straight in front of the door.
-  const shed = box(-2, 3, 2, 5.5);
-  const lot = box(-10, 4, 10, 30);
-  const input = base({ others: [shed, houses[0]!, houses[2]!], lot });
+  const shed = box(-1, 3, 1, 5.5);
+  const lots = [box(-30, 4, -10, 30), box(10, 4, 30, 30)];
+  const input = base({ others: [shed, houses[0]!, houses[2]!], lots });
   const w = estimateWalks(input, estimateDoors(input))[0]!;
   expect(w.reaches_sidewalk).toBe(true);
   expect(crosses(w.path.slice(1), shed)).toBe(false);
-  for (const p of w.path) expect(pointInRing(p, lot) || distToRing(p, lot) < 0.6).toBe(true);
+  // The whole 1 m strip, not just its centre line, stays out of both neighbour lots.
+  for (let i = 1; i < w.path.length; i++)
+    for (let t = 0; t <= 1; t += 0.05) {
+      const a = w.path[i - 1]!;
+      const b = w.path[i]!;
+      const p: Pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      for (const lot of lots) expect(pointInRing(p, lot) || distToRing(p, lot) < 0.5).toBe(false);
+    }
   expect(w.path.at(-1)![0]).not.toBe(0);
 });
 
@@ -173,4 +181,62 @@ test("the tap panel says which of the door and the walk are estimates", () => {
   expect(entranceNote({ "door.positions": e, "front_walk.paths": m })).toBe("Door is estimated.");
   expect(entranceNote({ "door.positions": m, "front_walk.paths": m })).toBeNull();
   expect(entranceNote({})).toBeNull();
+});
+
+test("a walk keeps its whole width clear of a building beside it", () => {
+  // A neighbour's wall 0.35 m from the door's line would put the strip's edge inside it.
+  const close = [box(-6, 8, 6, 18), box(0.35, 1, 5, 5)];
+  const input = base({ ring: close[0]!, others: [close[1]!] });
+  const w = estimateWalks(input, estimateDoors(input))[0]!;
+  expect(w.reaches_sidewalk).toBe(true);
+  for (let i = 1; i < w.path.length; i++)
+    for (let t = 0; t <= 1; t += 0.05) {
+      const a = w.path[i - 1]!;
+      const b = w.path[i]!;
+      expect(distToRing([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], close[1]!)).toBeGreaterThan(
+        0.5,
+      );
+    }
+});
+
+test("a lot that ends at the right of way does not stop a walk on the strip before the sidewalk", () => {
+  // The neighbours' lots end 3 m from the centreline, short of the sidewalk's edge at 4.5 m.
+  const lots = [box(-30, 3, -10, 30), box(10, 3, 30, 30)];
+  const input = base({ lots });
+  const w = estimateWalks(input, estimateDoors(input))[0]!;
+  expect(w.reaches_sidewalk).toBe(true);
+  expect(w.path.at(-1)![1]).toBeCloseTo(4.5, 1);
+});
+
+test("a house turned from the street has its door on the wall it stands on, facing out from that wall", () => {
+  // A square turned 30 degrees, with the street's facing 180: the door faces the wall's own normal.
+  const a = (30 * Math.PI) / 180;
+  const turned: Pt[] = box(-6, 8, 6, 18).map(([x, y]) => [
+    x * Math.cos(a) - y * Math.sin(a),
+    x * Math.sin(a) + y * Math.cos(a),
+  ]);
+  const [d] = estimateDoors(base({ ring: turned }));
+  expect(d!.bearing_deg).toBeCloseTo(150, 0);
+});
+
+test("a road with a sidewalk on one side only ends the walk at the pavement edge on the bare side", () => {
+  const bare: NearRoad = { ...street, sidewalk_left_m: null, sidewalk_right_m: null };
+  const w = estimateWalks(base({ roads: [bare] }), estimateDoors(base()))[0]!;
+  // Surface 6 m wide and no sidewalk: the walk meets the pavement edge, 3 m from the centreline.
+  expect(w.path.at(-1)![1]).toBeCloseTo(3, 1);
+  // The line runs west to east, so the north side is on its left: a left-only sidewalk reaches 4.5 m.
+  const left: NearRoad = { ...street, sidewalk_left_m: 1.5, sidewalk_right_m: null };
+  expect(estimateWalks(base({ roads: [left] }), estimateDoors(base()))[0]!.path.at(-1)![1]).toBeCloseTo(
+    4.5,
+    1,
+  );
+});
+
+test("homes stacked behind a narrow front share the doors that fit", () => {
+  const stack = base({ ring: box(-2, 8, 2, 18), homes: Array.from({ length: 6 }, () => ({ span: null })) });
+  const doors = estimateDoors(stack);
+  expect(doors.length).toBeLessThan(6);
+  expect(doors.every((d) => d.home === null)).toBe(true);
+  const xs = doors.map((d) => d.e).sort((p, q) => p - q);
+  for (let i = 1; i < xs.length; i++) expect(xs[i]! - xs[i - 1]!).toBeGreaterThanOrEqual(1.8);
 });

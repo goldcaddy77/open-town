@@ -92,7 +92,8 @@ written once and reused.
   points in one building read `43-45 ELM ST`). By default a copy is `derived` and only fills a gap;
   with `"strength": "source"` it keeps the method of what it copies and competes under the usual
   ranking, which is how an address point's recorded label beats the label a buildings layer only
-  reports.
+  reports. A joined label for a corner building (points on two streets) uses only the points on the
+  street it faces, the nearest road's name, when any are there.
 - **Towns.** A town pack names its boundary source, its working projection (metric, for database
   distance work), its vertical datum, the packs it includes with their precedence, settings that
   override the core defaults, and the features it enables.
@@ -151,7 +152,7 @@ from the replacement). Positions are longitude and latitude.
 | --- | --- |
 | `door.positions` | One door per home (one for a building without homes), on the wall facing the street at the middle of the home's share of the front, with the steps up to a floor that sits above the ground (`estimate.foundation_m` over `estimate.step_rise_m`). |
 | `door.style` | From the `estimate.door` setting: a plain wooden door. |
-| `front_walk.paths` | A straight run from the foot of the steps to the sidewalk's lot-side edge (half the road surface plus the sidewalk), shifted along the street until it clears every other building and stays on the building's own side: inside its lot when a source gives one, otherwise nearer this building than any neighbour beside it. Style from `estimate.walk`: a light concrete walk a metre wide. A walk with no clear way stops short and says it does not reach the sidewalk. |
+| `front_walk.paths` | A straight run from the base of the steps to the sidewalk's lot-side edge (half the road surface plus the sidewalk), shifted along the street until its whole width clears every other building and every neighbour's lot (the parcels the buildings stand on, `on_parcel`); the public strip between a lot and the sidewalk stays open. With no lots, it stays nearer this building than any neighbour beside it. The sidewalk is the one on the house's side of the road, and none where the road records none. Style from `estimate.walk`: a light concrete walk a metre wide. A walk with no clear way stops short and says it does not reach the sidewalk. |
 
 A photo-checked correction is a claim on the same key with method `observed_photo`; it outranks the
 estimate by rank alone, and revoking it brings the estimate back.
