@@ -1,7 +1,15 @@
 // The property-card connector against a stand-in for the card site: a fixed list of building
 // fields, nothing personal stored, cached or logged, a second run that asks for nothing.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FieldMapping, Source } from "@opentown/contracts";
@@ -51,6 +59,7 @@ let requests: string[] = [];
 let dir: string;
 let packDir: string;
 let cacheDir: string;
+let siteUrl = "";
 
 beforeAll(() => {
   server = Bun.serve({
@@ -66,6 +75,7 @@ beforeAll(() => {
       return new Response("none", { status: 404 });
     },
   });
+  siteUrl = `http://127.0.0.1:${server.port}`;
   dir = mkdtempSync(join(tmpdir(), "opentown-cards-"));
   packDir = join(dir, "pack");
   cacheDir = join(dir, "cache");
@@ -90,7 +100,7 @@ afterAll(() => {
 const source = (): Source => ({
   key: "cards",
   connector: "property-cards",
-  url: `http://127.0.0.1:${server.port}`,
+  url: siteUrl,
   path: "accounts.geojson",
   publisher: "Testville Assessor",
   license: "testville-open",
@@ -106,6 +116,8 @@ const FIELDS = [
   // Never present on a card page this connector reads, so never in a record.
   "owner_name",
 ];
+/** The one folder, named for the site, that holds this run's card files. */
+const siteCache = () => join(cacheDir, readdirSync(cacheDir)[0]!);
 const connector = () =>
   createCardConnector({
     fetchFn: (url, init) => fetch(url, init),
@@ -153,13 +165,13 @@ test("a page is reduced to the building fields; an owner name reaches no record,
   const everything = [
     JSON.stringify(result),
     text,
-    ...readdirSync(cacheDir).map((f) => readFileSync(join(cacheDir, f), "utf8")),
+    ...readdirSync(siteCache()).map((f) => readFileSync(join(siteCache(), f), "utf8")),
   ].join("\n");
   for (const secret of [OWNER, "Quimby", "Invented Lane", "999,999", "850,000", "Owner", "Sale Price"])
     expect(everything).not.toContain(secret);
   // The read date is the card's date, and a cache file holds only the fixed fields.
   expect(result.editedAt?.toISOString().slice(0, 10)).toBe("2026-12-28");
-  expect(Object.keys(JSON.parse(readFileSync(join(cacheDir, "1.json"), "utf8"))).sort()).toEqual([
+  expect(Object.keys(JSON.parse(readFileSync(join(siteCache(), "1.json"), "utf8"))).sort()).toEqual([
     "account",
     "fields",
     "read",
@@ -204,8 +216,14 @@ test("with every card cached, a second run makes no network requests at all", as
   requests = [];
   await logged(() => connector().fetch(source(), { fields: FIELDS, packDir }));
   expect(requests).toEqual([]);
-  server.stop(true);
-  const offline = await logged(() => connector().fetch(source(), { fields: FIELDS, packDir }));
+  const down = createCardConnector({
+    fetchFn: () => Promise.reject(new Error("offline")),
+    delayMs: () => 0,
+    sleep: async () => {},
+    cacheDir: () => cacheDir,
+    today: () => "2026-12-28",
+  });
+  const offline = await logged(() => down.fetch(source(), { fields: FIELDS, packDir }));
   expect(offline.result.records.length).toBe(3);
 });
 
@@ -271,4 +289,26 @@ test("a non-numeric count is no value, so the home is listed as missing", () => 
   for (const v of ["N/A", "None", "TBD"]) expect(parseCardPage(page(v), INTERIOR_LABELS)).toEqual({});
   expect(parseCardPage(page("2"), INTERIOR_LABELS)).toEqual({ basement_garages: "2" });
   expect(parseCardPage(page("0"), INTERIOR_LABELS)).toEqual({ basement_garages: "0" });
+});
+
+test("a row left unclosed inside a nested table never leaks onto the outer row", () => {
+  const html = `<table><tr><td><table><tr><td>Exterior Wall</td></table></td><td>${OWNER}</td></tr></table>`;
+  expect(parseCardPage(html, EXTERIOR_LABELS)).toEqual({});
+});
+
+test("two sites sharing one cache folder keep separate card files", async () => {
+  rmSync(cacheDir, { recursive: true, force: true });
+  await logged(() => connector().fetch(source(), { fields: FIELDS, packDir }));
+  const other = { ...source(), url: source().url!.replace("127.0.0.1", "localhost") };
+  await logged(() => connector().fetch(other, { fields: FIELDS, packDir }));
+  expect(readdirSync(cacheDir).length).toBe(2);
+});
+
+test("an empty account list creates no cache folder", async () => {
+  rmSync(cacheDir, { recursive: true, force: true });
+  const empty = join(dir, "empty");
+  mkdirSync(empty, { recursive: true });
+  writeFileSync(join(empty, "accounts.geojson"), JSON.stringify({ type: "FeatureCollection", features: [] }));
+  await logged(() => connector().fetch(source(), { fields: FIELDS, packDir: empty }));
+  expect(existsSync(cacheDir)).toBe(false);
 });

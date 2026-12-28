@@ -65,9 +65,13 @@ export function parseCardPage(html: string, labels: Record<string, string[]>): R
   const rowAt = new Map<number, number>();
   let nextRow = 1;
   let loose = 0;
-  for (const e of html.matchAll(/<tr\b|<\/tr\s*>|<t[dh]\b/gi)) {
+  // A table remembers how deep the row stack was when it opened, so </table> drops any row left unclosed inside it.
+  const tableDepth: number[] = [];
+  for (const e of html.matchAll(/<table\b|<\/table\s*>|<tr\b|<\/tr\s*>|<t[dh]\b/gi)) {
     const t = e[0].toLowerCase();
-    if (t === "<tr") stack.push(nextRow++);
+    if (t === "<table") tableDepth.push(stack.length);
+    else if (t.startsWith("</table")) stack.length = tableDepth.pop() ?? stack.length;
+    else if (t === "<tr") stack.push(nextRow++);
     else if (t.startsWith("</")) stack.pop();
     else rowAt.set(e.index!, stack.length ? stack[stack.length - 1]! : --loose);
   }
@@ -114,8 +118,11 @@ export function createCardConnector(deps: CardDeps): Connector {
       const list = JSON.parse(readFileSync(join(packDir, source.path!), "utf8")) as {
         features?: { properties?: { account?: unknown }; geometry?: SourceRecord["geometry"] }[];
       };
-      const cacheDir = deps.cacheDir(packDir);
-      mkdirSync(cacheDir, { recursive: true });
+      // Scoped by site, so two towns sharing one cache folder never see each other's accounts.
+      const cacheDir = join(
+        deps.cacheDir(packDir),
+        createHash("sha256").update(base).digest("hex").slice(0, 12),
+      );
       const wait = { first: true };
       const get = async (page: "Exterior" | "Interior", account: string): Promise<string | null> => {
         // The account is digits only, so nothing but a number reaches the address.
@@ -167,7 +174,10 @@ export function createCardConnector(deps: CardDeps): Connector {
             },
           };
           // A page that could not be read is tried again next run, so a lapse never sticks.
-          if (ext !== null && int !== null) writeFileSync(file, `${JSON.stringify(card)}\n`);
+          if (ext !== null && int !== null) {
+            mkdirSync(cacheDir, { recursive: true });
+            writeFileSync(file, `${JSON.stringify(card)}\n`);
+          }
         }
         if (card.read > latest) latest = card.read;
         for (const k of asked) if (!(k in card.fields)) note(k, account);

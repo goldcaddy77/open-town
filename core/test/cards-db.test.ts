@@ -8,8 +8,9 @@ import { join } from "node:path";
 import { type Chunk, ReleaseManifest } from "@opentown/contracts";
 import { inspectFeature } from "../../engine/src/inspect";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { cardAccounts } from "../src/card-accounts";
 import { publishTown } from "../src/publish";
-import { resolveTown } from "../src/resolve";
+import { cardPhotoCheck, resolveTown } from "../src/resolve";
 import { localStore } from "../src/store";
 import { syncPacks } from "../src/sync";
 
@@ -136,3 +137,26 @@ test("tapping a carded house names the card as the source", async () => {
     rmSync(out, { recursive: true, force: true });
   }
 }, 60_000);
+
+test("cardAccounts lists one account per carded home, and cardPhotoCheck compares colours without regard to case", async () => {
+  const list = await cardAccounts(db.sql, TOWN);
+  const accounts = list.features.map((f) => f.properties.account);
+  expect(accounts).toContain("7003");
+  expect(new Set(accounts).size).toBe(accounts.length);
+  expect(accounts.every((a) => /^\d{1,12}$/.test(a))).toBe(true);
+  // A photo claim with the card's colour in another case is no disagreement; a different colour is one.
+  const [row] = await db.sql`SELECT c.entity_id, c.pack_version_id FROM claims c
+    JOIN entity_links l ON l.from_entity_id = c.entity_id AND l.rel = 'contains'
+    JOIN entities k ON k.id = l.to_entity_id AND k.kind = 'card' AND k.stable_key = '7003'
+    WHERE c.key = 'wall.color' AND c.method = 'recorded' LIMIT 1`;
+  const photo = async (value: string) => {
+    await db.sql`DELETE FROM claims WHERE entity_id = ${row!.entity_id} AND method = 'observed_photo' AND key = 'wall.color'`;
+    await db.sql`INSERT INTO claims (entity_id, key, value, method, pack_version_id, confidence)
+      SELECT entity_id, key, ${db.sql.json(value)}, 'observed_photo', pack_version_id, confidence FROM claims
+      WHERE entity_id = ${row!.entity_id} AND key = 'wall.color' AND method = 'recorded' LIMIT 1`;
+    return cardPhotoCheck(db.sql, TOWN);
+  };
+  expect(await photo("#90A7B9")).toBe(0);
+  expect(await photo("#112233")).toBe(1);
+  await db.sql`DELETE FROM claims WHERE entity_id = ${row!.entity_id} AND method = 'observed_photo'`;
+});

@@ -499,7 +499,7 @@ export async function cardPhotoCheck(sql: Sql, townId: string, log?: (m: string)
     JOIN town_packs tp2 ON tp2.town_id = ${townId} AND tp2.active_version_id = ph.pack_version_id AND tp2.enabled
     JOIN pack_versions v1 ON v1.id = rec.pack_version_id AND v1.status <> 'revoked'
     JOIN pack_versions v2 ON v2.id = ph.pack_version_id AND v2.status <> 'revoked'
-    WHERE r.key IN ('wall.color', 'wall.material') AND rec.value IS DISTINCT FROM ph.value
+    WHERE r.key IN ('wall.color', 'wall.material') AND lower(rec.value #>> '{}') IS DISTINCT FROM lower(ph.value #>> '{}')
     ORDER BY e.stable_key, r.key`;
   for (const x of rows)
     log?.(
