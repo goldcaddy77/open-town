@@ -252,8 +252,7 @@ function addEntrances(
     ),
     foundation_m: num(s["estimate.foundation_m"]) ?? 0.6,
     step_rise_m: num(s["estimate.step_rise_m"]) ?? 0.18,
-    default_surface_m: num(s["estimate.road_surface_m"]) ?? 6.5,
-    default_sidewalk_m: num(s["estimate.sidewalk_m"]) ?? 1.5,
+    default_surface_m: num(s["estimate.road_surface_m"]) ?? 7,
   };
   let doors: Door[];
   const given = v["door.positions"];

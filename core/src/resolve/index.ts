@@ -443,9 +443,7 @@ async function estimateInput(
   const buildingKinds = [
     ...new Set(layers.filter((l) => l.render?.recipe === "building").map((l) => l.entity_kind)),
   ];
-  const roadKinds = [
-    ...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
-  ];
+  const roadKinds = roadKindsOf(versions);
   if (!buildingKinds.length) return { buildings: [], settings };
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });

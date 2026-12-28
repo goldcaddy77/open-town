@@ -66,7 +66,6 @@ export interface EntranceInput {
   foundation_m: number;
   step_rise_m?: number;
   default_surface_m?: number;
-  default_sidewalk_m?: number;
 }
 
 const RAD = Math.PI / 180;
@@ -196,8 +195,7 @@ const round = (x: number) => Math.round(x * 100) / 100;
  * otherwise nearer to this building than to any neighbour beside it.
  */
 export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
-  const surface = input.default_surface_m ?? 6.5;
-  const sidewalk = input.default_sidewalk_m ?? 1.5;
+  const surface = input.default_surface_m ?? 7;
   const others = input.others;
   const lots = input.lots ?? [];
   const half = (input.walk_width_m ?? 1) / 2;
@@ -225,8 +223,8 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
     // The sidewalk on the house's side of the road: a recorded road without one has none.
     const onLeft = near.tangent[0] * (start[1] - near.pt[1]) - near.tangent[1] * (start[0] - near.pt[0]) > 0;
     const recorded = onLeft ? road.sidewalk_left_m : road.sidewalk_right_m;
-    const edge =
-      (road.surface_width_m ?? surface) / 2 + (recorded ?? (road.surface_width_m === null ? sidewalk : 0));
+    // The road recipe draws no sidewalk where none is recorded, so the walk does not reach for one.
+    const edge = (road.surface_width_m ?? surface) / 2 + (recorded ?? 0);
     // The neighbours that could own the ground beside this walk: any not wholly beyond the street.
     const frontLimit = Math.max(start[0] * f[0] + start[1] * f[1], near.pt[0] * f[0] + near.pt[1] * f[1]);
     const beside = others.filter((o) => o.some((p) => p[0] * f[0] + p[1] * f[1] <= frontLimit));
@@ -260,7 +258,8 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
     let best: { path: Pt[]; share: number; reaches: boolean } | null = null;
     if (near.d <= edge) {
       // The door is already on the sidewalk's side of its edge: the stoop is the whole walk.
-      best = { path: [door, start], share: 1, reaches: clear(start, true) };
+      const ok = clear(start, true);
+      best = { path: ok ? [door, start] : [door], share: 1, reaches: ok };
     } else {
       for (const shift of [0, 1.5, -1.5, 3, -3, 4.5, -4.5, 6, -6]) {
         const target = targetAt(shift);
@@ -275,7 +274,7 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
             start[0] + (target[0] - start[0]) * share,
             start[1] + (target[1] - start[1]) * share,
           ];
-          best = { path: share > 0 ? [door, start, cut] : [door, start], share, reaches: false };
+          best = { path: share > 0 ? [door, start, cut] : [door], share, reaches: false };
         }
       }
     }

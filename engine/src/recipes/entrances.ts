@@ -145,7 +145,7 @@ export function entranceMeshes(
     const style = (p["door.style"] ?? {}) as StyleValue;
     let stepColor = colour(undefined, "#c9c9c4");
     for (const w of paths) {
-      if (!Array.isArray(w.path)) continue;
+      if (!w || !Array.isArray(w.path)) continue;
       const color = colour(w.color, "#c9c9c4");
       stepColor = color;
       const half = (Number.isFinite(w.width_m) ? w.width_m! : 1) / 2;

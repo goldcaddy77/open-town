@@ -240,3 +240,10 @@ test("homes stacked behind a narrow front share the doors that fit", () => {
   const xs = doors.map((d) => d.e).sort((p, q) => p - q);
   for (let i = 1; i < xs.length; i++) expect(xs[i]! - xs[i - 1]!).toBeGreaterThanOrEqual(1.8);
 });
+
+test("an unmeasured road ends the walk at the default pavement edge, with no invented sidewalk", () => {
+  const bare: NearRoad = { ...street, surface_width_m: null, sidewalk_left_m: null, sidewalk_right_m: null };
+  const w = estimateWalks(base({ roads: [bare] }), estimateDoors(base()))[0]!;
+  // The default surface is 7 m wide, matching the road drawing, so the edge is 3.5 m from the centreline.
+  expect(w.path.at(-1)![1]).toBeCloseTo(3.5, 1);
+});
