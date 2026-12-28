@@ -25,3 +25,7 @@ proposal.md
 /dist/
 /.opentown/
 *.tsbuildinfo
+
+# Local environment
+.env
+.env.*

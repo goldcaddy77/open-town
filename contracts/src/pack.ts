@@ -94,10 +94,10 @@ export type Where = z.infer<typeof Where>;
 
 export const LinkSpec = z.object({
   rel: z.enum(LINK_RELS),
-  /** Layer key (in this or an included pack) holding the target entities. */
-  to_layer: z.string().min(1),
-  /** Source field on this layer whose value equals the target's stable key. */
-  on: z.string().min(1),
+  /** Entity kind of the targets (from this or another pack). */
+  to_kind: z.string().min(1),
+  /** An attribute both sides carry; entities link where their values are equal. Many to many. */
+  match: attributeKey,
 });
 
 export const RenderSpec = z
