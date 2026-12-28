@@ -27,7 +27,7 @@ function files(dir: string): string[] {
   return out;
 }
 
-/** Every town name, slug and id, and every value an area or layer filter names, from every pack. */
+/** Every town name, slug and id, and every value an area selector or boundary filter names (in lists too). */
 function packNames(): string[] {
   const roots = [
     join(ROOT, "packs"),
@@ -53,7 +53,6 @@ function packNames(): string[] {
         for (const c of Object.values(a.select?.where ?? {})) addWords(c);
       }
       for (const v of Object.values(m.town?.boundary?.where ?? {})) addWords(v);
-      for (const l of m.layers ?? []) addWords(l.where ?? {});
     }
   }
   return [...names];

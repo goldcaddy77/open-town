@@ -11,7 +11,7 @@ afterAll(() => db?.drop());
 test("migrations apply once by content hash", async () => {
   expect(await migrate(db.sql)).toEqual([]);
   const rows = await db.sql`SELECT tag FROM opentown_migrations ORDER BY tag`;
-  expect(rows.map((r) => r.tag)).toEqual(["0000_init", "0001_claims_append_only"]);
+  expect(rows.map((r) => r.tag)).toEqual(["0000_init", "0001_claims_append_only", "0002_claims_no_truncate"]);
   const [pg] = await db.sql`SELECT postgis_version() AS v`;
   expect(pg!.v).toBeTruthy();
 });
