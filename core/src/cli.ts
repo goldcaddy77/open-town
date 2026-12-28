@@ -190,11 +190,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-<<<<<<< HEAD
-  return "usage: opentown db provision | sync | resolve | flagged | publish | revoke | build-site   (see core/src/cli.ts)";
-=======
-  return "usage: opentown db provision | sync | resolve | publish | revoke | card-accounts | build-site   (see core/src/cli.ts)";
->>>>>>> 3592b27a (House color, siding and garages come from the town's property cards (CAD-3259))
+  return "usage: opentown db provision | sync | resolve | flagged | publish | revoke | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

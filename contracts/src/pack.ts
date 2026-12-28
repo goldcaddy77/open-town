@@ -48,21 +48,17 @@ export const Source = z
     where: z.string().optional(),
   })
   .refine(
-<<<<<<< HEAD
-    (s) => (s.connector === "observation" ? true : s.connector === "geojson-file" ? !!s.path : !!s.url),
-    {
-      message: "geojson-file needs `path`; arcgis-featureserver needs `url`",
-=======
     (s) =>
-      s.connector === "geojson-file"
-        ? !!s.path
-        : s.connector === "property-cards"
-          ? !!s.path && !!s.url
-          : !!s.url,
+      s.connector === "observation"
+        ? true
+        : s.connector === "geojson-file"
+          ? !!s.path
+          : s.connector === "property-cards"
+            ? !!s.path && !!s.url
+            : !!s.url,
     {
       message:
         "geojson-file needs `path`; property-cards needs `path` and `url`; other connectors need `url`",
->>>>>>> 3592b27a (House color, siding and garages come from the town's property cards (CAD-3259))
     },
   );
 export type Source = z.infer<typeof Source>;
