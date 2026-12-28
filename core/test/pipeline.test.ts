@@ -1,6 +1,6 @@
 // The data half of the steel thread on Testville: sync, resolve and publish from an empty database.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReleaseManifest } from "@opentown/contracts";
@@ -19,8 +19,13 @@ let out: string;
 beforeAll(async () => {
   db = await freshDatabase("pipeline");
   out = mkdtempSync(join(tmpdir(), "opentown-"));
+  made.push(out);
 });
-afterAll(() => db?.drop());
+const made: string[] = [];
+afterAll(async () => {
+  await db?.drop();
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
 
 const read = (p: string) => JSON.parse(readFileSync(join(out, p), "utf8"));
 
@@ -33,6 +38,9 @@ test("sync installs packs, ingests the town clipped to its boundary, and is idem
   const again = await syncPacks(db.sql, PACKS);
   expect(again.installed).toEqual([]);
   expect(again.ingested).toEqual([]);
+  // The planner sees fresh rows before linking (a fresh town took minutes without this).
+  const [st] = await db.sql`SELECT last_analyze FROM pg_stat_user_tables WHERE relname = 'claims'`;
+  expect(st!.last_analyze).not.toBeNull();
   const [src] = await db.sql`SELECT field_allowlist FROM sources WHERE key = 'structures'`;
   expect(src!.field_allowlist).toEqual(["addr", "built", "eaves_m", "ground_m", "kind", "peak_m", "ref"]);
 });
@@ -115,6 +123,7 @@ test("revoking a pack version restores the prior resolved state exactly", async 
   const before = await snapshot();
   // A corrections pack claims an observed roof form for one house.
   const dir = mkdtempSync(join(tmpdir(), "opentown-fix-"));
+  made.push(dir);
   await Bun.write(
     join(dir, "fix", "pack.json"),
     JSON.stringify({

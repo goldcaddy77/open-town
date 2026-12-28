@@ -185,7 +185,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     counts.unmatched_claims = manifest.claims.length - n;
     if (counts.unmatched_claims) ctx.log?.(`${counts.unmatched_claims} claims name no entity in this town`);
   }
-  await sql`UPDATE ingest_runs SET finished_at = now(), counts = ${sql.json(counts)}
+  await sql`UPDATE ingest_runs SET finished_at = clock_timestamp(), counts = ${sql.json(counts)}
     WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
   return counts;
 }
@@ -233,6 +233,12 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
         SELECT k, key, v::jsonb FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
           ${batch.map((r) => r.v)}::text[]) AS t(k, key, v)`;
     }
+    // Without these, the claim insert below compares every claim with every staged row
+    // (minutes for a whole town); with them it is a few seconds.
+    await tx`CREATE INDEX ON stage (k)`;
+    await tx`CREATE INDEX ON stage_claims (k)`;
+    await tx`ANALYZE stage`;
+    await tx`ANALYZE stage_claims`;
     if (layer.clip_to_town)
       await tx`DELETE FROM stage s USING towns t WHERE t.id = ${job.townId}
         AND (t.boundary IS NULL OR NOT ST_Intersects(s.g, t.boundary))`;
