@@ -1,3 +1,7 @@
+> **Open Town:** new work lives in `contracts/`, `core/`, `engine/`, `features/`, `packs/`, `site/`
+> and `tests/`, described in `docs/ARCHITECTURE.md`. The rest of this file describes the legacy
+> Open Cambridge code, which is being removed.
+
 # Working in Open Cambridge
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for the public workflow and [ROADMAP.md](ROADMAP.md) for priorities. These instructions apply to any coding or research assistant.

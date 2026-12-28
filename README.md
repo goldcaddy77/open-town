@@ -1,3 +1,14 @@
+# Open Town
+
+Walkable, open 3D models of towns, built from public data and served from a database. Every surface
+says how it is known: measured, recorded, or estimated. Start with
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); run it with `bun install`, then the commands there.
+
+Open Town began as a fork of Open Cambridge (see [NOTICE.md](NOTICE.md)). Everything below this
+section is the original Open Cambridge material, kept until it is removed.
+
+---
+
 # Open Cambridge
 
 We're recreating Cambridge, Massachusetts, block by block, as it looks today and as it looked in the past. Start with a street you know. Does the corner store have the right windows? Is the bus stop on the right side of the road?

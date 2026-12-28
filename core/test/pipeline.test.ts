@@ -89,6 +89,23 @@ test("publish writes a valid release of the area only, with provenance on every 
   expect(start.position.u).toBeCloseTo(1.6);
 });
 
+test("a detail cap clamps one building to its public-record massing", async () => {
+  const [e] = await db.sql`SELECT id FROM entities WHERE stable_key = 'TV-102'`;
+  await db.sql`INSERT INTO entity_restrictions (entity_id, kind, source) VALUES (${e!.id}, 'detail_cap', 'test')`;
+  await publishTown(db.sql, TOWN, localStore(out));
+  const live = read("data/testville/live.json");
+  const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
+  const all = m.chunks.flatMap((c) =>
+    c.layers.structures ? read(`data/${c.layers.structures.url}`).features : [],
+  );
+  const capped = all.find((f: { properties: { _id: string } }) => f.properties._id === e!.id);
+  const keys = Object.keys(capped.properties).filter((k) => !k.startsWith("_"));
+  expect(keys.length).toBeGreaterThan(0);
+  for (const k of keys) expect(k.startsWith("height.")).toBe(true);
+  expect(capped.properties._f.detail_cap).toBe(true);
+  await db.sql`UPDATE entity_restrictions SET active = false WHERE entity_id = ${e!.id}`;
+});
+
 test("revoking a pack version restores the prior resolved state exactly", async () => {
   const snapshot = async () =>
     (
