@@ -1,6 +1,6 @@
 // One test per defect found by the first adversarial review, each failing before its fix.
 import { afterEach, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
@@ -20,15 +20,21 @@ const TV = join(ROOT, "tests/fixtures/packs");
 const BENCHES = join(ROOT, "tests/fixtures/extra-packs/zz-benches");
 const TOWN = "zz-qq-testville";
 const dbs: TestDb[] = [];
+const dirs: string[] = [];
 afterEach(async () => {
   while (dbs.length) await dbs.pop()!.drop();
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 const fresh = async (label: string) => {
   const d = await freshDatabase(label);
   dbs.push(d);
   return d;
 };
-const scratch = () => mkdtempSync(join(tmpdir(), "opentown-hard-"));
+const scratch = () => {
+  const d = mkdtempSync(join(tmpdir(), "opentown-hard-"));
+  dirs.push(d);
+  return d;
+};
 const dupes = async (db: TestDb) =>
   (
     await db.sql`SELECT count(*)::int AS n FROM (SELECT entity_id, role, pack_version_id FROM geometry_claims
@@ -75,7 +81,8 @@ test("two syncs at once ingest once", async () => {
   await syncPacks(db.sql, [CORE]);
   const other = connect(db.url);
   try {
-    await Promise.allSettled([syncPacks(db.sql, [CORE, TV]), syncPacks(other, [CORE, TV])]);
+    const results = await Promise.allSettled([syncPacks(db.sql, [CORE, TV]), syncPacks(other, [CORE, TV])]);
+    expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
   } finally {
     await other.end();
   }
@@ -124,12 +131,22 @@ test("the personal-data gate refuses owner mailing fields and wildcards", () => 
     const root = copyPack(join(TV, "zz-testville"), (m) => {
       const layers = m.layers as { fields: Record<string, unknown> }[];
       layers[0]!.fields["building.style"] = { from: field };
+      // A query connector, so field names would reach a request.
+      const sources = m.sources as { key: string; connector: string; url?: string; path?: string }[];
+      const src = sources.find((x) => x.key === "structures")!;
+      src.connector = "arcgis-featureserver";
+      src.url = "https://example.invalid/FeatureServer/0";
+      delete src.path;
     });
     expect(() => loadPack(join(root, "zz-testville"))).toThrow(/personal|identifiers/);
   }
 });
 
-test("a pack path cannot leave its folder", () => {
+test("a pack path cannot leave its folder, but ./ is fine", () => {
+  const ok = copyPack(BENCHES, (m) => {
+    (m.sources as { path: string }[])[0]!.path = "./data/benches.geojson";
+  });
+  expect(() => loadPack(join(ok, "zz-benches"))).not.toThrow();
   const root = copyPack(BENCHES, (m) => {
     (m.sources as { path: string }[])[0]!.path = "../outside.geojson";
   });
@@ -170,21 +187,16 @@ test("a corrections pack named before its target still applies on a fresh databa
       applies_to: { towns: [TOWN] },
       precedence: 50,
       claims: [
-        {
-          entity: { kind: "building", stable_key: "TV-100" },
-          key: "roof.form",
-          value: "hip",
-          method: "observed_photo",
-        },
+        { entity: { kind: "bench", stable_key: "B1" }, key: "bench.seats", value: 99, method: "surveyed" },
       ],
     }),
   );
-  // The town is installed after the corrections pack, so the correction attaches with the town.
-  await syncPacks(db.sql, [CORE, root, TV]);
+  // Its target lives in a layer pack whose name sorts after it.
+  await syncPacks(db.sql, [CORE, root, TV, BENCHES]);
   await resolveTown(db.sql, TOWN);
   const [r] = await db.sql`SELECT r.value FROM resolved r JOIN entities e ON e.id = r.entity_id
-    WHERE e.stable_key = 'TV-100' AND r.key = 'roof.form'`;
-  expect(r!.value).toBe("hip");
+    WHERE e.stable_key = 'B1' AND r.key = 'bench.seats'`;
+  expect(r!.value).toBe(99);
 });
 
 test("unpublishing a town's last area withdraws it instead of failing", async () => {

@@ -23,6 +23,17 @@ declare global {
   }
 }
 
+/** A share link's camera, or null when it is missing or malformed (the area's start camera is used). */
+function parseCamera(text: string | null): CameraSpec | null {
+  if (!text) return null;
+  try {
+    const r = CameraSpec.safeParse(JSON.parse(text));
+    return r.success ? r.data : null;
+  } catch {
+    return null;
+  }
+}
+
 function showInspection(i: Inspection | null) {
   const sheet = $("inspect");
   if (!i) {
@@ -86,11 +97,11 @@ async function openTown(slug: string) {
     area: areaSlug ?? null,
     features,
     stick: det ? null : $("stick"),
-    start: !det && camera ? CameraSpec.parse(JSON.parse(camera)) : null,
+    start: det ? null : parseCamera(camera),
     deterministic: det
       ? {
           time: params.get("time") ?? "2026-06-21T16:00:00Z",
-          camera: camera ? CameraSpec.parse(JSON.parse(camera)) : undefined,
+          camera: parseCamera(camera) ?? undefined,
         }
       : null,
     ui: {

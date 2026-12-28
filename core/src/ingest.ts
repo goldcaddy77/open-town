@@ -217,8 +217,8 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   if (!rows.length) return 0;
   {
     const tx = sql;
-    await tx`DROP TABLE IF EXISTS stage`;
-    await tx`DROP TABLE IF EXISTS stage_claims`;
+    await tx`DROP TABLE IF EXISTS pg_temp.stage`;
+    await tx`DROP TABLE IF EXISTS pg_temp.stage_claims`;
     await tx`CREATE TEMP TABLE stage (k text, g geometry) ON COMMIT DROP`;
     await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb) ON COMMIT DROP`;
     for (let i = 0; i < rows.length; i += 2000) {
