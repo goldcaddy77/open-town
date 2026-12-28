@@ -59,20 +59,21 @@ const NUMERIC: Record<string, RegExp> = {
 export function parseCardPage(html: string, labels: Record<string, string[]>): Record<string, string> {
   const wanted = new Map<string, string>();
   for (const [field, names] of Object.entries(labels)) for (const n of names) wanted.set(n, field);
-  const rowStarts = [...html.matchAll(/<tr\b/gi)].map((m) => m.index!);
-  const rowOf = (at: number) => {
-    let lo = 0;
-    let hi = rowStarts.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (rowStarts[mid]! <= at) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  };
+  // Each cell takes the id of its exact enclosing <tr> (a stack, so a nested table's row never reaches
+  // a sibling outer cell); a cell outside any row gets an id no other cell shares.
+  const stack: number[] = [];
+  const rowAt = new Map<number, number>();
+  let nextRow = 1;
+  let loose = 0;
+  for (const e of html.matchAll(/<tr\b|<\/tr\s*>|<t[dh]\b/gi)) {
+    const t = e[0].toLowerCase();
+    if (t === "<tr") stack.push(nextRow++);
+    else if (t.startsWith("</")) stack.pop();
+    else rowAt.set(e.index!, stack.length ? stack[stack.length - 1]! : --loose);
+  }
   const cells = [...html.matchAll(/<t[dh]\b[^>]*>((?:(?!<t[dh]\b)[\s\S])*?)<\/t[dh]>/gi)].map((m) => ({
     text: cellText(m[1]!),
-    row: rowOf(m.index!),
+    row: rowAt.get(m.index!)!,
   }));
   const norm = (c: string) => c.toLowerCase().replace(/\s*:\s*$/, "");
   const out: Record<string, string> = {};

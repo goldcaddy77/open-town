@@ -262,6 +262,8 @@ test("a label ending a row never reads the next row, and nested layout tables st
   const nested = `<table><tr><td>Banner text <table><tr><td>House Color:</td><td>Gray</td></tr>
     <tr><td>Siding:</td><td>Vinyl</td></tr></table></td></tr></table>`;
   expect(parseCardPage(nested, EXTERIOR_LABELS)).toEqual({ house_color: "Gray", siding: "Vinyl" });
+  const sibling = `<table><tr><td><table><tr><td>Exterior Wall</td></tr></table></td><td>${OWNER}</td></tr></table>`;
+  expect(parseCardPage(sibling, EXTERIOR_LABELS)).toEqual({});
 });
 
 test("a non-numeric count is no value, so the home is listed as missing", () => {
