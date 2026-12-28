@@ -139,24 +139,28 @@ test("tapping a carded house names the card as the source", async () => {
 }, 60_000);
 
 test("cardAccounts lists one account per carded home, and cardPhotoCheck compares colours without regard to case", async () => {
+  // The fixture's homes carry no card account of their own: record one on a home inside the area.
+  const [home] = await db.sql`SELECT e.id, (SELECT c.pack_version_id FROM claims c WHERE c.entity_id = e.id LIMIT 1) AS version
+    FROM entities e WHERE e.town_id = ${TOWN} AND e.stable_key = 'R-9'`;
+  expect(home?.version).toBeDefined();
+  await db.sql`INSERT INTO claims (entity_id, key, value, method, pack_version_id, confidence)
+    VALUES (${home!.id}, 'home.card_account', ${db.sql.json("7003")}, 'recorded', ${home!.version}, 1)`;
+  await resolveTown(db.sql, TOWN);
   const list = await cardAccounts(db.sql, TOWN);
   const accounts = list.features.map((f) => f.properties.account);
   expect(accounts).toContain("7003");
   expect(new Set(accounts).size).toBe(accounts.length);
   expect(accounts.every((a) => /^\d{1,12}$/.test(a))).toBe(true);
-  // A photo claim with the card's colour in another case is no disagreement; a different colour is one.
-  const [row] = await db.sql`SELECT c.entity_id, c.pack_version_id FROM claims c
-    JOIN entity_links l ON l.from_entity_id = c.entity_id AND l.rel = 'contains'
-    JOIN entities k ON k.id = l.to_entity_id AND k.kind = 'card' AND k.stable_key = '7003'
-    WHERE c.key = 'wall.color' AND c.method = 'recorded' LIMIT 1`;
-  const photo = async (value: string) => {
-    await db.sql`DELETE FROM claims WHERE entity_id = ${row!.entity_id} AND method = 'observed_photo' AND key = 'wall.color'`;
+  // Claims are append-only, so each case uses its own carded building. A photo claim carrying the
+  // card's colour in another case is no disagreement; a different colour is one.
+  const photo = async (account: string, value: string) => {
     await db.sql`INSERT INTO claims (entity_id, key, value, method, pack_version_id, confidence)
-      SELECT entity_id, key, ${db.sql.json(value)}, 'observed_photo', pack_version_id, confidence FROM claims
-      WHERE entity_id = ${row!.entity_id} AND key = 'wall.color' AND method = 'recorded' LIMIT 1`;
+      SELECT c.entity_id, c.key, ${db.sql.json(value)}, 'observed_photo', c.pack_version_id, c.confidence FROM claims c
+      JOIN entity_links l ON l.from_entity_id = c.entity_id AND l.rel = 'contains'
+      JOIN entities k ON k.id = l.to_entity_id AND k.kind = 'card' AND k.stable_key = ${account}
+      WHERE c.key = 'wall.color' AND c.method = 'recorded' LIMIT 1`;
     return cardPhotoCheck(db.sql, TOWN);
   };
-  expect(await photo("#90A7B9")).toBe(0);
-  expect(await photo("#112233")).toBe(1);
-  await db.sql`DELETE FROM claims WHERE entity_id = ${row!.entity_id} AND method = 'observed_photo'`;
+  expect(await photo("7003", "#90A7B9")).toBe(0);
+  expect(await photo("7005", "#112233")).toBe(1);
 });
