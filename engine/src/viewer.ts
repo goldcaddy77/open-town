@@ -26,6 +26,8 @@ export interface ViewerOptions {
   stick?: HTMLElement | null;
   /** Fixed time and camera, device pixel ratio 1, no animation: for proof and golden renders. */
   deterministic?: { time: string; camera?: CameraSpec } | null;
+  /** Where to start instead of the area's start camera (a share link). */
+  start?: CameraSpec | null;
   onStats?: (s: ViewerStats) => void;
 }
 
@@ -252,7 +254,7 @@ export async function createViewer(opts: ViewerOptions) {
     ? def.settings.parse(manifest.features.find((f) => f.id === def.id)?.settings ?? {})
     : {};
   const mode: FeatureInstance = def.setup(ctx, settings);
-  mode.enter(det?.camera ?? area.start_camera);
+  mode.enter(det?.camera ?? opts.start ?? area.start_camera);
 
   const resize = () => {
     const w = opts.canvas.clientWidth || opts.canvas.width;

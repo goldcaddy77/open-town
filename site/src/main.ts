@@ -86,6 +86,7 @@ async function openTown(slug: string) {
     area: areaSlug ?? null,
     features,
     stick: det ? null : $("stick"),
+    start: !det && camera ? (JSON.parse(camera) as CameraSpec) : null,
     deterministic: det
       ? {
           time: params.get("time") ?? "2026-06-21T16:00:00Z",

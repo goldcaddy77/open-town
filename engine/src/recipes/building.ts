@@ -73,7 +73,8 @@ export const building = defineRecipe({
           kind,
           variant: ctx.hash(p._id) % 4,
           wall: color(p["wall.color"], "#e8e4da"),
-          roof: color(p["roof.color"], "#4b4d52"),
+          // The carried shingle texture is dark; lift the tint so the stated colour shows.
+          roof: color(p["roof.color"], "#4b4d52").multiplyScalar(1.6),
         });
         solids.push({ id: p._id, ring });
       }
@@ -103,7 +104,8 @@ export const building = defineRecipe({
           const o = k + j * 6;
           b.pos.push(v[o]!, v[o + 1]!, v[o + 2]!);
           b.uv.push(v[o + 3]!, v[o + 4]!);
-          const shade = v[o + 5]!;
+          // The carried builder bakes a fixed shade into roofs; real sunlight shades them here.
+          const shade = surface === ROOF ? 1 : v[o + 5]!;
           b.col.push(tint.r * shade, tint.g * shade, tint.b * shade);
         }
         b.owners.push(owners[row]!);
