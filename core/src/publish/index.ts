@@ -168,12 +168,18 @@ export async function publishTown(
         byEntity.set(v.entity_id, list);
       }
       for (const r of rows) {
+        // An outline from a source whose licence forbids redistribution is never published.
+        if (r.source_key && forbidden.has(r.source_key)) continue;
         const geom = JSON.parse(r.geom);
         if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) continue;
         const props: ChunkFeature["properties"] = { _id: r.id, _kind: l.entity_kind, _p: {} };
         for (const v of byEntity.get(r.id) ?? []) {
           if (!publicKeys.has(v.key) || (v.source_key && forbidden.has(v.source_key))) continue;
-          if (capped.has(r.id) && !MASSING.test(v.key)) continue;
+          if (
+            capped.has(r.id) &&
+            (!MASSING.test(v.key) || v.method === "estimated" || v.method === "observed_photo")
+          )
+            continue;
           props[v.key] = v.value;
           props._p[v.key] = [v.method as never, v.confidence as never, v.source_key];
         }
@@ -300,6 +306,30 @@ export async function publishTown(
     "application/json",
   );
   return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes };
+}
+
+/** Takes a town off the web: its pointer says withdrawn and no release is live. */
+export async function withdrawTown(sql: Sql, townId: string, store: Store): Promise<void> {
+  const [town] = await sql`SELECT slug FROM towns WHERE id = ${townId}`;
+  if (!town) throw new Error(`no town ${townId}`);
+  await store.put(
+    `data/${town.slug}/live.json`,
+    JSON.stringify({ town: town.slug, withdrawn: true }),
+    "application/json",
+  );
+  await sql.begin(async (tx) => {
+    await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
+    await tx`UPDATE towns SET live_release_id = NULL, status = 'withdrawn' WHERE id = ${townId}`;
+  });
+}
+
+/** Published areas from the town's active pack versions only: the same set publish uses. */
+export async function publishedAreaCount(sql: Sql, townId: string): Promise<number> {
+  const [r] = await sql`SELECT count(*)::int AS n FROM coverage_areas ca
+    JOIN town_packs tp ON tp.town_id = ca.town_id AND tp.active_version_id = ca.pack_version_id AND tp.enabled
+    JOIN pack_versions v ON v.id = ca.pack_version_id AND v.status <> 'revoked'
+    WHERE ca.town_id = ${townId} AND ca.published`;
+  return r!.n as number;
 }
 
 function centroidOf(geom: { type: string; coordinates: unknown }): [number, number] {

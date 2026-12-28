@@ -10,11 +10,18 @@ export type Sql = postgres.Sql;
 const MIGRATIONS = join(import.meta.dir, "../../drizzle");
 
 export function connect(url: string, opts: postgres.Options<Record<string, never>> = {}): Sql {
+  databaseName(url);
   return postgres(url, { max: 4, onnotice: () => {}, ...opts });
 }
 
 export function databaseName(url: string): string {
-  return decodeURIComponent(new URL(url).pathname.replace(/^\//, ""));
+  const u = new URL(url);
+  // The driver connects to a `dbname` (or `database`, `db`) query parameter over the path, so the
+  // name every guard checks would not be the database it reaches. Refuse such URLs outright.
+  for (const k of ["dbname", "database", "db"])
+    if (u.searchParams.has(k))
+      throw new Error(`database URL names its database with ?${k}=; put it in the path instead`);
+  return decodeURIComponent(u.pathname.replace(/^\//, ""));
 }
 
 /** Destructive helpers call this first: only a database named `*_test` may be dropped or wiped. */

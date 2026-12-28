@@ -36,8 +36,10 @@ function packNames(): string[] {
   ];
   for (const extra of (process.env.OPENTOWN_PACK_DIRS ?? "").split(":").filter(Boolean)) roots.push(extra);
   const names = new Set<string>();
-  const addWords = (v: unknown) => {
+  const addWords = (v: unknown): void => {
     if (typeof v === "string" && v.length >= 4) names.add(v.toLowerCase());
+    else if (Array.isArray(v)) for (const x of v) addWords(x);
+    else if (v && typeof v === "object") for (const x of Object.values(v)) addWords(x);
   };
   for (const root of roots) {
     if (!existsSync(root)) continue;
@@ -51,6 +53,7 @@ function packNames(): string[] {
         for (const c of Object.values(a.select?.where ?? {})) addWords(c);
       }
       for (const v of Object.values(m.town?.boundary?.where ?? {})) addWords(v);
+      for (const l of m.layers ?? []) addWords(l.where ?? {});
     }
   }
   return [...names];

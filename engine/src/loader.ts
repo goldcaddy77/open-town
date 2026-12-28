@@ -31,6 +31,7 @@ export async function loadTown(
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher);
+  if ("withdrawn" in live.data) throw new Error("This town is not published right now.");
   const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher);
   const manifest = Schema.parse(m.data);
   const area =

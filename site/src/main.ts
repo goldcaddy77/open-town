@@ -1,6 +1,6 @@
 // The site shell. `/` lists towns with a listed area; `/<town>` and `/<town>/<area>` open the walk.
 // Feature folders are found by a build-time glob, so a new feature needs no edit here.
-import type { CameraSpec } from "@opentown/contracts";
+import { CameraSpec } from "@opentown/contracts";
 import { createViewer, type FeatureDefinition, type Inspection } from "@opentown/engine";
 
 const DATA = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
@@ -86,11 +86,11 @@ async function openTown(slug: string) {
     area: areaSlug ?? null,
     features,
     stick: det ? null : $("stick"),
-    start: !det && camera ? (JSON.parse(camera) as CameraSpec) : null,
+    start: !det && camera ? CameraSpec.parse(JSON.parse(camera)) : null,
     deterministic: det
       ? {
           time: params.get("time") ?? "2026-06-21T16:00:00Z",
-          camera: camera ? (JSON.parse(camera) as CameraSpec) : undefined,
+          camera: camera ? CameraSpec.parse(JSON.parse(camera)) : undefined,
         }
       : null,
     ui: {

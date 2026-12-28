@@ -3,7 +3,7 @@
 import type { Sql } from "./db";
 import { ingestPackForTown, linkTown } from "./ingest";
 import { attachWidePack, installPack } from "./install";
-import { discoverPacks, installOrder, type LoadedPack } from "./packs";
+import { discoverPacks, installOrder, KIND_ORDER, type LoadedPack } from "./packs";
 
 export interface SyncResult {
   installed: string[];
@@ -33,13 +33,17 @@ export async function syncPacks(
     SELECT t.id, p.name AS town_pack FROM towns t JOIN pack_versions v ON v.id = t.town_pack_version_id
     JOIN packs p ON p.id = v.pack_id ORDER BY t.id`;
   for (const t of towns) {
-    const attached = await sql<{ name: string; version_id: string; version: string }[]>`
-      SELECT p.name, v.id AS version_id, v.version FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+    const attached = await sql<{ name: string; kind: string; version_id: string; version: string }[]>`
+      SELECT p.name, p.kind, v.id AS version_id, v.version FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
       JOIN pack_versions v ON v.id = tp.active_version_id
       WHERE tp.town_id = ${t.id} AND tp.enabled AND v.status = 'active'`;
-    // The town's own pack first: it sets the boundary every other layer is clipped to.
-    attached.sort((a, b) =>
-      a.name === t.town_pack ? -1 : b.name === t.town_pack ? 1 : a.name.localeCompare(b.name),
+    // The town's own pack first (it sets the boundary every layer is clipped to), then by kind in
+    // install order, so corrections and contributions always find the entities they name.
+    attached.sort(
+      (a, b) =>
+        Number(b.name === t.town_pack) - Number(a.name === t.town_pack) ||
+        (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9) ||
+        a.name.localeCompare(b.name),
     );
     for (const a of attached) {
       const p = byName.get(a.name);

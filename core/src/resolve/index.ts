@@ -41,6 +41,7 @@ interface ClaimRow {
   as_of: string | null;
   precedence: number;
   source_key: string | null;
+  source_id: string | null;
 }
 
 async function activeVersions(sql: Sql, townId: string) {
@@ -67,7 +68,7 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   return sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
-      tp.precedence, s.key AS source_key
+      tp.precedence, s.key AS source_key, c.source_id
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
     JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = c.pack_version_id AND tp.enabled
@@ -135,15 +136,17 @@ async function writeClaims(
     method: Method;
     confidence: Confidence;
     note?: string;
+    source_id?: string | null;
   }[],
 ) {
   for (let i = 0; i < rows.length; i += 5000) {
     const b = rows.slice(i, i + 5000);
-    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, note)
-      SELECT e, k, v::jsonb, ${versionId}::uuid, m, c, n
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, note, source_id)
+      SELECT e, k, v::jsonb, ${versionId}::uuid, m, c, n, src
       FROM unnest(${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
-        ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[])
-        AS t(e, k, v, m, c, n)`;
+        ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[],
+        ${b.map((r) => r.source_id ?? null)}::uuid[])
+        AS t(e, k, v, m, c, n, src)`;
   }
 }
 
@@ -160,6 +163,7 @@ function applyDerive(
     method: Method;
     confidence: Confidence;
     note?: string;
+    source_id?: string | null;
   }[] = [];
   for (const rule of rules) {
     const targets = new Map<string, string[]>();
@@ -182,6 +186,8 @@ function applyDerive(
         method: "derived",
         confidence: disputed ? "disputed" : vals[0]!.confidence,
         note: `${rule.rule} over ${vals.length} ${rule.via} link(s)`,
+        // A derived value keeps the source it came from: for credit, and for licence checks.
+        source_id: vals[0]!.source_id ?? null,
       });
     }
   }
@@ -226,40 +232,45 @@ export async function resolveTown(
 
   // Seeders: derived values, then estimates, each only when their fingerprint is new.
   const fp = createHash("sha256").update(code).update(inputs).digest("hex");
-  const derived = await seederVersion(sql, townId, "core-derived", fp);
-  const estimates = await seederVersion(sql, townId, "core-estimates", fp);
-  if (derived.fresh || estimates.fresh) {
-    const base = resolveAll(await loadClaims(sql, townId, true), pins);
-    const rules = versions.flatMap((v) => v.manifest.derive ?? []);
-    const links = await sql<{ from: string; to: string; rel: string }[]>`
-      SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
-      JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
-      JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
-    const d = applyDerive(rules, kinds, links, base);
-    if (derived.fresh) await writeClaims(sql, derived.id, d);
-    for (const r of d) {
-      let m = base.get(r.entity_id);
-      if (!m) base.set(r.entity_id, (m = new Map()));
-      m.set(r.key, {
-        id: "",
-        ...r,
-        precedence: 0,
-        as_of: null,
-        source_key: null,
-        disputed: r.confidence === "disputed",
-      });
+  // A seeder version and its claims are written together: a crash between them would leave a
+  // version that looks current with no claims, and its values would never be written.
+  await sql.begin(async (txRaw) => {
+    const tx = txRaw as unknown as Sql;
+    const derived = await seederVersion(tx, townId, "core-derived", fp);
+    const estimates = await seederVersion(tx, townId, "core-estimates", fp);
+    if (derived.fresh || estimates.fresh) {
+      const base = resolveAll(await loadClaims(tx, townId, true), pins);
+      const rules = versions.flatMap((v) => v.manifest.derive ?? []);
+      const links = await tx<{ from: string; to: string; rel: string }[]>`
+        SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
+        JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+        JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
+      const d = applyDerive(rules, kinds, links, base);
+      if (derived.fresh) await writeClaims(tx, derived.id, d);
+      for (const r of d) {
+        let m = base.get(r.entity_id);
+        if (!m) base.set(r.entity_id, (m = new Map()));
+        m.set(r.key, {
+          id: "",
+          ...r,
+          precedence: 0,
+          as_of: null,
+          source_key: null,
+          disputed: r.confidence === "disputed",
+        });
+      }
+      if (estimates.fresh) {
+        const input = await estimateInput(tx, townId, versions, base, settings);
+        const e = estimate(input);
+        await writeClaims(
+          tx,
+          estimates.id,
+          e.map((c) => ({ ...c, method: "estimated" as const, confidence: "low" as const })),
+        );
+        log?.(`estimates: ${e.length} values for ${input.buildings.length} buildings`);
+      }
     }
-    if (estimates.fresh) {
-      const input = await estimateInput(sql, townId, versions, base, settings);
-      const e = estimate(input);
-      await writeClaims(
-        sql,
-        estimates.id,
-        e.map((c) => ({ ...c, method: "estimated" as const, confidence: "low" as const })),
-      );
-      log?.(`estimates: ${e.length} values for ${input.buildings.length} buildings`);
-    }
-  }
+  });
 
   // Final pass over everything, seeders included.
   const winners = resolveAll(await loadClaims(sql, townId, false), pins);

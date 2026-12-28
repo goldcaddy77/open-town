@@ -12,11 +12,16 @@ export interface LoadedPack {
 }
 
 /**
- * Source fields that carry personal data are refused outright, whatever key they map to: owner and
- * mailing fields, editor and creator usernames, and free text, which can hold anything.
+ * Source fields that carry personal data are refused outright, whatever key they map to: owner,
+ * grantee, taxpayer and occupant fields, mailing-address fields (assessors prefix them M_ or OWN_),
+ * editor and creator usernames, contact details, personal names, and free text, which can hold
+ * anything. A denylist cannot be complete, so it backs up the real gate: a connector only ever
+ * requests the fields a pack maps, and every pack is reviewed.
  */
-const PERSONAL_FIELD =
-  /owner|mail|m_addr|editor|edited_user|created_user|creator|last_edit|notes?$|remarks|comment|editreason|phone|email/i;
+export const PERSONAL_FIELD =
+  /owner|^own|_own|own_|grantee|grantor|taxpayer|resident|occupant|tenant|landlord|^m_|mail|editor|edited_?by|created_?by|modified_?by|_user$|^user|creator|last_edit|full_?name|first_?name|last_?name|contact|phone|email|notes?$|notes?_|remark|comment|desc|editreason/i;
+/** Source field names must be plain identifiers: no "*", commas or spaces reach a query. */
+export const FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export function sourceFieldsOf(manifest: PackManifest, sourceKey: string): string[] {
   const fields = new Set<string>();
@@ -59,9 +64,19 @@ export function loadPack(dir: string): LoadedPack {
   const manifest = parsed.data;
   for (const s of manifest.sources) {
     const fields = sourceFieldsOf(manifest, s.key);
+    const bad = fields.filter((f) => !FIELD_NAME.test(f));
+    if (bad.length)
+      throw new Error(
+        `${path}: source ${s.key} names fields that are not plain identifiers: ${bad.join(", ")}`,
+      );
     const personal = fields.filter((f) => PERSONAL_FIELD.test(f));
     if (personal.length)
       throw new Error(`${path}: source ${s.key} maps personal or free-text fields: ${personal.join(", ")}`);
+    if (
+      s.connector === "geojson-file" &&
+      (s.path!.startsWith(".") || s.path!.split(/[\\/]/).some((x) => x.startsWith(".")))
+    )
+      throw new Error(`${path}: source ${s.key} path ${s.path} must stay inside the pack folder`);
     if (s.connector === "geojson-file" && !existsSync(join(dir, s.path!)))
       throw new Error(`${path}: source ${s.key} file ${s.path} is missing`);
   }
@@ -94,7 +109,7 @@ export function discoverPacks(roots: string[]): LoadedPack[] {
   return out;
 }
 
-const ORDER: Record<string, number> = {
+export const KIND_ORDER: Record<string, number> = {
   core: 0,
   layer: 1,
   "building-set": 1,
@@ -107,6 +122,6 @@ const ORDER: Record<string, number> = {
 export const installOrder = (packs: LoadedPack[]) =>
   [...packs].sort(
     (a, b) =>
-      (ORDER[a.manifest.kind] ?? 9) - (ORDER[b.manifest.kind] ?? 9) ||
+      (KIND_ORDER[a.manifest.kind] ?? 9) - (KIND_ORDER[b.manifest.kind] ?? 9) ||
       a.manifest.name.localeCompare(b.manifest.name),
   );

@@ -56,6 +56,8 @@ async function cachedGet(url: string): Promise<string> {
       });
       if (!res.ok) throw new Error(`${res.status} ${res.statusText} for ${url}`);
       const text = await res.text();
+      // ArcGIS reports failures as 200 with an error body; never cache one.
+      if (/^\s*\{\s*"error"/.test(text)) throw new Error(`source error for ${url}: ${text.slice(0, 200)}`);
       if (file) {
         mkdirSync(dir!, { recursive: true });
         writeFileSync(file, text);

@@ -13,7 +13,7 @@
 // of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site).
 import { resolve as resolvePath } from "node:path";
 import { connect, provision } from "./db";
-import { publishTown } from "./publish";
+import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { resolveTown } from "./resolve";
 import { storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
@@ -65,12 +65,13 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
     for (const t of await towns(sql, opts.town)) {
       const r = await resolveTown(sql, t, log);
       log(`resolve ${t}: ${r.entities} entities, ${r.values} values, ${r.flagged} flagged`);
-      const [{ n }] =
-        (await sql`SELECT count(*)::int AS n FROM coverage_areas WHERE town_id = ${t} AND published`) as unknown as [
-          { n: number },
-        ];
-      if (!n) {
-        log(`publish ${t}: skipped, no published area`);
+      if (!(await publishedAreaCount(sql, t))) {
+        const [row] = await sql`SELECT live_release_id IS NOT NULL AS live FROM towns WHERE id = ${t}`;
+        // An area taken down must come off the web, not linger at its last release.
+        if (row?.live) {
+          await withdrawTown(sql, t, storeFromUrl(opts.store));
+          log(`publish ${t}: no published area, withdrawn`);
+        } else log(`publish ${t}: skipped, no published area`);
         continue;
       }
       const pub = await publishTown(sql, t, storeFromUrl(opts.store), log);

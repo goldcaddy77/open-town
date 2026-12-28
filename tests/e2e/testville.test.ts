@@ -2,7 +2,7 @@
 // a deterministic headless render that matches its golden image, and a second data layer added
 // with nothing but a pack folder.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, ReleaseManifest } from "@opentown/contracts";
@@ -43,6 +43,7 @@ afterAll(async () => {
   await browser?.close();
   server?.stop(true);
   await db?.drop();
+  if (out) rmSync(out, { recursive: true, force: true });
 });
 
 const base = () => `http://localhost:${server.port}`;

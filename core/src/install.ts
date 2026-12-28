@@ -10,6 +10,8 @@ export interface Installed {
   versionId: string;
   name: string;
   created: boolean;
+  /** `revoked` when the folder on disk holds a version that was withdrawn. */
+  status: string;
 }
 
 export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed> {
@@ -19,14 +21,14 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
       INSERT INTO packs (name, kind, title) VALUES (${m.name}, ${m.kind}, ${m.title})
       ON CONFLICT (name) DO UPDATE SET title = EXCLUDED.title RETURNING id, kind`;
     if (p!.kind !== m.kind) throw new Error(`pack ${m.name} was a ${p!.kind}, now claims to be a ${m.kind}`);
-    const [existing] = await tx<{ id: string; content_sha256: string }[]>`
-      SELECT id, content_sha256 FROM pack_versions WHERE pack_id = ${p!.id} AND version = ${m.version}`;
+    const [existing] = await tx<{ id: string; content_sha256: string; status: string }[]>`
+      SELECT id, content_sha256, status FROM pack_versions WHERE pack_id = ${p!.id} AND version = ${m.version}`;
     if (existing) {
       if (existing.content_sha256 !== pack.contentSha256)
         throw new Error(
           `pack ${m.name}@${m.version} changed without a new version; bump "version" in ${pack.dir}/pack.json`,
         );
-      return { packId: p!.id, versionId: existing.id, name: m.name, created: false };
+      return { packId: p!.id, versionId: existing.id, name: m.name, created: false, status: existing.status };
     }
     for (const l of m.licenses)
       await tx`INSERT INTO licenses (id, name, url, attribution_required, share_alike, redistribution)
@@ -70,8 +72,8 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
     await installSources(tx as unknown as Sql, m, v!.id);
     if (m.town) await installTown(tx as unknown as Sql, m, p!.id, v!.id);
     if (m.kind === "area") await installAreas(tx as unknown as Sql, m.town_id!, m, v!.id);
-    await tx`UPDATE town_packs SET active_version_id = ${v!.id} WHERE pack_id = ${p!.id}`;
-    return { packId: p!.id, versionId: v!.id, name: m.name, created: true };
+    await tx`UPDATE town_packs SET active_version_id = ${v!.id}, enabled = true WHERE pack_id = ${p!.id}`;
+    return { packId: p!.id, versionId: v!.id, name: m.name, created: true, status: "active" };
   });
 }
 
@@ -145,7 +147,8 @@ async function installAreas(sql: Sql, townId: string, m: PackManifest, versionId
 
 /** Packs installed after a town (a new layer with `applies_to`) attach to every existing town. */
 export async function attachWidePack(sql: Sql, inst: Installed, m: PackManifest) {
-  if (!m.applies_to) return;
+  // A withdrawn version on disk never comes back by being synced again.
+  if (!m.applies_to || inst.status !== "active") return;
   const towns = await sql<{ id: string }[]>`SELECT id FROM towns`;
   for (const t of towns) {
     const applies = m.applies_to.towns === "*" || m.applies_to.towns.includes(t.id);

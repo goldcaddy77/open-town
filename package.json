@@ -9,7 +9,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test ./contracts ./core ./engine ./features ./site ./tests",
     "opentown": "bun core/src/cli.ts",
-    "e2e": "bun scripts/e2e.ts"
+    "e2e": "bun test ./tests/e2e"
   },
   "devDependencies": {
     "@biomejs/biome": "2.3.10",

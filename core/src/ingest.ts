@@ -43,7 +43,8 @@ export function convertValue(raw: unknown, f: FieldMapping, type: string): unkno
   if (raw === null || raw === undefined) return undefined;
   if (typeof raw === "string" && raw.trim() === "") return undefined;
   if (f.null_values?.some((n) => n === raw || String(n) === String(raw).trim())) return undefined;
-  let v: unknown = typeof raw === "string" ? raw.trim() : raw;
+  // Postgres text cannot hold NUL; a stray one in a source would fail the whole ingest.
+  let v: unknown = typeof raw === "string" ? raw.replaceAll("\u0000", "").trim() : raw;
   if (f.leading_number) {
     const m = /^\s*(\d+)/.exec(String(v));
     if (!m) return undefined;
@@ -85,8 +86,20 @@ async function townBbox(sql: Sql, townId: string): Promise<[number, number, numb
   return b ? [b.w, b.s, b.e, b.n] : undefined;
 }
 
+/**
+ * One (town, pack version) ingests in one transaction, under a lock: a failure part way leaves
+ * nothing behind to duplicate on retry (claims cannot be deleted), and two syncs at once cannot both
+ * ingest it.
+ */
 export async function ingestPackForTown(ctx: IngestContext): Promise<Record<string, number>> {
+  return ctx.sql.begin((tx) => ingestInTransaction({ ...ctx, sql: tx as unknown as Sql })) as Promise<
+    Record<string, number>
+  >;
+}
+
+async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, number>> {
   const { sql, townId, versionId, manifest } = ctx;
+  await sql`SELECT pg_advisory_xact_lock(hashtext(${`ingest:${townId}:${versionId}`}))`;
   const [done] =
     await sql`SELECT finished_at FROM ingest_runs WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
   if (done?.finished_at) return {};
@@ -168,6 +181,9 @@ export async function ingestPackForTown(ctx: IngestContext): Promise<Record<stri
       n += r.count;
     }
     counts.claims = n;
+    // A claim about an entity this town does not have is kept out, and said so.
+    counts.unmatched_claims = manifest.claims.length - n;
+    if (counts.unmatched_claims) ctx.log?.(`${counts.unmatched_claims} claims name no entity in this town`);
   }
   await sql`UPDATE ingest_runs SET finished_at = now(), counts = ${sql.json(counts)}
     WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
@@ -191,7 +207,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   for (const rec of job.records) {
     const id = rec.props[layer.id];
     if (id === null || id === undefined || String(id).trim() === "") continue;
-    const k = String(id).trim();
+    const k = String(id).replaceAll("\u0000", "").trim();
     rows.push({ k, g: JSON.stringify(rec.geometry) });
     for (const [key, f] of Object.entries(layer.fields)) {
       const v = convertValue(rec.props[f.from], f, job.attrTypes.get(key) ?? "string");
@@ -199,7 +215,10 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     }
   }
   if (!rows.length) return 0;
-  return sql.begin(async (tx) => {
+  {
+    const tx = sql;
+    await tx`DROP TABLE IF EXISTS stage`;
+    await tx`DROP TABLE IF EXISTS stage_claims`;
     await tx`CREATE TEMP TABLE stage (k text, g geometry) ON COMMIT DROP`;
     await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb) ON COMMIT DROP`;
     for (let i = 0; i < rows.length; i += 2000) {
@@ -230,7 +249,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       WHERE EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
     const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;
     return n!.n as number;
-  });
+  }
 }
 
 /** Links between entities that share a match attribute. Idempotent; runs after every ingest. */

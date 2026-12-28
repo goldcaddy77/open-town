@@ -9,6 +9,8 @@ export interface Candidate {
   precedence: number;
   as_of: string | null;
   source_key: string | null;
+  /** The source the claim rests on, carried onto anything derived from it. */
+  source_id?: string | null;
   pinned?: boolean;
 }
 
@@ -48,5 +50,9 @@ export function compare(a: Candidate, b: Candidate): number {
     if (!b.as_of) return -1;
     return a.as_of < b.as_of ? 1 : -1;
   }
+  // Same strength and date: decide by the value itself, so rebuilding the same data gives the same answer.
+  const va = JSON.stringify(a.value);
+  const vb = JSON.stringify(b.value);
+  if (va !== vb) return va < vb ? -1 : 1;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }

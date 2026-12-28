@@ -65,3 +65,4 @@ film/*.mp4 binary export-ignore
 postcards/library.mjs linguist-generated=true -diff
 trees/map.json.gz binary linguist-generated=true
 EXTRACTION.md linguist-generated=true
+*.sql text eol=lf

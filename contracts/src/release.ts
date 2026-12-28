@@ -83,11 +83,11 @@ export const ReleaseManifest = z.object({
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 
 /** `live.json`: the one mutable file per town, pointing at its live release manifest. */
-export const LivePointer = z.object({
-  town: z.string(),
-  seq: z.number().int(),
-  manifest: BlobRef,
-});
+export const LivePointer = z.union([
+  z.object({ town: z.string(), seq: z.number().int(), manifest: BlobRef }),
+  /** The town has no published area any more: nothing is served for it. */
+  z.object({ town: z.string(), withdrawn: z.literal(true) }),
+]);
 export type LivePointer = z.infer<typeof LivePointer>;
 
 /** Provenance of one published value: method, confidence, source key (or null for estimates). */
