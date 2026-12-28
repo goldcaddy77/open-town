@@ -1,0 +1,331 @@
+// The viewer: loads a town's live release, builds every published layer with its recipe, lights it
+// with the sun for the town's place and time, and runs the enabled mode feature (walk, for now).
+// Nothing here knows about any particular town; everything comes from the release manifest.
+import { type CameraSpec, projector } from "@opentown/contracts";
+import * as THREE from "three";
+import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes.js";
+import { createNavigator } from "../oc/navigation.mjs";
+import { createWalls } from "../oc/roam.mjs";
+import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
+import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
+import { createInput } from "./input";
+import { inspectFeature } from "./inspect";
+import { type LoadedArea, loadTown } from "./loader";
+import { type Built, recipes } from "./recipes";
+import type { Solid, Walkway } from "./recipes/types";
+import { sunPosition } from "./sun";
+
+export interface ViewerOptions {
+  canvas: HTMLCanvasElement;
+  dataBase: string;
+  town: string;
+  area?: string | null;
+  /** Mode features found by the site's build-time glob, keyed by id. */
+  features: Record<string, () => Promise<FeatureDefinition>>;
+  ui: FeatureContext["ui"];
+  stick?: HTMLElement | null;
+  /** Fixed time and camera, device pixel ratio 1, no animation: for proof and golden renders. */
+  deterministic?: { time: string; camera?: CameraSpec } | null;
+  onStats?: (s: ViewerStats) => void;
+}
+
+export interface ViewerStats {
+  bytes: number;
+  entities: number;
+  triangles: number;
+  drawCalls: number;
+  fps: number;
+  buildMs: number;
+}
+
+function fnv(s: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export async function createViewer(opts: ViewerOptions) {
+  const t0 = performance.now();
+  const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
+  const { manifest, area } = loaded;
+  const frame = projector(manifest.frame.origin);
+  const det = opts.deterministic ?? null;
+  const lowPower = !det && (matchMedia("(pointer: coarse)").matches || navigator.hardwareConcurrency <= 4);
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas: opts.canvas,
+    antialias: !lowPower,
+    preserveDrawingBuffer: !!det,
+    powerPreference: "high-performance",
+  });
+  renderer.setPixelRatio(det ? 1 : Math.min(devicePixelRatio, lowPower ? 1.5 : 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color("#a9cdea");
+  scene.fog = new THREE.Fog("#cfe0ea", 180, 520);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
+  camera.rotation.order = "YXZ";
+
+  // The area's extent in local metres.
+  const pts = area.outline.flat().map(([lon, lat]) => frame.toLocal(lon, lat, 0));
+  const minE = Math.min(...pts.map((p) => p[0]));
+  const maxE = Math.max(...pts.map((p) => p[0]));
+  const minN = Math.min(...pts.map((p) => p[1]));
+  const maxN = Math.max(...pts.map((p) => p[1]));
+  const cx = (minE + maxE) / 2;
+  const cn = (minN + maxN) / 2;
+  const radius = Math.hypot(maxE - minE, maxN - minN) / 2;
+
+  // Daylight for this town at the chosen time (now, or fixed for a proof render).
+  const when = det ? new Date(det.time) : new Date();
+  let sun = sunPosition(when, manifest.frame.origin.lat, manifest.frame.origin.lon);
+  if (sun.elevation_deg < 12) sun = { azimuth_deg: 200, elevation_deg: 35 };
+  const hemi = new THREE.HemisphereLight("#e4f0ff", "#a59f8f", 1.7);
+  scene.add(hemi);
+  const light = new THREE.DirectionalLight("#fff4e2", 2.1);
+  const az = (sun.azimuth_deg * Math.PI) / 180;
+  const el = (sun.elevation_deg * Math.PI) / 180;
+  const dist = radius + 120;
+  light.position.set(
+    cx + Math.sin(az) * Math.cos(el) * dist,
+    Math.sin(el) * dist,
+    -(cn + Math.cos(az) * Math.cos(el) * dist),
+  );
+  light.target.position.set(cx, 0, -cn);
+  light.castShadow = true;
+  light.shadow.mapSize.set(lowPower ? 1024 : 2048, lowPower ? 1024 : 2048);
+  const sc = light.shadow.camera;
+  sc.left = -radius - 20;
+  sc.right = radius + 20;
+  sc.top = radius + 20;
+  sc.bottom = -radius - 20;
+  sc.near = 1;
+  sc.far = dist * 2 + 100;
+  light.shadow.bias = -0.0004;
+  light.shadow.normalBias = 0.04;
+  scene.add(light, light.target);
+
+  // The carried painted sky, centred on the camera every frame so it never shows an edge.
+  const skyDome = carriedSky(scene) as THREE.Mesh;
+  skyDome.scale.setScalar(1.6);
+  const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(radius * 2 + 900, radius * 2 + 900),
+    (() => {
+      const g = mats.grass;
+      if (!g) return new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
+      const m = g.mat.clone() as THREE.MeshLambertMaterial;
+      if (m.map) {
+        m.map = m.map.clone();
+        m.map.repeat.set((radius * 2 + 900) / (g.w * 0.3048), (radius * 2 + 900) / (g.h * 0.3048));
+        m.map.needsUpdate = true;
+      }
+      m.vertexColors = false;
+      return m;
+    })(),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.set(cx, 0, -cn);
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // Every published layer, drawn by the recipe it names.
+  const built: { layer: (typeof manifest.layers)[number]; result: Built }[] = [];
+  const solids: Solid[] = [];
+  const walkways: Walkway[] = [];
+  const ctxR = { frame, settings: manifest.settings, materials: mats, hash: fnv, lowPower };
+  for (const layer of manifest.layers) {
+    const features = loaded.layers.get(layer.key) ?? [];
+    if (!layer.render || !features.length) continue;
+    const recipe = recipes[layer.render.recipe];
+    if (!recipe) continue;
+    const result = recipe.build(features, layer.render, ctxR);
+    scene.add(result.object);
+    built.push({ layer, result });
+    solids.push(...(result.solids ?? []));
+    walkways.push(...(result.walkways ?? []));
+  }
+  renderer.shadowMap.needsUpdate = true;
+
+  // Collision and the street graph, through the carried modules in engine units.
+  const walls = createWalls(
+    solids.map((s) => {
+      const ring = ringToTenths(s.ring);
+      const xs = s.ring.map((p) => toEngine(p[0]));
+      const ys = s.ring.map((p) => toEngine(p[1]));
+      const rec = [s.id, 0, "BLDG", [[ring]]] as unknown[] & { box?: number[] };
+      rec.box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+      return rec;
+    }),
+  );
+  const nodes = new Map<string, number>();
+  const node = (p: [number, number]) => {
+    const k = `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
+    if (!nodes.has(k)) nodes.set(k, nodes.size);
+    return nodes.get(k)!;
+  };
+  const nav = walkways.length
+    ? createNavigator(
+        walkways.map((w) => [w.name, ringToTenths(w.line), 0, node(w.line[0]!), node(w.line.at(-1)!)]),
+      )
+    : null;
+
+  const pickables = built.flatMap(({ layer, result }) =>
+    result.pickables.map((p) => ({ ...p, layer, features: result.features })),
+  );
+  const meshes = pickables.map((p) => p.mesh);
+  const byId = new Map<
+    string,
+    { layer: (typeof manifest.layers)[number]; feature: (typeof built)[number]["result"]["features"][number] }
+  >();
+  for (const { layer, result } of built)
+    for (const f of result.features) byId.set(f.properties._id, { layer, feature: f });
+  const ray = new THREE.Raycaster();
+
+  let dirty = true;
+  const invalidate = () => {
+    dirty = true;
+  };
+  const input = createInput(opts.canvas, opts.stick ?? null, invalidate);
+  let last = performance.now();
+  let dt = 0;
+
+  const ctx: FeatureContext = {
+    scene,
+    camera,
+    town: { manifest, settings: manifest.settings },
+    clock: { now: () => (det ? 0 : performance.now() / 1000), dt: () => dt },
+    input,
+    query: {
+      groundHeight: () => 0,
+      move(e, n, de, dn) {
+        const [x, y] = walls.move(toEngine(e), toEngine(n), toEngine(de), toEngine(dn));
+        return [toMetres(x), toMetres(y)];
+      },
+      inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
+      nearestRoadPoint(e, n) {
+        if (!nav) return null;
+        const at = nav.nearest(toEngine(e), toEngine(n));
+        if (!at) return null;
+        const s = nav.sample({ i: at.i, d: at.d, dir: 1 });
+        return {
+          e: toMetres(s.x),
+          n: toMetres(s.y),
+          bearing_deg: (Math.atan2(s.dx, s.dy) * 180) / Math.PI,
+          name: s.name,
+        };
+      },
+      pick(x, y): Hit | null {
+        const r = opts.canvas.getBoundingClientRect();
+        ray.setFromCamera(new THREE.Vector2((x / r.width) * 2 - 1, -(y / r.height) * 2 + 1), camera);
+        const hits = ray.intersectObjects([...meshes, ground], false);
+        const h = hits[0];
+        if (!h) return null;
+        const p: [number, number, number] = [h.point.x, -h.point.z, h.point.y];
+        if (h.object === ground) return { entityId: "", layer: "", point: p };
+        const pk = pickables.find((q) => q.mesh === h.object);
+        const idx = pk && h.faceIndex != null ? pk.owner(h.faceIndex) : -1;
+        const f = pk && idx >= 0 ? pk.features[idx] : undefined;
+        return { entityId: f?.properties._id ?? "", layer: pk?.layer.key ?? "", point: p };
+      },
+      inspect(id): Inspection | null {
+        const e = byId.get(id);
+        return e ? inspectFeature(manifest, e.layer, e.feature) : null;
+      },
+    },
+    ui: opts.ui,
+    invalidate,
+  };
+
+  // The first enabled mode feature the town lists.
+  const enabled = manifest.features.map((f) => f.id).filter((id) => opts.features[id]);
+  if (!enabled.length) throw new Error("this town enables no feature this site knows");
+  const def = await opts.features[enabled[0]!]!();
+  const settings = def.settings
+    ? def.settings.parse(manifest.features.find((f) => f.id === def.id)?.settings ?? {})
+    : {};
+  const mode: FeatureInstance = def.setup(ctx, settings);
+  mode.enter(det?.camera ?? area.start_camera);
+
+  const resize = () => {
+    const w = opts.canvas.clientWidth || opts.canvas.width;
+    const h = opts.canvas.clientHeight || opts.canvas.height;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    invalidate();
+  };
+  resize();
+  addEventListener("resize", resize);
+
+  const triangles = built.reduce(
+    (n, b) =>
+      n +
+      b.result.pickables.reduce(
+        (m, p) => m + (p.mesh.geometry.index?.count ?? p.mesh.geometry.attributes.position!.count) / 3,
+        0,
+      ),
+    0,
+  );
+  const stats: ViewerStats = {
+    bytes: loaded.bytes,
+    entities: byId.size,
+    triangles,
+    drawCalls: 0,
+    fps: 0,
+    buildMs: performance.now() - t0,
+  };
+  let frames = 0;
+  let fpsT = performance.now();
+
+  const frameOnce = () => {
+    const now = performance.now();
+    dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    const moving = mode.update(dt) === true || input.active();
+    if (dirty || moving) {
+      skyDome.position.copy(camera.position);
+      renderer.render(scene, camera);
+      stats.drawCalls = renderer.info.render.calls;
+      dirty = false;
+      frames++;
+    }
+    if (now - fpsT > 1000) {
+      stats.fps = (frames * 1000) / (now - fpsT);
+      frames = 0;
+      fpsT = now;
+      opts.onStats?.(stats);
+    }
+  };
+  if (det) {
+    dt = 0;
+    skyDome.position.copy(camera.position);
+    renderer.render(scene, camera);
+    stats.drawCalls = renderer.info.render.calls;
+  } else renderer.setAnimationLoop(frameOnce);
+  opts.onStats?.(stats);
+
+  return {
+    manifest,
+    area,
+    stats,
+    ctx,
+    render() {
+      skyDome.position.copy(camera.position);
+      renderer.render(scene, camera);
+    },
+    dispose() {
+      renderer.setAnimationLoop(null);
+      input.dispose();
+      mode.exit();
+      renderer.dispose();
+    },
+  };
+}

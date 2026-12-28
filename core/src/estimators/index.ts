@@ -97,6 +97,7 @@ export function estimate(input: EstimateInput): Estimate[] {
   const bay = num(s["estimate.window_bay_m"]) ?? 2.6;
   const defaultTop = num(s["estimate.default_height_m"]) ?? 7;
   const eaveShare = num(s["estimate.eave_share_of_height"]) ?? 0.72;
+  const foundation = num(s["estimate.foundation_m"]) ?? 0.6;
   const byStyle = (s["estimate.roof_form_by_style"] ?? {}) as Record<string, string>;
   const palette = (s["estimate.palette"] ?? []) as Swatch[];
   const byEra = (s["estimate.palette_by_era"] ?? []) as { until_year: number; palette: Swatch[] }[];
@@ -130,7 +131,11 @@ export function estimate(input: EstimateInput): Estimate[] {
       style ? "from the assessor style" : "from ridge minus eave",
     );
     add("roof.ridge_bearing_deg", longAxisBearing(b.ring), "long axis of the footprint");
-    add("stories", Math.max(1, Math.round((eave - base) / storey)), "eave height over storey height");
+    add(
+      "stories",
+      Math.max(1, Math.round((eave - base - foundation) / storey)),
+      "eave height over storey height",
+    );
     if (b.front_bearing_deg !== null)
       add("frame.front_bearing_deg", Math.round(b.front_bearing_deg * 10) / 10, "toward the nearest road");
     const year = num(v["built.year"]);

@@ -1,0 +1,44 @@
+{
+  "name": "ma-arlington-addresses",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Arlington address points",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "address-points",
+      "connector": "arcgis-featureserver",
+      "url": "https://services2.arcgis.com/s1Sh73K7qtP9JdrG/arcgis/rest/services/Current_Arlington_Address_Points_(view)/FeatureServer/0",
+      "title": "Town address points",
+      "publisher": "Town of Arlington GIS",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA GIS"
+    }
+  ],
+  "layers": [
+    {
+      "key": "addresses",
+      "title": "Addresses",
+      "entity_kind": "address",
+      "geometry": "point",
+      "from": "address-points",
+      "id": "addrptid",
+      "fields": {
+        "address.number": { "from": "FullAddNum", "leading_number": true },
+        "address.street": { "from": "RoadName" },
+        "address.label": { "from": "FullAddr" },
+        "parcel.loc_id": { "from": "loc_id" }
+      },
+      "method": "recorded",
+      "confidence": "high"
+    }
+  ]
+}

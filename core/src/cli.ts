@@ -1,0 +1,165 @@
+#!/usr/bin/env bun
+// opentown: the command line for running a town from its packs to a published site.
+//
+//   opentown db provision                     create the database if missing, enable PostGIS, migrate
+//   opentown sync [--packs DIR]...            install every pack found, ingest what is new, link
+//   opentown resolve [--town ID]              claims to resolved values, estimates and checks
+//   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
+//   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
+//   opentown build-site --out DIR             all of the above into DIR, plus the site shell
+//
+// Environment: DATABASE_URL (required), OPENTOWN_PACK_DIRS (extra pack directories, separated by
+// ":"), ARTIFACT_STORE_URL (file:///path or s3://bucket/prefix), OPENTOWN_CACHE_DIR (optional cache
+// of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site).
+import { resolve as resolvePath } from "node:path";
+import { connect, provision } from "./db";
+import { publishTown } from "./publish";
+import { resolveTown } from "./resolve";
+import { storeFromUrl } from "./store";
+import { revokePackVersion, syncPacks } from "./sync";
+
+const REPO = resolvePath(import.meta.dir, "../..");
+
+export function packDirs(extra: string[] = []): string[] {
+  const env = (process.env.OPENTOWN_PACK_DIRS ?? "").split(":").filter(Boolean);
+  return [resolvePath(REPO, "packs"), ...env, ...extra].map((d) => resolvePath(d));
+}
+
+function arg(args: string[], name: string): string | undefined {
+  const i = args.indexOf(name);
+  return i >= 0 ? args[i + 1] : undefined;
+}
+function args_(args: string[], name: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) if (args[i] === name && args[i + 1]) out.push(args[++i]!);
+  return out;
+}
+
+function databaseUrl(): string {
+  const url = process.env.DATABASE_URL;
+  if (!url) throw new Error("set DATABASE_URL");
+  return url;
+}
+
+const log = (m: string) => console.error(m);
+
+async function towns(sql: ReturnType<typeof connect>, only?: string): Promise<string[]> {
+  const rows = await sql<
+    { id: string }[]
+  >`SELECT id FROM towns WHERE ${only ?? null}::text IS NULL OR id = ${only ?? null}
+    OR slug = ${only ?? null} ORDER BY id`;
+  if (only && !rows.length) throw new Error(`no town ${only}`);
+  return rows.map((r) => r.id);
+}
+
+export async function runPipeline(opts: { packs: string[]; store: string; town?: string }) {
+  const url = databaseUrl();
+  const p = await provision(url);
+  if (p.created) log(`created database`);
+  if (p.applied.length) log(`migrations: ${p.applied.join(", ")}`);
+  const sql = connect(url);
+  try {
+    const s = await syncPacks(sql, opts.packs, log);
+    log(`sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.links} links`);
+    const out = [];
+    for (const t of await towns(sql, opts.town)) {
+      const r = await resolveTown(sql, t, log);
+      log(`resolve ${t}: ${r.entities} entities, ${r.values} values, ${r.flagged} flagged`);
+      const [{ n }] =
+        (await sql`SELECT count(*)::int AS n FROM coverage_areas WHERE town_id = ${t} AND published`) as unknown as [
+          { n: number },
+        ];
+      if (!n) {
+        log(`publish ${t}: skipped, no published area`);
+        continue;
+      }
+      const pub = await publishTown(sql, t, storeFromUrl(opts.store), log);
+      log(`publish ${t}: release ${pub.seq}, ${(pub.bytes / 1024).toFixed(0)} KB`);
+      out.push({ town: t, ...pub });
+    }
+    return out;
+  } finally {
+    await sql.end();
+  }
+}
+
+async function main(argv: string[]) {
+  const [cmd, sub, ...rest] = argv;
+  const all = [sub, ...rest].filter((x): x is string => !!x);
+  switch (cmd) {
+    case "db": {
+      if (sub !== "provision") throw new Error("usage: opentown db provision");
+      const r = await provision(databaseUrl());
+      log(`${r.created ? "created" : "exists"}; applied: ${r.applied.join(", ") || "none"}`);
+      return;
+    }
+    case "sync": {
+      const sql = connect(databaseUrl());
+      try {
+        const r = await syncPacks(sql, packDirs(args_(all, "--packs")), log);
+        console.log(JSON.stringify(r, null, 2));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "resolve": {
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, arg(all, "--town")))
+          console.log(JSON.stringify(await resolveTown(sql, t, log)));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "publish": {
+      const store = process.env.ARTIFACT_STORE_URL;
+      if (!store) throw new Error("set ARTIFACT_STORE_URL");
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, arg(all, "--town")))
+          console.log(JSON.stringify(await publishTown(sql, t, storeFromUrl(store), log)));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "revoke": {
+      const [name, version] = (sub ?? "").split("@");
+      const reason = arg(rest, "--reason");
+      if (!name || !version || !reason) throw new Error("usage: opentown revoke NAME@VERSION --reason TEXT");
+      const sql = connect(databaseUrl());
+      try {
+        await revokePackVersion(sql, name, version, reason);
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "build-site": {
+      const out = arg(all, "--out");
+      if (!out) throw new Error("usage: opentown build-site --out DIR [--packs DIR]...");
+      const { buildSite } = await import("../../site/build");
+      await buildSite({
+        out: resolvePath(out),
+        packs: packDirs(args_(all, "--packs")),
+        town: arg(all, "--town"),
+      });
+      return;
+    }
+    default:
+      console.error(readUsage());
+      process.exit(cmd ? 1 : 0);
+  }
+}
+
+function readUsage(): string {
+  return "usage: opentown db provision | sync | resolve | publish | revoke | build-site   (see core/src/cli.ts)";
+}
+
+if (import.meta.main)
+  main(process.argv.slice(2)).catch((e) => {
+    console.error(e instanceof Error ? e.message : e);
+    process.exit(1);
+  });

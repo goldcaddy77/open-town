@@ -9,7 +9,8 @@
   "dependencies": {
     "@opentown/contracts": "workspace:*",
     "earcut": "^3.0.2",
-    "three": "0.180.0"
+    "three": "0.180.0",
+    "zod": "^4"
   },
   "devDependencies": {
     "@types/three": "0.180.0"

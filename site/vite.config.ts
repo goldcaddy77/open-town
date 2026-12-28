@@ -1,0 +1,14 @@
+import { defineConfig } from "vite";
+
+// The shell is static. Data is served beside it under /data (or from VITE_DATA_BASE).
+export default defineConfig({
+  root: __dirname,
+  base: "/",
+  build: {
+    outDir: process.env.OPENTOWN_SITE_OUT ?? "../dist",
+    emptyOutDir: false,
+    target: "es2022",
+    chunkSizeWarningLimit: 900,
+  },
+  server: { fs: { allow: [".."] } },
+});

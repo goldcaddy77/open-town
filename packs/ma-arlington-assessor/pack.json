@@ -1,0 +1,44 @@
+{
+  "name": "ma-arlington-assessor",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Arlington assessor facts by parcel (year built, building type)",
+  "description": "Only non-personal fields. One record per unit, so a condo parcel carries one claim per unit and disagreement shows as disputed.",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "assessor-parcels",
+      "connector": "arcgis-featureserver",
+      "url": "https://services2.arcgis.com/s1Sh73K7qtP9JdrG/arcgis/rest/services/Parcels_with_Assessor_Info/FeatureServer/0",
+      "title": "Town parcels with assessor information",
+      "publisher": "Town of Arlington Assessor and GIS",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA Assessor and GIS"
+    }
+  ],
+  "layers": [
+    {
+      "key": "parcels",
+      "title": "Parcels",
+      "entity_kind": "parcel",
+      "geometry": "polygon",
+      "from": "assessor-parcels",
+      "id": "LOC_ID",
+      "fields": {
+        "parcel.loc_id": { "from": "LOC_ID" },
+        "built.year": { "from": "YearBuilt", "null_values": [0] },
+        "building.style": { "from": "BuildingType" }
+      },
+      "method": "recorded",
+      "confidence": "medium"
+    }
+  ]
+}

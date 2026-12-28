@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "core",
   "title": "Open Town core attributes and defaults",
   "description": "The attribute keys the engine's recipes and the estimators read, and default settings a town pack may override.",
@@ -40,6 +40,7 @@
     "estimate.window_bay_m": 2.6,
     "estimate.default_height_m": 7,
     "estimate.eave_share_of_height": 0.72,
+    "estimate.foundation_m": 0.6,
     "estimate.palette": [
       { "wall_material": "wood", "wall_color": "#e9e4d8", "trim_color": "#ffffff", "roof_color": "#4d4f55", "weight": 3 },
       { "wall_material": "wood", "wall_color": "#c9d3d6", "trim_color": "#f6f4ee", "roof_color": "#3f4146", "weight": 2 },

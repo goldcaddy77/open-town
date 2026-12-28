@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@opentown/contracts": "workspace:*",
-    "@opentown/engine": "workspace:*"
+    "@opentown/engine": "workspace:*",
+    "zod": "^4"
   }
 }

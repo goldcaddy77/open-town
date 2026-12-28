@@ -1,0 +1,90 @@
+// The feature contract. A feature is a folder under features/ with a `src/feature.ts` whose default
+// export comes from defineFeature. The site finds every feature by a build-time glob, so adding
+// one edits no core file; a town turns it on by listing its id in its town pack.
+import type { CameraSpec, ReleaseManifest } from "@opentown/contracts";
+import type * as THREE from "three";
+import type { z } from "zod";
+
+export interface InspectRow {
+  key: string;
+  label: string;
+  value: string;
+  /** "Measured, Town buildings layer", "Estimated", "Derived from assessor records"... */
+  provenance: string;
+  estimated: boolean;
+}
+
+export interface Inspection {
+  entityId: string;
+  layer: string;
+  title: string;
+  rows: InspectRow[];
+  notes: string[];
+}
+
+export interface Hit {
+  entityId: string;
+  layer: string;
+  /** Local metres. */
+  point: [number, number, number];
+}
+
+/** Everything a feature may touch. */
+export interface FeatureContext {
+  scene: THREE.Scene;
+  camera: THREE.PerspectiveCamera;
+  /** The town frame: local metres, east (x), up (y), south (z = -north). */
+  town: { manifest: ReleaseManifest; settings: Record<string, unknown> };
+  clock: {
+    now(): number;
+    /** Seconds since the last frame, clamped. */
+    dt(): number;
+  };
+  input: {
+    /** Look delta in radians since the last frame (drag or mouse). */
+    look(): [number, number];
+    /** Movement intent in [-1, 1]: forward, right. Thumb stick or keys. */
+    axes(): [number, number];
+    /** Taps since the last frame, in canvas pixels. */
+    taps(): { x: number; y: number }[];
+  };
+  query: {
+    /** Ground height at a point, metres. Flat ground in this slice. */
+    groundHeight(e: number, n: number): number;
+    /** Moves a walker from (e, n) by (de, dn) without passing through any solid, metres. */
+    move(e: number, n: number, de: number, dn: number): [number, number];
+    inside(e: number, n: number): boolean;
+    nearestRoadPoint(
+      e: number,
+      n: number,
+    ): { e: number; n: number; bearing_deg: number; name: string } | null;
+    /** What is under a canvas pixel. */
+    pick(x: number, y: number): Hit | null;
+    inspect(entityId: string): Inspection | null;
+  };
+  ui: {
+    showInspection(i: Inspection | null): void;
+    setHint(text: string | null): void;
+  };
+  /** Requests a re-render (the loop renders on demand when nothing moves). */
+  invalidate(): void;
+}
+
+export interface FeatureInstance {
+  enter(start: CameraSpec): void;
+  /** Returns true while something is still moving, so the loop keeps rendering. */
+  update(dt: number): boolean;
+  exit(): void;
+}
+
+export interface FeatureDefinition<S extends z.ZodTypeAny = z.ZodTypeAny> {
+  id: string;
+  kind: "mode" | "panel";
+  title: string;
+  settings?: S;
+  setup(ctx: FeatureContext, settings: z.infer<S>): FeatureInstance;
+}
+
+export function defineFeature<S extends z.ZodTypeAny>(def: FeatureDefinition<S>): FeatureDefinition<S> {
+  return def;
+}

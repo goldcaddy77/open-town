@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#a9cdea" />
+    <title>Open Town</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <main id="town" hidden>
+      <canvas id="scene" aria-label="A walkable 3D model of the street"></canvas>
+      <header class="bar">
+        <p class="place"><strong id="town-name"></strong><span id="area-title"></span></p>
+        <button id="credits-open" class="icon" type="button" aria-label="About this model and its sources">i</button>
+      </header>
+      <p id="hint" class="hint" hidden></p>
+      <div id="stick" class="stick" aria-label="Walk"><span class="knob"></span></div>
+      <section id="inspect" class="sheet" hidden aria-live="polite">
+        <header>
+          <h2 id="inspect-title"></h2>
+          <button class="icon close" type="button" aria-label="Close">×</button>
+        </header>
+        <ul id="inspect-notes" class="notes"></ul>
+        <dl id="inspect-rows"></dl>
+      </section>
+      <pre id="perf" class="perf" hidden></pre>
+    </main>
+    <main id="index" class="index" hidden>
+      <h1>Open Town</h1>
+      <p>Walkable, open 3D models of towns, built from public data. Every surface says how it is known.</p>
+      <ul id="towns"></ul>
+    </main>
+    <div id="cover" class="cover"><p id="cover-text">Loading the town</p></div>
+    <dialog id="credits">
+      <h2>About this model</h2>
+      <p>
+        Outlines and heights come from public records. Roof shapes, wall materials, colours and windows
+        are <em>estimated</em> by rules until someone checks them against a photo.
+      </p>
+      <h3>Sources</h3>
+      <ul id="credits-list"></ul>
+      <p class="small">Open Town is open source under the MIT License and began as a fork of Open Cambridge.</p>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </dialog>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

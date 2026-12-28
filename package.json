@@ -7,7 +7,7 @@
     "check": "bun run lint && bun run typecheck && bun run test",
     "lint": "biome check contracts core engine/src features site tests scripts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "bun test",
+    "test": "bun test ./contracts ./core ./engine ./features ./site ./tests",
     "opentown": "bun core/src/cli.ts",
     "e2e": "bun scripts/e2e.ts"
   },
@@ -17,6 +17,7 @@
     "@opentown/core": "workspace:*",
     "@opentown/engine": "workspace:*",
     "@types/bun": "^1.5.0",
+    "playwright-core": "^1.66.1",
     "typescript": "^7.1.2"
   }
 }

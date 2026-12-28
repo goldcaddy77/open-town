@@ -1,0 +1,47 @@
+{
+  "name": "ma-arlington-roads",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Arlington road centrelines with widths",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "roads",
+      "connector": "arcgis-featureserver",
+      "url": "https://services2.arcgis.com/s1Sh73K7qtP9JdrG/arcgis/rest/services/Arlington_Roads/FeatureServer/0",
+      "title": "Town roads layer",
+      "publisher": "Town of Arlington GIS",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA GIS"
+    }
+  ],
+  "layers": [
+    {
+      "key": "roads",
+      "title": "Streets",
+      "entity_kind": "road",
+      "geometry": "line",
+      "from": "roads",
+      "id": "Rd_Seg_ID",
+      "fields": {
+        "road.name": { "from": "Name_Full" },
+        "road.surface_width_m": { "from": "Surface_Wd", "unit": "us_ft", "null_values": [0] },
+        "road.row_width_m": { "from": "ROW_Width", "unit": "us_ft", "null_values": [0] },
+        "road.sidewalk_left_m": { "from": "LT_Sidewalk", "unit": "us_ft", "null_values": [0] },
+        "road.sidewalk_right_m": { "from": "RT_Sidewalk", "unit": "us_ft", "null_values": [0] }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "render": { "recipe": "ribbon", "walkable": true },
+      "inspect": { "title": "{road.name}", "rows": ["road.surface_width_m", "road.row_width_m", "road.sidewalk_left_m", "road.sidewalk_right_m"] }
+    }
+  ]
+}
