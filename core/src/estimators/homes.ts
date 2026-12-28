@@ -100,23 +100,21 @@ export function estimateHomes(input: HomesInput): Homes | null {
   const homes: Omit<Home, "label" | "span">[] = [];
   for (const r of mine) {
     const rt = splitNumbers(r.number);
-    if (r.unit && tokenSet.has(norm(r.unit))) {
+    const unit = r.unit?.trim() || null;
+    if (unit && (rt.map(norm).includes(norm(unit)) || tokenSet.has(norm(unit)))) {
       // A unit named by its own house number (a range "5-7", units 5 and 7).
-      homes.push({ number: r.unit.trim(), unit: null, storeys: r.storeys, type: r.type });
+      homes.push({ number: unit, unit: null, storeys: r.storeys, type: r.type });
     } else if (rt.length === 1) {
-      homes.push({ number: rt[0]!, unit: r.unit?.trim() || null, storeys: r.storeys, type: r.type });
+      homes.push({ number: rt[0]!, unit, storeys: r.storeys, type: r.type });
     } else {
       // One record for the whole range: one home per number, the split estimated. The record's
       // storeys describe the building, not each home.
       estimated.add("number");
-      for (const t of rt.filter((x) => tokenSet.has(norm(x))))
-        homes.push({ number: t, unit: r.unit?.trim() || null, storeys: null, type: r.type });
+      for (const t of rt) homes.push({ number: t, unit, storeys: null, type: r.type });
     }
   }
-  // Numbers on the address points that no record names still get a home.
-  for (const t of tokens)
-    if (!homes.some((h) => norm(h.number) === norm(t)))
-      homes.push({ number: t, unit: null, storeys: null, type: mine[0]?.type ?? null });
+  // With no record to go by, each number on the address points is a home.
+  if (!mine.length) for (const t of tokens) homes.push({ number: t, unit: null, storeys: null, type: null });
 
   const seen = new Set<string>();
   const unique = homes

@@ -103,7 +103,7 @@
     }
   ],
   "derive": [
-    { "entity_kind": "building", "key": "address.label", "via": "contains", "from_key": "address.label", "rule": "unanimous_or_disputed", "strength": "source" }
+    { "entity_kind": "building", "key": "address.label", "via": "contains", "from_key": "address.label", "rule": "join_distinct", "strength": "source" }
   ],
   "areas": [
     {

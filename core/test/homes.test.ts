@@ -115,3 +115,21 @@ test("records of another house on the same lot are not this building's homes", (
   )!;
   expect(h.homes.map((x) => x.number)).toEqual(["9"]);
 });
+
+test("units named by their own house numbers are those homes, even when the address point differs", () => {
+  // The address point says "15-15A"; the records say units 15 and 17 of "15-17".
+  const h = estimateHomes(
+    base({
+      inside: [pt("15-15A", 0)],
+      records: [
+        { number: "15-17", unit: "15", storeys: 2, type: "Townhouse" },
+        { number: "15-17", unit: "17", storeys: 2, type: "Townhouse" },
+      ],
+    }),
+  )!;
+  expect(h.homes.map((x) => [x.number, x.unit])).toEqual([
+    ["15", null],
+    ["17", null],
+  ]);
+  expect(h.arrangement).toBe("side_by_side");
+});

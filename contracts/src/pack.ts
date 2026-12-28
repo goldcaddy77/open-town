@@ -159,7 +159,11 @@ export const DeriveRule = z.object({
   key: attributeKey,
   via: z.enum(LINK_RELS),
   from_key: attributeKey,
-  rule: z.enum(["unanimous_or_disputed"]),
+  /**
+   * `unanimous_or_disputed`: one value, flagged disputed when the linked records disagree.
+   * `join_distinct`: every distinct value, written as one (two address points in one building).
+   */
+  rule: z.enum(["unanimous_or_disputed", "join_distinct"]),
   /**
    * `derived` (default): the copy is a derived value, filled only where the entity has none.
    * `source`: the copy is as strong as the claim it copies (the same method) and competes with the

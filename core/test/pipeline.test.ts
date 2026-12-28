@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReleaseManifest } from "@opentown/contracts";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { splitNumbers } from "../src/estimators/homes";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
 import { localStore } from "../src/store";
@@ -145,7 +146,9 @@ test("a building shows the full number its address point gives, and knows its ho
     JOIN resolved a ON a.entity_id = l.to_entity_id AND a.key = 'address.label'
     WHERE l.rel = 'contains'`;
   expect(inside.length).toBeGreaterThan(2);
-  for (const row of inside) expect(row.building).toBe(row.point);
+  const numbers = (l: string) => splitNumbers(/^(\S+)/.exec(l)?.[1] ?? "").flatMap((x) => x.split(", "));
+  for (const row of inside)
+    for (const n of numbers(row.point)) expect(numbers(row.building.replace(/, /g, "-"))).toContain(n);
 });
 
 test("a detail cap clamps one building to its public-record massing", async () => {

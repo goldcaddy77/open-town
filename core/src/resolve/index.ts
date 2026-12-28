@@ -16,6 +16,7 @@ import {
 import type { Sql } from "../db";
 import { type EstimateInput, estimate } from "../estimators";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
+import { joinLabels } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
 
 export interface ResolveResult {
@@ -25,7 +26,13 @@ export interface ResolveResult {
   flagged: number;
 }
 
-const CODE_FILES = ["resolve/index.ts", "resolve/pick.ts", "estimators/index.ts", "estimators/homes.ts"];
+const CODE_FILES = [
+  "resolve/index.ts",
+  "resolve/pick.ts",
+  "resolve/join.ts",
+  "estimators/index.ts",
+  "estimators/homes.ts",
+];
 export function codeFingerprint(): string {
   const h = createHash("sha256");
   for (const f of CODE_FILES) h.update(readFileSync(join(import.meta.dir, "..", f)));
@@ -185,11 +192,12 @@ function applyDerive(
         .sort(compare);
       if (!vals.length) continue;
       const distinct = new Set(vals.map((w) => JSON.stringify(w.value)));
-      const disputed = distinct.size > 1 || vals.some((w) => w.disputed);
+      const join = rule.rule === "join_distinct" && vals.every((w) => typeof w.value === "string");
+      const disputed = (!join && distinct.size > 1) || vals.some((w) => w.disputed);
       out.push({
         entity_id: from,
         key: rule.key,
-        value: vals[0]!.value,
+        value: join ? joinLabels(vals.map((w) => w.value as string)) : vals[0]!.value,
         method: strong ? vals[0]!.method : "derived",
         confidence: disputed ? "disputed" : vals[0]!.confidence,
         note: `${rule.rule} over ${vals.length} ${rule.via} link(s)${strong ? ", as strong as its source" : ""}`,
