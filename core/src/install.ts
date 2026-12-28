@@ -51,7 +51,7 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
     // Every mapped key must be registered: an unmapped field has nowhere to land.
     const keys = new Set<string>();
     for (const l of m.layers) for (const k of Object.keys(l.fields)) keys.add(k);
-    for (const l of m.layers) for (const link of l.links) keys.add(link.match);
+    for (const l of m.layers) for (const link of l.links) if (link.match) keys.add(link.match);
     for (const c of m.claims) keys.add(c.key);
     if (keys.size) {
       const known = new Set(

@@ -10,7 +10,8 @@
     "eaves_m": 24.99,
     "peak_m": 28.32,
     "addr": "1 ORCHARD WAY",
-    "built": 1963
+    "built": 1963,
+    "lot": "L-1"
    },
    "geometry": {
     "type": "Polygon",
@@ -49,7 +50,8 @@
     "eaves_m": 25.08,
     "peak_m": 27.9,
     "addr": "3 ORCHARD WAY",
-    "built": 1983
+    "built": 1983,
+    "lot": "L-3"
    },
    "geometry": {
     "type": "Polygon",
@@ -88,7 +90,8 @@
     "eaves_m": 25.43,
     "peak_m": 29.38,
     "addr": "5 ORCHARD WAY",
-    "built": 1966
+    "built": 1966,
+    "lot": "L-5"
    },
    "geometry": {
     "type": "Polygon",
@@ -166,7 +169,8 @@
     "eaves_m": 26.76,
     "peak_m": 26.96,
     "addr": "7 ORCHARD WAY",
-    "built": 1972
+    "built": 1972,
+    "lot": "L-7"
    },
    "geometry": {
     "type": "Polygon",
@@ -205,7 +209,8 @@
     "eaves_m": 26.26,
     "peak_m": 29.26,
     "addr": "9 ORCHARD WAY",
-    "built": 2004
+    "built": 2004,
+    "lot": "L-9"
    },
    "geometry": {
     "type": "Polygon",
@@ -244,7 +249,8 @@
     "eaves_m": 25.73,
     "peak_m": 29.72,
     "addr": "11 ORCHARD WAY",
-    "built": 1980
+    "built": 1980,
+    "lot": "L-11"
    },
    "geometry": {
     "type": "Polygon",
@@ -283,7 +289,8 @@
     "eaves_m": 27.64,
     "peak_m": 27.84,
     "addr": "15 ORCHARD WAY",
-    "built": 1971
+    "built": 1971,
+    "lot": "L-15"
    },
    "geometry": {
     "type": "Polygon",
@@ -322,7 +329,8 @@
     "eaves_m": 26.18,
     "peak_m": 29.07,
     "addr": "17 ORCHARD WAY",
-    "built": 1989
+    "built": 1989,
+    "lot": "L-17"
    },
    "geometry": {
     "type": "Polygon",
@@ -361,7 +369,8 @@
     "eaves_m": 26.93,
     "peak_m": 30.24,
     "addr": "19 ORCHARD WAY",
-    "built": 1952
+    "built": 1952,
+    "lot": "L-19"
    },
    "geometry": {
     "type": "Polygon",
@@ -400,7 +409,8 @@
     "eaves_m": 27.36,
     "peak_m": 30.17,
     "addr": "21 ORCHARD WAY",
-    "built": 2006
+    "built": 2006,
+    "lot": "L-21"
    },
    "geometry": {
     "type": "Polygon",
@@ -439,7 +449,8 @@
     "eaves_m": 28.52,
     "peak_m": 28.72,
     "addr": "23 ORCHARD WAY",
-    "built": 1976
+    "built": 1976,
+    "lot": "L-23"
    },
    "geometry": {
     "type": "Polygon",
@@ -478,7 +489,8 @@
     "eaves_m": 27.97,
     "peak_m": 31.31,
     "addr": "25 ORCHARD WAY",
-    "built": 1962
+    "built": 1962,
+    "lot": "L-25"
    },
    "geometry": {
     "type": "Polygon",
@@ -517,7 +529,8 @@
     "eaves_m": 24.51,
     "peak_m": 27.79,
     "addr": "2 ORCHARD WAY",
-    "built": 1969
+    "built": 1969,
+    "lot": "L-2"
    },
    "geometry": {
     "type": "Polygon",
@@ -556,7 +569,8 @@
     "eaves_m": 25.28,
     "peak_m": 28.41,
     "addr": "4 ORCHARD WAY",
-    "built": 1979
+    "built": 1979,
+    "lot": "L-4"
    },
    "geometry": {
     "type": "Polygon",
@@ -595,7 +609,8 @@
     "eaves_m": 25.6,
     "peak_m": 28.24,
     "addr": "6 ORCHARD WAY",
-    "built": 1998
+    "built": 1998,
+    "lot": "L-6"
    },
    "geometry": {
     "type": "Polygon",
@@ -673,7 +688,8 @@
     "eaves_m": 26.76,
     "peak_m": 26.96,
     "addr": "8 ORCHARD WAY",
-    "built": 1962
+    "built": 1962,
+    "lot": "L-8"
    },
    "geometry": {
     "type": "Polygon",
@@ -712,7 +728,8 @@
     "eaves_m": 26.24,
     "peak_m": 28.88,
     "addr": "10 ORCHARD WAY",
-    "built": 2008
+    "built": 2008,
+    "lot": "L-10"
    },
    "geometry": {
     "type": "Polygon",
@@ -751,7 +768,8 @@
     "eaves_m": 26.08,
     "peak_m": 29.51,
     "addr": "12 ORCHARD WAY",
-    "built": 1971
+    "built": 1971,
+    "lot": "L-12"
    },
    "geometry": {
     "type": "Polygon",
@@ -790,7 +808,8 @@
     "eaves_m": 27.64,
     "peak_m": 27.84,
     "addr": "16 ORCHARD WAY",
-    "built": 1989
+    "built": 1989,
+    "lot": "L-16"
    },
    "geometry": {
     "type": "Polygon",
@@ -829,7 +848,8 @@
     "eaves_m": 26.75,
     "peak_m": 30.63,
     "addr": "18 ORCHARD WAY",
-    "built": 1974
+    "built": 1974,
+    "lot": "L-18"
    },
    "geometry": {
     "type": "Polygon",
@@ -868,7 +888,8 @@
     "eaves_m": 26.32,
     "peak_m": 30.1,
     "addr": "20 ORCHARD WAY",
-    "built": 1962
+    "built": 1962,
+    "lot": "L-20"
    },
    "geometry": {
     "type": "Polygon",
@@ -907,7 +928,8 @@
     "eaves_m": 27.48,
     "peak_m": 31.26,
     "addr": "22 ORCHARD WAY",
-    "built": 1974
+    "built": 1974,
+    "lot": "L-22"
    },
    "geometry": {
     "type": "Polygon",
@@ -946,7 +968,8 @@
     "eaves_m": 28.52,
     "peak_m": 28.72,
     "addr": "24 ORCHARD WAY",
-    "built": 2003
+    "built": 2003,
+    "lot": "L-24"
    },
    "geometry": {
     "type": "Polygon",
@@ -985,7 +1008,8 @@
     "eaves_m": 27.71,
     "peak_m": 30.51,
     "addr": "26 ORCHARD WAY",
-    "built": 1978
+    "built": 1978,
+    "lot": "L-26"
    },
    "geometry": {
     "type": "Polygon",

@@ -78,6 +78,11 @@ export const FieldMapping = z.object({
   null_values: z.array(z.unknown()).optional(),
   /** Keep only the leading number of a value like "15-17" (house numbers). */
   leading_number: z.boolean().optional(),
+  /**
+   * How this one field is known, when it differs from the layer's method: a buildings layer that
+   * measures heights but only repeats an address `reported` from elsewhere.
+   */
+  method: z.enum(METHODS).optional(),
 });
 export type FieldMapping = z.infer<typeof FieldMapping>;
 
@@ -92,13 +97,20 @@ export type Condition = z.infer<typeof Condition>;
 export const Where = z.record(z.string(), Condition);
 export type Where = z.infer<typeof Where>;
 
-export const LinkSpec = z.object({
-  rel: z.enum(LINK_RELS),
-  /** Entity kind of the targets (from this or another pack). */
-  to_kind: z.string().min(1),
-  /** An attribute both sides carry; entities link where their values are equal. Many to many. */
-  match: attributeKey,
-});
+export const LinkSpec = z
+  .object({
+    rel: z.enum(LINK_RELS),
+    /** Entity kind of the targets (from this or another pack). */
+    to_kind: z.string().min(1),
+    /** An attribute both sides carry; entities link where their values are equal. Many to many. */
+    match: attributeKey.optional(),
+    /** Link where this entity's outline contains the target's geometry (an address point inside a building). */
+    contains: z.literal(true).optional(),
+  })
+  .refine((l) => (l.match === undefined) !== (l.contains === undefined), {
+    message: "a link names exactly one of `match` or `contains`",
+  });
+export type LinkSpec = z.infer<typeof LinkSpec>;
 
 export const RenderSpec = z
   .object({
@@ -148,6 +160,13 @@ export const DeriveRule = z.object({
   via: z.enum(LINK_RELS),
   from_key: attributeKey,
   rule: z.enum(["unanimous_or_disputed"]),
+  /**
+   * `derived` (default): the copy is a derived value, filled only where the entity has none.
+   * `source`: the copy is as strong as the claim it copies (the same method) and competes with the
+   * entity's own claims under the usual ranking, e.g. an address point's recorded label beating
+   * the label a buildings layer only reports.
+   */
+  strength: z.enum(["derived", "source"]).default("derived"),
 });
 export type DeriveRule = z.infer<typeof DeriveRule>;
 

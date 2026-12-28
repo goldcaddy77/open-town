@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-addresses",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "layer",
   "title": "Arlington address points",
   "licenses": [
@@ -33,6 +33,7 @@
       "id": "addrptid",
       "fields": {
         "address.number": { "from": "FullAddNum", "leading_number": true },
+        "address.number_label": { "from": "FullAddNum" },
         "address.street": { "from": "RoadName" },
         "address.label": { "from": "FullAddr" },
         "parcel.loc_id": { "from": "loc_id" }

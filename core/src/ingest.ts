@@ -203,7 +203,7 @@ interface LayerJob {
 async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   const { layer } = job;
   const rows: { k: string; g: string }[] = [];
-  const claimRows: { k: string; key: string; v: string }[] = [];
+  const claimRows: { k: string; key: string; v: string; m: string }[] = [];
   for (const rec of job.records) {
     const id = rec.props[layer.id];
     if (id === null || id === undefined || String(id).trim() === "") continue;
@@ -211,7 +211,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     rows.push({ k, g: JSON.stringify(rec.geometry) });
     for (const [key, f] of Object.entries(layer.fields)) {
       const v = convertValue(rec.props[f.from], f, job.attrTypes.get(key) ?? "string");
-      if (v !== undefined) claimRows.push({ k, key, v: JSON.stringify(v) });
+      if (v !== undefined) claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method });
     }
   }
   if (!rows.length) return 0;
@@ -220,7 +220,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     await tx`DROP TABLE IF EXISTS pg_temp.stage`;
     await tx`DROP TABLE IF EXISTS pg_temp.stage_claims`;
     await tx`CREATE TEMP TABLE stage (k text, g geometry) ON COMMIT DROP`;
-    await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb) ON COMMIT DROP`;
+    await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, m text) ON COMMIT DROP`;
     for (let i = 0; i < rows.length; i += 2000) {
       const batch = rows.slice(i, i + 2000);
       await tx`INSERT INTO stage (k, g)
@@ -229,9 +229,9 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     }
     for (let i = 0; i < claimRows.length; i += 5000) {
       const batch = claimRows.slice(i, i + 5000);
-      await tx`INSERT INTO stage_claims (k, key, v)
-        SELECT k, key, v::jsonb FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
-          ${batch.map((r) => r.v)}::text[]) AS t(k, key, v)`;
+      await tx`INSERT INTO stage_claims (k, key, v, m)
+        SELECT k, key, v::jsonb, m FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
+          ${batch.map((r) => r.v)}::text[], ${batch.map((r) => r.m)}::text[]) AS t(k, key, v, m)`;
     }
     // Without these, the claim insert below compares every claim with every staged row
     // (minutes for a whole town); with them it is a few seconds.
@@ -250,7 +250,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
         ${job.asOf}::date
       FROM stage s JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
     await tx`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence, as_of)
-      SELECT e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, ${layer.method}, ${layer.confidence}, ${job.asOf}::date
+      SELECT e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence}, ${job.asOf}::date
       FROM stage_claims c JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = c.k
       WHERE EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
     const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;
@@ -258,7 +258,10 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   }
 }
 
-/** Links between entities that share a match attribute. Idempotent; runs after every ingest. */
+/**
+ * Links between entities that share a match attribute, or where one's outline contains the other.
+ * Idempotent; runs after every ingest.
+ */
 export async function linkTown(sql: Sql, townId: string): Promise<number> {
   const layers = await sql<
     { version_id: string; entity_kind: string; mapping: { links: LayerSpec["links"] } }[]
@@ -268,6 +271,22 @@ export async function linkTown(sql: Sql, townId: string): Promise<number> {
   let total = 0;
   for (const l of layers)
     for (const link of l.mapping.links ?? []) {
+      if (link.contains) {
+        // This layer's own outlines against the targets' geometry from any active pack version.
+        const r = await sql`
+          INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
+          SELECT DISTINCT a.entity_id, b.entity_id, ${link.rel}, ${l.version_id}::uuid, 'measured', 'high'
+          FROM geometry_claims a
+          JOIN entities ea ON ea.id = a.entity_id AND ea.kind = ${l.entity_kind} AND ea.town_id = ${townId}
+          JOIN geometry_claims b ON ST_Contains(a.geom, b.geom) AND b.entity_id <> a.entity_id
+          JOIN entities eb ON eb.id = b.entity_id AND eb.kind = ${link.to_kind} AND eb.town_id = ${townId}
+          JOIN town_packs tb ON tb.town_id = ${townId} AND tb.active_version_id = b.pack_version_id AND tb.enabled
+          WHERE a.pack_version_id = ${l.version_id}
+            AND NOT EXISTS (SELECT 1 FROM entity_links x WHERE x.from_entity_id = a.entity_id
+              AND x.to_entity_id = b.entity_id AND x.rel = ${link.rel} AND x.pack_version_id = ${l.version_id})`;
+        total += r.count;
+        continue;
+      }
       const r = await sql`
         INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
         SELECT DISTINCT a.entity_id, b.entity_id, ${link.rel}, ${l.version_id}::uuid, 'recorded', 'medium'
@@ -276,7 +295,7 @@ export async function linkTown(sql: Sql, townId: string): Promise<number> {
         JOIN claims b ON b.key = a.key AND b.value = a.value AND b.entity_id <> a.entity_id
         JOIN entities eb ON eb.id = b.entity_id AND eb.kind = ${link.to_kind} AND eb.town_id = ${townId}
         JOIN town_packs tb ON tb.town_id = ${townId} AND tb.active_version_id = b.pack_version_id AND tb.enabled
-        WHERE a.key = ${link.match} AND a.pack_version_id = ${l.version_id}
+        WHERE a.key = ${link.match!} AND a.pack_version_id = ${l.version_id}
           AND NOT EXISTS (SELECT 1 FROM entity_links x WHERE x.from_entity_id = a.entity_id
             AND x.to_entity_id = b.entity_id AND x.rel = ${link.rel} AND x.pack_version_id = ${l.version_id})`;
       total += r.count;

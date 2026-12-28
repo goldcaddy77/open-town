@@ -42,7 +42,11 @@ export type GeometryType = (typeof GEOMETRY_TYPES)[number];
 export const VALUE_TYPES = ["number", "integer", "string", "boolean", "date", "json"] as const;
 export type ValueType = (typeof VALUE_TYPES)[number];
 
-export const LINK_RELS = ["on_parcel", "address_of", "part_of", "same_as"] as const;
+/**
+ * `contains`: the from-entity's outline holds the to-entity (an address point inside a building).
+ * `has_record`: a per-home record (a property roll row) that describes part of the from-entity.
+ */
+export const LINK_RELS = ["on_parcel", "address_of", "part_of", "same_as", "contains", "has_record"] as const;
 export type LinkRel = (typeof LINK_RELS)[number];
 
 export const REDISTRIBUTION = ["allowed", "with_attribution", "unconfirmed", "forbidden"] as const;

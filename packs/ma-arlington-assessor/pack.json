@@ -1,9 +1,9 @@
 {
   "name": "ma-arlington-assessor",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "layer",
-  "title": "Arlington assessor facts by parcel (year built, building type)",
-  "description": "Only non-personal fields. One record per unit, so a condo parcel carries one claim per unit and disagreement shows as disputed.",
+  "title": "Arlington assessor facts by parcel and by home (year built, building type, number, unit, storeys)",
+  "description": "Only non-personal fields; never owner, mailing or sale columns. One record per unit, so a condo parcel carries one claim per unit and disagreement shows as disputed. The homes layer keeps each record as its own home.",
   "licenses": [
     {
       "id": "us-ma-arlington-gis",
@@ -36,6 +36,30 @@
         "parcel.loc_id": { "from": "LOC_ID" },
         "built.year": { "from": "YearBuilt", "null_values": [0] },
         "building.style": { "from": "BuildingType" }
+      },
+      "method": "recorded",
+      "confidence": "medium"
+    },
+    {
+      "key": "homes",
+      "title": "Homes",
+      "entity_kind": "home",
+      "geometry": "polygon",
+      "from": "assessor-parcels",
+      "id": "CAMA_ID",
+      "fields": {
+        "parcel.loc_id": { "from": "LOC_ID" },
+        "home.number": { "from": "LegalAddNum" },
+        "home.unit": { "from": "UnitNum" },
+        "home.storeys": {
+          "from": "StoryHgt",
+          "map": {
+            "1": 1, "1.0": 1, "1A": 1, "1T": 1, "1H": 1.5,
+            "2": 2, "2.0": 2, "2A": 2, "2T": 2, "2H": 2.5, "2.5": 2.5,
+            "3": 3, "3.0": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "11": 11
+          }
+        },
+        "home.type": { "from": "BuildingType" }
       },
       "method": "recorded",
       "confidence": "medium"

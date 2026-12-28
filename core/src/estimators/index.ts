@@ -2,6 +2,7 @@
 // Generic rules only; every table and number comes from settings (core defaults, overridden by the
 // town pack). A pick that needs variety is seeded by the entity's stable key, so it holds across
 // releases. Measured values are never touched: an estimate is written only where nothing else is.
+import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 
 export interface EstimateInput {
   settings: Record<string, unknown>;
@@ -14,6 +15,8 @@ export interface EstimateInput {
     front_bearing_deg: number | null;
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
+    /** Per-home records linked to the building, address points inside it, and nearby ones. */
+    homes?: { records: HomeRecord[]; inside: AddressPoint[]; neighbours: AddressPoint[] };
   }[];
 }
 
@@ -138,6 +141,15 @@ export function estimate(input: EstimateInput): Estimate[] {
     );
     if (b.front_bearing_deg !== null)
       add("frame.front_bearing_deg", Math.round(b.front_bearing_deg * 10) / 10, "toward the nearest road");
+    if (b.homes && (v["structure.kind"] ?? "building") === "building") {
+      const h = estimateHomes({
+        ring: b.ring,
+        front_bearing_deg: num(v["frame.front_bearing_deg"]),
+        storeys: num(v.stories),
+        ...b.homes,
+      });
+      if (h) add("homes", h, "records and address points; arrangement and sides estimated");
+    }
     const year = num(v["built.year"]);
     const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
     const swatches = era?.length ? era : palette;

@@ -6,6 +6,7 @@
    "properties": {
     "pid": "A-1",
     "no": "1",
+    "full": "1 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-100"
    },
@@ -22,6 +23,7 @@
    "properties": {
     "pid": "A-3",
     "no": "3",
+    "full": "3 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-101"
    },
@@ -38,6 +40,7 @@
    "properties": {
     "pid": "A-5",
     "no": "5",
+    "full": "5 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-102"
    },
@@ -54,6 +57,7 @@
    "properties": {
     "pid": "A-7",
     "no": "7",
+    "full": "7 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-103"
    },
@@ -70,6 +74,7 @@
    "properties": {
     "pid": "A-9",
     "no": "9",
+    "full": "9 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-104"
    },
@@ -77,7 +82,7 @@
     "type": "Point",
     "coordinates": [
      174.7798792,
-     -41.2904325
+     -41.2902954
     ]
    }
   },
@@ -85,7 +90,8 @@
    "type": "Feature",
    "properties": {
     "pid": "A-11",
-    "no": "11",
+    "no": "11-13",
+    "full": "11-13 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-105"
    },
@@ -93,7 +99,7 @@
     "type": "Point",
     "coordinates": [
      174.7801419,
-     -41.2904325
+     -41.290291
     ]
    }
   },
@@ -102,6 +108,7 @@
    "properties": {
     "pid": "A-15",
     "no": "15",
+    "full": "15 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-106"
    },
@@ -118,6 +125,7 @@
    "properties": {
     "pid": "A-17",
     "no": "17",
+    "full": "17 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-107"
    },
@@ -134,6 +142,7 @@
    "properties": {
     "pid": "A-19",
     "no": "19",
+    "full": "19 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-108"
    },
@@ -150,6 +159,7 @@
    "properties": {
     "pid": "A-21",
     "no": "21",
+    "full": "21 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-109"
    },
@@ -166,6 +176,7 @@
    "properties": {
     "pid": "A-23",
     "no": "23",
+    "full": "23 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-110"
    },
@@ -182,6 +193,7 @@
    "properties": {
     "pid": "A-25",
     "no": "25",
+    "full": "25 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-111"
    },
@@ -198,6 +210,7 @@
    "properties": {
     "pid": "A-2",
     "no": "2",
+    "full": "2 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-112"
    },
@@ -214,6 +227,7 @@
    "properties": {
     "pid": "A-4",
     "no": "4",
+    "full": "4 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-113"
    },
@@ -230,6 +244,7 @@
    "properties": {
     "pid": "A-6",
     "no": "6",
+    "full": "6 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-114"
    },
@@ -246,6 +261,7 @@
    "properties": {
     "pid": "A-8",
     "no": "8",
+    "full": "8 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-115"
    },
@@ -253,7 +269,7 @@
     "type": "Point",
     "coordinates": [
      174.7796166,
-     -41.2905675
+     -41.2907188
     ]
    }
   },
@@ -262,6 +278,7 @@
    "properties": {
     "pid": "A-10",
     "no": "10",
+    "full": "10 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-116"
    },
@@ -278,6 +295,7 @@
    "properties": {
     "pid": "A-12",
     "no": "12",
+    "full": "12 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-117"
    },
@@ -294,6 +312,7 @@
    "properties": {
     "pid": "A-16",
     "no": "16",
+    "full": "16 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-118"
    },
@@ -310,6 +329,7 @@
    "properties": {
     "pid": "A-18",
     "no": "18",
+    "full": "18 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-119"
    },
@@ -326,6 +346,7 @@
    "properties": {
     "pid": "A-20",
     "no": "20",
+    "full": "20 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-120"
    },
@@ -342,6 +363,7 @@
    "properties": {
     "pid": "A-22",
     "no": "22",
+    "full": "22 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-121"
    },
@@ -358,6 +380,7 @@
    "properties": {
     "pid": "A-24",
     "no": "24",
+    "full": "24 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-122"
    },
@@ -374,6 +397,7 @@
    "properties": {
     "pid": "A-26",
     "no": "26",
+    "full": "26 ORCHARD WAY",
     "road": "ORCHARD WAY",
     "ref": "TV-123"
    },
