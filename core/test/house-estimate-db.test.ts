@@ -34,7 +34,7 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
   // The palette's colours reach the houses as finish parts.
   for (const r of rows) expect(r.value.parts.some((p) => p.part.kind === "finish")).toBe(true);
   // Every house also carries the estimator's own windows and doors; what is checked below is the rest.
-  const guessedHere = (p: Placed) => /^(main|\d+)\.(front|right|back|left)\./.test(p.part.id);
+  const guessedHere = (p: Placed) => /^[a-z0-9-]+\.(front|right|back|left)\./.test(p.part.id);
   for (const r of rows) expect(r.value.parts.some(guessedHere)).toBe(true);
   const by = Object.fromEntries(
     rows.map((r) => [
@@ -52,8 +52,11 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
   const fronted = await db.sql<{ stable_key: string }[]>`
     SELECT e.stable_key FROM resolved r JOIN entities e ON e.id = r.entity_id
     WHERE r.key = 'frame.front_bearing_deg' ORDER BY e.stable_key`;
-  expect(fronted.length).toBeGreaterThan(4);
-  expect(rows.map((r) => r.stable_key)).toEqual(fronted.map((r) => r.stable_key));
+  // (Outbuildings and buildings outside the published area have a front bearing but no house.)
+  const frontedKeys = new Set(fronted.map((r) => r.stable_key));
+  expect(rows.length).toBeGreaterThan(4);
+  for (const r of rows) expect(frontedKeys.has(r.stable_key)).toBe(true);
+  expect(rows.map((r) => r.stable_key)).toContain("TV-115");
   // The houses nobody described carry nothing but estimated windows and doors, each saying so.
   for (const r of rows) {
     if (["TV-100", "TV-101", "TV-102", "TV-105"].includes(r.stable_key)) continue;

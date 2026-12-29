@@ -2,7 +2,7 @@
 // other source marks as described, and the one door on the front. Pure: boxes in, one estimator claim out.
 // Each home is estimated on its own, from its own box and its own exposed sides; nothing is copied or mirrored
 // from a neighbour. Every part is written as an `estimated` claim, so a tap on it says so.
-import { type HomeFrame, mirrorSide, SIDES, type Side } from "@opentown/contracts";
+import { type HomeFrame, mergePatches, mirrorSide, SIDES, type Side } from "@opentown/contracts";
 import type { PartsClaimIn } from "../compose/merge";
 import { type Candidate, pick } from "../resolve/pick";
 
@@ -27,6 +27,8 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
 const SILL_M = 0.9;
 const WINDOW_H_M = 1.3;
 const DOOR_CLEAR_M = 0.1;
+/** The least distance between two front doors, as `entrances` keeps it. */
+const MIN_DOOR_GAP_M = 1.8;
 
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -83,7 +85,29 @@ export function describedSides(
         });
       }
     });
-    return new Map([...by].map(([k, l]) => [k, pick(l)!.value] as const));
+    // Strongest first, then folded field by field like `form.parts`: a patch that does not repeat `side` or
+    // `u` still leaves the entry described by the claim beneath it.
+    const ranked = (l: Candidate[]): unknown[] => {
+      const rest = [...l];
+      const out: unknown[] = [];
+      while (rest.length) {
+        const w = pick(rest)!;
+        out.push(w.value);
+        rest.splice(
+          rest.findIndex((c) => c.id === w.id),
+          1,
+        );
+      }
+      return out;
+    };
+    return new Map(
+      [...by].map(([k, l]) => {
+        const patches = ranked(l);
+        if (patches[0] === null) return [k, null] as const;
+        const m = mergePatches(patches as never);
+        return [k, m.part ?? patches[0]] as const;
+      }),
+    );
   };
   for (const [k, v] of winners(claims)) {
     const i = k.indexOf("/");
@@ -134,8 +158,11 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     if (!f || input.described.get(home)?.has("front") || !f.exposed.includes("front")) continue;
     const group = stack(f);
     const rank = group.indexOf(home);
+    // A narrow front holds only so many doors a gap apart; the other homes of the stack get no door here.
+    const k = Math.min(group.length, Math.max(1, Math.floor(f.width_m / MIN_DOOR_GAP_M)));
+    if (rank >= k) continue;
     const w = Math.min(input.door.width_m, f.width_m);
-    const u = Math.max(0, Math.min(f.width_m - w, (f.width_m * (rank + 1)) / (group.length + 1) - w / 2));
+    const u = Math.max(0, Math.min(f.width_m - w, (f.width_m * (rank + 0.5)) / k - w / 2));
     doors.set(home, [u, u + w]);
   }
   for (const home of input.ids) {

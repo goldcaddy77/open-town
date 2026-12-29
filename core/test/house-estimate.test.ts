@@ -8,6 +8,7 @@ import { doorsFromHouse, type HouseClaimRow } from "../src/compose/estimate-hous
 import { buildingFrame as coreFrame, wallAt } from "../src/compose/frame";
 import { estimate } from "../src/estimators";
 import type { NearRoad } from "../src/estimators/entrances";
+import { describedSides, estimateParts } from "../src/estimators/parts";
 import { houseQuality } from "../src/publish/quality";
 
 type Pt = [number, number];
@@ -434,4 +435,54 @@ test("a door written for the whole building feeds the walk, and a guessed positi
   expect(guessed[0]!.guessed).toBe(true);
   // A nonsense step height does not make steps infinite.
   expect(Number.isFinite(doorsFromHouse(house, ring, 180, ["7"], 0)[0]!.steps)).toBe(true);
+});
+
+test("a patch that leaves out side does not hide the side its base part describes", () => {
+  const base = {
+    kind: "window",
+    id: "front.w1",
+    side: "front",
+    u: 2,
+    v: 0.9,
+    w: 1.2,
+    h: 1.3,
+    type: "double_hung",
+  };
+  const claims = [
+    { value: { "main/front.w1": base }, method: "recorded" as const, id: "a" },
+    { value: { "main/front.w1": { kind: "window", shutters: true } }, method: "seen" as const, id: "b" },
+  ];
+  expect(
+    describedSides(claims as never, ["main"])
+      .get("main")!
+      .has("front"),
+  ).toBe(true);
+  const gone = [...claims, { value: { "main/front.w1": null }, method: "surveyed" as const, id: "c" }];
+  expect(
+    describedSides(gone as never, ["main"])
+      .get("main")!
+      .has("front"),
+  ).toBe(false);
+});
+
+test("stacked homes on a narrow front get no doors closer than the gap", () => {
+  const ids = ["1", "2", "3", "4", "5", "6"];
+  const frame = { u0_m: 0, width_m: 4, first_floor_m: 0.5, exposed: ["front", "back"] } as never;
+  const out = estimateParts({
+    ids,
+    frames: Object.fromEntries(ids.map((i) => [i, frame])),
+    width_m: 4,
+    depth_m: 8,
+    storeys: 3,
+    storey_m: 2.8,
+    bay_m: 3,
+    door: { width_m: 1, height_m: 2.1 },
+    described: new Map(),
+  });
+  const us = Object.values(out[0]!.value as Record<string, { kind: string; u: number; w: number }>)
+    .filter((p) => p.kind === "door")
+    .map((p) => p.u + p.w / 2)
+    .sort((a, b) => a - b);
+  expect(us.length).toBeLessThanOrEqual(2);
+  for (let i = 1; i < us.length; i++) expect(us[i]! - us[i - 1]!).toBeGreaterThanOrEqual(1.8);
 });
