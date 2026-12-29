@@ -15,8 +15,19 @@ export interface LoadedArea {
   bytes: number;
 }
 
-async function getJson<T>(url: string, fetcher: typeof fetch): Promise<{ data: T; bytes: number }> {
-  const res = await fetcher(url);
+/** Waits between tries, about 20 seconds in all: a deploy reaches the host's servers a few seconds apart. */
+export const RETRY_WAITS_MS = [1000, 2000, 4000, 5000, 8000];
+
+/** Thrown for a withdrawn town: an answer, not a failure, so it is never retried. */
+class Withdrawn extends Error {}
+
+async function getJson<T>(
+  url: string,
+  fetcher: typeof fetch,
+  reload: boolean,
+): Promise<{ data: T; bytes: number }> {
+  // `reload` skips and replaces a copy the browser kept (a wrong answer may be kept for a year).
+  const res = await (reload ? fetcher(url, { cache: "reload" }) : fetcher(url));
   if (!res.ok) throw new Error(`${res.status} loading ${url}`);
   const text = await res.text();
   return { data: JSON.parse(text) as T, bytes: text.length };
@@ -28,11 +39,31 @@ export async function loadTown(
   townSlug: string,
   areaSlug?: string | null,
   fetcher: typeof fetch = fetch,
+  waits: number[] = RETRY_WAITS_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<LoadedArea> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      // Each retry starts again from live.json, so a pointer that moved in between is followed.
+      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0);
+    } catch (e) {
+      if (e instanceof Withdrawn || attempt >= waits.length) throw e;
+      await sleep(waits[attempt]!);
+    }
+  }
+}
+
+async function loadOnce(
+  dataBase: string,
+  townSlug: string,
+  areaSlug: string | null | undefined,
+  fetcher: typeof fetch,
+  reload: boolean,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
-  const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher);
-  if ("withdrawn" in live.data) throw new Error("This town is not published right now.");
-  const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher);
+  const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
+  if ("withdrawn" in live.data) throw new Withdrawn("This town is not published right now.");
+  const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher, reload);
   const manifest = Schema.parse(m.data);
   const area =
     (areaSlug && manifest.areas.find((a) => a.slug === areaSlug)) ||
@@ -47,7 +78,7 @@ export async function loadTown(
     if (!wanted.has(c.id)) continue;
     for (const [key, ref] of Object.entries(c.layers))
       jobs.push(
-        getJson<Chunk>(new URL(ref.url, base).href, fetcher).then(({ data, bytes: b }) => {
+        getJson<Chunk>(new URL(ref.url, base).href, fetcher, reload).then(({ data, bytes: b }) => {
           bytes += b;
           const list = layers.get(key) ?? [];
           list.push(...data.features);
