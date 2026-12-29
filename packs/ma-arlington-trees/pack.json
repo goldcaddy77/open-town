@@ -1,0 +1,82 @@
+{
+  "name": "ma-arlington-trees",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Arlington public shade trees",
+  "description": "Standing street trees from the town's shade tree layer, drawn by habit and measured size.",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "trees",
+      "connector": "arcgis-featureserver",
+      "url": "https://services2.arcgis.com/s1Sh73K7qtP9JdrG/arcgis/rest/services/Public_Shade_Trees_view/FeatureServer/0",
+      "title": "Town shade trees layer",
+      "publisher": "Town of Arlington GIS",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA GIS",
+      "where": "SpaceStatus = 'Planted' AND RemovedDate IS NULL"
+    }
+  ],
+  "attributes": [
+    { "key": "tree.genus", "type": "string", "label": "Genus" },
+    { "key": "tree.species_latin", "type": "string", "label": "Species (Latin)" },
+    { "key": "tree.cultivar", "type": "string", "label": "Cultivar" },
+    { "key": "tree.planted", "type": "date", "label": "Planted" }
+  ],
+  "layers": [
+    {
+      "key": "trees",
+      "title": "Street trees",
+      "entity_kind": "tree",
+      "geometry": "point",
+      "from": "trees",
+      "id": "AssetID",
+      "fields": {
+        "tree.species": { "from": "CommonName" },
+        "tree.genus": { "from": "Genus" },
+        "tree.species_latin": { "from": "Species" },
+        "tree.cultivar": { "from": "Cultivar" },
+        "tree.dbh_m": { "from": "DBH", "unit": "in", "null_values": [0] },
+        "tree.height_m": { "from": "Height", "unit": "ft", "null_values": [0] },
+        "tree.standing": { "from": "SpaceStatus", "type": "boolean", "map": { "Planted": true } },
+        "tree.planted": { "from": "PlantedDate" }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "render": { "recipe": "tree" },
+      "inspect": {
+        "title": "{tree.species}",
+        "rows": ["tree.genus", "tree.species_latin", "tree.cultivar", "tree.height_m", "tree.dbh_m", "tree.planted"]
+      }
+    }
+  ],
+  "settings": {
+    "tree.habit_table": {
+      "norway maple": "round",
+      "red maple": "oval",
+      "sugar maple": "round",
+      "silver maple": "spreading",
+      "japanese zelkova": "vase",
+      "american elm": "vase",
+      "london planetree": "spreading",
+      "honeylocust": "spreading",
+      "pin oak": "pyramidal",
+      "red oak": "round",
+      "ginkgo": "columnar",
+      "callery pear": "oval",
+      "littleleaf linden": "pyramidal",
+      "crabapple": "ornamental",
+      "weeping willow": "weeping",
+      "white pine": "conifer",
+      "blue spruce": "conifer"
+    }
+  }
+}

@@ -1,0 +1,55 @@
+{
+  "name": "ma-arlington-poles",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Arlington street poles",
+  "description": "Utility, light and signal poles from the town's street poles layer.",
+  "licenses": [
+    {
+      "id": "us-ma-arlington-gis",
+      "name": "Town of Arlington open GIS data (terms not yet confirmed)",
+      "url": "https://www.arlingtonma.gov/departments/information-technology/gis",
+      "redistribution": "unconfirmed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "poles",
+      "connector": "arcgis-featureserver",
+      "url": "https://services2.arcgis.com/s1Sh73K7qtP9JdrG/arcgis/rest/services/Arlington_Street_Poles/FeatureServer/0",
+      "title": "Town street poles layer",
+      "publisher": "Town of Arlington GIS",
+      "license": "us-ma-arlington-gis",
+      "attribution": "Town of Arlington, MA GIS"
+    }
+  ],
+  "attributes": [
+    { "key": "pole.light_type", "type": "string", "label": "Light type" },
+    { "key": "pole.utility", "type": "boolean", "label": "Carries utility lines" }
+  ],
+  "layers": [
+    {
+      "key": "poles",
+      "title": "Poles",
+      "entity_kind": "pole",
+      "geometry": "point",
+      "from": "poles",
+      "id": "GlobalID",
+      "fields": {
+        "pole.kind": { "from": "pole_use" },
+        "pole.height_m": { "from": "height", "unit": "ft", "null_values": [0] },
+        "pole.material": { "from": "material", "map": { "Wood": "wood", "Metal": "steel", "Concrete": "concrete" } },
+        "pole.light_type": { "from": "lt_type" },
+        "pole.utility": { "from": "is_utility", "type": "boolean" }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "render": { "recipe": "prop", "model": "kit:pole", "default_height_m": 9 },
+      "inspect": {
+        "title": "{pole.kind}",
+        "rows": ["pole.height_m", "pole.material", "pole.light_type", "pole.utility"]
+      }
+    }
+  ]
+}
