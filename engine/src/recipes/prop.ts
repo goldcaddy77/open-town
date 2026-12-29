@@ -17,6 +17,16 @@ const box = (w: number, h: number, d: number, x = 0, y = 0, z = 0) =>
 const post = (r: number, h: number, x = 0, z = 0) =>
   new THREE.CylinderGeometry(r, r * 1.15, h, 10).translate(x, h / 2, z);
 
+// Street furniture is drawn at real size; a stated height scales the whole kit from its default.
+const scaled = (parts: THREE.BufferGeometry[], k: number) =>
+  k === 1 ? parts : parts.map((g) => g.scale(k, k, k));
+// A flat-topped octagonal plate, thin along local x (so it faces +x), across-flats `across` metres.
+const octagon = (across: number, thick: number, y: number, x = 0) =>
+  new THREE.CylinderGeometry(across / 2 / Math.cos(Math.PI / 8), across / 2 / Math.cos(Math.PI / 8), thick, 8)
+    .rotateY(Math.PI / 8)
+    .rotateZ(Math.PI / 2)
+    .translate(x, y, 0);
+
 const KITS: Record<string, { kit: Kit; height: number; color: string }> = {
   "kit:bench": {
     height: 0.85,
@@ -50,6 +60,56 @@ const KITS: Record<string, { kit: Kit; height: number; color: string }> = {
     height: 8,
     color: "#4a4d52",
     kit: (h) => [post(0.09, h), box(1.4, 0.08, 0.08, 0.7, h - 0.3), box(0.5, 0.12, 0.25, 1.3, h - 0.42)],
+  },
+  // Hydrant: 0.75 m tall, barrel 0.2 m across, a bonnet, and a nozzle toward +x (the street side).
+  "kit:hydrant": {
+    height: 0.75,
+    color: "#b3342b",
+    kit: (h) =>
+      scaled(
+        [
+          post(0.1, 0.6),
+          new THREE.CylinderGeometry(0.12, 0.12, 0.08, 10).translate(0, 0.64, 0),
+          new THREE.CylinderGeometry(0.07, 0.1, 0.07, 10).translate(0, 0.715, 0),
+          new THREE.CylinderGeometry(0.045, 0.045, 0.3, 8).rotateZ(Math.PI / 2).translate(0.1, 0.45, 0),
+          new THREE.CylinderGeometry(0.045, 0.045, 0.3, 8).rotateX(Math.PI / 2).translate(0, 0.45, 0),
+        ],
+        h / 0.75,
+      ),
+  },
+  // Post mailbox: a 1.0 m post carrying a 0.5 m by 0.2 m box, door end toward +x. 1.2 m overall.
+  "kit:mailbox": {
+    height: 1.2,
+    color: "#2f4a6b",
+    kit: (h) =>
+      scaled(
+        [
+          box(0.1, 1.0, 0.1, 0, 0, 0),
+          new THREE.BoxGeometry(0.5, 0.2, 0.2).translate(0, 1.1, 0),
+          new THREE.BoxGeometry(0.02, 0.18, 0.18).translate(0.26, 1.1, 0),
+        ],
+        h / 1.2,
+      ),
+  },
+  // Street sign: a 2.8 m post, two 0.6 m by 0.15 m name blades at its top; the blades face +x and +z.
+  "kit:street-sign": {
+    height: 2.8,
+    color: "#2d6a4f",
+    kit: (h) =>
+      scaled([post(0.03, 2.8), box(0.02, 0.15, 0.6, 0, 2.55, 0), box(0.6, 0.15, 0.02, 0, 2.35, 0)], h / 2.8),
+  },
+  // Stop sign: 0.75 m across the flats, its lower edge 2.1 m up a thin post, face toward +x. 2.85 m overall.
+  "kit:stop-sign": {
+    height: 2.85,
+    color: "#c0272d",
+    kit: (h) => scaled([post(0.03, 2.5), octagon(0.75, 0.02, 2.475, 0.04)], h / 2.85),
+  },
+  // Catch basin: a 0.6 m by 0.9 m grate set flush in the road, its long side along the curb (local z),
+  // and a 0.15 m high curb-face on its -x (curb) edge, opening toward +x (the street).
+  "kit:catch-basin": {
+    height: 0.15,
+    color: "#3b3d40",
+    kit: (h) => scaled([box(0.6, 0.02, 0.9, 0, 0, 0), box(0.05, 0.15, 0.9, -0.325, 0, 0)], h / 0.15),
   },
   "kit:post": { height: 1.2, color: "#555", kit: (h) => [post(0.06, h)] },
 };
