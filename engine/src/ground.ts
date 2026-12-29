@@ -88,6 +88,13 @@ function clipHalf(poly: readonly Pt[], a: Pt, b: Pt, side: 1 | -1): Pt[] {
   return out;
 }
 
+/** A convex polygon cut to a counter-clockwise rectangle. */
+function clipToRect(poly: readonly Pt[], rect: readonly Pt[]): Pt[] {
+  let f: Pt[] = [...poly];
+  for (let i = 0; i < rect.length; i++) f = clipHalf(f, pt(rect, i), pt(rect, i + 1), 1);
+  return f;
+}
+
 /**
  * Splits a convex polygon into the pieces outside a convex cut and the piece inside. The pieces
  * share their cut lines exactly, so together they cover the polygon once: no gap, no overlap.
@@ -176,6 +183,8 @@ export class Ground {
     this.cuts.forEach((c, ci) => {
       const p = ccw(c.polygon);
       if (p.length < 3) return;
+      // A cut that only touches the rectangle has no floor in it, so it owns no wall there.
+      if (rect && polygonArea(clipToRect(p, rect)) <= 1e-9) return;
       const dx = c.to[0] - c.from[0];
       const dn = c.to[1] - c.from[1];
       const len2 = dx * dx + dn * dn;
@@ -277,14 +286,7 @@ export class Ground {
       }
     }
     for (const c of this.cuts) {
-      let f: Pt[] = ccw(c.polygon);
-      for (const [a, b] of [
-        [rect[0]!, rect[1]!],
-        [rect[1]!, rect[2]!],
-        [rect[2]!, rect[3]!],
-        [rect[3]!, rect[0]!],
-      ] as const)
-        f = clipHalf(f, a, b, 1);
+      const f = clipToRect(ccw(c.polygon), rect);
       if (f.length >= 3) emit(floor, f, (p) => this.floorAt(c, p));
     }
     for (const w of this.wallPieces(WALL_MIN_M, rect)) {

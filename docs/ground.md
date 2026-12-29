@@ -8,7 +8,7 @@ A cut is one convex polygon plus an axis. At `from` (street end) the floor meets
 
 ## Mesh
 
-`mesh(min, max, cell)` returns three flat triangle lists in the town frame `[e, h, -n]` (x east, y up, z south), so the lists drop straight into three.js: `ground`, `floor` and `walls`. Ground and floor triangles face up. It builds a grid, drops what is inside a cut and clips triangles that cross a cut edge against the convex polygon (`subtractConvex`). The pieces share their cut lines exactly: no overlap, no gap. Cut floors and walls are clipped to `[min, max]`. With no cuts the ground is the plain grid.
+`mesh(min, max, cell)` returns three flat triangle lists in the town frame `[e, h, -n]` (x east, y up, z south), so the lists drop straight into three.js: `ground`, `floor` and `walls`. Ground and floor triangles face up. It builds a grid, drops what is inside a cut and clips triangles that cross a cut edge against the convex polygon (`subtractConvex`). The pieces share their cut lines exactly: no overlap, no gap. Cut floors and walls are clipped to `[min, max]`; a cut that only touches that rectangle draws neither. With no cuts the ground is the plain grid.
 
 ## Walls
 
