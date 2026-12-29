@@ -18,6 +18,7 @@ import {
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import type { Sql } from "../db";
 import { townSettings } from "../resolve";
+import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 
 export interface PublishResult {
@@ -179,9 +180,10 @@ export async function publishTown(
           confidence: string;
           source_key: string | null;
           seen_on: string | null;
+          entries: Record<string, EntryProvenance> | null;
         }[]
       >`
-        SELECT r.entity_id, r.key, r.value, r.method, r.confidence, r.source_key,
+        SELECT r.entity_id, r.key, r.value, r.method, r.confidence, r.source_key, r.entries,
           CASE WHEN r.method = 'seen' THEN to_char(c.as_of, 'YYYY-MM-DD') END AS seen_on
         FROM resolved r JOIN claims c ON c.id = r.claim_id WHERE r.entity_id IN ${sql(ids)} ORDER BY r.key`;
       const capped = new Set(
@@ -205,7 +207,7 @@ export async function publishTown(
         if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) continue;
         const props: ChunkFeature["properties"] = { _id: r.id, _kind: l.entity_kind, _p: {} };
         for (const v of byEntity.get(r.id) ?? []) {
-          if (!publicKeys.has(v.key) || (v.source_key && forbidden.has(v.source_key))) continue;
+          if (!publicKeys.has(v.key) || (!v.entries && v.source_key && forbidden.has(v.source_key))) continue;
           if (
             capped.has(r.id) &&
             (!MASSING.test(v.key) ||
@@ -214,10 +216,20 @@ export async function publishTown(
               v.method === "seen")
           )
             continue;
-          props[v.key] = v.value;
-          props._p[v.key] = v.seen_on
-            ? [v.method as never, v.confidence as never, v.source_key, v.seen_on]
-            : [v.method as never, v.confidence as never, v.source_key];
+          let lead: [string, string, string | null, ...string[]] = v.seen_on
+            ? [v.method, v.confidence, v.source_key, v.seen_on]
+            : [v.method, v.confidence, v.source_key];
+          if (v.entries) {
+            // A by-entry value: each entry carries its own provenance and its own licence check.
+            const pub = publicEntries(v.value, v.entries, forbidden);
+            const first = Object.values(pub.p)[0];
+            if (!first) continue;
+            props[v.key] = pub.value;
+            (props._pe ??= {})[v.key] = pub.p;
+            // The key's own tuple never names a source that may not be redistributed.
+            if (v.source_key && forbidden.has(v.source_key)) lead = first;
+          } else props[v.key] = v.value;
+          props._p[v.key] = lead as never;
         }
         const flags: Record<string, unknown> = { ...((r.flags as object) ?? {}) };
         // An outline older than the house may show the one before it: drawn as an estimate, never measured.

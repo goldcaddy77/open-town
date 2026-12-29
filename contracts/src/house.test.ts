@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
 import {
   dropHidden,
+  HomeFrame,
+  House,
   mergePatches,
   mirrorPart,
   PART_KINDS,
   Part,
   PartialPart,
   type PartKind,
+  PartProvenance,
+  PartsClaim,
   spanToU,
 } from "./house";
 import { PackManifest } from "./pack";
@@ -144,4 +148,39 @@ test("a manifest with entities and a by_entry attribute parses, and old manifest
     PackManifest.safeParse({ ...base, attributes: [{ key: "a.b", type: "json", label: "x", merge: "deep" }] })
       .success,
   ).toBe(false);
+});
+
+test("provenance allows a null source and an optional placed method", () => {
+  expect(PartProvenance.safeParse(["estimated", "low", null, "plan"]).success).toBe(true);
+  expect(PartProvenance.safeParse(["seen", "high", "obs", "own", "estimated"]).success).toBe(true);
+  expect(PartProvenance.safeParse(["seen", "high", "", "own"]).success).toBe(false);
+  expect(PartProvenance.safeParse(["seen", "high", "obs", "elsewhere"]).success).toBe(false);
+});
+
+test("a home frame exposes every side by default; a house and a parts claim parse", () => {
+  expect(HomeFrame.parse({ u0_m: 0, width_m: 5, first_floor_m: 0.5 }).exposed).toEqual([
+    "front",
+    "right",
+    "back",
+    "left",
+  ]);
+  const part = Part.parse({ kind: "window", ...valid.window });
+  const house = {
+    v: 1,
+    homes: [{ home: "h1", plan: null, mirror: false, fit: null }],
+    parts: [{ part, p: ["recorded", "medium", null, "own"] }],
+    issues: [],
+  };
+  expect(House.safeParse(house).success).toBe(true);
+  expect(House.safeParse({ ...house, v: 2 }).success).toBe(false);
+  expect(
+    PartsClaim.safeParse({ "h1/w1": { kind: "window" }, "h1/w2": null, "h1/w3": { agrees: "abc" } }).success,
+  ).toBe(true);
+  expect(PartsClaim.safeParse({ "h1/w1": { shutters: true } }).success).toBe(false);
+});
+
+test("mirroring flips a railing and refuses u without w", () => {
+  const s = PartialPart.parse({ kind: "steps", ...valid.steps, railing: "left" });
+  expect(mirrorPart(s, 8)).toMatchObject({ railing: "right" });
+  expect(() => mirrorPart({ kind: "window", u: 1 } as PartialPart, 8)).toThrow();
 });

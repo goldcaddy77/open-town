@@ -36,6 +36,13 @@
       "when": 1798500000000,
       "tag": "0004_rename_core_street",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798600000000,
+      "tag": "0005_merge_entries",
+      "breakpoints": true
     }
   ]
 }

@@ -42,11 +42,11 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
       if (prior && prior.defined_by_pack_id !== p!.id)
         throw new Error(`attribute ${a.key} is already defined by another pack`);
       if (prior && prior.value_type !== a.type) throw new Error(`attribute ${a.key} cannot change type`);
-      await tx`INSERT INTO attribute_defs (key, value_type, unit, label, description, contributable, public, defined_by_pack_id)
+      await tx`INSERT INTO attribute_defs (key, value_type, unit, label, description, contributable, public, merge, defined_by_pack_id)
         VALUES (${a.key}, ${a.type}, ${a.unit ?? null}, ${a.label}, ${a.description ?? null}, ${a.contributable},
-          ${a.public}, ${p!.id})
+          ${a.public}, ${a.merge}, ${p!.id})
         ON CONFLICT (key) DO UPDATE SET unit = EXCLUDED.unit, label = EXCLUDED.label, description = EXCLUDED.description,
-          contributable = EXCLUDED.contributable, public = EXCLUDED.public`;
+          contributable = EXCLUDED.contributable, public = EXCLUDED.public, merge = EXCLUDED.merge`;
     }
     // Every mapped key must be registered: an unmapped field has nowhere to land.
     const keys = new Set<string>();

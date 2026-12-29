@@ -17,6 +17,7 @@ test("migrations apply once by content hash", async () => {
     "0002_claims_no_truncate",
     "0003_estimate_cleanup",
     "0004_rename_core_street",
+    "0005_merge_entries",
   ]);
   const [pg] = await db.sql`SELECT postgis_version() AS v`;
   expect(pg!.v).toBeTruthy();

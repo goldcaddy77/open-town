@@ -4,6 +4,7 @@
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   customType,
   date,
   doublePrecision,
@@ -172,18 +173,24 @@ export const sources = pgTable(
   (t) => [unique().on(t.pack_version_id, t.key)],
 );
 
-export const attribute_defs = pgTable("attribute_defs", {
-  key: text("key").primaryKey(),
-  value_type: text("value_type").notNull(),
-  unit: text("unit"),
-  label: text("label").notNull(),
-  description: text("description"),
-  contributable: boolean("contributable").notNull().default(false),
-  public: boolean("public").notNull().default(true),
-  defined_by_pack_id: uuid("defined_by_pack_id")
-    .notNull()
-    .references(() => packs.id),
-});
+export const attribute_defs = pgTable(
+  "attribute_defs",
+  {
+    key: text("key").primaryKey(),
+    value_type: text("value_type").notNull(),
+    unit: text("unit"),
+    label: text("label").notNull(),
+    description: text("description"),
+    contributable: boolean("contributable").notNull().default(false),
+    public: boolean("public").notNull().default(true),
+    /** `whole`: one winning claim. `by_entry`: map values merged entry by entry across all active claims. */
+    merge: text("merge").notNull().default("whole"),
+    defined_by_pack_id: uuid("defined_by_pack_id")
+      .notNull()
+      .references(() => packs.id),
+  },
+  () => [check("attribute_defs_merge_check", sql`"merge" IN ('whole', 'by_entry')`)],
+);
 
 export const layers = pgTable(
   "layers",
@@ -366,6 +373,8 @@ export const resolved = pgTable(
     confidence: text("confidence").notNull(),
     source_key: text("source_key"),
     flags: jsonb("flags"),
+    /** For a `by_entry` key: provenance per entry key. `claim_id` is then the claim that leads the key. */
+    entries: jsonb("entries"),
     resolve_run_id: uuid("resolve_run_id")
       .notNull()
       .references(() => resolve_runs.id),
