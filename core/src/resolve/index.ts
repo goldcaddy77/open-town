@@ -96,7 +96,7 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
-    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name LIKE 'core-%')`;
+    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name IN ('core-derived', 'core-estimates'))`;
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -327,7 +327,7 @@ export async function resolveTown(
     .update(
       JSON.stringify(
         versions
-          .filter((v) => !v.name.startsWith("core-"))
+          .filter((v) => v.name !== "core-derived" && v.name !== "core-estimates")
           .map((v) => [v.name, v.content_sha256, v.precedence]),
       ),
     )

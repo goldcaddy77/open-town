@@ -9,6 +9,7 @@ import {
   type ReleaseManifest,
 } from "@opentown/contracts";
 import type { InspectHome, Inspection, InspectRow } from "./feature";
+import { treeEstimated } from "./recipes/tree-habits";
 
 const METHOD_WORDS: Record<string, string> = {
   surveyed: "Surveyed",
@@ -244,6 +245,13 @@ export function inspectFeature(
     notes.push(
       `Outline: ${(METHOD_WORDS[geom[0]] ?? geom[0]).toLowerCase()}${s ? `, ${s.title.toLowerCase()}` : ""}.`,
     );
+  }
+  if (layer.render?.recipe === "tree" && f.properties["tree.standing"] !== false) {
+    const est = treeEstimated(f, layer.render, manifest.settings);
+    if (est.length)
+      notes.push(
+        `Drawn from the species' habit, not recorded: ${est.map((k) => manifest.attributes[k]?.label ?? k).join(", ")} (estimated).`,
+      );
   }
   const entrance = entranceNote(p._p);
   if (entrance) notes.push(entrance);
