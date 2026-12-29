@@ -7,13 +7,14 @@ import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes
 import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
+import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
 import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
 import { type Built, recipes } from "./recipes";
-import type { Solid, Walkway } from "./recipes/types";
+import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { sunPosition } from "./sun";
 
 export interface ViewerOptions {
@@ -120,7 +121,22 @@ export async function createViewer(opts: ViewerOptions) {
   skyDome.scale.setScalar(1.6);
   const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
   // The ground is one height function with local cuts; everything stands on it.
-  const groundModel = new Ground();
+  const roadLines = manifest.layers
+    .filter((l) => l.render?.recipe === "ribbon")
+    .flatMap((l) => (loaded.layers.get(l.key) ?? []).flatMap((f) => linesOf(f, frame)));
+  const drivewayPlans = manifest.layers
+    .filter((l) => l.entity_kind === "driveway")
+    .flatMap((l) => loaded.layers.get(l.key) ?? [])
+    .flatMap((f) =>
+      ringsOf(f, frame).map((ring) =>
+        planDriveway(
+          ring,
+          { kind: f.properties["driveway.kind"], garage_drop_m: f.properties["driveway.garage_drop_m"] },
+          roadLines,
+        ),
+      ),
+    );
+  const groundModel = new Ground({ cuts: drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])) });
   const half = radius + 450;
   const gm = groundModel.mesh(
     [cx - half, cn - half],
@@ -168,6 +184,8 @@ export async function createViewer(opts: ViewerOptions) {
     hash: fnv,
     lowPower,
     groundHeight: (e: number, n: number) => groundModel.height(e, n),
+    baseHeight: (e: number, n: number) => groundModel.baseHeight(e, n),
+    driveways: drivewayPlans.map((p) => p.ring),
   };
   for (const layer of manifest.layers) {
     const features = loaded.layers.get(layer.key) ?? [];

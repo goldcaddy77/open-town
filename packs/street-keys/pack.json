@@ -1,10 +1,10 @@
 {
   "name": "street-keys",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "kind": "core",
   "applies_to": { "towns": "*" },
-  "title": "Street furniture and tree attributes",
-  "description": "The attribute keys the tree recipe reads, and the species-to-habit table a town pack fills in.",
+  "title": "Street furniture, tree and driveway attributes",
+  "description": "The attribute keys the tree recipe and the driveway entity read, and the species-to-habit table a town pack fills in. A driveway serves one home and is never copied onto another.",
   "attributes": [
     { "key": "tree.species", "type": "string", "label": "Species" },
     { "key": "tree.habit", "type": "string", "label": "Shape", "description": "One of round, oval, vase, columnar, pyramidal, weeping, spreading, conifer, multi_stem, ornamental. Mapped from the species by `tree.habit_table` when not claimed.", "contributable": true },
@@ -13,7 +13,10 @@
     { "key": "tree.crown_spread_m", "type": "number", "unit": "m", "label": "Crown spread", "contributable": true },
     { "key": "tree.crown_base_m", "type": "number", "unit": "m", "label": "Height of lowest branches", "contributable": true },
     { "key": "tree.leaf", "type": "string", "label": "Leaf" },
-    { "key": "tree.standing", "type": "boolean", "label": "Still standing", "contributable": true }
+    { "key": "tree.standing", "type": "boolean", "label": "Still standing", "contributable": true },
+    { "key": "driveway.kind", "type": "string", "label": "Kind", "description": "`flat` is paving at street level; `cut` slopes down to a garage under the house.", "contributable": true },
+    { "key": "driveway.garage_drop_m", "type": "number", "unit": "m", "label": "Garage drop", "description": "How far the garage floor sits below street level at the house end of the drive. A `cut` driveway without it is drawn flat.", "contributable": true },
+    { "key": "driveway.home", "type": "string", "label": "Home served", "description": "The id of the one home this driveway serves. Never guessed onto a house.", "contributable": true }
   ],
   "settings": {
     "tree.habit_table": {},
