@@ -1,0 +1,127 @@
+{
+ "v": 1,
+ "homes": [
+  {
+   "home": "a",
+   "plan": "plan.one",
+   "mirror": false,
+   "fit": "good",
+   "exposed": [
+    "front",
+    "right",
+    "back",
+    "left"
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "part": {
+    "kind": "window",
+    "id": "front.w1",
+    "side": "front",
+    "u": 1.5,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "plan one",
+    "plan"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "front.w2",
+    "side": "front",
+    "u": 7,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "plan one",
+    "plan"
+   ]
+  },
+  {
+   "part": {
+    "kind": "door",
+    "id": "front.d1",
+    "side": "front",
+    "u": 4.2,
+    "v": 0,
+    "w": 1,
+    "h": 2.1,
+    "type": "panel",
+    "glass": false,
+    "sidelights": "none",
+    "transom": false,
+    "finish": "door"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "plan one",
+    "plan"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "right.w1",
+    "side": "right",
+    "u": 2.5,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "plan one",
+    "plan"
+   ]
+  },
+  {
+   "part": {
+    "kind": "roof",
+    "id": "roof.main",
+    "form": "gable",
+    "ridge": "along",
+    "overhang_m": 0.4,
+    "finish": "roof"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "plan one",
+    "plan"
+   ]
+  }
+ ],
+ "issues": []
+}

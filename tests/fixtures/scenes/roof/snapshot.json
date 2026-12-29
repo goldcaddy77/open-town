@@ -1,0 +1,24 @@
+{
+ "triangles": 56,
+ "bounds": {
+  "min": [
+   -0.6,
+   0,
+   -0.8
+  ],
+  "max": [
+   11.2,
+   7.5,
+   8.4
+  ]
+ },
+ "parts": {
+  "chimney": 1,
+  "cross_gable": 1,
+  "dormer": 1,
+  "roof": 1
+ },
+ "estimated": 1,
+ "issues": 0,
+ "hash": "16722ac200dd24"
+}

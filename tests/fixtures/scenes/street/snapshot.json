@@ -1,0 +1,31 @@
+{
+ "triangles": 284,
+ "bounds": {
+  "min": [
+   -0.4,
+   -2.4,
+   -1.8
+  ],
+  "max": [
+   52.4,
+   7.5,
+   8.4
+  ]
+ },
+ "parts": {
+  "chimney": 1,
+  "cross_gable": 1,
+  "door": 3,
+  "dormer": 1,
+  "garage_door": 1,
+  "light": 1,
+  "number_plate": 1,
+  "porch": 1,
+  "roof": 4,
+  "steps": 1,
+  "window": 6
+ },
+ "estimated": 4,
+ "issues": 0,
+ "hash": "0c6aabaf56e908"
+}

@@ -1,0 +1,20 @@
+{
+ "name": "two-family",
+ "title": "Two halves that differ",
+ "houses": [
+  {
+   "id": "a",
+   "file": "house.json",
+   "box": {
+    "width_m": 12,
+    "depth_m": 9,
+    "height_m": 6
+   },
+   "at": [
+    0,
+    0
+   ],
+   "yaw_deg": 0
+  }
+ ]
+}

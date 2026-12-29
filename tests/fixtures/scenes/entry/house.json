@@ -1,0 +1,135 @@
+{
+ "v": 1,
+ "homes": [
+  {
+   "home": "a",
+   "plan": null,
+   "mirror": false,
+   "fit": null,
+   "exposed": [
+    "front",
+    "right",
+    "back",
+    "left"
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "part": {
+    "kind": "door",
+    "id": "front.d1",
+    "side": "front",
+    "u": 4,
+    "v": 0,
+    "w": 1,
+    "h": 2.1,
+    "type": "panel",
+    "glass": false,
+    "sidelights": "none",
+    "transom": false,
+    "finish": "door"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "steps",
+    "id": "front.s1",
+    "side": "front",
+    "u": 3.5,
+    "v": -0.6,
+    "w": 2,
+    "h": 0.6,
+    "rise_m": 0.6,
+    "run": "straight",
+    "railing": "none",
+    "finish": "porch_floor"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "porch",
+    "id": "front.p1",
+    "side": "front",
+    "u": 2.5,
+    "v": -0.6,
+    "w": 4,
+    "h": 2.8,
+    "depth_m": 1.8,
+    "posts": 2,
+    "railing": true,
+    "skirt": false,
+    "finish": "porch_floor"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "estimate",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "number_plate",
+    "id": "front.n1",
+    "side": "front",
+    "u": 5.3,
+    "v": 1.6,
+    "w": 0.2,
+    "h": 0.12
+   },
+   "p": [
+    "estimated",
+    "low",
+    "estimate",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "light",
+    "id": "front.l1",
+    "side": "front",
+    "u": 2.2,
+    "v": 1.8,
+    "w": 0.15,
+    "h": 0.25
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "roof",
+    "id": "roof.main",
+    "form": "gable",
+    "ridge": "along",
+    "overhang_m": 0.4,
+    "finish": "roof"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  }
+ ],
+ "issues": []
+}

@@ -1,0 +1,26 @@
+{
+ "triangles": 80,
+ "bounds": {
+  "min": [
+   -0.4,
+   -0.6,
+   -1.8
+  ],
+  "max": [
+   10.4,
+   7.5,
+   8.4
+  ]
+ },
+ "parts": {
+  "door": 1,
+  "light": 1,
+  "number_plate": 1,
+  "porch": 1,
+  "roof": 1,
+  "steps": 1
+ },
+ "estimated": 2,
+ "issues": 0,
+ "hash": "1e38c17c9a109b"
+}

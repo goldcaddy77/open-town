@@ -1,0 +1,101 @@
+{
+ "v": 1,
+ "homes": [
+  {
+   "home": "a",
+   "plan": null,
+   "mirror": false,
+   "fit": null,
+   "exposed": [
+    "front",
+    "right",
+    "back",
+    "left"
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "part": {
+    "kind": "garage_door",
+    "id": "front.g1",
+    "side": "front",
+    "u": 1,
+    "v": -2.4,
+    "w": 2.8,
+    "h": 2.2,
+    "panels": 4,
+    "glass_row": true,
+    "finish": "garage"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "door",
+    "id": "front.d1",
+    "side": "front",
+    "u": 6.5,
+    "v": 0,
+    "w": 1,
+    "h": 2.1,
+    "type": "panel",
+    "glass": false,
+    "sidelights": "none",
+    "transom": false,
+    "finish": "door"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "front.w1",
+    "side": "front",
+    "u": 8.2,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "roof",
+    "id": "roof.main",
+    "form": "gable",
+    "ridge": "along",
+    "overhang_m": 0.4,
+    "finish": "roof"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  }
+ ],
+ "issues": []
+}

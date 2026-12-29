@@ -1,0 +1,62 @@
+{
+ "name": "street",
+ "title": "A short run of houses",
+ "houses": [
+  {
+   "id": "openings",
+   "file": "../openings/house.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    0,
+    0
+   ],
+   "yaw_deg": 0
+  },
+  {
+   "id": "entry",
+   "file": "../entry/house.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    14,
+    0
+   ],
+   "yaw_deg": 0
+  },
+  {
+   "id": "roof",
+   "file": "../roof/house.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    28,
+    0
+   ],
+   "yaw_deg": 0
+  },
+  {
+   "id": "garage-cut",
+   "file": "../garage-cut/house.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    42,
+    0
+   ],
+   "yaw_deg": 0
+  }
+ ]
+}

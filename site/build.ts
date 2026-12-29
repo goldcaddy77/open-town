@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { runPipeline } from "../core/src/cli";
 import { connect } from "../core/src/db";
+import { makeScenes } from "../scripts/make-scenes";
 
 export async function buildSite(opts: { out: string; packs: string[]; town?: string }) {
   const out = resolve(opts.out);
@@ -23,6 +24,7 @@ export async function buildSite(opts: { out: string; packs: string[]; town?: str
   } finally {
     await sql.end();
   }
+  makeScenes(join(out, "scenes"));
   const sha = (
     process.env.OPENTOWN_COMMIT ?? Bun.spawnSync(["git", "rev-parse", "HEAD"]).stdout.toString()
   ).trim();

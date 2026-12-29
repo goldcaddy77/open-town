@@ -1,0 +1,48 @@
+{
+ "name": "plan-copies",
+ "title": "A plan, plain, mirrored and with one exception",
+ "houses": [
+  {
+   "id": "plain",
+   "file": "plain.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    0,
+    0
+   ],
+   "yaw_deg": 0
+  },
+  {
+   "id": "mirrored",
+   "file": "mirrored.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    14,
+    0
+   ],
+   "yaw_deg": 0
+  },
+  {
+   "id": "exception",
+   "file": "exception.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    28,
+    0
+   ],
+   "yaw_deg": 0
+  }
+ ]
+}
