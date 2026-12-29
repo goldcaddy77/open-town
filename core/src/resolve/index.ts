@@ -100,9 +100,8 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
-<<<<<<< HEAD
-    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name IN ('core-derived', 'core-estimates'))
-      AND (p.name <> 'core-estimates' OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
+    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND (p.name = ${SEEDER_DERIVED} OR p.name = ${SEEDER_ESTIMATES}))
+      AND (p.name <> ${SEEDER_ESTIMATES} OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
 }
 
 /**
@@ -120,9 +119,6 @@ async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string
     SELECT c.entity_id, c.key, c.value FROM claims c
     WHERE c.pack_version_id = ${versionId} AND ${CURRENT_ESTIMATE_CLAIM(sql)}`;
   return new Map(rows.map((r) => [estimateId(r.entity_id, r.key), r.value] as const));
-=======
-    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND (p.name = ${SEEDER_DERIVED} OR p.name = ${SEEDER_ESTIMATES}))`;
->>>>>>> ef23b8f2 (Street and house settings reach the live town (CAD-3308))
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -193,8 +189,8 @@ async function estimatesVersion(
   const [current] = await sql<{ id: string; content_sha256: string }[]>`
     SELECT v.id, v.content_sha256 FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
     JOIN pack_versions v ON v.id = tp.active_version_id
-    WHERE tp.town_id = ${townId} AND p.name = 'core-estimates' AND v.status = 'active'`;
-  if (!current) return seederVersion(sql, townId, "core-estimates", fingerprint);
+    WHERE tp.town_id = ${townId} AND p.name = ${SEEDER_ESTIMATES} AND v.status = 'active'`;
+  if (!current) return seederVersion(sql, townId, SEEDER_ESTIMATES, fingerprint);
   if (current.content_sha256 === fingerprint) return { id: current.id, fresh: false };
   await sql`UPDATE pack_versions SET manifest_sha256 = ${fingerprint}, content_sha256 = ${fingerprint} WHERE id = ${current.id}`;
   return { id: current.id, fresh: true };
@@ -403,13 +399,8 @@ export async function resolveTown(
   // version that looks current with no claims, and its values would never be written.
   await sql.begin(async (txRaw) => {
     const tx = txRaw as unknown as Sql;
-<<<<<<< HEAD
-    const derived = await seederVersion(tx, townId, "core-derived", fp);
-    const estimates = await estimatesVersion(tx, townId, fp);
-=======
     const derived = await seederVersion(tx, townId, SEEDER_DERIVED, fp);
-    const estimates = await seederVersion(tx, townId, SEEDER_ESTIMATES, fp);
->>>>>>> ef23b8f2 (Street and house settings reach the live town (CAD-3308))
+    const estimates = await estimatesVersion(tx, townId, fp);
     if (derived.fresh || estimates.fresh) {
       const rows = await loadClaims(tx, townId, true);
       // Derived values come from the town's records alone: what someone has seen is laid over them.

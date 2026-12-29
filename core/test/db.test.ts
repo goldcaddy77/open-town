@@ -88,9 +88,9 @@ test("cleanup deletes only superseded estimate claims and keeps pinned ones", as
       await tx`SELECT set_config('opentown.estimate_cleanup', 'on', true)`;
       await tx`DELETE FROM claims WHERE id = ${other!.id}`;
     }),
+  ).rejects.toThrow(/append-only/);
 });
 
-  ).rejects.toThrow(/append-only/);
 test("a database that synced core-street upgrades to street-keys in place", async () => {
   const sql = db.sql;
   await sql`DELETE FROM opentown_migrations WHERE tag = '0004_rename_core_street'`;
