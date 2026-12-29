@@ -25,6 +25,7 @@ import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./co
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
+import { isSeederPack, mergeSettings, SEEDER_DERIVED, SEEDER_ESTIMATES } from "./seeders";
 
 export interface ResolveResult {
   runId: string;
@@ -44,6 +45,7 @@ const CODE_FILES = [
   "resolve/join.ts",
   "resolve/grid.ts",
   "resolve/corrections.ts",
+  "resolve/seeders.ts",
   "estimators/index.ts",
   "estimators/diff.ts",
   "estimators/homes.ts",
@@ -84,13 +86,8 @@ async function activeVersions(sql: Sql, townId: string) {
 
 export async function townSettings(sql: Sql, townId: string): Promise<Record<string, unknown>> {
   const versions = await activeVersions(sql, townId);
-  const out: Record<string, unknown> = {};
   // Core defaults first, then every other pack's settings by ascending precedence: the town wins.
-  for (const v of [...versions].sort((a, b) => a.precedence - b.precedence))
-    if (v.manifest.kind === "core") Object.assign(out, v.manifest.settings);
-  for (const v of [...versions].sort((a, b) => a.precedence - b.precedence))
-    if (v.manifest.kind !== "core") Object.assign(out, v.manifest.settings);
-  return out;
+  return mergeSettings(versions);
 }
 
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
@@ -103,8 +100,8 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
-    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name IN ('core-derived', 'core-estimates'))
-      AND (p.name <> 'core-estimates' OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
+    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND (p.name = ${SEEDER_DERIVED} OR p.name = ${SEEDER_ESTIMATES}))
+      AND (p.name <> ${SEEDER_ESTIMATES} OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
 }
 
 /**
@@ -192,8 +189,8 @@ async function estimatesVersion(
   const [current] = await sql<{ id: string; content_sha256: string }[]>`
     SELECT v.id, v.content_sha256 FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
     JOIN pack_versions v ON v.id = tp.active_version_id
-    WHERE tp.town_id = ${townId} AND p.name = 'core-estimates' AND v.status = 'active'`;
-  if (!current) return seederVersion(sql, townId, "core-estimates", fingerprint);
+    WHERE tp.town_id = ${townId} AND p.name = ${SEEDER_ESTIMATES} AND v.status = 'active'`;
+  if (!current) return seederVersion(sql, townId, SEEDER_ESTIMATES, fingerprint);
   if (current.content_sha256 === fingerprint) return { id: current.id, fresh: false };
   await sql`UPDATE pack_versions SET manifest_sha256 = ${fingerprint}, content_sha256 = ${fingerprint} WHERE id = ${current.id}`;
   return { id: current.id, fresh: true };
@@ -371,9 +368,7 @@ export async function resolveTown(
   const inputs = createHash("sha256")
     .update(
       JSON.stringify(
-        versions
-          .filter((v) => v.name !== "core-derived" && v.name !== "core-estimates")
-          .map((v) => [v.name, v.content_sha256, v.precedence]),
+        versions.filter((v) => !isSeederPack(v.name)).map((v) => [v.name, v.content_sha256, v.precedence]),
       ),
     )
     .update(JSON.stringify(settings))
@@ -404,7 +399,7 @@ export async function resolveTown(
   // version that looks current with no claims, and its values would never be written.
   await sql.begin(async (txRaw) => {
     const tx = txRaw as unknown as Sql;
-    const derived = await seederVersion(tx, townId, "core-derived", fp);
+    const derived = await seederVersion(tx, townId, SEEDER_DERIVED, fp);
     const estimates = await estimatesVersion(tx, townId, fp);
     if (derived.fresh || estimates.fresh) {
       const rows = await loadClaims(tx, townId, true);
@@ -423,7 +418,7 @@ export async function resolveTown(
       const derivedRows: ReviewClaim[] = d.map((r, i) => ({
         ...r,
         id: `derived-${i}`,
-        pack: "core-derived",
+        pack: SEEDER_DERIVED,
         as_of: r.as_of ?? null,
       }));
       const review = reviewCorrections([...rows, ...derivedRows]);
@@ -597,7 +592,8 @@ async function estimateInput(
   if (!buildingKinds.length && !poleKinds.length) return { buildings: [], settings };
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
-  const poles = await polesInput(sql, townId, poleKinds, roadKinds, base, P);
+  const roadGrid = await roadsGrid(sql, townId, roadKinds, base, P);
+  const poles = await polesInput(sql, townId, poleKinds, roadGrid, base, P);
   if (!buildingKinds.length) return { buildings: [], poles, settings };
   // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
@@ -639,9 +635,8 @@ async function estimateInput(
   const site = await siteInput(
     sql,
     townId,
-    roadKinds,
+    roadGrid,
     parcelKinds,
-    base,
     P,
     rows.map((r) => r.id),
     rings,
@@ -722,7 +717,7 @@ async function polesInput(
   sql: Sql,
   townId: string,
   poleKinds: string[],
-  roadKinds: string[],
+  roadGrid: RoadGrid,
   base: Map<string, Map<string, Winner>>,
   P: ReturnType<typeof projector>,
 ): Promise<PoleInput[]> {
@@ -749,9 +744,8 @@ async function polesInput(
   const site = await siteInput(
     sql,
     townId,
-    roadKinds,
+    roadGrid,
     [],
-    base,
     P,
     rows.map((r) => r.id),
     squares,
@@ -763,26 +757,13 @@ async function polesInput(
   });
 }
 
-/** How far around a building its doors and walks look for other buildings, lots and roads. */
-const SITE_M = 60;
-
-type Pt = [number, number];
-
-/**
- * For each building (by row): the other footprints, the neighbours' lots and the roads within reach,
- * in local metres, for placing its walk. Lots are the outlines of the parcels buildings stand on
- * (`on_parcel`); a parcel the building is linked to, or stands inside, is its own and not listed.
- * Roads carry the widths that put the sidewalk's edge. Everything is looked up on a grid by box.
- */
-async function siteInput(
+/** The roads of the town in local metres on a grid by box, with the widths that put a sidewalk's edge. */
+async function roadsGrid(
   sql: Sql,
   townId: string,
   roadKinds: string[],
-  parcelKinds: string[],
   base: Map<string, Map<string, Winner>>,
   P: ReturnType<typeof projector>,
-  ids: string[],
-  rings: Pt[][],
 ) {
   const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
   const roads: { road: NearRoad; box: ReturnType<typeof boxOf> }[] = [];
@@ -821,6 +802,32 @@ async function siteInput(
         roadGrid.add(item, item.box);
       }
     }
+  return roadGrid;
+}
+
+type RoadGrid = Awaited<ReturnType<typeof roadsGrid>>;
+
+/** How far around a building its doors and walks look for other buildings, lots and roads. */
+const SITE_M = 60;
+
+type Pt = [number, number];
+
+/**
+ * For each building (by row): the other footprints, the neighbours' lots and the roads within reach,
+ * in local metres, for placing its walk. Lots are the outlines of the parcels buildings stand on
+ * (`on_parcel`); a parcel the building is linked to, or stands inside, is its own and not listed.
+ * Roads carry the widths that put the sidewalk's edge. Everything is looked up on a grid by box.
+ */
+async function siteInput(
+  sql: Sql,
+  townId: string,
+  roadGrid: RoadGrid,
+  parcelKinds: string[],
+  P: ReturnType<typeof projector>,
+  ids: string[],
+  rings: Pt[][],
+) {
+  const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
   // Lots: each parcel's outer rings, and which parcels each building is linked to.
   const lots: { id: string; rings: Pt[][]; box: ReturnType<typeof boxOf> }[] = [];
   const lotGrid = new Grid<(typeof lots)[number]>(100);
