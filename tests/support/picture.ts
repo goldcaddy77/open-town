@@ -1,0 +1,67 @@
+// A picture test: renders a scene and compares it with the picture committed in tests/golden.
+// A missing picture fails. Only scripts/pictures.ts, run on the machine that makes them, writes one.
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { PNG } from "pngjs";
+
+export const GOLDEN_DIR = join(import.meta.dir, "../golden");
+/** Every picture test's name starts with this, so scripts/pictures.ts can run them and nothing else. */
+export const PICTURE_PREFIX = "picture: ";
+/** Software GL differs a little between platforms; a broken scene differs a lot. */
+const TOLERANCE = 6;
+
+/** Mean difference per colour channel, 0 to 255. Pictures of different sizes differ completely. */
+export function meanDiff(a: PNG, b: PNG): number {
+  if (a.width !== b.width || a.height !== b.height) return 255;
+  let sum = 0;
+  for (let i = 0; i < a.data.length; i += 4)
+    sum +=
+      Math.abs(a.data[i]! - b.data[i]!) +
+      Math.abs(a.data[i + 1]! - b.data[i + 1]!) +
+      Math.abs(a.data[i + 2]! - b.data[i + 2]!);
+  return sum / ((a.data.length / 4) * 3);
+}
+
+/** True when pictures are being made, not checked. A check on GitHub never makes one. */
+export function making(env: Record<string, string | undefined> = process.env): boolean {
+  if (env.OPENTOWN_UPDATE_GOLDEN !== "1") return false;
+  if (env.CI)
+    throw new Error("OPENTOWN_UPDATE_GOLDEN is set in CI: a check must never write its own pictures");
+  return true;
+}
+
+const HOW = "On the Mini, run `bun scripts/pictures.ts <pull request number>` and look at what it pushes.";
+
+/** Compares a render with the committed picture at `path`; throws when it is missing or differs. */
+export function comparePicture(path: string, rendered: PNG, make: boolean): void {
+  if (make) {
+    // An unchanged picture keeps its file, so a run that changes nothing commits nothing.
+    if (!existsSync(path) || meanDiff(rendered, PNG.sync.read(readFileSync(path))) > 0)
+      writeFileSync(path, PNG.sync.write(rendered));
+    return;
+  }
+  if (!existsSync(path)) throw new Error(`No committed picture at ${path}. ${HOW}`);
+  const diff = meanDiff(rendered, PNG.sync.read(readFileSync(path)));
+  if (diff >= TOLERANCE)
+    throw new Error(`${path} differs from the render by ${diff.toFixed(2)} (limit ${TOLERANCE}). ${HOW}`);
+}
+
+/** Registers a picture test for `file` in tests/golden. `render` is called twice and must repeat exactly. */
+export function pictureTest(file: string, render: () => Promise<PNG>, timeout = 120_000): void {
+  test(
+    `${PICTURE_PREFIX}${file}`,
+    async () => {
+      const first = await render();
+      const second = await render();
+      expect(meanDiff(first, second)).toBe(0);
+      // Not a blank frame: a scene, not only sky.
+      const colours = new Set<number>();
+      for (let i = 0; i < first.data.length; i += 4 * 97)
+        colours.add((first.data[i]! >> 4) * 256 + (first.data[i + 1]! >> 4) * 16 + (first.data[i + 2]! >> 4));
+      expect(colours.size).toBeGreaterThan(40);
+      comparePicture(join(GOLDEN_DIR, file), first, making());
+    },
+    timeout,
+  );
+}
