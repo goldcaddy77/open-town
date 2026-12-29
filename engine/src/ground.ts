@@ -141,6 +141,8 @@ function segInside(poly: readonly Pt[], a: Pt, b: Pt): [number, number] | null {
 export class Ground {
   readonly cuts: Cut[];
   private readonly base: Base;
+  private collide: Wall[] | null = null;
+  private collideCuts = -1;
 
   constructor(opts: { base?: Base; cuts?: Cut[] } = {}) {
     this.base = opts.base ?? flat;
@@ -325,6 +327,11 @@ export class Ground {
 
   /** Only the stretches of wall deeper than half a metre stop a walker. */
   collisionWalls(): Wall[] {
-    return this.wallPieces(WALL_COLLIDE_M);
+    // Cached: `blocks` runs every step. A cut added to `cuts` later drops the cache.
+    if (!this.collide || this.collideCuts !== this.cuts.length) {
+      this.collide = this.wallPieces(WALL_COLLIDE_M);
+      this.collideCuts = this.cuts.length;
+    }
+    return this.collide;
   }
 }

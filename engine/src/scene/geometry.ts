@@ -254,11 +254,26 @@ function porchTriangles(
   return out;
 }
 
+/** Detail level: 0 every part, 1 flat opening cards and box porches, 2 solid body and roof. */
+export type Level = 0 | 1 | 2;
+/** Parts a level-1 house leaves out: nothing small enough to read at 60 to 150 m. */
+const SMALL = new Set(["light", "fixture", "vent", "number_plate"]);
+const CARDS = new Set(["window", "door", "garage_door"]);
+
+/** Two triangles of the flat card spanned by `o + t*[0,w] + up*[0,h]`, facing `n`. */
+function card(o: Vec3, t: Vec3, w: number, h: number): Vec3[] {
+  const a = add(o, t, w);
+  const c = add(a, [0, 1, 0], h);
+  const d = add(o, [0, 1, 0], h);
+  return [o, a, c, o, c, d];
+}
+
 /** The triangles of a house grouped by the part kind that made them (`wall` is the body), in drawing order. */
 export function houseGroups(
   house: House,
   b: HouseBox,
   placed: Placed = { at: [0, 0], yaw_deg: 0 },
+  level: Level = 0,
 ): { kind: string; tris: Vec3[] }[] {
   // The body reaches down to the lowest part, so a garage door below the first floor has a wall behind it.
   const low = Math.min(0, ...house.parts.map(({ part }) => partLow(part)));
@@ -274,9 +289,28 @@ export function houseGroups(
       continue;
     }
     if (SKIP.has(part.kind) || !("u" in part)) continue;
+    if (level === 2 || (level === 1 && SMALL.has(part.kind))) continue;
     const f = frameOf(part.side, b);
     const o = add(add(f.o, f.t, part.u), [0, 1, 0], part.v);
     const d = standOut(part);
+    if (level === 1 && CARDS.has(part.kind)) {
+      raw.push({ kind: part.kind, tris: card(add(o, f.n, d), f.t, part.w, part.h) });
+      continue;
+    }
+    if (level === 1 && (part.kind === "porch" || part.kind === "deck")) {
+      // A box porch: floor and roof (or slab) with no posts, rails, skirt or glazing.
+      const plain = { ...part, posts: 0, railing: false, skirt: false, enclosed: false } as typeof part;
+      raw.push({
+        kind: part.kind,
+        tris:
+          plain.kind === "porch"
+            ? porchTriangles(o, f.t, f.n, plain, low)
+            : plain.kind === "deck"
+              ? deckTriangles(o, f.t, f.n, plain, low)
+              : [],
+      });
+      continue;
+    }
     raw.push({
       kind: part.kind,
       tris:
@@ -300,6 +334,6 @@ export function houseGroups(
 }
 
 /** Every triangle of a house, three corners each, placed in the scene and rounded to a millimetre. */
-export function houseTriangles(house: House, b: HouseBox, placed?: Placed): Vec3[] {
-  return houseGroups(house, b, placed).flatMap((g) => g.tris);
+export function houseTriangles(house: House, b: HouseBox, placed?: Placed, level: Level = 0): Vec3[] {
+  return houseGroups(house, b, placed, level).flatMap((g) => g.tris);
 }

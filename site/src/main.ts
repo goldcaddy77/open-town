@@ -1,7 +1,7 @@
 // The site shell. `/` lists towns with a listed area; `/<town>` and `/<town>/<area>` open the walk.
 // Feature folders are found by a build-time glob, so a new feature needs no edit here.
 import { CameraSpec } from "@opentown/contracts";
-import { createViewer, type FeatureDefinition, type Inspection } from "@opentown/engine";
+import { budgetRows, createViewer, type FeatureDefinition, type Inspection } from "@opentown/engine";
 import { openScene } from "./scenes";
 
 const DATA = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
@@ -119,6 +119,16 @@ async function openTown(slug: string) {
   const hint = $("hint");
   const perf = $("perf");
   perf.hidden = params.get("perf") !== "1";
+  // The table is for a 390 px phone; a long task is any main-thread task over 50 ms.
+  const phone = innerWidth <= 480;
+  let longTasks = 0;
+  try {
+    new PerformanceObserver((l) => {
+      longTasks += l.getEntries().length;
+    }).observe({ type: "longtask", buffered: true });
+  } catch {
+    // The browser has no long-task entries; the row stays unmeasured.
+  }
   $("inspect")
     .querySelector(".close")!
     .addEventListener("click", () => showInspection(null));
@@ -144,9 +154,25 @@ async function openTown(slug: string) {
       },
     },
     onStats(s) {
+      const rows = budgetRows(
+        {
+          transferKb: s.bytes / 1024,
+          drawCalls: s.drawCalls,
+          triangles: s.triangles,
+          firstFrameS: s.buildMs / 1000,
+          longTasksOver50: longTasks,
+          fps: s.fps || undefined,
+        },
+        phone,
+      );
       if (!perf.hidden)
-        perf.textContent = `${s.fps.toFixed(0)} fps\n${s.drawCalls} draws\n${(s.triangles / 1000).toFixed(0)}k tris\n${(s.bytes / 1024).toFixed(0)} KB data\nbuilt ${s.buildMs.toFixed(0)} ms`;
-      window.__opentown = { ready: true, stats: s };
+        perf.textContent = rows
+          .map(
+            (r) =>
+              `${r.row}: ${r.value === null ? "not measured" : r.value.toFixed(r.value < 10 ? 1 : 0)} of ${r.limit}`,
+          )
+          .join("\n");
+      window.__opentown = { ready: true, stats: { ...s, budget: rows } };
     },
   });
   const { manifest, area } = viewer;
