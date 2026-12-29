@@ -31,6 +31,8 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
     SELECT e.stable_key, r.value, r.method FROM resolved r JOIN entities e ON e.id = r.entity_id
     WHERE r.key = 'house' ORDER BY e.stable_key`;
   // Colours today's keys give fill in as finish parts; the parts someone wrote are the rest.
+  // The palette's colours reach the houses as finish parts.
+  for (const r of rows) expect(r.value.parts.some((p) => p.part.kind === "finish")).toBe(true);
   const by = Object.fromEntries(
     rows.map((r) => [
       r.stable_key,
@@ -56,7 +58,7 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
   const pair = by["TV-105"]!.value;
   const half = (id: string) => pair.parts.filter((p) => p.home === id);
   expect(half("11").map((p) => p.part.type)).toEqual(["panel"]);
-  expect(half("13").map((p) => p.part.type ?? "window")).toEqual(["slab", "window"]);
+  expect(half("13").map((p) => p.part.type)).toEqual(["slab", "double_hung"]);
   expect(pair.homes.every((h) => h.plan === null)).toBe(true);
   // What someone recorded for the halves is not a guess.
   expect(by["TV-105"]!.method).toBe("derived");

@@ -509,7 +509,7 @@ export async function resolveTown(
             (HOUSE_CLAIM_KEYS as readonly string[]).includes(r.key) &&
             !(r.source_id && forbidden.has(r.source_id)),
         );
-        const input = await estimateInput(tx, townId, versions, base, settings, houseClaims);
+        const input = await estimateInput(tx, townId, versions, base, settings, houseClaims, forbidden);
         const e = estimate(input);
         // Only what changed since the last run is written; the rest still counts from earlier rows.
         const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
@@ -651,6 +651,7 @@ async function estimateInput(
   base: Map<string, Map<string, Winner>>,
   settings: Record<string, unknown>,
   houseClaims: ClaimRow[],
+  forbiddenIds: Set<string>,
 ): Promise<EstimateInput> {
   const house_claims: HouseClaimRow[] = houseClaims.map((r) => ({
     entity_id: r.entity_id,
@@ -694,7 +695,6 @@ async function estimateInput(
   if (!buildingKinds.length) return { buildings: [], poles, settings, frame: P };
   const withHouse = { house_claims, plans };
   // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
-  const forbiddenIds = await forbiddenSources(sql, townId);
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
     WITH fp AS (
       SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, e.stable_key, ST_GeometryN(ST_Multi(rg.geom), 1) AS geom

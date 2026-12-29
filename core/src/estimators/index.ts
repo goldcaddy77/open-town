@@ -358,6 +358,10 @@ function composeHouse(
     return given.success ? { house: given.data, ids, implicit } : null;
   }
   if (!claims.length) return null;
+  // The colours this run guessed (`mine`) join the recorded ones; a recorded colour is never replaced.
+  const finishVals: Record<string, unknown> = b.finish_values
+    ? { ...b.finish_values, ...Object.fromEntries([...mine].map((k) => [k, v[k]])) }
+    : v;
   const r = houseStep({
     ring: b.ring,
     front_bearing_deg: front,
@@ -365,9 +369,7 @@ function composeHouse(
     claims,
     plans: ctx.plans,
     foundation_m: foundation,
-    finishes: finishesFrom(b.finish_values ?? v, (k) =>
-      mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"),
-    ),
+    finishes: finishesFrom(finishVals, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
   });
   const push = (key: string, value: unknown, note: string) =>
     out.push({ entity_id: b.entity_id, key, value, note });

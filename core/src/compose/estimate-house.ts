@@ -257,7 +257,7 @@ export function finishesFrom(
   };
   set("wall", "wall.color", "wall.material");
   set("trim", "trim.color");
-  set("roof", "roof.color", "roof.material");
+  set("roof", "roof.color", "roof.cover");
   return out;
 }
 

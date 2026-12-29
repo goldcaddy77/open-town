@@ -5,7 +5,7 @@
 // the wall is found by casting a ray inward at `u`, and the first footprint edge it hits is the wall.
 // `u` runs from the side's left end as seen by someone outside facing that wall, so on the front
 // (seen from the street) it runs west to east when the front faces south, and so on turned to the bearing.
-import { SIDES, type Side } from "@opentown/contracts";
+import type { Side } from "@opentown/contracts";
 
 export type V2 = [number, number];
 const RAD = Math.PI / 180;

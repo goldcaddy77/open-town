@@ -309,9 +309,9 @@ test("a colour the town guesses fills a missing finish as a guess, and alone it 
 
 test("a door written for the whole building feeds the walk, and a guessed position marks it a guess", () => {
   const out = byKey(run([row("b1", "form.parts", { "*/front.d1": door }, "seen")]));
-  const doors = out["door.positions"]!.value as { position: Pt[] }[];
+  const doors = out["door.positions"]!.value as { position: Pt }[];
   expect(doors).toHaveLength(1);
-  const [e] = frame.toLocal(doors[0]!.position[0] as never, doors[0]!.position[1] as never, 0);
+  const [e] = frame.toLocal(doors[0]!.position[0], doors[0]!.position[1], 0);
   expect(e).toBeCloseTo(-4.5, 3);
   expect(out["door.positions"]).toMatchObject({ method: "derived" });
   // Seen to exist, but where it sits is only a guess: the doors say so.
