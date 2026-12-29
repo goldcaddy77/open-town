@@ -9,7 +9,6 @@ import {
   estimateWalks,
   type NearRoad,
   pointInRing,
-  windowsClearOfDoors,
 } from "../src/estimators/entrances";
 
 type Pt = [number, number];
@@ -263,33 +262,6 @@ test("side-by-side homes with no known sides own no door", () => {
       (d) => d.home,
     ),
   ).toEqual([0, 1]);
-});
-
-test("no door overlaps a window, on a front with one door and on a front with two", () => {
-  // Facing south the run starts at the east end and runs west: a window at x metres is x metres west of it.
-  const fromEast = (ring: Pt[], doors: { e: number }[], at: number[]) => {
-    const east = Math.max(...ring.map((p) => p[0]));
-    return Math.min(
-      ...at.flatMap((x) => doors.map((d) => Math.abs(east - x - d.e))),
-      Number.POSITIVE_INFINITY,
-    );
-  };
-  // One door on a 12 m front with three bays: the middle bay's window would sit on the door.
-  const one = base();
-  const d1 = estimateDoors(one);
-  const w1 = windowsClearOfDoors(one.ring, 180, d1, 3, 1);
-  expect(w1.at_m.length).toBeGreaterThanOrEqual(2);
-  expect(fromEast(one.ring, d1, w1.at_m)).toBeGreaterThanOrEqual((1 + 0.9) / 2);
-  // Two doors on a narrow 6 m front, two bays: each window would sit on a door.
-  const narrow = base({ ring: box(-3, 8, 3, 18), homes: [{ span: [0, 0.5] }, { span: [0.5, 1] }] });
-  const d2 = estimateDoors(narrow);
-  expect(d2).toHaveLength(2);
-  const w2 = windowsClearOfDoors(narrow.ring, 180, d2, 2, 1);
-  expect(fromEast(narrow.ring, d2, w2.at_m)).toBeGreaterThanOrEqual((1 + 0.9) / 2);
-  // The doors are never the thing that moved.
-  expect(d2.map((d) => d.e)).toEqual([1.5, -1.5]);
-  // Without any door, every bay keeps its window.
-  expect(windowsClearOfDoors(one.ring, 180, [], 3, 1).at_m).toHaveLength(3);
 });
 
 test("estimate() puts no window on the ground floor where the door stands", () => {

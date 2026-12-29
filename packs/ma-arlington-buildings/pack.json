@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-buildings",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "kind": "building-set",
   "title": "Arlington building outlines and heights",
   "description": "Footprints with ground, eave and top elevations from the town's structures layer.",

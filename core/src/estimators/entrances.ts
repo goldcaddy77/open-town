@@ -198,41 +198,6 @@ export function estimateDoors(input: EntranceInput): Door[] {
 const round = (x: number) => Math.round(x * 100) / 100;
 
 /**
- * Window centres along the front's run, metres from its start, for a front with `count` evenly
- * spaced bays: a window is never put where a door is. A window that would overlap a door is moved
- * within its own bay to the nearest clear spot, and dropped when its bay has none.
- */
-export function windowsClearOfDoors(
-  ring: Pt[],
-  frontBearingDeg: number,
-  doors: { e: number; n: number }[],
-  count: number,
-  doorWidthM: number,
-  windowWidthM = 0.9,
-): { run_m: number; at_m: number[] } {
-  const b = frontBearingDeg * RAD;
-  const u: Pt = [Math.cos(b), -Math.sin(b)];
-  const proj = ring.map(([e, n]) => e * u[0] + n * u[1]);
-  const lo = Math.min(...proj);
-  const run = Math.max(...proj) - lo;
-  const at = doors.map((d) => d.e * u[0] + d.n * u[1] - lo);
-  const clearance = (doorWidthM + windowWidthM) / 2 + 0.1;
-  const clear = (x: number) => at.every((d) => Math.abs(x - d) >= clearance);
-  const bay = count > 0 ? run / count : 0;
-  const out: number[] = [];
-  for (let i = 0; i < count; i++) {
-    const centre = (i + 0.5) * bay;
-    // How far the window may slide and still sit wholly inside its bay.
-    const room = Math.max(0, bay / 2 - windowWidthM / 2 - 0.1);
-    let best: number | null = null;
-    for (let s = 0; s <= room + 1e-9; s += 0.05)
-      for (const x of s === 0 ? [centre] : [centre - s, centre + s]) if (best === null && clear(x)) best = x;
-    if (best !== null) out.push(round(best));
-  }
-  return { run_m: round(run), at_m: out };
-}
-
-/**
  * Walks from the doors to the sidewalk's edge. A walk is a straight run, shifted along the street
  * until it clears every other building and stays on its own side: inside the lot when one is given,
  * otherwise nearer to this building than to any neighbour beside it.

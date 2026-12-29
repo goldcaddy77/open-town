@@ -204,3 +204,27 @@ test("an invalid merged part, or one the home's own claim removes from its plan,
   const removed = [{ value: { "7/s": null } }];
   expect([...describedSides(removed, ["7"], { "7": plan }).get("7")!]).toEqual([]);
 });
+
+test("a home that confirms or tunes its plan's front parts still has a described front", () => {
+  const plan = [
+    {
+      value: {
+        d1: { kind: "door", id: "d1", side: "front", u: 1, v: 0, w: 1, h: 2, type: "panel" },
+        w1: { kind: "window", id: "w1", side: "front", u: 3, v: 1, w: 1, h: 1, type: "double_hung" },
+      },
+    },
+  ];
+  const agrees = [{ value: { "7/d1": { agrees: "abc" }, "7/w1": { agrees: "abc" } } }];
+  const tuned = [
+    { value: { "7/d1": { kind: "door", glass: true }, "7/w1": { kind: "window", shutters: true } } },
+  ];
+  expect([...describedSides(agrees as never, ["7"], { "7": plan }).get("7")!]).toEqual(["front"]);
+  expect([...describedSides(tuned as never, ["7"], { "7": plan }).get("7")!]).toEqual(["front"]);
+  const removed = [{ value: { "7/d1": null, "7/w1": null } }];
+  expect([...describedSides(removed as never, ["7"], { "7": plan }).get("7")!]).toEqual([]);
+});
+
+test("a wall at or below the floor level gets no estimated window", () => {
+  const e = entries(estimateParts(input({ storeys: 2, above_floor_m: 0 })));
+  expect(e.filter((p) => p.kind === "window")).toHaveLength(0);
+});

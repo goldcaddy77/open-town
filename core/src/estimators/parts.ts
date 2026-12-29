@@ -68,7 +68,7 @@ export function describedSides(
     return v.side === "front" || v.side === "back" ? hit : ids;
   };
   // Per entry key, the claim that wins it: an entry another source removed with `null` describes nothing.
-  const winners = (list: readonly Pick<PartsClaimIn, "value">[]): Map<string, unknown> => {
+  const ranked = (list: readonly Pick<PartsClaimIn, "value">[]): Map<string, unknown[]> => {
     const by = new Map<string, Candidate[]>();
     list.forEach((c, i) => {
       const full = c as Partial<PartsClaimIn>;
@@ -86,14 +86,13 @@ export function describedSides(
         });
       }
     });
-    // Strongest first, then folded field by field like `form.parts`: a patch that does not repeat `side` or
-    // `u` still leaves the entry described by the claim beneath it.
-    const ranked = (l: Candidate[]): unknown[] => {
+    // Strongest first. An `{ agrees }` claim only confirms a plan part and adds nothing to merge.
+    const order = (l: Candidate[]): unknown[] => {
       const rest = [...l];
       const out: unknown[] = [];
       while (rest.length) {
         const w = pick(rest)!;
-        out.push(w.value);
+        if (!(isMap(w.value) && "agrees" in w.value)) out.push(w.value);
         rest.splice(
           rest.findIndex((c) => c.id === w.id),
           1,
@@ -101,16 +100,16 @@ export function describedSides(
       }
       return out;
     };
-    return new Map(
-      [...by].map(([k, l]) => {
-        const patches = ranked(l);
-        if (patches[0] === null) return [k, null] as const;
-        const m = mergePatches(patches as never);
-        return [k, m.part] as const;
-      }),
-    );
+    return new Map([...by].map(([k, l]) => [k, order(l)] as const));
   };
-  const own = winners(claims);
+  // Folded field by field like `form.parts`: a patch that does not repeat `side` or `u` still leaves the entry
+  // described by the patch beneath it. A winning `null` removes the entry.
+  const fold = (patches: unknown[]): unknown => {
+    if (!patches.length || patches[0] === null) return null;
+    return mergePatches(patches as never).part;
+  };
+  const ownPatches = ranked(claims);
+  const own = new Map([...ownPatches].map(([k, p]) => [k, fold(p)] as const));
   for (const [k, v] of own) {
     const i = k.indexOf("/");
     if (i < 0) continue;
@@ -118,10 +117,13 @@ export function describedSides(
     for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
   }
   for (const [home, list] of Object.entries(planClaims))
-    for (const [k, v] of winners(list)) {
-      // The home's own claim on a plan entry (removed, or a side marked not described) wins over the plan.
-      const mine = own.get(`${home}/${k}`);
-      if (mine === null || (isMap(mine) && mine.kind === "side" && mine.described === false)) continue;
+    for (const [k, planned] of ranked(list)) {
+      // The home's own patches go on top of its plan's: only a removed entry, or a side marked not
+      // described, takes the plan's part out of the count.
+      const mine = ownPatches.get(`${home}/${k}`) ?? [];
+      const v = fold([...mine, ...planned]);
+      const m = fold(mine);
+      if (mine[0] === null || (isMap(m) && m.kind === "side" && m.described === false)) continue;
       mark(home, v, mirrored[home] === true);
     }
   return out;
@@ -155,8 +157,8 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
       Math.max(1, Math.floor(input.above_floor_m / (SILL_M + MIN_WINDOW_H_M + 0.2))),
     );
   const storey_m =
-    input.above_floor_m !== undefined && input.above_floor_m > 0
-      ? Math.min(input.storey_m, input.above_floor_m / storeys)
+    input.above_floor_m !== undefined
+      ? Math.max(0, Math.min(input.storey_m, input.above_floor_m / storeys))
       : input.storey_m;
   const value: Record<string, unknown> = {};
   // Homes sharing one box are stacked: each takes its share of the storeys, and each has its own ground door.
