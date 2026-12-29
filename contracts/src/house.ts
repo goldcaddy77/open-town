@@ -88,6 +88,8 @@ export const PART_SHAPES = {
     rise_m: pos,
     run: turning.default("straight"),
     railing: z.enum(["none", "left", "right", "both"]).default("none"),
+    /** A level platform at the door, metres out from the wall. */
+    landing_m: z.number().finite().min(0).default(0),
     finish: role.default("porch_floor"),
   }),
   porch: z.object({
@@ -98,6 +100,7 @@ export const PART_SHAPES = {
     posts: z.number().int().min(0).default(0),
     railing: z.boolean().default(false),
     skirt: z.boolean().default(false),
+    enclosed: z.boolean().default(false),
     finish: role.default("porch_floor"),
   }),
   deck: z.object({

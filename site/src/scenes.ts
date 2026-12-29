@@ -1,7 +1,15 @@
 // `/scenes/<name>`: one scene of the scene book, drawn from the static release made by
 // scripts/make-scenes.ts. `?camera=` picks ortho-front (straight on, the default), three-quarter or walk-eye.
 import type { House } from "@opentown/contracts";
-import { type Cut, Ground, type GroundPt, houseGroups, type SceneCamera, THREE } from "@opentown/engine";
+import {
+  type Cut,
+  Ground,
+  type GroundPt,
+  houseGroups,
+  partLow,
+  type SceneCamera,
+  THREE,
+} from "@opentown/engine";
 
 interface SceneFile {
   name: string;
@@ -123,7 +131,7 @@ export async function openScene(name: string, cameraName: string | null): Promis
   const parts = scene.houses.flatMap((h) => h.house.parts.map(({ part }) => ({ h, part })));
   const vOf = (p: object) => ("v" in p && typeof p.v === "number" ? p.v : 0);
   const groundY =
-    Math.min(0, ...parts.filter(({ part }) => part.kind !== "garage_door").map(({ part }) => vOf(part))) -
+    Math.min(0, ...parts.filter(({ part }) => part.kind !== "garage_door").map(({ part }) => partLow(part))) -
     0.01;
   const cuts: Cut[] = [];
   for (const { h, part } of parts) {

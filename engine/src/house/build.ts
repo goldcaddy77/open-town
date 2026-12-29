@@ -178,6 +178,17 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
       owns: (pt, nm) =>
         ownsPoint(frame, frames.get(home)!, "side" in part ? (part.side as Side) : "front", pt, nm),
       wall_height_m: input.wall_height_m,
+      doors: drawn
+        .filter(
+          (o) =>
+            (o.part.kind === "door" || o.part.kind === "garage_door") &&
+            o.part.side === ("side" in part ? part.side : undefined),
+        )
+        .map((o) => {
+          const d = o.part as Extract<Part, { kind: "door" | "garage_door" }>;
+          const y0 = frames.get(o.home)!.first_floor_m + d.v;
+          return { id: d.id, u0: d.u, u1: d.u + d.w, y0, y1: y0 + d.h };
+        }),
       finishes: resolveFinishes(finishes.get(home) ?? [], input.colors),
       mesh,
       issue: (code, message) => issues.push({ code, home, id: part.id, message }),

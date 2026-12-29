@@ -5,7 +5,7 @@
 // walks, and the doors with their steps), each triangle answering to the feature that owns it.
 import type { ChunkFeature, Projector } from "@opentown/contracts";
 import * as THREE from "three";
-import { isDescribed } from "../house/described";
+import { describesEntry, isDescribed } from "../house/described";
 
 const RAD = Math.PI / 180;
 const TREAD_M = 0.28;
@@ -161,6 +161,7 @@ export function entranceMeshes(
     }
     // A described house draws its own doors; the walk and steps below still start at its door positions.
     const described = isDescribed(p);
+    const ownSteps = described && describesEntry(p.house);
     const doorColor = colour(style.color, "#7a5a3c");
     const width = style.width_m ?? 1;
     const height = style.height_m ?? 2.1;
@@ -173,7 +174,9 @@ export function entranceMeshes(
       const out = (m: number): Pt => [e + Math.sin(b) * m, n + Math.cos(b) * m];
       const door = out(0.04);
       if (!described) solids.box(door[0], door[1], rise, rise + height, width, 0.08, b, doorColor, owner);
-      // Each step is its own slice of the stair, so no two share a face.
+      // Each step is its own slice of the stair, so no two share a face. A house that describes its own
+      // steps, porch or deck draws them itself, so the guessed ones are not drawn over them.
+      if (ownSteps) continue;
       for (let j = 1; j <= steps; j++) {
         const top = (rise * (steps - j + 1)) / steps;
         const c = out(TREAD_M * (j - 0.5));

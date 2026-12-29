@@ -11,3 +11,11 @@ export function isDescribed(p: Record<string, unknown>): boolean {
     House.safeParse(p.house).success
   );
 }
+
+/** Whether a described house has its own steps, porch or deck, so guessed steps are not drawn as well. */
+export function describesEntry(house: unknown): boolean {
+  const parsed = House.safeParse(house);
+  return (
+    parsed.success && parsed.data.parts.some(({ part }) => ["steps", "porch", "deck"].includes(part.kind))
+  );
+}

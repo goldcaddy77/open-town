@@ -42,7 +42,7 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 
 ## Drawing it
 
-`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall`, `window`, `door` and `garage_door` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
+`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall`, `window`, `door`, `garage_door`, `steps`, `porch` and `deck` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
 
 The `building` recipe draws a building that has a `house` value from it. A side is drawn blank, with its parts on it, when every home that shows that side describes it with a `side` part; every other side is built as before. A building with no `house` value builds exactly as before.
 
@@ -53,3 +53,10 @@ A `garage_door` whose sill is below the base also draws the foundation wall down
 `composeBuilding(own, plans, refs, mirrors, frames, box)` in `core/src/compose/house.ts` is the pure step from claims to one `House`; `elevationSvg(house, side)` in `core/src/compose/elevation.ts` draws one side. `opentown house check | compose | elevation FILE [--side S]` runs them on a JSON file (shape: `HouseFile` in `contracts/src/house.ts`), with no database. `check` fails on a finish on a plan, a plan version that drops an id its predecessor had (`previous_plans`), an invalid part, a conflict, or a missing home or plan. Party-wall parts, poor fit and `plan_changed_after_check` are listed and do not fail it.
 
 The hash in `{ agrees }` is `partHash` of the plan part as merged in plan space, before mirror and fit, so every copy shares it. An `agrees` counts only from a confirmed own claim. Without a mirror claim a reference counts as an assumed mirror, so inherited parts show as estimated. Whole-building entries (`*/<id>`) are merged once and are in the building frame; `<home>/<id>` entries are in the home's box. Home-box `u` moves into the building frame on front and back.
+
+## Steps, porches and decks
+
+- `steps`: `u` and `w` give the width on the wall, `v` the height of the top (the door's floor), `rise_m` the total drop to the ground. `landing_m` adds a level platform out from the wall. Risers are at most 0.19 m, treads 0.28 m. A `left` or `right` run (as seen from outside facing the wall) goes out, crosses a square landing and turns; under three treads it runs straight. `railing` sides are the hand of someone walking up.
+- Steps that would cover a door or garage door on the same wall (a tread above its sill within its width) are not drawn, and `steps_cover_door` is listed. They are never shifted.
+- `porch`: `h` is the roof's upper surface at the wall above the porch floor; `posts` stand evenly along the outer edge. Roof forms drawn: `shed`, `flat`, `gable`; any other form leaves the porch without a roof and lists `porch_roof_form_unsupported`. `enclosed` draws a knee wall and glazing instead of a railing.
+- `deck`: `h` is the railing's height over the floor; `posts` hold the floor up from the base.
