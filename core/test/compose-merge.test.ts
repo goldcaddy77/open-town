@@ -114,3 +114,61 @@ test("the result is the same for any input order", () => {
       : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((r) => [x, ...r]));
   for (const p of perms(cs)) expect(JSON.stringify(mergeParts(p))).toBe(want);
 });
+
+test("a winning capped plan claim shows its capped method", () => {
+  const r = mergeParts([claim({ method: "observed_photo", origin: "plan", cap: 2, value: { k: win } })]);
+  expect(r.parts[0]!.p[0]).toBe("estimated");
+  const r1 = mergeParts([claim({ method: "seen", origin: "plan", cap: 1, value: { k: win } })]);
+  expect(r1.parts[0]!.p[0]).toBe("recorded");
+});
+
+test("capped plan placement shows under an own patch", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { k: { kind: "window", shutters: true } } }),
+    claim({ method: "seen", origin: "plan", cap: 2, value: { k: win } }),
+  ]);
+  expect(r.parts[0]!.p[0]).toBe("seen");
+  expect(r.parts[0]!.p[4]).toBe("estimated");
+});
+
+test("a partial placement patch does not hide estimated coordinates", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { k: { kind: "window", w: 1, h: 1.2 } } }),
+    claim({ method: "estimated", value: { k: { kind: "window", u: 2, v: 1 } } }),
+    claim({ method: "estimated", precedence: 1, value: { k: win } }),
+  ]);
+  expect(r.parts[0]!.p[4]).toBe("estimated");
+});
+
+test("placement stronger than existence is not reported", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { k: { kind: "window", shutters: true } } }),
+    claim({ method: "measured", origin: "plan", value: { k: win } }),
+  ]);
+  expect(r.parts[0]!.p[4]).toBeUndefined();
+});
+
+test("equal claims disagreeing below a stronger patch are reported", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { k: { kind: "window", shutters: true } } }),
+    claim({ method: "recorded", value: { k: { ...win, type: "casement" } } }),
+    claim({ method: "recorded", value: { k: { ...win, type: "double_hung" } } }),
+  ]);
+  expect(r.issues.some((i) => i.code === "conflict" && i.message.includes("type"))).toBe(true);
+  expect(r.parts[0]!.p[1]).toBe("disputed");
+});
+
+test("checked keys do not depend on input order", () => {
+  const a = claim({ value: { "b/w1": { agrees: "h2" } } });
+  const b = claim({ value: { "a/w1": { agrees: "h1" } } });
+  expect(JSON.stringify(mergeParts([a, b]))).toBe(JSON.stringify(mergeParts([b, a])));
+});
+
+test("malformed entries are rejected, not thrown on", () => {
+  const r = mergeParts([
+    claim({ value: { a: undefined, b: "xyz", c: [1], d: { agrees: "" }, e: { agrees: "h", extra: 1 } } }),
+  ]);
+  expect(r.parts).toEqual([]);
+  expect(r.checked).toEqual({});
+  expect(r.issues.length).toBe(5);
+});
