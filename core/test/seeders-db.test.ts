@@ -47,7 +47,7 @@ test("the house key pack attaches to a town that never lists it", async () => {
   const db = await fresh("house_keys");
   await syncPacks(db.sql, [CORE, KEYS, HOUSE, TV]);
   const rows = await db.sql`SELECT p.name FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
-    JOIN towns t ON t.id = tp.town_id WHERE t.slug = ${TOWN}`;
+    JOIN towns t ON t.id = tp.town_id WHERE t.id = ${TOWN}`;
   const names = rows.map((r) => r.name);
   expect(names).toContain("house-keys");
   expect(names).toContain("street-keys");
