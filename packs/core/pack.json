@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
@@ -54,6 +54,7 @@
     { "key": "pole.arms", "type": "integer", "label": "Pole arms", "contributable": true },
     { "key": "pole.transformer", "type": "boolean", "label": "Pole transformer", "contributable": true },
     { "key": "pole.lamp", "type": "boolean", "label": "Pole lamp", "contributable": true },
+    { "key": "wire.spans", "type": "json", "label": "Wires to the next pole", "merge": "by_entry", "contributable": true },
     { "key": "road.name", "type": "string", "label": "Street" },
     { "key": "road.surface_width_m", "type": "number", "unit": "m", "label": "Road width" },
     { "key": "road.row_width_m", "type": "number", "unit": "m", "label": "Right of way" },
@@ -75,6 +76,15 @@
     "estimate.step_rise_m": 0.18,
     "estimate.road_surface_m": 7,
     "estimate.door": { "material": "wood", "color": "#7a5a3c", "width_m": 1, "height_m": 2.1 },
+    "estimate.wires": {
+      "max_gap_m": 60,
+      "default_pole_height_m": 9,
+      "wires": [
+        { "kind": "primary", "n": 3, "below_top_m": 0.8, "sag_share": 0.02 },
+        { "kind": "neutral", "n": 1, "below_top_m": 1.5, "sag_share": 0.02 },
+        { "kind": "communication", "n": 1, "below_top_m": 2.7, "sag_share": 0.025 }
+      ]
+    },
     "estimate.walk": { "material": "concrete", "color": "#c9c9c4", "width_m": 1 },
     "estimate.palette": [
       { "wall_material": "wood", "wall_color": "#e9e4d8", "trim_color": "#ffffff", "roof_color": "#4d4f55", "weight": 3 },

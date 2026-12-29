@@ -192,3 +192,60 @@ test("each asymmetric kit keeps its facing feature on local +x, and heading turn
   const cb = spread(custom);
   expect(-cb.min.x).toBeGreaterThan(cb.max.x + 0.05);
 });
+
+import { wireNote } from "../src/inspect";
+import { spanHeight, wireTriangles } from "../src/recipes/prop";
+
+test("a wire is eight segments of a three-sided tube, lowest in the middle by its sag", () => {
+  const span = { from_h_m: 8, to_h_m: 8, sag_m: 0.8 };
+  const tris = wireTriangles([0, 0], [40, 0], span, () => 0);
+  expect(tris.length / 9).toBe(8 * 3 * 2);
+  expect(spanHeight(8, 8, 0.8, 0.5)).toBeCloseTo(7.2, 9);
+  const ys: number[] = [];
+  for (let i = 1; i < tris.length; i += 3) ys.push(tris[i]!);
+  expect(Math.min(...ys)).toBeCloseTo(7.2 - 0.03 / 2, 2);
+});
+
+test("a span follows each pole's own ground and stands square to its direction", () => {
+  const span = { from_h_m: 8, to_h_m: 8, sag_m: 0 };
+  const ground = (e: number) => (e > 0 ? -2 : 0);
+  const ys: number[] = [];
+  const tris = wireTriangles([0, 0], [40, 0], span, ground);
+  for (let i = 1; i < tris.length; i += 3) ys.push(tris[i]!);
+  expect(Math.min(...ys)).toBeGreaterThan(5.9);
+  expect(Math.max(...ys)).toBeLessThan(8.1);
+  for (const b of [
+    [40, 0],
+    [0, -40],
+    [0, 40],
+    [-40, 0],
+  ] as [number, number][]) {
+    const t = wireTriangles([0, 0], b, span, () => 0);
+    for (let f = 0; f < t.length / 9; f++) {
+      const p = (k: number) =>
+        new THREE.Vector3(t[f * 9 + k * 3], t[f * 9 + k * 3 + 1], t[f * 9 + k * 3 + 2]);
+      const n = p(1)
+        .sub(p(0))
+        .cross(p(2).sub(p(0)));
+      const mid = p(0).add(p(1)).add(p(2)).divideScalar(3);
+      const y0 = 8;
+      const axis = new THREE.Vector3(mid.x, mid.y, mid.z);
+      // Axis point nearest the triangle: along the span direction at the same distance, height from the parabola is flat here (sag 0).
+      const d = new THREE.Vector3(b[0], 0, -b[1]).normalize();
+      const along = axis.dot(d);
+      const out = axis.sub(d.multiplyScalar(along)).setY(mid.y - y0);
+      expect(n.dot(out)).toBeGreaterThan(0);
+    }
+  }
+});
+
+test("a wire says it is estimated, or seen", () => {
+  expect(wireNote({})).toBeNull();
+  expect(wireNote({ "wire.spans": ["estimated", "low"] })).toBe("Wires are estimated.");
+  expect(wireNote({ "wire.spans": ["seen", "high"] })).toBe("Wires seen in a photo.");
+  const e = ["estimated", "low"];
+  expect(wireNote({ "wire.spans": ["seen", "high"] }, { a: e, b: e })).toBe("Wires are estimated.");
+  expect(wireNote({ "wire.spans": ["seen", "high"] }, { a: e, b: ["seen", "high"] })).toBe(
+    "Some wires are estimated, some seen in a photo.",
+  );
+});
