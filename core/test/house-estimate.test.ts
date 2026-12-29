@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { House, projector } from "@opentown/contracts";
 import { buildingFrame, wallAt as engineWallAt } from "../../engine/src/house/frame";
-import type { HouseClaimRow } from "../src/compose/estimate-house";
+import { doorsFromHouse, type HouseClaimRow } from "../src/compose/estimate-house";
 import { buildingFrame as coreFrame, wallAt } from "../src/compose/frame";
 import { estimate } from "../src/estimators";
 import type { NearRoad } from "../src/estimators/entrances";
@@ -305,4 +305,21 @@ test("a colour the town guesses fills a missing finish as a guess, and alone it 
   expect(wall.p[0]).toBe("estimated");
   expect(with_door.parts.find((p) => p.part.id === "front.d1")!.p[0]).toBe("seen");
   expect(make([row("b1", "plan.mirror", { "7": false }, "seen")]).house).toBeUndefined();
+});
+
+test("a door written for the whole building feeds the walk, and a guessed position marks it a guess", () => {
+  const out = byKey(run([row("b1", "form.parts", { "*/front.d1": door }, "seen")]));
+  const doors = out["door.positions"]!.value as { position: Pt[] }[];
+  expect(doors).toHaveLength(1);
+  const [e] = frame.toLocal(doors[0]!.position[0] as never, doors[0]!.position[1] as never, 0);
+  expect(e).toBeCloseTo(-4.5, 3);
+  expect(out["door.positions"]).toMatchObject({ method: "derived" });
+  // Seen to exist, but where it sits is only a guess: the doors say so.
+  const house = House.parse(out.house!.value);
+  house.parts[0]!.p[4] = "estimated";
+  const guessed = doorsFromHouse(house, ring, 180, ["7"], 0.18);
+  expect(guessed).toHaveLength(1);
+  expect(guessed[0]!.guessed).toBe(true);
+  // A nonsense step height does not make steps infinite.
+  expect(Number.isFinite(doorsFromHouse(house, ring, 180, ["7"], 0)[0]!.steps)).toBe(true);
 });

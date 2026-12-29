@@ -6,6 +6,15 @@ export interface EstimateRow {
   entity_id: string;
   key: string;
   value: unknown;
+  method?: string;
+  confidence?: string;
+}
+
+/** What an earlier estimate held: its value and how it is known. */
+export interface EstimateState {
+  value: unknown;
+  method?: string;
+  confidence?: string;
 }
 
 /** A row that withdraws an earlier estimate. Estimate values are never null, so null can mean this. */
@@ -35,7 +44,7 @@ export const estimateId = (entity_id: string, key: string) => `${entity_id}\u000
  * Returns the rows to write: changed or new values, then withdrawals for what is no longer estimated.
  */
 export function diffEstimates<T extends EstimateRow>(
-  previous: Map<string, unknown>,
+  previous: Map<string, EstimateState>,
   next: T[],
 ): { write: (T | Withdrawal)[]; unchanged: number } {
   const write: (T | Withdrawal)[] = [];
@@ -44,7 +53,15 @@ export function diffEstimates<T extends EstimateRow>(
   for (const row of next) {
     const id = estimateId(row.entity_id, row.key);
     seen.add(id);
-    if (previous.has(id) && canonical(previous.get(id)) === canonical(row.value)) unchanged++;
+    const was = previous.get(id);
+    // How a value is known counts as much as the value: an absent method or confidence is the writer's default.
+    if (
+      was &&
+      canonical(was.value) === canonical(row.value) &&
+      (was.method ?? "estimated") === (row.method ?? "estimated") &&
+      (was.confidence ?? "low") === (row.confidence ?? "low")
+    )
+      unchanged++;
     else write.push(row);
   }
   for (const id of previous.keys()) {

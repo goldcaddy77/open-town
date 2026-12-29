@@ -19,7 +19,7 @@ import { cutArea } from "../areas";
 import { HOUSE_CLAIM_KEYS, type HouseClaimRow, type PlanSource } from "../compose/estimate-house";
 import type { Sql } from "../db";
 import { type EstimateInput, estimate, type PoleInput } from "../estimators";
-import { diffEstimates, estimateId } from "../estimators/diff";
+import { diffEstimates, type EstimateState, estimateId } from "../estimators/diff";
 import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
@@ -126,11 +126,21 @@ const CURRENT_ESTIMATE_CLAIM = (sql: Sql) => sql`c.value <> 'null'::jsonb AND NO
       AND (n.created_at, n.id) > (c.created_at, c.id))`;
 
 /** What the town's estimates say now, per (entity, key), for the diff. */
-async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string, unknown>> {
-  const rows = await sql<{ entity_id: string; key: string; value: unknown }[]>`
-    SELECT c.entity_id, c.key, c.value FROM claims c
+async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string, EstimateState>> {
+  const rows = await sql<
+    { entity_id: string; key: string; value: unknown; method: string; confidence: string }[]
+  >`
+    SELECT c.entity_id, c.key, c.value, c.method, c.confidence FROM claims c
     WHERE c.pack_version_id = ${versionId} AND ${CURRENT_ESTIMATE_CLAIM(sql)}`;
-  return new Map(rows.map((r) => [estimateId(r.entity_id, r.key), r.value] as const));
+  return new Map(
+    rows.map(
+      (r) =>
+        [
+          estimateId(r.entity_id, r.key),
+          { value: r.value, method: r.method, confidence: r.confidence },
+        ] as const,
+    ),
+  );
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -492,8 +502,12 @@ export async function resolveTown(
         }
       }
       if (estimates.fresh) {
-        const houseClaims = withoutRetired(rows, review).filter((r) =>
-          (HOUSE_CLAIM_KEYS as readonly string[]).includes(r.key),
+        // `house` is public and carries no source of its own, so a forbidden source's claim never goes in.
+        const forbidden = await forbiddenSources(tx, townId);
+        const houseClaims = withoutRetired(rows, review).filter(
+          (r) =>
+            (HOUSE_CLAIM_KEYS as readonly string[]).includes(r.key) &&
+            !(r.source_id && forbidden.has(r.source_id)),
         );
         const input = await estimateInput(tx, townId, versions, base, settings, houseClaims);
         const e = estimate(input);
@@ -621,6 +635,15 @@ function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
   return [...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind))];
 }
 
+/** Sources of the town's active packs whose licence forbids redistribution. */
+async function forbiddenSources(sql: Sql, townId: string): Promise<Set<string>> {
+  const rows = await sql<{ id: string }[]>`
+    SELECT s.id FROM sources s JOIN licenses li ON li.id = s.license_id
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = s.pack_version_id AND tp.enabled
+    WHERE li.redistribution = 'forbidden'`;
+  return new Set(rows.map((r) => r.id));
+}
+
 async function estimateInput(
   sql: Sql,
   townId: string,
@@ -671,6 +694,7 @@ async function estimateInput(
   if (!buildingKinds.length) return { buildings: [], poles, settings, frame: P };
   const withHouse = { house_claims, plans };
   // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
+  const forbiddenIds = await forbiddenSources(sql, townId);
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
     WITH fp AS (
       SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, e.stable_key, ST_GeometryN(ST_Multi(rg.geom), 1) AS geom
@@ -724,7 +748,11 @@ async function estimateInput(
     buildings: rows.map((r, i) => {
       const ring = rings[i]!;
       const vals: Record<string, unknown> = {};
-      for (const [k, w] of base.get(r.id) ?? []) vals[k] = w.value;
+      const finish: Record<string, unknown> = {};
+      for (const [k, w] of base.get(r.id) ?? []) {
+        vals[k] = w.value;
+        if (!(w.source_id && forbiddenIds.has(w.source_id))) finish[k] = w.value;
+      }
       const near = site(i);
       // Raw bearing toward the nearest road, taken in metres; the front snaps to the wall facing it.
       const road = roadBearing(ringCentre(ring), near.roads) ?? r.front;
@@ -736,6 +764,7 @@ async function estimateInput(
         road_bearing_deg: road,
         front_bearing_deg: road === null ? null : (snapFront(ring, road) ?? road),
         values: vals,
+        finish_values: finish,
         methods: Object.fromEntries([...(base.get(r.id) ?? [])].map(([k, w]) => [k, w.method])),
         in_published_area: inside(r.id),
         homes: inside(r.id) ? homes(r.id, ring) : undefined,

@@ -22,7 +22,7 @@ import { meanDiff, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "tests/fixtures/packs")];
-const EXTRA = join(ROOT, "tests/fixtures/extra-packs");
+const EXTRA = join(ROOT, "tests/fixtures/extra-packs/zz-benches");
 const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
 const TOWN = "zz-qq-testville";
 

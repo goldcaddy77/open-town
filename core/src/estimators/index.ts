@@ -47,6 +47,8 @@ export interface EstimateInput {
     site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
+    /** Colour and material values safe to publish inside `house`; falls back to `values`. */
+    finish_values?: Record<string, unknown>;
     /** How each resolved value is known; a key missing here counts as derived. */
     methods?: Record<string, Method>;
     /** False for a building outside every published area: massing only, no homes, doors or walks. */
@@ -363,7 +365,9 @@ function composeHouse(
     claims,
     plans: ctx.plans,
     foundation_m: foundation,
-    finishes: finishesFrom(v, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
+    finishes: finishesFrom(b.finish_values ?? v, (k) =>
+      mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"),
+    ),
   });
   const push = (key: string, value: unknown, note: string) =>
     out.push({ entity_id: b.entity_id, key, value, note });

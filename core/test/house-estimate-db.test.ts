@@ -44,8 +44,12 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
     const h = by[k]!.value;
     expect(h.homes).toMatchObject([{ home: "main", plan: "plan-a" }]);
     expect(h.parts.map((p) => p.part.id)).toEqual(["front.d1", "front.w1"]);
-    for (const p of h.parts) expect(p.p[3]).toBe("plan");
-    expect(by[k]!.method).toBe("derived");
+    // No mirror claim and no address point to say which side: every inherited part is a guess.
+    for (const p of h.parts) {
+      expect(p.p[3]).toBe("plan");
+      expect(p.p[0]).toBe("estimated");
+    }
+    expect(by[k]!.method).toBe("estimated");
   }
 
   // The halves differ and nothing is copied from one onto the other.
@@ -54,6 +58,8 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
   expect(half("11").map((p) => p.part.type)).toEqual(["panel"]);
   expect(half("13").map((p) => p.part.type ?? "window")).toEqual(["slab", "window"]);
   expect(pair.homes.every((h) => h.plan === null)).toBe(true);
+  // What someone recorded for the halves is not a guess.
+  expect(by["TV-105"]!.method).toBe("derived");
 
   // The doors of the composed houses feed the walk estimate.
   const [door] = await db.sql`SELECT r.value FROM resolved r JOIN entities e ON e.id = r.entity_id

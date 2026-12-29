@@ -11,6 +11,7 @@ import {
   SIDES,
   spanToU,
 } from "@opentown/contracts";
+import { MAX_STEP_RISE_M, MIN_STEP_RISE_M } from "../estimators/entrances";
 import { type Candidate, pick } from "../resolve/pick";
 import { buildingFrame, wallAt } from "./frame";
 import { type Box, composeBuilding, issueOrder, type MirrorClaim, type PlanIn, type PlanRef } from "./house";
@@ -185,8 +186,8 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
   const frameEstimates: Record<string, HomeFrame> = {};
   for (const id of ids) {
     const w = framed.get(id);
-    const parsed = w ? HomeFrame.safeParse(w.value) : null;
-    if (w && !parsed?.success)
+    const parsed = w && w.value !== null ? HomeFrame.safeParse(w.value) : null;
+    if (w && w.value !== null && !parsed?.success)
       issues.push({ code: "invalid_frame", home: id, message: `the box given for home ${id} is not valid` });
     if (parsed?.success) frames[id] = parsed.data;
     else {
@@ -273,6 +274,13 @@ export interface HouseDoor {
 }
 
 const GUESS: readonly Method[] = ["derived", "estimated"];
+const isGuess = (p: readonly (Method | string | null | undefined)[]) =>
+  GUESS.includes(p[0] as Method) || (p[4] !== undefined && GUESS.includes(p[4] as Method));
+
+/** The home whose front span holds building position `u`, when the homes carry boxes. */
+function homeAt(house: House, u: number): string | undefined {
+  return house.homes.find((h) => h.frame && u >= h.frame.u0_m && u <= h.frame.u0_m + h.frame.width_m)?.home;
+}
 
 /**
  * The front doors of a composed house as walk-ready doors: where the wall is at the door's middle (found by
@@ -284,22 +292,26 @@ export function doorsFromHouse(
   ring: [number, number][],
   front_bearing_deg: number,
   ids: readonly string[],
-  stepRise: number,
+  stepRiseAsked: number,
 ): HouseDoor[] {
+  const stepRise = Math.min(MAX_STEP_RISE_M, Math.max(MIN_STEP_RISE_M, stepRiseAsked || MIN_STEP_RISE_M));
   const f = buildingFrame(ring, front_bearing_deg);
   const out: HouseDoor[] = [];
   const parts = house.parts;
   for (const pp of parts) {
     const d = pp.part;
-    if (d.kind !== "door" || d.side !== "front" || pp.home === undefined) continue;
-    const home = ids.indexOf(pp.home);
+    if (d.kind !== "door" || d.side !== "front") continue;
+    // A door written for the whole building belongs to the home whose front span holds its middle (the first home otherwise).
+    const owner = pp.home ?? homeAt(house, d.u + d.w / 2) ?? ids[0];
+    if (owner === undefined) continue;
+    const home = ids.indexOf(owner);
     if (home < 0) continue;
     const hit = wallAt(f, "front", d.u + d.w / 2);
     if (!hit) continue;
     const under = parts.find(
       (x) =>
         x.part.kind === "steps" &&
-        x.home === pp.home &&
+        (x.home ?? owner) === owner &&
         x.part.side === "front" &&
         Math.abs(x.part.u + x.part.w / 2 - (d.u + d.w / 2)) <= (x.part.w + d.w) / 2,
     );
@@ -309,7 +321,7 @@ export function doorsFromHouse(
       rise = under.part.rise_m;
       steps = rise >= 0.1 ? Math.ceil(rise / stepRise - 1e-9) : 0;
     } else {
-      rise = Math.max(0, house.homes.find((h) => h.home === pp.home)?.frame?.first_floor_m ?? 0);
+      rise = Math.max(0, house.homes.find((h) => h.home === owner)?.frame?.first_floor_m ?? 0);
       steps = rise >= 0.1 ? Math.ceil(rise / stepRise - 1e-9) : 0;
     }
     const bearing = ((Math.atan2(hit.normal[0], hit.normal[1]) * 180) / Math.PI + 360) % 360;
@@ -320,7 +332,7 @@ export function doorsFromHouse(
       bearing_deg: Math.round(bearing * 10) / 10,
       steps,
       rise_m: steps ? round(rise) : 0,
-      guessed: GUESS.includes(pp.p[0]) || (under ? GUESS.includes(under.p[0]) : false),
+      guessed: isGuess(pp.p) || (under ? isGuess(under.p) : false),
     });
   }
   return out.sort((a, b) => a.home - b.home || a.e - b.e || a.n - b.n);
