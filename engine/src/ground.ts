@@ -240,7 +240,10 @@ export class Ground {
     return out;
   }
 
-  /** Grid mesh over a rectangle, triangles clipped against every cut, plus cut floors and walls. */
+  /**
+   * Grid mesh over a rectangle, triangles clipped against every cut, plus cut floors and walls.
+   * The drawn walls run all the way to where a floor meets the ground; `walls()` keeps its limit.
+   */
   mesh(min: Pt, max: Pt, cell: number): GroundMesh {
     const ground: number[] = [];
     const floor: number[] = [];
@@ -289,7 +292,7 @@ export class Ground {
       const f = clipToRect(ccw(c.polygon), rect);
       if (f.length >= 3 && polygonArea(f) > 1e-9) emit(floor, f, (p) => this.floorAt(c, p));
     }
-    for (const w of this.wallPieces(WALL_MIN_M, rect)) {
+    for (const w of this.wallPieces(0, rect)) {
       const top = (p: Pt) => this.base(p[0], p[1]);
       const A = [w.a[0], -w.a[1]] as const;
       const B = [w.b[0], -w.b[1]] as const;

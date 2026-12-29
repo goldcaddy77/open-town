@@ -227,3 +227,64 @@ test("a cut that only touches the mesh rectangle draws no wall there", () => {
   expect(m.floor).toEqual([]);
   expect(m.walls).toEqual([]);
 });
+
+// Vertices [e, h, n] of every triangle of a flat [e, h, -n] list.
+function verts(p: number[]) {
+  const out: { e: number; h: number; n: number }[][] = [];
+  for (let i = 0; i < p.length; i += 9)
+    out.push([0, 3, 6].map((o) => ({ e: at(p, i + o), h: at(p, i + o + 1), n: -at(p, i + o + 2) })));
+  return out;
+}
+
+test("the drawn wall of a ramped cut runs to where the floor meets the ground", () => {
+  const g = new Ground({ cuts: [cut] });
+  const m = g.mesh([-2, -3], [9, 14], 2.5);
+  // Both sides, e = 2 and e = 5: the wall covers n from 0 to 10 with no gap.
+  for (const e of [2, 5]) {
+    const t = verts(m.walls).filter((q) => q.every((v) => Math.abs(v.e - e) < 1e-9));
+    const vs = t.flat();
+    expect(Math.min(...vs.map((v) => v.n))).toBeCloseTo(0, 9);
+    expect(Math.max(...vs.map((v) => v.n))).toBeCloseTo(10, 9);
+    // Every vertex is on the ground (h = 0) or on the floor (h = -0.24 n).
+    for (const v of vs) {
+      const onGround = Math.abs(v.h) < 1e-9;
+      const onFloor = Math.abs(v.h + 0.24 * v.n) < 1e-9;
+      expect(onGround || onFloor).toBe(true);
+    }
+    // The wall's area equals the area between ground and floor: 0.5 * 10 * 2.4.
+    const area = t.reduce((sum, [a, b, c]) => {
+      const u = [b!.n - a!.n, b!.h - a!.h];
+      const w = [c!.n - a!.n, c!.h - a!.h];
+      return sum + Math.abs(u[0]! * w[1]! - u[1]! * w[0]!) / 2;
+    }, 0);
+    expect(area).toBeCloseTo(12, 6);
+  }
+  // The limits of walls() and collisionWalls() are unchanged.
+  expect(Math.min(...g.walls().map((w) => Math.min(w.a[1], w.b[1])))).toBeCloseTo(0.625, 6);
+  expect(Math.min(...g.collisionWalls().map((w) => Math.min(w.a[1], w.b[1])))).toBeCloseTo(25 / 12, 6);
+});
+
+test("the drawn walls of two touching cuts leave the seam open", () => {
+  const a: Cut = {
+    ...cut,
+    polygon: [
+      [2, 0],
+      [5, 0],
+      [5, 5],
+      [2, 5],
+    ],
+    to: [3.5, 10],
+  };
+  const b: Cut = {
+    ...cut,
+    polygon: [
+      [2, 5],
+      [5, 5],
+      [5, 10],
+      [2, 10],
+    ],
+  };
+  const m = new Ground({ cuts: [a, b] }).mesh([-2, -3], [9, 14], 2.5);
+  const seam = verts(m.walls).filter((q) => q.every((v) => Math.abs(v.n - 5) < 1e-9));
+  expect(seam).toEqual([]);
+});
