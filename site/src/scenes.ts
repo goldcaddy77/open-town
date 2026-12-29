@@ -13,7 +13,7 @@ interface SceneFile {
     house: House;
   }[];
   cameras: SceneCamera[];
-  snapshot: { bounds: { min: [number, number, number] } };
+  snapshot: { bounds: { min: [number, number, number]; max: [number, number, number] } };
 }
 
 /** One colour per kind of part, so every part reads on a straight-on elevation. */
@@ -64,7 +64,8 @@ function groundTexture(): THREE.CanvasTexture {
   for (let i = 0; i < 3000; i++) {
     const v = 150 + ((i * 7919) % 70);
     g.fillStyle = `rgb(${v},${v + 14},${v - 20})`;
-    g.fillRect((i * 131) % 256, (i * 197) % 256, 2, 2);
+    // The upper bits shift each pass, so all 3000 dots land on different spots of the tile.
+    g.fillRect((i * 131 + (i >> 8) * 37) % 256, (i * 197 + (i >> 8) * 73) % 256, 2, 2);
   }
   g.strokeStyle = "#9fab8e";
   g.strokeRect(0, 0, 256, 256);
@@ -91,17 +92,31 @@ export async function openScene(name: string, cameraName: string | null): Promis
   document.body.replaceChildren(canvas);
   renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   document.title = scene.title;
   const three = new THREE.Scene();
   three.background = sky();
-  three.fog = new THREE.Fog("#eaf1f7", 35, 220);
+  const { min, max } = scene.snapshot.bounds;
+  const cx = (min[0] + max[0]) / 2;
+  const cz = (min[2] + max[2]) / 2;
+  const span = Math.max(max[0] - min[0], max[2] - min[2]);
+  // Haze only on a perspective view, and only beyond the scene, so an elevation stays clear.
+  if (!cam.ortho_height_m) {
+    const camDist = Math.hypot(cam.position[0] - cx, cam.position[2] - cz);
+    const near = camDist + span * 0.6;
+    three.fog = new THREE.Fog("#eaf1f7", near, near + 185);
+  }
   three.add(new THREE.HemisphereLight("#ffffff", "#8a8a80", 2.2));
   const sun = new THREE.DirectionalLight("#ffffff", 1.5);
-  sun.position.set(-20, 40, 30);
+  sun.position.set(cx - 20, 40, cz + 30);
+  sun.target.position.set(cx, 0, cz);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 150 });
-  three.add(sun);
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.04;
+  const half = Math.max(25, span * 0.75);
+  Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 1, far: 150 });
+  three.add(sun, sun.target);
   // Below the lowest part, so a garage door under the first floor is never buried.
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2),
@@ -117,7 +132,7 @@ export async function openScene(name: string, cameraName: string | null): Promis
       g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
       g.computeVertexNormals();
       const color = KIND_COLOURS[kind] ?? FALLBACK_COLOUR;
-      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color }));
       mesh.castShadow = mesh.receiveShadow = true;
       three.add(mesh);
     }
