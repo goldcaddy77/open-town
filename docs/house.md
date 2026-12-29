@@ -42,6 +42,6 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 
 ## Drawing it
 
-`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall` and `window` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
+`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall`, `window`, `door` and `garage_door` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
 
 The `building` recipe draws a building that has a `house` value from it. A side is drawn blank, with its parts on it, when every home that shows that side describes it with a `side` part; every other side is built as before. A building with no `house` value builds exactly as before.
