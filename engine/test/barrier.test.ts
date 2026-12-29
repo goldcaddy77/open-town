@@ -19,7 +19,14 @@ const feature = (props: Record<string, unknown>): ChunkFeature =>
     geometry: { type: "LineString", coordinates: bent.map(([e, n]) => at(e, n)) },
     properties: { _id: "fence-1", ...props },
   }) as unknown as ChunkFeature;
-const ctx = { frame: P, settings: {}, materials: {}, hash: () => 0, lowPower: false } as RecipeContext;
+const ctx = {
+  frame: P,
+  settings: {},
+  materials: {},
+  hash: () => 0,
+  lowPower: false,
+  groundHeight: () => 0,
+} as RecipeContext;
 const build = (props: Record<string, unknown>) => barrier.build([feature(props)], {} as never, ctx);
 
 const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9;
