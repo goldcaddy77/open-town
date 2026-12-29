@@ -1,0 +1,20 @@
+{
+ "name": "entry",
+ "title": "A door, steps, porch and number",
+ "houses": [
+  {
+   "id": "a",
+   "file": "house.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    0,
+    0
+   ],
+   "yaw_deg": 0
+  }
+ ]
+}

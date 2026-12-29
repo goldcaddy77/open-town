@@ -1,0 +1,24 @@
+{
+ "triangles": 152,
+ "bounds": {
+  "min": [
+   -0.4,
+   -0.15,
+   -9.4
+  ],
+  "max": [
+   12.4,
+   8.25,
+   1.6
+  ]
+ },
+ "parts": {
+  "door": 2,
+  "porch": 1,
+  "roof": 1,
+  "window": 5
+ },
+ "estimated": 1,
+ "issues": 1,
+ "hash": "00a207361799cd"
+}

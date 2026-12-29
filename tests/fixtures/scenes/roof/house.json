@@ -1,0 +1,92 @@
+{
+ "v": 1,
+ "homes": [
+  {
+   "home": "a",
+   "plan": null,
+   "mirror": false,
+   "fit": null,
+   "exposed": [
+    "front",
+    "right",
+    "back",
+    "left"
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "part": {
+    "kind": "roof",
+    "id": "roof.main",
+    "form": "gable",
+    "ridge": "along",
+    "overhang_m": 0.4,
+    "finish": "roof"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "cross_gable",
+    "id": "front.cg1",
+    "side": "front",
+    "u": 3,
+    "v": 3,
+    "w": 4,
+    "h": 2,
+    "depth_m": 0.8,
+    "ridge": "across"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "estimate",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "dormer",
+    "id": "right.dm1",
+    "side": "right",
+    "u": 2.5,
+    "v": 3.2,
+    "w": 1.6,
+    "h": 1.4,
+    "form": "gable",
+    "depth_m": 1.2
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "chimney",
+    "id": "left.c1",
+    "side": "left",
+    "u": 3.5,
+    "v": 3,
+    "w": 0.8,
+    "h": 3.5,
+    "material": "brick"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  }
+ ],
+ "issues": []
+}

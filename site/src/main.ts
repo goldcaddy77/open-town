@@ -2,6 +2,7 @@
 // Feature folders are found by a build-time glob, so a new feature needs no edit here.
 import { CameraSpec } from "@opentown/contracts";
 import { createViewer, type FeatureDefinition, type Inspection } from "@opentown/engine";
+import { openScene } from "./scenes";
 
 const DATA = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
 const found = import.meta.glob<{ default: FeatureDefinition }>("../../features/*/src/feature.ts");
@@ -181,9 +182,15 @@ async function openIndex() {
   window.__opentown = { ready: true };
 }
 
-(townSlug ? openTown(townSlug) : openIndex()).catch((e: unknown) => {
+(townSlug === "scenes"
+  ? openScene(areaSlug ?? "", params.get("camera"))
+  : townSlug
+    ? openTown(townSlug)
+    : openIndex()
+).catch((e: unknown) => {
   const msg = e instanceof Error ? e.message : String(e);
-  $("cover-text").textContent = `This town could not be loaded. ${msg}`;
   window.__opentown = { ready: false, error: msg };
+  const cover = document.getElementById("cover-text");
+  if (cover) cover.textContent = `This town could not be loaded. ${msg}`;
   console.error(e);
 });

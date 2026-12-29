@@ -1,0 +1,234 @@
+{
+ "v": 1,
+ "homes": [
+  {
+   "home": "a",
+   "plan": null,
+   "mirror": false,
+   "fit": null,
+   "exposed": [
+    "front",
+    "back",
+    "left"
+   ]
+  },
+  {
+   "home": "b",
+   "plan": null,
+   "mirror": false,
+   "fit": null,
+   "exposed": [
+    "front",
+    "back",
+    "right"
+   ]
+  }
+ ],
+ "parts": [
+  {
+   "part": {
+    "kind": "window",
+    "id": "a.front.w1",
+    "side": "front",
+    "u": 1,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "a.front.w2",
+    "side": "front",
+    "u": 3.2,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "door",
+    "id": "a.front.d1",
+    "side": "front",
+    "u": 4.8,
+    "v": 0,
+    "w": 1,
+    "h": 2.1,
+    "type": "panel",
+    "glass": false,
+    "sidelights": "none",
+    "transom": false,
+    "finish": "door"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "porch",
+    "id": "b.front.p1",
+    "side": "front",
+    "u": 6.5,
+    "v": -0.15,
+    "w": 3.8,
+    "h": 2.75,
+    "depth_m": 1.6,
+    "posts": 2,
+    "railing": true,
+    "skirt": false,
+    "finish": "porch_floor"
+   },
+   "p": [
+    "estimated",
+    "low",
+    "estimate",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "door",
+    "id": "b.front.d1",
+    "side": "front",
+    "u": 8,
+    "v": 0,
+    "w": 1,
+    "h": 2.1,
+    "type": "panel",
+    "glass": false,
+    "sidelights": "none",
+    "transom": false,
+    "finish": "door"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "b.front.w1",
+    "side": "front",
+    "u": 10.8,
+    "v": 1,
+    "w": 0.9,
+    "h": 1.2,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "a.left.w1",
+    "side": "left",
+    "u": 3,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "window",
+    "id": "b.right.w1",
+    "side": "right",
+    "u": 4,
+    "v": 1,
+    "w": 1.1,
+    "h": 1.4,
+    "type": "double_hung",
+    "units": 1,
+    "trim": true,
+    "sill": true,
+    "shutters": false,
+    "finish": "trim"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "roof",
+    "id": "roof.main",
+    "form": "gable",
+    "ridge": "along",
+    "overhang_m": 0.4,
+    "finish": "roof"
+   },
+   "p": [
+    "measured",
+    "high",
+    "invented survey",
+    "own"
+   ]
+  }
+ ],
+ "issues": [
+  {
+   "code": "part_on_party_wall",
+   "home": "a",
+   "id": "a.right.w9",
+   "message": "part a.right.w9 is on the right side, which is a party wall"
+  }
+ ]
+}

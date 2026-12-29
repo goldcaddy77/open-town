@@ -65,6 +65,20 @@ async function open(path: string, viewport = { width: 390, height: 640 }): Promi
   return page;
 }
 
+/** Taps until the inspector opens: a tap that lands while a slow software renderer is still drawing is lost. */
+async function tapUntilInspected(page: Page, x: number, y: number): Promise<void> {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await page.mouse.click(x, y);
+    try {
+      await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 5000 });
+      return;
+    } catch {
+      // Tap again.
+    }
+  }
+  throw new Error(`Tapping (${x}, ${y}) never opened the inspector`);
+}
+
 async function render(): Promise<PNG> {
   const page = await open(
     `/testville?render=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`,
@@ -97,6 +111,14 @@ test("the built bundle names no town either", () => {
 pictureTest("testville-cam1.png", async () => {
   first = await render();
   return first;
+});
+
+// One scene of the scene book, drawn from files: the openings house, three-quarter view.
+pictureTest("scene-openings.png", async () => {
+  const page = await open("/scenes/openings?camera=three-quarter", { width: 800, height: 600 });
+  const buf = await page.locator("#scene-book").screenshot();
+  await page.close();
+  return PNG.sync.read(buf);
 });
 
 test("walking moves along the street and never enters a house", async () => {
@@ -141,19 +163,7 @@ test("on a phone, tapping each half of a two-family shows that half's home first
   const cam = { position: { e: -30, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
   const tapAt = async (x: number) => {
-    // A tap is dropped when the slow software renderer delays its release past the tap limit, so a
-    // tap that opened nothing is made again; what it opens is still checked exactly.
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await page.mouse.click(x, 320);
-      const opened = await page
-        .waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 4000 })
-        .then(
-          () => true,
-          () => false,
-        );
-      if (opened) break;
-    }
-    await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 1000 });
+    await tapUntilInspected(page, x, 320);
     const r = await page.evaluate(() => ({
       title: document.getElementById("inspect-title")!.textContent,
       homes: [...document.querySelectorAll("#inspect-homes li strong")].map((e) => e.textContent),
@@ -250,8 +260,7 @@ test("every home has an estimated door and a walk to the sidewalk that crosses n
 test("tapping a house says its door and walk are estimated", async () => {
   const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
-  await page.mouse.click(195, 320);
-  await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 5000 });
+  await tapUntilInspected(page, 195, 320);
   expect(await page.locator("#inspect").innerText()).toContain("Door and walk are estimated");
   await page.close();
 }, 60_000);
@@ -259,8 +268,7 @@ test("tapping a house says its door and walk are estimated", async () => {
 test("a single house reads as before: its own address and no homes list", async () => {
   const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
-  await page.mouse.click(195, 320);
-  await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 5000 });
+  await tapUntilInspected(page, 195, 320);
   const r = await page.evaluate(() => ({
     title: document.getElementById("inspect-title")!.textContent,
     homes: document.querySelectorAll("#inspect-homes li").length,

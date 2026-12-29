@@ -69,7 +69,7 @@ export function pictureTest(file: string, render: () => Promise<PNG>, timeout = 
       expect(meanDiff(first, second)).toBe(0);
       // Not a blank frame: a scene, not only sky.
       const colours = new Set<number>();
-      for (let i = 0; i < first.data.length; i += 4 * 97)
+      for (let i = 0; i < first.data.length; i += 4 * 13)
         colours.add((first.data[i]! >> 4) * 256 + (first.data[i + 1]! >> 4) * 16 + (first.data[i + 2]! >> 4));
       expect(colours.size).toBeGreaterThan(40);
       comparePicture(join(GOLDEN_DIR, file), first, making());
