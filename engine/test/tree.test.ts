@@ -24,6 +24,7 @@ const ctx: RecipeContext = {
   materials: {},
   hash: (s) => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7),
   lowPower: false,
+  groundHeight: () => 0,
 };
 const feat = (i: number, props: Record<string, unknown> = {}): ChunkFeature =>
   ({

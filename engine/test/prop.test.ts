@@ -29,6 +29,7 @@ const ctx = {
   materials: {},
   hash: () => 7,
   lowPower: false,
+  groundHeight: () => 0,
 } as unknown as import("../src/recipes/types").RecipeContext;
 const pt = (props: Record<string, unknown>) =>
   ({

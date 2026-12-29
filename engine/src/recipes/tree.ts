@@ -91,30 +91,11 @@ export const tree = defineRecipe({
     const all: Put[] = [];
     features.forEach((f, i) => {
       const at = pointOf(f, ctx.frame);
-<<<<<<< HEAD
       if (!at || f.properties["tree.standing"] === false) return;
       const habit = habitFor(f.properties["tree.habit"], f.properties["tree.species"], table, fallback);
       const { size } = treeSize(habit, treeInputs(f, spec), defaultHeight);
       const variant = ctx.hash(String(f.properties._id ?? i)) % VARIANTS;
       all.push({ owner: i, at, size, kind: `${habit}:${variant}` });
-=======
-      if (!at) return;
-      const h = Math.max(2, num(f, spec, "height", "tree.height_m") ?? Number(spec.default_height_m ?? 8));
-      const dbh = num(f, spec, "trunk", "tree.dbh_m") ?? h * 0.025;
-      const r = Math.max(0.06, dbh / 2);
-      const gy = ctx.groundHeight(at[0], at[1]);
-      const t = new THREE.CylinderGeometry(r * 0.8, r, h * 0.55, 8)
-        .translate(at[0], gy + (h * 0.55) / 2, -at[1])
-        .toNonIndexed();
-      const crown = new THREE.IcosahedronGeometry(Math.max(1, h * 0.3), 1)
-        .scale(1, 0.85, 1)
-        .translate(at[0], gy + h * 0.62, -at[1])
-        .toNonIndexed();
-      trunks.push(t);
-      crowns.push(crown);
-      for (let k = 0; k < t.attributes.position!.count / 3; k++) trunkOwners.push(i);
-      for (let k = 0; k < crown.attributes.position!.count / 3; k++) crownOwners.push(i);
->>>>>>> 27277632 (CAD-3302: walker slides stay out of buildings, wall ends block alike, walks follow the ground)
     });
 
     const q = new THREE.Quaternion();
@@ -137,14 +118,14 @@ export const tree = defineRecipe({
         Math.max(0.5, p.size.crownBase + (p.size.height - p.size.crownBase) * 0.4),
       );
       return new THREE.Matrix4().compose(
-        new THREE.Vector3(p.at[0], 0, -p.at[1]),
+        new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]), -p.at[1]),
         q,
         new THREE.Vector3(p.size.trunkRadius, h, p.size.trunkRadius),
       );
     });
     const crownM = all.map((p) =>
       new THREE.Matrix4().compose(
-        new THREE.Vector3(p.at[0], p.size.crownBase, -p.at[1]),
+        new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.size.crownBase, -p.at[1]),
         q,
         new THREE.Vector3(p.size.spread, p.size.height - p.size.crownBase, p.size.spread),
       ),
