@@ -45,7 +45,7 @@
       },
       "method": "recorded",
       "confidence": "medium",
-      "render": { "recipe": "prop", "model": "kit:pole", "default_height_m": 9 },
+      "render": { "recipe": "pole", "model": "kit:pole", "default_height_m": 9 },
       "inspect": {
         "title": "{pole.kind}",
         "rows": ["pole.height_m", "pole.material", "pole.light_type", "pole.utility"]
