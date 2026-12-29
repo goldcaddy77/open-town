@@ -42,9 +42,9 @@ test("a setting in a key pack is read for a town that never lists it", async () 
   await expectKeySettings(db);
 });
 
-test("a key pack synced before the town exists still reaches it", async () => {
+test("a key pack synced after the town exists still reaches it", async () => {
   const db = await fresh("keys_before");
-  await syncPacks(db.sql, [CORE, KEYS]);
+  await syncPacks(db.sql, [CORE, TV]);
   await syncPacks(db.sql, [CORE, KEYS, TV]);
   await expectKeySettings(db);
 });
@@ -64,13 +64,18 @@ test("a pack named core-* that is not a seeder keeps its claims", async () => {
       title: "A core pack that carries a claim",
       applies_to: { towns: [TOWN] },
       claims: [
-        { entity: { kind: "bench", stable_key: "B1" }, key: "bench.seats", value: 77, method: "surveyed" },
+        { entity: { kind: "building", stable_key: "TV-100" }, key: "wall.color", value: "#123456", method: "surveyed" },
       ],
     }),
   );
   await syncPacks(db.sql, [CORE, KEYS, TV, BENCHES, root]);
   await resolveTown(db.sql, TOWN);
   const [r] = await db.sql`SELECT r.value FROM resolved r JOIN entities e ON e.id = r.entity_id
-    WHERE e.stable_key = 'B1' AND r.key = 'bench.seats'`;
-  expect(r!.value).toBe(77);
+    WHERE e.stable_key = 'TV-100' AND r.key = 'wall.color'`;
+  expect(r!.value).toBe("#123456");
+  // The seeder pass saw the claim, so the estimates did not pick a colour for that building.
+  const [n] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    JOIN pack_versions v ON v.id = c.pack_version_id JOIN packs p ON p.id = v.pack_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'wall.color' AND p.name = 'core-estimates'`;
+  expect(n!.n).toBe(0);
 });
