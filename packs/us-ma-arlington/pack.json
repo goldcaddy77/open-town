@@ -1,6 +1,6 @@
 {
   "name": "us-ma-arlington",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "kind": "town",
   "title": "Arlington, Massachusetts",
   "licenses": [
@@ -36,7 +36,9 @@
       { "pack": "ma-arlington-addresses", "precedence": 60 },
       { "pack": "ma-arlington-roads", "precedence": 60 },
       { "pack": "ma-arlington-assessor", "precedence": 50 },
-      { "pack": "ma-arlington-cards", "precedence": 55 }
+      { "pack": "ma-arlington-cards", "precedence": 55 },
+      { "pack": "ma-arlington-trees", "precedence": 60 },
+      { "pack": "ma-arlington-poles", "precedence": 60 }
     ],
     "features": ["walk"]
   },
