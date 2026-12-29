@@ -28,7 +28,7 @@ Three rules hold everywhere:
 | Claim | One statement about one entity: key, value, how it is known, source, pack version. Outlines are claims too. |
 | Pack | A versioned folder with one `pack.json`. Kinds: `core`, `town`, `layer`, `building-set`, `corrections`, `contribution`, `area`. Data only. |
 | Feature | Code: a mode (walk, later bike), a panel. One folder under `features/`. |
-| Recipe | Code: how a layer looks (`building`, `ribbon`, `prop`, `tree`, `barrier`). |
+| Recipe | Code: how a layer looks (`building`, `ribbon`, `prop`, `pole`, `tree`, `barrier`, `surface`). |
 | Connector | Code: how a source is read (`arcgis-featureserver`, `geojson-file`, `property-cards`). |
 | Resolve | The pure function from active pack versions to one winning claim per entity and key. |
 | Release | An immutable, numbered, published snapshot of one town. |

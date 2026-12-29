@@ -134,6 +134,22 @@ test("runs and pickets follow the line on a diagonal, ends meeting the posts", (
   const mid = new THREE.Vector3();
   new THREE.Box3().setFromBufferAttribute(pos as THREE.BufferAttribute).getCenter(mid);
   expect(mid.z).toBeCloseTo(-5, 1);
+  // the wall lies along z = -x, so a mirrored (negated-yaw) build would fail here
+  for (let k = 0; k < pos.count; k++) expect(Math.abs(pos.getX(k) + pos.getZ(k))).toBeLessThan(0.5);
+  // a picket's local +x points along the line: (+sqrt2/2, 0, -sqrt2/2)
+  const fence = barrier.build(
+    [{ ...f, properties: { "barrier.kind": "picket" } } as unknown as ChunkFeature],
+    {} as never,
+    ctx,
+  );
+  const im = fence.object.children
+    .filter((c) => c instanceof THREE.InstancedMesh)
+    .pop() as THREE.InstancedMesh;
+  const m = new THREE.Matrix4();
+  im.getMatrixAt(0, m);
+  const axis = new THREE.Vector3(1, 0, 0).transformDirection(m);
+  expect(axis.x).toBeCloseTo(Math.SQRT1_2, 5);
+  expect(axis.z).toBeCloseTo(-Math.SQRT1_2, 5);
 });
 
 test("no picket touches a post", () => {

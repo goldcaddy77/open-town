@@ -105,3 +105,90 @@ test("pole kind and material match regardless of case", () => {
   const b = pole.build([pt({ "pole.kind": "Street Light" })], { recipe: "pole" } as never, ctx);
   expect(b.object.children.length).toBe(1);
 });
+
+const KIT_SIZES: [string, number, number][] = [
+  ["kit:hydrant", 0.75, 0.3],
+  ["kit:mailbox", 1.2, 0.5],
+  ["kit:street-sign", 2.8, 0.6],
+  ["kit:stop-sign", 2.85, 0.75],
+  ["kit:catch-basin", 0.15, 0.9],
+];
+const sizeOf = (model: string, props: Record<string, unknown> = {}) =>
+  spread(prop.build([pt(props)], { recipe: "prop", model } as never, ctx)).getSize(new THREE.Vector3());
+
+test("each street kit builds at its real height and footprint", () => {
+  for (const [model, height, widest] of KIT_SIZES) {
+    const s = sizeOf(model);
+    expect(s.y).toBeCloseTo(height, 1);
+    expect(Math.max(s.x, s.z)).toBeGreaterThanOrEqual(widest - 0.05);
+    expect(Math.max(s.x, s.z)).toBeLessThan(1);
+  }
+});
+
+// World-space vertices of everything a kit drew.
+const vertices = (model: string, props: Record<string, unknown> = {}) => {
+  const out: THREE.Vector3[] = [];
+  const obj = prop.build([pt(props)], { recipe: "prop", model } as never, ctx).object;
+  obj.updateMatrixWorld(true);
+  obj.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    const a = m.geometry.getAttribute("position");
+    for (let i = 0; i < a.count; i++)
+      out.push(new THREE.Vector3().fromBufferAttribute(a, i).applyMatrix4(m.matrixWorld));
+  });
+  return out;
+};
+
+test("a stop sign is 0.75 m across and its lower edge is 2.1 m up", () => {
+  // Plate vertices only: the post is 0.03 m in radius, the plate sits beyond it on +x.
+  const plate = vertices("kit:stop-sign", { "pole.heading_deg": 90 }).filter((v) => v.x > 0.035);
+  expect(plate.length).toBeGreaterThan(0);
+  expect(Math.min(...plate.map((v) => v.y))).toBeCloseTo(2.1, 2);
+  expect(Math.max(...plate.map((v) => v.y))).toBeCloseTo(2.85, 2);
+});
+
+test("a stated height scales a kit from its default", () => {
+  expect(sizeOf("kit:hydrant", { "pole.height_m": 1.5 }).y).toBeCloseTo(1.5, 1);
+});
+
+test("a heading turns each street kit's facing side to that bearing", () => {
+  // The stop sign is thin along its facing axis: facing east it is thin in x, facing south thin in z.
+  const east = sizeOf("kit:stop-sign", { "pole.heading_deg": 90 });
+  const south = sizeOf("kit:stop-sign", { "pole.heading_deg": 180 });
+  expect(east.x).toBeLessThan(0.2);
+  expect(east.z).toBeGreaterThan(0.7);
+  expect(south.z).toBeLessThan(0.2);
+  expect(south.x).toBeGreaterThan(0.7);
+});
+
+test("each asymmetric kit keeps its facing feature on local +x, and heading turns it", () => {
+  const xs = (model: string, props: Record<string, unknown> = {}) => vertices(model, props).map((v) => v.x);
+  const zs = (model: string, props: Record<string, unknown> = {}) => vertices(model, props).map((v) => v.z);
+  const east = { "pole.heading_deg": 90 };
+  // Facing east, local +x is world +x; facing west it is -x; facing south it is +z.
+  for (const model of ["kit:hydrant", "kit:mailbox"]) {
+    expect(Math.max(...xs(model, east))).toBeGreaterThan(-Math.min(...xs(model, east)) + 0.01);
+    expect(-Math.min(...xs(model, { "pole.heading_deg": 270 }))).toBeGreaterThan(
+      Math.max(...xs(model, { "pole.heading_deg": 270 })) + 0.01,
+    );
+    expect(Math.max(...zs(model, { "pole.heading_deg": 180 }))).toBeGreaterThan(
+      -Math.min(...zs(model, { "pole.heading_deg": 180 })) + 0.01,
+    );
+  }
+  // The street sign's two blades turn with it.
+  expect(Math.max(...xs("kit:street-sign", east))).toBeGreaterThan(0.25);
+  // The catch basin's curb face sits on the -x edge; turned to face west the curb is on the east side.
+  const curbFace = (props: Record<string, unknown>) =>
+    vertices("kit:catch-basin", props).filter((v) => v.y > 0.1);
+  expect(Math.max(...curbFace(east).map((v) => v.x))).toBeLessThan(-0.29);
+  expect(Math.min(...curbFace({ "pole.heading_deg": 270 }).map((v) => v.x))).toBeGreaterThan(0.29);
+  // A custom heading attribute key named by the layer turns a kit the same way.
+  const custom = prop.build(
+    [pt({ facing: 270 })],
+    { recipe: "prop", model: "kit:hydrant", heading: "facing" } as never,
+    ctx,
+  );
+  const cb = spread(custom);
+  expect(-cb.min.x).toBeGreaterThan(cb.max.x + 0.05);
+});
