@@ -165,6 +165,31 @@ test("with a reference and no mirror claim, the party wall decides the hand, as 
   ]);
 });
 
+test("left- and right-hand copies get opposite mirrors, every inherited part reads estimated, and width sets the fit", () => {
+  const claims = [
+    row("p1", "form.parts", { "front.w1": win, "front.d1": door }, "seen"),
+    row("b1", "plan.ref", { "7": { plan: "plan-a" }, "9": { plan: "plan-a" } }, "seen"),
+  ];
+  const homes = (width_m: number) => [
+    { entity_id: "p1", stable_key: "plan-a", size: { scope: "home" as const, width_m, depth_m: 10 } },
+  ];
+  const same = byKey(run(claims, pair, {}, homes(6)));
+  expect(same["plan.mirror"]!.value).toEqual({ "7": true, "9": false });
+  const h = House.parse(same.house!.value);
+  expect(h.parts.length).toBe(4);
+  for (const p of h.parts) {
+    expect(p.p[3]).toBe("plan");
+    expect(p.p[0]).toBe("estimated");
+  }
+  expect(h.homes.map((x) => x.fit)).toEqual(["good", "good"]);
+  // Each copy is 8% wider than a plan 6 / 1.08 wide: poor. A 4% difference stays good.
+  const wide = House.parse(byKey(run(claims, pair, {}, homes(6 / 1.08))).house!.value);
+  expect(wide.homes.map((x) => x.fit)).toEqual(["poor", "poor"]);
+  expect(wide.issues.map((i) => i.code)).toContain("fit_poor");
+  const near = House.parse(byKey(run(claims, pair, {}, homes(6 / 1.04))).house!.value);
+  expect(near.homes.map((x) => x.fit)).toEqual(["good", "good"]);
+});
+
 test("the halves of a two-family are never copied onto each other", () => {
   const claims = [row("b1", "form.parts", { "7/front.d1": door }, "seen")];
   const house = House.parse(byKey(run(claims, pair)).house!.value);
