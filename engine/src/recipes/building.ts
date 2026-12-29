@@ -48,17 +48,27 @@ class Batch {
 }
 
 /** The doors drawn on a building, in the shell builder's units, so no window is drawn behind one. */
-function doorsOf(f: ChunkFeature, ctx: RecipeContext): { x: number; y: number; half: number }[] {
+function doorsOf(
+  f: ChunkFeature,
+  ctx: RecipeContext,
+): { x: number; y: number; half: number; nx?: number; ny?: number }[] {
   const p = f.properties;
-  const list = Array.isArray(p["door.positions"]) ? (p["door.positions"] as { position?: unknown }[]) : [];
+  const list = Array.isArray(p["door.positions"])
+    ? (p["door.positions"] as { position?: unknown; bearing_deg?: unknown }[])
+    : [];
   const style = (p["door.style"] ?? {}) as { width_m?: number };
   const half = toEngine(Number.isFinite(style.width_m) ? style.width_m! : 1) / 2;
-  const out: { x: number; y: number; half: number }[] = [];
+  const out: { x: number; y: number; half: number; nx?: number; ny?: number }[] = [];
   for (const d of list) {
     const pos = d?.position;
     if (!Array.isArray(pos) || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) continue;
     const l = ctx.frame.toLocal(pos[0], pos[1], 0);
-    out.push({ x: toEngine(l[0]!), y: toEngine(l[1]!), half });
+    const b = d?.bearing_deg;
+    const facing =
+      typeof b === "number" && Number.isFinite(b)
+        ? { nx: Math.sin((b * Math.PI) / 180), ny: Math.cos((b * Math.PI) / 180) }
+        : {};
+    out.push({ x: toEngine(l[0]!), y: toEngine(l[1]!), half, ...facing });
   }
   return out;
 }

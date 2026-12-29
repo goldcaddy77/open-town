@@ -223,17 +223,22 @@ export function wallPlanes({ vertices: v, index: f }, { base, h }, stories, esti
 
 // Keep the part of a convex polygon where f(point) >= 0, and the part where it is not.
 function clipBy(poly, f) {
-  const inside = [], outside = [];
+  const inside = [], outside = [], eps = 1e-9;
+  let sawIn = false, sawOut = false;
   for (let i = 0; i < poly.length; i++) {
     const a = poly[i], b = poly[(i + 1) % poly.length], u = f(a), v = f(b);
-    (u >= 0 ? inside : outside).push(a);
-    if (u * v < 0) {
+    // A vertex on the line belongs to both sides.
+    if (u > eps) { inside.push(a); sawIn = true; }
+    else if (u < -eps) { outside.push(a); sawOut = true; }
+    else { inside.push(a); outside.push(a); }
+    if ((u > eps && v < -eps) || (u < -eps && v > eps)) {
       const m = a.map((x, k) => x + ((b[k] - x) * u) / (u - v));
       inside.push(m);
       outside.push(m);
     }
   }
-  return { inside, outside };
+  // A side with nothing strictly on it is only the boundary: no polygon.
+  return { inside: sawIn ? inside : [], outside: sawOut ? outside : [] };
 }
 const fan = (poly) => poly.slice(2).map((_, j) => [poly[0], poly[j + 1], poly[j + 2]]);
 
@@ -242,7 +247,9 @@ const fan = (poly) => poly.slice(2).map((_, j) => [poly[0], poly[j + 1], poly[j 
 function doorBays(reg, ref, w, count, doors) {
   const out = [];
   for (const d of doors) {
-    if (Math.abs((d.x - ref[0]) * reg.nx + (d.y - ref[1]) * reg.ny) > 3) continue;
+    if (Math.abs((d.x - ref[0]) * reg.nx + (d.y - ref[1]) * reg.ny) > 1) continue;
+    // A door faces its own wall, not the one running past its corner.
+    if (Number.isFinite(d.nx) && Math.abs(d.nx * reg.nx + d.ny * reg.ny) < 0.7) continue;
     const u = ((d.x * reg.ny - d.y * reg.nx - reg.min) * count) / Math.max(w, 0.01);
     const m = (d.half * count) / Math.max(w, 0.01) + 0.05;
     if (u < -m || u > count + m) continue;
