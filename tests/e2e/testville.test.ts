@@ -18,7 +18,7 @@ import { inspectFeature } from "../../engine/src/inspect";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
-import { meanDiff, pictureTest } from "../support/picture";
+import { meanDiff, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "tests/fixtures/packs")];
@@ -33,6 +33,7 @@ let browser: Browser;
 
 beforeAll(async () => {
   db = await freshDatabase("e2e");
+  await steadyIds(db.sql);
   out = mkdtempSync(join(tmpdir(), "opentown-site-"));
   process.env.DATABASE_URL = db.url;
   await buildSite({ out, packs: PACKS });

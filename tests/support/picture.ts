@@ -2,14 +2,25 @@
 // A missing picture fails. Only scripts/pictures.ts, run on the machine that makes them, writes one.
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { PNG } from "pngjs";
+import type { Sql } from "../../core/src/db";
 
 export const GOLDEN_DIR = join(import.meta.dir, "../golden");
 /** Every picture test's name starts with this, so scripts/pictures.ts can run them and nothing else. */
 export const PICTURE_PREFIX = "picture: ";
 /** Software GL differs a little between platforms; a broken scene differs a lot. */
 const TOLERANCE = 6;
+
+/**
+ * Gives every place in a test database the same id on every run. Where a source states no colour, the
+ * renderer picks brick and tree variants by id, and ids are random: a new database draws a new street.
+ */
+export async function steadyIds(sql: Sql): Promise<void> {
+  await sql`CREATE FUNCTION steady_id() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN NEW.id := md5(NEW.kind || ':' || NEW.stable_key)::uuid; RETURN NEW; END $$`;
+  await sql`CREATE TRIGGER steady_id BEFORE INSERT ON entities FOR EACH ROW EXECUTE FUNCTION steady_id()`;
+}
 
 /** Mean difference per colour channel, 0 to 255. Pictures of different sizes differ completely. */
 export function meanDiff(a: PNG, b: PNG): number {
@@ -43,6 +54,7 @@ export function comparePicture(path: string, rendered: PNG, make: boolean): void
   }
   if (!existsSync(path)) throw new Error(`No committed picture at ${path}. ${HOW}`);
   const diff = meanDiff(rendered, PNG.sync.read(readFileSync(path)));
+  console.log(`${basename(path)}: ${diff.toFixed(3)} from the committed picture (limit ${TOLERANCE})`);
   if (diff >= TOLERANCE)
     throw new Error(`${path} differs from the render by ${diff.toFixed(2)} (limit ${TOLERANCE}). ${HOW}`);
 }
