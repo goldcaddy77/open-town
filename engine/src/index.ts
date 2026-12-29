@@ -1,5 +1,6 @@
 export * as THREE from "three";
 export * from "./feature";
+export { type Cut, Ground, type Pt as GroundPt } from "./ground";
 export { WALK_INTENT } from "./input";
 export { inspectFeature } from "./inspect";
 export { loadTown } from "./loader";

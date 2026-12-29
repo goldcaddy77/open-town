@@ -1,7 +1,7 @@
 // `/scenes/<name>`: one scene of the scene book, drawn from the static release made by
 // scripts/make-scenes.ts. `?camera=` picks ortho-front (straight on, the default), three-quarter or walk-eye.
 import type { House } from "@opentown/contracts";
-import { houseGroups, type SceneCamera, THREE } from "@opentown/engine";
+import { type Cut, Ground, type GroundPt, houseGroups, type SceneCamera, THREE } from "@opentown/engine";
 
 interface SceneFile {
   name: string;
@@ -37,6 +37,8 @@ const KIND_COLOURS: Record<string, string> = {
   number_plate: "#2e4a7a",
   fixture: "#6f8a62",
 };
+/** How far a garage cut runs out from the door, so its floor ramps up to the street. */
+const CUT_LENGTH_M = 7;
 const FALLBACK_COLOUR = "#b0aaa0";
 
 function sky(): THREE.CanvasTexture {
@@ -117,15 +119,57 @@ export async function openScene(name: string, cameraName: string | null): Promis
   const half = Math.max(25, span * 0.75);
   Object.assign(sun.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: 1, far: 150 });
   three.add(sun, sun.target);
-  // Below the lowest part, so a garage door under the first floor is never buried.
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(groundSize, groundSize).rotateX(-Math.PI / 2),
-    new THREE.MeshLambertMaterial({ map: groundTexture(groundSize) }),
+  // The ground stays at grade, just under the lowest at-grade part; it is cut locally in front of
+  // and under a garage door that sits below grade.
+  const parts = scene.houses.flatMap((h) => h.house.parts.map(({ part }) => ({ h, part })));
+  const vOf = (p: object) => ("v" in p && typeof p.v === "number" ? p.v : 0);
+  const groundY =
+    Math.min(0, ...parts.filter(({ part }) => part.kind !== "garage_door").map(({ part }) => vOf(part))) -
+    0.01;
+  const cuts: Cut[] = [];
+  for (const { h, part } of parts) {
+    if (part.kind !== "garage_door" || part.side !== "front" || vOf(part) >= groundY) continue;
+    const a = (h.placed.yaw_deg * Math.PI) / 180;
+    const [sn, cs] = [Math.sin(a), Math.cos(a)];
+    // House frame (along the front, metres in front of it) to the ground's (east, north).
+    const toEN = (xl: number, ahead: number): GroundPt => [
+      h.placed.at[0] + xl * cs + ahead * sn,
+      -(h.placed.at[1] - xl * sn + ahead * cs),
+    ];
+    const u0 = part.u - 0.2;
+    const u1 = part.u + part.w + 0.2;
+    cuts.push({
+      polygon: [toEN(u0, 0), toEN(u1, 0), toEN(u1, CUT_LENGTH_M), toEN(u0, CUT_LENGTH_M)],
+      from: toEN((u0 + u1) / 2, CUT_LENGTH_M),
+      to: toEN((u0 + u1) / 2, 0),
+      sill_m: vOf(part) - groundY,
+    });
+  }
+  const groundModel = new Ground({ base: () => groundY, cuts });
+  const gm = groundModel.mesh(
+    [cx - groundSize / 2, -cz - groundSize / 2],
+    [cx + groundSize / 2, -cz + groundSize / 2],
+    groundSize / 4,
   );
-  ground.receiveShadow = true;
-  const groundY = Math.min(0, scene.snapshot.bounds.min[1]) - 0.01;
-  ground.position.set(cx, groundY, cz);
-  three.add(ground);
+  const addGround = (pos: number[], material: THREE.Material, textured: boolean) => {
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pos), 3));
+    if (textured) {
+      // One texture tile per metre.
+      const uv: number[] = [];
+      for (let i = 0; i < pos.length; i += 3) uv.push(pos[i]!, pos[i + 2]!);
+      g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
+    }
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, material);
+    mesh.receiveShadow = true;
+    three.add(mesh);
+  };
+  addGround(gm.ground, new THREE.MeshLambertMaterial({ map: groundTexture(1) }), true);
+  const concrete = new THREE.MeshLambertMaterial({ color: "#a8a8a2", side: THREE.DoubleSide });
+  addGround(gm.floor, concrete, false);
+  addGround(gm.walls, concrete, false);
 
   for (const h of scene.houses) {
     const groups = houseGroups(h.house, h.box, h.placed);
@@ -156,8 +200,6 @@ export async function openScene(name: string, cameraName: string | null): Promis
     }
   }
 
-  // A walk-eye camera stands on the ground, which may sit below the first floor.
-  const lift = cam.name === "walk-eye" ? groundY : 0;
   const frame = (): THREE.Camera => {
     const aspect = innerWidth / innerHeight;
     let camera: THREE.Camera;
@@ -166,8 +208,8 @@ export async function openScene(name: string, cameraName: string | null): Promis
       const h = Math.max(cam.ortho_height_m, (cam.ortho_width_m ?? 0) / aspect);
       camera = new THREE.OrthographicCamera(-(h * aspect) / 2, (h * aspect) / 2, h / 2, -h / 2, 0.1, 500);
     } else camera = new THREE.PerspectiveCamera(50, aspect, 0.1, 500);
-    camera.position.set(cam.position[0], cam.position[1] + lift, cam.position[2]);
-    camera.lookAt(cam.target[0], cam.target[1] + lift, cam.target[2]);
+    camera.position.set(cam.position[0], cam.position[1], cam.position[2]);
+    camera.lookAt(cam.target[0], cam.target[1], cam.target[2]);
     return camera;
   };
   renderer.render(three, frame());
