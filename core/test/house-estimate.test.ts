@@ -201,9 +201,11 @@ test("left- and right-hand copies get opposite mirrors, every inherited part rea
   const same = byKey(run(claims, pair, {}, homes(6)));
   expect(same["plan.mirror"]!.value).toEqual({ "7": true, "9": false });
   const h = House.parse(same.house!.value);
-  expect(h.parts.length).toBe(4);
-  for (const p of h.parts) {
-    expect(p.p[3]).toBe("plan");
+  // The plan describes the front only; the estimator adds its own parts on the other sides.
+  const inherited = h.parts.filter((p) => p.p[3] === "plan");
+  expect(inherited.length).toBe(4);
+  for (const p of inherited) {
+    expect(p.part.side).toBe("front");
     expect(p.p[0]).toBe("estimated");
   }
   expect(h.homes.map((x) => x.fit)).toEqual(["good", "good"]);
