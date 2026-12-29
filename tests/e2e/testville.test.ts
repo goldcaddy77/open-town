@@ -21,10 +21,15 @@ import { freshDatabase, type TestDb } from "../support/db";
 import { meanDiff, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
-const PACKS = [join(ROOT, "packs/core"), join(ROOT, "tests/fixtures/packs")];
+const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
 const EXTRA = join(ROOT, "tests/fixtures/extra-packs/zz-benches");
 const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
 const TOWN = "zz-qq-testville";
+
+// Taps that land on a wall, not on a door, window or step: the foundation band, 2 m to one side of the door
+// (the camera is 1.6 m up and 14 m out, 640 px high, so 0.3 m up the wall is about 90 px below the middle).
+const FOUNDATION_X = 115;
+const FOUNDATION_Y = 409;
 
 let db: TestDb;
 let out: string;
@@ -163,7 +168,7 @@ test("on a phone, tapping each half of a two-family shows that half's home first
   const cam = { position: { e: -30, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
   const tapAt = async (x: number) => {
-    await tapUntilInspected(page, x, 320);
+    await tapUntilInspected(page, x, FOUNDATION_Y);
     const r = await page.evaluate(() => ({
       title: document.getElementById("inspect-title")!.textContent,
       homes: [...document.querySelectorAll("#inspect-homes li strong")].map((e) => e.textContent),
@@ -181,7 +186,7 @@ test("on a phone, tapping each half of a two-family shows that half's home first
   await page.close();
 }, 60_000);
 
-test("every home has an estimated door and a walk to the sidewalk that crosses no building or neighbour's lot", () => {
+test("every home has estimated parts, an estimated door and a walk to the sidewalk that crosses no building or neighbour's lot", () => {
   const live = read("data/testville/live.json");
   const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
   const P = projector(m.frame.origin);
@@ -217,6 +222,13 @@ test("every home has an estimated door and a walk to the sidewalk that crosses n
     expect(p["door.positions"]).toHaveLength(homes);
     expect(p["front_walk.paths"]).toHaveLength(homes);
     expect(p._p["door.positions"][0]).toBe("estimated");
+    // Every house has parts of its own: a door and windows nobody photographed, each marked estimated.
+    const parts = (p.house?.parts ?? []).filter((q: { part: { kind: string } }) => q.part.kind !== "finish");
+    expect(
+      parts.filter((q: { part: { kind: string } }) => q.part.kind === "door").length,
+    ).toBeGreaterThanOrEqual(homes);
+    expect(parts.some((q: { part: { kind: string } }) => q.part.kind === "window")).toBe(true);
+    for (const q of parts) expect(q.p[0]).toBe("estimated");
     expect(p._p["front_walk.paths"][0]).toBe("estimated");
     for (const w of p["front_walk.paths"] as { path: number[][]; reaches_sidewalk: boolean }[]) {
       expect(w.reaches_sidewalk).toBe(true);
@@ -260,7 +272,7 @@ test("every home has an estimated door and a walk to the sidewalk that crosses n
 test("tapping a house says its door and walk are estimated", async () => {
   const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
-  await tapUntilInspected(page, 195, 320);
+  await tapUntilInspected(page, FOUNDATION_X, FOUNDATION_Y);
   expect(await page.locator("#inspect").innerText()).toContain("Door and walk are estimated");
   await page.close();
 }, 60_000);
@@ -268,7 +280,7 @@ test("tapping a house says its door and walk are estimated", async () => {
 test("a single house reads as before: its own address and no homes list", async () => {
   const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
-  await tapUntilInspected(page, 195, 320);
+  await tapUntilInspected(page, FOUNDATION_X, FOUNDATION_Y);
   const r = await page.evaluate(() => ({
     title: document.getElementById("inspect-title")!.textContent,
     homes: document.querySelectorAll("#inspect-homes li").length,

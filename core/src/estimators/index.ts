@@ -349,8 +349,9 @@ interface HouseRun {
 const MAIN_HOME: HomesValue = { arrangement: "single", homes: [{ number: "main", unit: null, span: null }] };
 
 /**
- * Home boxes, mirrors, then `composeBuilding`, each its own output with its own method. A building with no
- * house claim is left alone; a `house` value another source gives (a person saw it whole) is kept as it is.
+ * Home boxes, mirrors, then `composeBuilding`, each its own output with its own method. Every side no other
+ * source describes gets estimated windows and a door; a `house` value another source gives (a person saw it
+ * whole) is kept as it is.
  */
 function composeHouse(
   b: EstimateInput["buildings"][number],
@@ -377,6 +378,8 @@ function composeHouse(
   const finishVals: Record<string, unknown> = b.finish_values
     ? { ...b.finish_values, ...Object.fromEntries([...mine].map((k) => [k, v[k]])) }
     : v;
+  const eave = num(v["height.eave_elevation_m"]);
+  const eaveAbove = eave === null ? null : eave - (num(v["height.base_elevation_m"]) ?? 0) - foundation;
   const r = houseStep({
     ring: b.ring,
     front_bearing_deg: front,
@@ -384,7 +387,11 @@ function composeHouse(
     claims,
     plans: ctx.plans,
     foundation_m: foundation,
-    guess: { ...guess, storeys: num(v.stories) ?? 1 },
+    guess: {
+      ...guess,
+      storeys: num(v.stories) ?? 1,
+      ...(eaveAbove !== null ? { above_floor_m: eaveAbove } : {}),
+    },
     finishes: finishesFrom(finishVals, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
   });
   const push = (key: string, value: unknown, note: string) =>

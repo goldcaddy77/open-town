@@ -48,7 +48,20 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
       },
     ]),
   );
-  expect(Object.keys(by)).toEqual(["TV-100", "TV-101", "TV-102", "TV-105"]);
+  // Every building the town publishes with a front has a house, however little anyone has described.
+  const fronted = await db.sql<{ stable_key: string }[]>`
+    SELECT e.stable_key FROM resolved r JOIN entities e ON e.id = r.entity_id
+    WHERE r.key = 'frame.front_bearing_deg' ORDER BY e.stable_key`;
+  expect(fronted.length).toBeGreaterThan(4);
+  expect(rows.map((r) => r.stable_key)).toEqual(fronted.map((r) => r.stable_key));
+  // The houses nobody described carry nothing but estimated windows and doors, each saying so.
+  for (const r of rows) {
+    if (["TV-100", "TV-101", "TV-102", "TV-105"].includes(r.stable_key)) continue;
+    const real = r.value.parts.filter((p) => p.part.kind !== "finish");
+    expect(real.length).toBeGreaterThan(0);
+    for (const p of real) expect(p.p[0]).toBe("estimated");
+  }
+  for (const k of ["TV-100", "TV-101", "TV-102", "TV-105"]) expect(by[k]).toBeDefined();
 
   // Each copy points at the plan and inherits its parts as the plan's own, as weak as the mirror assumed.
   for (const k of ["TV-100", "TV-101", "TV-102"]) {

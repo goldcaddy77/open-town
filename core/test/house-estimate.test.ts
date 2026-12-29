@@ -2,6 +2,7 @@
 // houses on its north side facing south, so a front `u` runs from the west end of the wall.
 import { expect, test } from "bun:test";
 import { House, projector } from "@opentown/contracts";
+import { buildHouse } from "../../engine/src/house/build";
 import { buildingFrame, wallAt as engineWallAt } from "../../engine/src/house/frame";
 import { doorsFromHouse, type HouseClaimRow } from "../src/compose/estimate-house";
 import { buildingFrame as coreFrame, wallAt } from "../src/compose/frame";
@@ -231,6 +232,34 @@ test("the halves of a two-family are never copied onto each other", () => {
   for (const p of house.parts)
     if (p.p[0] === "estimated" && p.part.kind === "window" && p.part.side === "front")
       expect(p.part.u + p.part.w / 2).toBeLessThan(6);
+});
+
+test("both halves of an undescribed two-family keep every estimated part inside the building", () => {
+  const out = byKey(run([], pair));
+  const house = House.parse(out.house!.value);
+  for (const home of ["7", "9"])
+    for (const side of ["front", "back"])
+      for (const p of house.parts)
+        if (p.home === home && "side" in p.part && p.part.side === side && "u" in p.part) {
+          expect(p.part.u).toBeGreaterThanOrEqual(-1e-9);
+          expect(p.part.u + p.part.w).toBeLessThanOrEqual(12 + 1e-9);
+        }
+  const built = buildHouse({
+    ring,
+    bearing_deg: 180,
+    house: out.house!.value,
+    wall_height_m: 6.5,
+    foundation_m: 0.6,
+  });
+  expect(built).not.toBeNull();
+  expect(built!.issues.filter((i) => i.code === "part_outside_home")).toEqual([]);
+  // Each half has its own front door.
+  expect(
+    house.parts
+      .filter((p) => p.part.kind === "door")
+      .map((p) => p.home)
+      .sort(),
+  ).toEqual(["7", "9"]);
 });
 
 test("a building nobody described gets a house of estimated parts and a frame claim", () => {

@@ -168,6 +168,8 @@ export interface HouseStepInput {
   guess?: {
     storeys: number;
     storey_m: number;
+    /** Wall height above the first floor; estimated windows stay under it. */
+    above_floor_m?: number;
     bay_m: number;
     door: { width_m: number; height_m: number };
   };
@@ -241,6 +243,7 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
     Object.fromEntries(Object.entries(refs).map(([home, r]) => [home, plans[r.plan]?.claims ?? []] as const)),
     frames,
     f.W,
+    Object.fromEntries(Object.entries(mirrors).map(([home, m]) => [home, m.mirror])),
   );
   const estimated = input.guess
     ? estimateParts({

@@ -50,24 +50,28 @@ test("a side another source describes gets nothing, and neither does a party wal
   expect(e.some((p) => p.kind === "door")).toBe(false);
 });
 
-test("the back runs the other way: a home's share of the back is mirrored from its share of the front", () => {
-  const frames = { "7": { u0_m: 0, width_m: 4, first_floor_m: 0.6, exposed: [...all] } };
+test("parts are in the home's own box on every side: u starts at 0 and stays inside the home", () => {
+  const frames = { "7": { u0_m: 6, width_m: 4, first_floor_m: 0.6, exposed: [...all] } };
   const e = entries(estimateParts(input({ frames, storeys: 1 })));
-  const back = e.filter((p) => p.side === "back").map((p) => p.u as number);
-  // The home's front is u 0 to 4, so its back is u 8 to 12.
-  for (const u of back) {
-    expect(u).toBeGreaterThanOrEqual(8);
-    expect(u).toBeLessThanOrEqual(12);
+  for (const p of e.filter((q) => q.side === "front" || q.side === "back")) {
+    expect(p.u as number).toBeGreaterThanOrEqual(0);
+    expect((p.u as number) + (p.w as number)).toBeLessThanOrEqual(4 + 1e-9);
   }
-  for (const p of e.filter((q) => q.side === "front")) expect(p.u as number).toBeLessThanOrEqual(4);
+  for (const p of e.filter((q) => q.side === "left" || q.side === "right"))
+    expect((p.u as number) + (p.w as number)).toBeLessThanOrEqual(10 + 1e-9);
 });
 
-test("stacked homes share a box: the storeys are split and only the lowest has the door", () => {
+test("stacked homes share a box: the storeys are split and each has its own ground door", () => {
   const f = { u0_m: 0, width_m: 12, first_floor_m: 0.6, exposed: [...all] };
   const e = estimateParts(input({ ids: ["a", "b"], frames: { a: f, b: f }, storeys: 2 }));
   const mine = (h: string) => entries(e).filter((p) => String(p.id).startsWith(`${h}.`));
-  expect(mine("a").some((p) => p.kind === "door")).toBe(true);
-  expect(mine("b").some((p) => p.kind === "door")).toBe(false);
+  const doorU = (h: string) =>
+    mine(h)
+      .filter((p) => p.kind === "door")
+      .map((p) => p.u);
+  expect(doorU("a")).toHaveLength(1);
+  expect(doorU("b")).toHaveLength(1);
+  expect(doorU("a")).not.toEqual(doorU("b"));
   expect(
     new Set(
       mine("a")
@@ -82,6 +86,40 @@ test("stacked homes share a box: the storeys are split and only the lowest has t
         .map((p) => p.v),
     ),
   ).toEqual(new Set([3.9]));
+});
+
+test("more stacked homes than storeys: a storey belongs to at most one home", () => {
+  const f = { u0_m: 0, width_m: 12, first_floor_m: 0.6, exposed: [...all] };
+  const e = estimateParts(input({ ids: ["a", "b", "c"], frames: { a: f, b: f, c: f }, storeys: 2 }));
+  const windows = entries(e).filter((p) => p.kind === "window");
+  const keys = windows.map((p) => `${p.side}/${p.u}/${p.v}`);
+  expect(new Set(keys).size).toBe(keys.length);
+});
+
+test("windows stay under the eave on a low-walled house", () => {
+  const e = entries(estimateParts(input({ storeys: 2, above_floor_m: 4.6 })));
+  for (const p of e.filter((q) => q.kind === "window"))
+    expect((p.v as number) + (p.h as number)).toBeLessThanOrEqual(4.6);
+});
+
+test("a plan's described side counts for a mirrored home on the other side", () => {
+  const plan = [{ value: { w: { kind: "window", id: "w", side: "left", u: 1, w: 1 } } }];
+  const flat = describedSides([], ["7"], { "7": plan });
+  const flipped = describedSides([], ["7"], { "7": plan }, {}, 0, { "7": true });
+  expect([...flat.get("7")!]).toEqual(["left"]);
+  expect([...flipped.get("7")!]).toEqual(["right"]);
+});
+
+test("an entry a stronger claim removed does not describe its side", () => {
+  const weak = {
+    id: "a",
+    method: "estimated",
+    confidence: "low",
+    precedence: 0,
+    value: { "7/x": { kind: "window", id: "x", side: "back", u: 1, w: 1 } },
+  };
+  const strong = { id: "b", method: "seen", confidence: "high", precedence: 100, value: { "7/x": null } };
+  expect([...describedSides([weak, strong] as never, ["7"]).get("7")!]).toEqual([]);
 });
 
 test("describedSides reads markers and any part on a side, and places a whole-building part by its u", () => {

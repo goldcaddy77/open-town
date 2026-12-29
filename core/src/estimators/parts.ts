@@ -2,8 +2,9 @@
 // other source marks as described, and the one door on the front. Pure: boxes in, one estimator claim out.
 // Each home is estimated on its own, from its own box and its own exposed sides; nothing is copied or mirrored
 // from a neighbour. Every part is written as an `estimated` claim, so a tap on it says so.
-import { type HomeFrame, SIDES, type Side } from "@opentown/contracts";
+import { type HomeFrame, mirrorSide, SIDES, type Side } from "@opentown/contracts";
 import type { PartsClaimIn } from "../compose/merge";
+import { type Candidate, pick } from "../resolve/pick";
 
 export interface PartsInput {
   /** Home ids, in the order of the `homes` value. */
@@ -14,6 +15,8 @@ export interface PartsInput {
   depth_m: number;
   storeys: number;
   storey_m: number;
+  /** Wall height above the first floor, when known: windows stay under it. */
+  above_floor_m?: number;
   bay_m: number;
   door: { width_m: number; height_m: number };
   /** Sides another source marks as described, per home id. */
@@ -39,12 +42,16 @@ export function describedSides(
   planClaims: Readonly<Record<string, readonly Pick<PartsClaimIn, "value">[]>> = {},
   frames: Readonly<Record<string, HomeFrame>> = {},
   width_m = 0,
+  /** Homes drawn as the mirror image of their plan: the plan's left is their right. */
+  mirrored: Readonly<Record<string, boolean>> = {},
 ): Map<string, Set<Side>> {
   const out = new Map<string, Set<Side>>(ids.map((id) => [id, new Set<Side>()]));
-  const mark = (home: string, v: unknown) => {
+  const mark = (home: string, v: unknown, flip = false) => {
     if (!isMap(v) || typeof v.kind !== "string" || v.kind === "finish") return;
     if (v.kind === "side" && v.described === false) return;
-    if ((SIDES as readonly unknown[]).includes(v.side)) out.get(home)?.add(v.side as Side);
+    if (!(SIDES as readonly unknown[]).includes(v.side)) return;
+    const side = v.side as Side;
+    out.get(home)?.add(flip ? mirrorSide(side) : side);
   };
   const owners = (v: unknown): readonly string[] => {
     if (!isMap(v) || typeof v.u !== "number") return ids;
@@ -57,77 +64,126 @@ export function describedSides(
     });
     return v.side === "front" || v.side === "back" ? hit : ids;
   };
-  for (const c of claims)
-    for (const [k, v] of Object.entries(c.value)) {
-      const i = k.indexOf("/");
-      if (i < 0) continue;
-      const home = k.slice(0, i);
-      for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
-    }
+  // Per entry key, the claim that wins it: an entry another source removed with `null` describes nothing.
+  const winners = (list: readonly Pick<PartsClaimIn, "value">[]): Map<string, unknown> => {
+    const by = new Map<string, Candidate[]>();
+    list.forEach((c, i) => {
+      const full = c as Partial<PartsClaimIn>;
+      for (const [k, v] of Object.entries(c.value)) {
+        const l = by.get(k) ?? [];
+        by.set(k, l);
+        l.push({
+          id: full.id ?? `c${i}`,
+          value: v,
+          method: full.method ?? "estimated",
+          confidence: full.confidence ?? "low",
+          precedence: full.precedence ?? 0,
+          as_of: full.as_of ?? null,
+          source_key: full.source_key ?? null,
+        });
+      }
+    });
+    return new Map([...by].map(([k, l]) => [k, pick(l)!.value] as const));
+  };
+  for (const [k, v] of winners(claims)) {
+    const i = k.indexOf("/");
+    if (i < 0) continue;
+    const home = k.slice(0, i);
+    for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
+  }
   for (const [home, list] of Object.entries(planClaims))
-    for (const c of list) for (const v of Object.values(c.value)) mark(home, v);
+    for (const v of winners(list).values()) mark(home, v, mirrored[home] === true);
   return out;
 }
 
-/** A home's span along one side: building-frame `u0` and length. Front and back runs are mirrored. */
+/**
+ * A home's length along one side, in the home's own box: `u` runs from 0 at the side's left end as seen from
+ * outside. `composeBuilding` moves front and back parts into the building frame; this never does.
+ */
+const lengthOf = (f: HomeFrame, side: Side, D: number): number =>
+  side === "front" || side === "back" ? f.width_m : D;
+
+/** A home's span along one side of the building frame, for matching whole-building entries to a home. */
 function span(f: HomeFrame, side: Side, W: number, D: number): { u0: number; len: number } {
   if (side === "front") return { u0: f.u0_m, len: f.width_m };
   if (side === "back") return { u0: W - f.u0_m - f.width_m, len: f.width_m };
   return { u0: 0, len: D };
 }
 
-/** Estimated parts as one claim (entries keyed `<home>/<part id>`), or none when every side is described. */
+/**
+ * Estimated parts as one claim (entries keyed `<home>/<part id>`, in each home's own box), or none when every
+ * side is described.
+ */
 export function estimateParts(input: PartsInput): PartsClaimIn[] {
   const storeys = Math.max(1, Math.round(input.storeys));
+  // Storeys are spaced to fit under the eave, so a 1.5-storey house gets no window above its wall.
+  const storey_m =
+    input.above_floor_m !== undefined && input.above_floor_m > 0
+      ? Math.min(input.storey_m, input.above_floor_m / storeys)
+      : input.storey_m;
   const value: Record<string, unknown> = {};
-  // Homes sharing one box are stacked: each takes its share of the storeys, the lowest takes the door.
+  // Homes sharing one box are stacked: each takes its share of the storeys, and each has its own ground door.
   const sameBox = (a: HomeFrame, b: HomeFrame) =>
     Math.abs(a.u0_m - b.u0_m) < 0.01 && Math.abs(a.width_m - b.width_m) < 0.01;
+  const stack = (f: HomeFrame) => input.ids.filter((o) => input.frames[o] && sameBox(input.frames[o]!, f));
+  // Each home's front door in its own box, so every window of a stack can keep clear of all of them.
+  const doors = new Map<string, [number, number]>();
+  const doorsOf = new Map<string, [number, number][]>();
+  for (const home of input.ids) {
+    const f = input.frames[home];
+    if (!f || input.described.get(home)?.has("front") || !f.exposed.includes("front")) continue;
+    const group = stack(f);
+    const rank = group.indexOf(home);
+    const w = Math.min(input.door.width_m, f.width_m);
+    const u = Math.max(0, Math.min(f.width_m - w, (f.width_m * (rank + 1)) / (group.length + 1) - w / 2));
+    doors.set(home, [u, u + w]);
+  }
+  for (const home of input.ids) {
+    const f = input.frames[home];
+    if (!f) continue;
+    doorsOf.set(
+      home,
+      stack(f).flatMap((o) => (doors.has(o) ? [doors.get(o)!] : [])),
+    );
+  }
   input.ids.forEach((home) => {
     const f = input.frames[home];
     if (!f) return;
-    const group = input.ids.filter((o) => input.frames[o] && sameBox(input.frames[o]!, f));
+    const group = stack(f);
     const rank = group.indexOf(home);
+    // A stack taller than the house leaves its upper homes no storey of their own: no window is shared.
     const lo = Math.floor((rank * storeys) / group.length);
     const hi = Math.floor(((rank + 1) * storeys) / group.length);
     const levels = Array.from({ length: Math.max(0, hi - lo) }, (_, k) => lo + k);
-    // A home with no storey of its own in a tall stack would have nothing; give it the storey it ranks at.
-    if (!levels.length) levels.push(Math.min(storeys - 1, rank));
     const described = input.described.get(home);
-    let doorSpan: [number, number] | null = null;
-    if (levels.includes(0) && !described?.has("front") && f.exposed.includes("front")) {
-      const { u0, len } = span(f, "front", input.width_m, input.depth_m);
-      const w = Math.min(input.door.width_m, len);
-      const u = u0 + len / 2 - w / 2;
-      doorSpan = [u, u + w];
+    const door = doors.get(home);
+    if (door) {
       value[`${home}/${home}.front.door`] = {
         kind: "door",
         id: `${home}.front.door`,
         side: "front",
-        u: round(u),
+        u: round(door[0]),
         v: 0,
-        w: round(w),
+        w: round(door[1] - door[0]),
         h: input.door.height_m,
         type: "panel",
       };
     }
     for (const side of SIDES) {
       if (!f.exposed.includes(side) || described?.has(side)) continue;
-      const { u0, len } = span(f, side, input.width_m, input.depth_m);
+      const len = lengthOf(f, side, input.depth_m);
       const bays = Math.max(1, Math.round(len / input.bay_m));
       const w = Math.min(1, (len / bays) * 0.6);
-      const h = Math.min(WINDOW_H_M, input.storey_m - SILL_M - 0.2);
+      const h = Math.min(WINDOW_H_M, storey_m - SILL_M - 0.2);
       if (!(w > 0) || !(h > 0)) continue;
       for (const s of levels)
         for (let b = 0; b < bays; b++) {
-          const u = u0 + ((b + 0.5) * len) / bays - w / 2;
+          const u = ((b + 0.5) * len) / bays - w / 2;
           // A door never covers part of a window.
           if (
             s === 0 &&
             side === "front" &&
-            doorSpan &&
-            u + w > doorSpan[0] - DOOR_CLEAR_M &&
-            u < doorSpan[1] + DOOR_CLEAR_M
+            (doorsOf.get(home) ?? []).some((d) => u + w > d[0] - DOOR_CLEAR_M && u < d[1] + DOOR_CLEAR_M)
           )
             continue;
           const id = `${home}.${side}.f${s + 1}.w${b + 1}`;
@@ -136,7 +192,7 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
             id,
             side,
             u: round(u),
-            v: round(s * input.storey_m + SILL_M),
+            v: round(s * storey_m + SILL_M),
             w: round(w),
             h: round(h),
             type: "double_hung",

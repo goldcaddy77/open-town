@@ -331,7 +331,7 @@ Rules that make this safe:
 2. Pack versions can be revoked, and resolve ignores revoked versions; a test proves revoking
    restores the prior resolved state exactly.
 3. Releases are immutable, numbered, content-addressed, and record the pack versions they used.
-4. Estimates are claims in a low-ranked seeder pack, and the openings key is per face (`openings.front`).
+4. Estimates are claims in a low-ranked seeder pack, and a home's windows and doors are parts of its `house` value (see `docs/house.md`).
 5. The camera contract lives in `contracts/` (position in the town frame in metres, orientation,
    vertical field of view, image size, optional distortion) and is used for start cameras.
 6. The engine has the deterministic headless entry, used by the golden-image test.
