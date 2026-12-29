@@ -182,14 +182,15 @@ async function openIndex() {
   window.__opentown = { ready: true };
 }
 
-(townSlug === "scenes" && areaSlug
-  ? openScene(areaSlug, params.get("camera"))
+(townSlug === "scenes"
+  ? openScene(areaSlug ?? "", params.get("camera"))
   : townSlug
     ? openTown(townSlug)
     : openIndex()
 ).catch((e: unknown) => {
   const msg = e instanceof Error ? e.message : String(e);
-  $("cover-text").textContent = `This town could not be loaded. ${msg}`;
   window.__opentown = { ready: false, error: msg };
+  const cover = document.getElementById("cover-text");
+  if (cover) cover.textContent = `This town could not be loaded. ${msg}`;
   console.error(e);
 });

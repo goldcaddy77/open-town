@@ -13,7 +13,7 @@ export interface Snapshot {
   triangles: number;
   bounds: { min: Vec3; max: Vec3 };
   parts: Record<string, number>;
-  /** Parts with no stated method or an estimated one, by kind: they say so when tapped. */
+  /** Parts with an estimated or derived method, in total: they say so when tapped. */
   estimated: number;
   issues: number;
   hash: string;

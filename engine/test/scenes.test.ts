@@ -42,6 +42,7 @@ test("the mirrored copy is not the plain one, and the exception differs from bot
   );
   expect(mirrored!.hash).not.toBe(plain!.hash);
   expect(exception!.hash).not.toBe(plain!.hash);
+  expect(exception!.hash).not.toBe(mirrored!.hash);
   expect(mirrored!.triangles).toBe(plain!.triangles);
 });
 

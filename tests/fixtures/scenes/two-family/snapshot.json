@@ -1,15 +1,15 @@
 {
- "triangles": 116,
+ "triangles": 152,
  "bounds": {
   "min": [
    -0.4,
    0,
-   -1.6
+   -9.4
   ],
   "max": [
    12.4,
    8.25,
-   9.4
+   1.6
   ]
  },
  "parts": {
@@ -20,5 +20,5 @@
  },
  "estimated": 1,
  "issues": 1,
- "hash": "01a19ad1531720"
+ "hash": "14d6cf3a03338b"
 }

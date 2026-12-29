@@ -1,7 +1,7 @@
 // `/scenes/<name>`: one scene of the scene book, drawn from the static release made by
 // scripts/make-scenes.ts. `?camera=` picks ortho-front (straight on, the default), three-quarter or walk-eye.
 import type { House } from "@opentown/contracts";
-import { houseTriangles, type SceneCamera, THREE } from "@opentown/engine";
+import { houseGroups, type SceneCamera, THREE } from "@opentown/engine";
 
 interface SceneFile {
   name: string;
@@ -13,52 +13,92 @@ interface SceneFile {
     house: House;
   }[];
   cameras: SceneCamera[];
+  snapshot: { bounds: { min: [number, number, number] } };
+}
+
+/** One colour per kind of part, so every part reads on a straight-on elevation. */
+const KIND_COLOURS: Record<string, string> = {
+  wall: "#e4dccb",
+  roof: "#6b5f58",
+  window: "#4f7391",
+  door: "#7a3e2e",
+  garage_door: "#a9a79e",
+  porch: "#c9b28a",
+  deck: "#b89a72",
+  steps: "#9d9a93",
+  bay: "#d6cbb4",
+  overhang: "#cfc3ab",
+  cross_gable: "#5d524c",
+  dormer: "#d0c3a8",
+  gable: "#d0c3a8",
+  chimney: "#9a5b49",
+  vent: "#7d7d7d",
+  light: "#f2d675",
+  number_plate: "#2e4a7a",
+  fixture: "#6f8a62",
+};
+const FALLBACK_COLOUR = "#b0aaa0";
+
+function sky(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = 1;
+  c.height = 256;
+  const g = c.getContext("2d")!;
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, "#5f98d0");
+  grad.addColorStop(1, "#eaf1f7");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 1, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
 }
 
 export async function openScene(name: string, cameraName: string | null): Promise<void> {
   const res = await fetch(`${location.origin}/scenes/${encodeURIComponent(name)}/scene.json`);
-  if (!res.ok) throw new Error(`There is no scene called ${name}.`);
+  // A static host answers an unknown path with the page itself, so look at what came back.
+  if (!res.ok || !(res.headers.get("content-type") ?? "").includes("json"))
+    throw new Error(`There is no scene called ${name}.`);
   const scene: SceneFile = await res.json();
   const cam = scene.cameras.find((c) => c.name === cameraName) ?? scene.cameras[0]!;
 
   const canvas = document.createElement("canvas");
   canvas.id = "scene-book";
   canvas.style.cssText = "position:fixed;inset:0;width:100%;height:100%";
-  document.body.replaceChildren(canvas);
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
+  document.body.replaceChildren(canvas);
   renderer.setSize(innerWidth, innerHeight, false);
   const three = new THREE.Scene();
-  three.background = new THREE.Color("#d8e6f2");
+  three.background = sky();
   three.add(new THREE.HemisphereLight("#ffffff", "#8a8a80", 2.2));
   const sun = new THREE.DirectionalLight("#ffffff", 1.5);
-  sun.position.set(-20, 40, -30);
+  sun.position.set(-20, 40, 30);
   three.add(sun);
+  // Below the lowest part, so a garage door under the first floor is never buried.
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2),
     new THREE.MeshLambertMaterial({ color: "#b9c4a8" }),
   );
-  ground.position.y = -0.7;
+  ground.position.y = Math.min(0, scene.snapshot.bounds.min[1]) - 0.01;
   three.add(ground);
 
   for (const h of scene.houses) {
-    const pos = new Float32Array(houseTriangles(h.house, h.box, h.placed).flat());
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    g.computeVertexNormals();
-    three.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: "#e4dccb", side: THREE.DoubleSide })));
+    for (const { kind, tris } of houseGroups(h.house, h.box, h.placed)) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
+      g.computeVertexNormals();
+      const color = KIND_COLOURS[kind] ?? FALLBACK_COLOUR;
+      three.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide })));
+    }
   }
 
   const aspect = innerWidth / innerHeight;
-  const camera = cam.ortho_height_m
-    ? new THREE.OrthographicCamera(
-        (-cam.ortho_height_m * aspect) / 2,
-        (cam.ortho_height_m * aspect) / 2,
-        cam.ortho_height_m / 2,
-        -cam.ortho_height_m / 2,
-        0.1,
-        500,
-      )
-    : new THREE.PerspectiveCamera(50, aspect, 0.1, 500);
+  let camera: THREE.Camera;
+  if (cam.ortho_height_m) {
+    // Never crop: tall enough for the height, and wide enough for the width at this aspect.
+    const h = Math.max(cam.ortho_height_m, (cam.ortho_width_m ?? 0) / aspect);
+    camera = new THREE.OrthographicCamera(-(h * aspect) / 2, (h * aspect) / 2, h / 2, -h / 2, 0.1, 500);
+  } else camera = new THREE.PerspectiveCamera(50, aspect, 0.1, 500);
   camera.position.set(...cam.position);
   camera.lookAt(...cam.target);
   renderer.render(three, camera);
