@@ -221,5 +221,7 @@ export function mergeParts(claims: readonly PartsClaimIn[]): MergeResult {
     if (placed) p.push(placed);
     parts.push({ key, part: merged.part, p });
   }
+  const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  issues.sort((a, b) => cmp(a.key, b.key) || cmp(a.code, b.code) || cmp(a.message, b.message));
   return { parts, removed, checked, issues };
 }

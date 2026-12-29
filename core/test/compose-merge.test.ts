@@ -172,3 +172,21 @@ test("malformed entries are rejected, not thrown on", () => {
   expect(r.checked).toEqual({});
   expect(r.issues.length).toBe(5);
 });
+
+test("malformed entries across claims give the same result for any input order", () => {
+  const c1 = claim({ value: { "b/w1": "bad" } });
+  const c2 = claim({ value: { "a/w1": [1] } });
+  const fwd = mergeParts([c1, c2]);
+  expect(fwd.issues.map((i) => i.key)).toEqual(["a/w1", "b/w1"]);
+  expect(JSON.stringify(mergeParts([c2, c1]))).toBe(JSON.stringify(fwd));
+});
+
+test("the estimator ranks below a plan guess and maps to own", () => {
+  const r = mergeParts([
+    claim({ method: "derived", origin: "estimator", value: { k: { ...win, type: "est" } } }),
+    claim({ method: "estimated", origin: "plan", value: { k: { ...win, type: "plan" } } }),
+  ]);
+  expect((r.parts[0]!.part as { type: string }).type).toBe("plan");
+  const only = mergeParts([claim({ method: "derived", origin: "estimator", value: { k: win } })]);
+  expect(only.parts[0]!.p[3]).toBe("own");
+});
