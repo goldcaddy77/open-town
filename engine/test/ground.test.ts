@@ -219,3 +219,11 @@ test("a step through either end of a wall is blocked alike", () => {
   expect(g.blocks([3.5, 10], [6, 10])).toBe(true);
   expect(g.blocks([3.5, 10], [1, 10])).toBe(true);
 });
+
+test("a cut that only touches the mesh rectangle draws no wall there", () => {
+  const g = new Ground({ cuts: [cut] });
+  // The rectangle ends at e = 2, the cut's west edge: the cut lies outside it.
+  const m = g.mesh([-10, -5], [2, 15], 5);
+  expect(m.floor).toEqual([]);
+  expect(m.walls).toEqual([]);
+});
