@@ -64,7 +64,12 @@ test("a pack named core-* that is not a seeder keeps its claims", async () => {
       title: "A core pack that carries a claim",
       applies_to: { towns: [TOWN] },
       claims: [
-        { entity: { kind: "building", stable_key: "TV-100" }, key: "wall.color", value: "#123456", method: "surveyed" },
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "wall.color",
+          value: "#123456",
+          method: "surveyed",
+        },
       ],
     }),
   );
