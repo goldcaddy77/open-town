@@ -37,10 +37,11 @@ const KITS: Record<string, { kit: Kit; height: number; color: string }> = {
       for (let a = 0; a < arms; a++) parts.push(box(1.6, 0.1, 0.1, 0, h - 0.9 - a * 0.6));
       // A bracket carries the lamp head out from the post, below the first crossarm.
       if (hw.lamp) parts.push(box(0.95, 0.07, 0.07, 0.475, h - 1.06), box(0.5, 0.12, 0.25, 0.9, h - 1.1));
-      // The transformer hangs under the lowest crossarm, so no arm passes through it.
+      // The transformer hangs under the lowest crossarm and the lamp bracket, so neither passes through it.
       if (hw.transformer) {
         const lowest = h - 0.9 - (Math.max(arms, 1) - 1) * 0.6;
-        parts.push(new THREE.CylinderGeometry(0.3, 0.3, 0.8, 10).translate(0, lowest - 0.4, 0));
+        const top = Math.min(lowest, hw.lamp ? h - 1.1 : lowest) - 0.1;
+        parts.push(new THREE.CylinderGeometry(0.3, 0.3, 0.8, 10).translate(0, top - 0.4, 0));
       }
       return parts;
     },
@@ -91,10 +92,10 @@ export function buildProps(
     if (!at) return;
     const stated = typeof spec.model === "string" && spec.model in KITS ? spec.model : model;
     const kind = text(f, spec, "kind", "pole.kind");
-    const kitName = name === "pole" && kind && /light/.test(kind) ? "kit:light-pole" : stated;
+    const kitName = name === "pole" && kind && /light/i.test(kind) ? "kit:light-pole" : stated;
     const kit = KITS[kitName]!;
     const material = text(f, spec, "material", "pole.material");
-    const color = (name === "pole" && material && MATERIAL_COLOR[material]) || kit.color;
+    const color = (name === "pole" && material && MATERIAL_COLOR[material.toLowerCase()]) || kit.color;
     const h = num(f, spec, "height", "pole.height_m") ?? Number(spec.default_height_m ?? kit.height);
     const turn = turnOf(num(f, spec, "heading", "pole.heading_deg"), ctx.hash(f.properties._id));
     const hw: Hardware = {

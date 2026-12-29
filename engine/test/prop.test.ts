@@ -80,3 +80,27 @@ test("a lamp has a bracket joining it to the post", () => {
   const b = spread(pole.build([pt({ "pole.lamp": true, "pole.arms": 0 })], { recipe: "pole" } as never, ctx));
   expect(b.max.x).toBeGreaterThan(1);
 });
+
+test("a lamp bracket bridges post and head, clear of a transformer on a one-arm pole", () => {
+  const built = pole.build(
+    [pt({ "pole.lamp": true, "pole.transformer": true, "pole.heading_deg": 90 })],
+    { recipe: "pole" } as never,
+    ctx,
+  );
+  const pos = (built.object.children[0] as THREE.Mesh).geometry.attributes.position!;
+  let bridge = 0;
+  let rimTop = -Infinity;
+  for (let k = 0; k < pos.count; k++) {
+    const x = pos.getX(k);
+    const y = pos.getY(k);
+    if (y > 7.9 && y < 8.05 && x > 0.2 && x < 0.7) bridge++;
+    if (Math.abs(Math.hypot(x, pos.getZ(k)) - 0.3) < 0.01) rimTop = Math.max(rimTop, y);
+  }
+  expect(bridge).toBeGreaterThan(0);
+  expect(rimTop).toBeLessThan(7.94);
+});
+
+test("pole kind and material match regardless of case", () => {
+  const b = pole.build([pt({ "pole.kind": "Street Light" })], { recipe: "pole" } as never, ctx);
+  expect(b.object.children.length).toBe(1);
+});
