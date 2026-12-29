@@ -47,11 +47,12 @@ export const garage_door: Builder<"garage_door"> = (part, ctx) => {
     const foundation = rgb(ctx.finishes.foundation.color);
     // How far, in `u`, the wall beside the jamb runs on the door's own straight wall, up to SKIRT_M,
     // and no further than the home's own share of the side.
+    const ref = { p: at, normal, tangent, edge: placed.edge };
     const reach = (from: number, sign: 1 | -1, room: number) => {
       const limit = Math.max(0, Math.min(SKIRT_M, room));
       const same = (d: number) => {
         const end = from + sign * d;
-        return straightWall(ctx.frame, part.side, Math.min(part.u, end), Math.max(part.u + part.w, end));
+        return straightWall(ctx.frame, part.side, Math.min(part.u, end), Math.max(part.u + part.w, end), ref);
       };
       const STEP = 0.02;
       let good = 0;

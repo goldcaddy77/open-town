@@ -95,9 +95,9 @@ const door = (u: number, home: string) => ({
   p: ["seen", "high", null, "own"],
   home,
 });
-const build = (parts: ReturnType<typeof door>[], homes: string[]) =>
+const build = (parts: ReturnType<typeof door>[], homes: string[], ring: [number, number][] = RING) =>
   buildHouse({
-    ring: RING,
+    ring,
     bearing_deg: 0,
     wall_height_m: 5,
     frames: Object.fromEntries(
@@ -146,4 +146,25 @@ test("the door and its skirt sit in front of the house end", () => {
   // North is -z in the mesh: the front wall is at z = -8 and nothing reaches back behind it.
   expect(z0).toBeLessThan(-8 + 1e-6);
   expect(extent(scene.house.mesh.pos, 2)[1]).toBeLessThan(-8 + 1e-6 + 0.1);
+});
+
+test("the skirt runs past an extra footprint point near the door's middle", () => {
+  // A wide door; the wall under it is flat within 3 cm of the door's plane, but a vertex near its middle
+  // would tip a plane recomputed at each trial reach.
+  const ring: [number, number][] = [
+    [0, 0],
+    [12, 0],
+    [12, 8],
+    [10.41, 8],
+    [8.61, 8.025],
+    [0, 8.025],
+  ];
+  const wide = door(1, "a");
+  wide.part.w = 4.8;
+  const b = build([wide], ["a"], ring);
+  expect(b.issues).toEqual([]);
+  // u = 1 .. 5.8 is x = 11 .. 6.2 on the north front: the skirt reaches the full 0.6 m past each jamb.
+  const [x0, x1] = extent(b.mesh.pos, 0);
+  expect(x0).toBeCloseTo(6.2 - 0.6, 2);
+  expect(x1).toBeCloseTo(11 + 0.6, 2);
 });

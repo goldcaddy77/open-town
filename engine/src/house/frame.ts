@@ -226,7 +226,8 @@ export type Placed =
 
 /**
  * A part at `u`, `v` (its lower left corner, `w` by `h` metres) on the real wall. The wall is found at
- * the part's centre; a part whose ends land on another edge (a corner or a jog) is refused.
+ * the part's centre; a part is refused when the wall under it is not one straight wall (a corner, a jog or a notch).
+ * Extra footprint points along a straight wall do not matter.
  */
 export function placeOnWall(f: BuildingFrame, c: PlaceInput): Placed {
   if (c.exposed && !c.exposed.includes(c.side))
