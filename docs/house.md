@@ -60,3 +60,16 @@ The hash in `{ agrees }` is `partHash` of the plan part as merged in plan space,
 - Steps that would cover a door or garage door on the same wall (a tread above its sill within its width) are not drawn, and `steps_cover_door` is listed. They are never shifted.
 - `porch`: `h` is the roof's upper surface at the wall above the porch floor; `posts` stand evenly along the outer edge. Roof forms drawn: `shed`, `flat`, `gable`; any other form leaves the porch without a roof and lists `porch_roof_form_unsupported`. `enclosed` draws a knee wall and glazing instead of a railing.
 - `deck`: `h` is the railing's height over the floor; `posts` hold the floor up from the base.
+
+## In a release
+
+`estimate()` runs the house steps in this order: heights, front, homes, guessed colours, home boxes (`form.frame`), mirrors (`plan.mirror`), `composeBuilding`, doors, walks. Plans come in as input (`EstimateInput.plans`, with the raw claims on `form.parts`, `form.frame`, `plan.ref` and `plan.mirror` in `house_claims`). `core/src/compose/estimate-house.ts` holds the steps; each output is its own claim with its own method.
+
+- A building nobody has described (no claim on the four keys) gets no house and no frame claim, and keeps today's look. A `house` value another source gives whole (a person saw it) is kept, and its doors feed the walks.
+- A box a claim gives wins per home; the estimator fills the other homes from the `homes` spans and `estimate.foundation_m`, and a home at the end of a row shows that end only.
+- A plan is drawn as the left-hand half of a pair (party wall on its right, as seen from the street). With a reference and no mirror claim, the estimator writes `plan.mirror` from which side the party wall is on, as `estimated`; a home with no party wall, or one on each side, gets none.
+- A building whose records name no home has one, `main`. A home id is its number (and unit), lowercase.
+- The composed `house` is written as `derived` (`estimated` when every part is a guess). Each part keeps its own method in `p`. A confirmed part is never turned into an estimate; a plan part is capped at the weaker of its reference and its mirror.
+- The front doors of the house give `door.positions` (and so the walks): the wall at the door's middle is found by the same ray the engine casts (`core/src/compose/frame.ts`, held to the engine's by a test), the steps are the `steps` part under the door, or the home's floor height. A home with no door part keeps its estimated door.
+- The code fingerprint covers `core/src/compose/*`, the estimators and `contracts/src/house.ts`, so a rule change composes again everywhere.
+- Publish adds `quality.house` to the manifest: `buildings` drawn, `described` and `share`, `homes`, `parts` by origin (`own`, `plan`), `issues` by code, and `dropped` (parts refused: `part_on_party_wall`, `invalid_part`). `houseQuality` in `core/src/publish/quality.ts` is the pure function.

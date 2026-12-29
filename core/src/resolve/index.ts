@@ -4,7 +4,7 @@
 // a fingerprint of their inputs and code, so a rule fix re-derives everywhere and nothing is edited.
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   type Confidence,
@@ -12,9 +12,11 @@ import {
   METHODS,
   type Method,
   type PackManifest,
+  PlanSize,
   projector,
 } from "@opentown/contracts";
 import { cutArea } from "../areas";
+import { HOUSE_CLAIM_KEYS, type HouseClaimRow, type PlanSource } from "../compose/estimate-house";
 import type { Sql } from "../db";
 import { type EstimateInput, estimate, type PoleInput } from "../estimators";
 import { diffEstimates, estimateId } from "../estimators/diff";
@@ -39,6 +41,9 @@ export interface ResolveResult {
   conflicts: number;
 }
 
+/** The house composer and its contract are part of what an estimate was made with. */
+const CODE_DIRS = ["compose"];
+const CODE_OUTSIDE = ["../../contracts/src/house.ts"];
 const CODE_FILES = [
   "areas.ts",
   "resolve/index.ts",
@@ -59,6 +64,10 @@ const CODE_FILES = [
 export function codeFingerprint(): string {
   const h = createHash("sha256");
   for (const f of CODE_FILES) h.update(readFileSync(join(import.meta.dir, "..", f)));
+  for (const d of CODE_DIRS)
+    for (const f of readdirSync(join(import.meta.dir, "..", d)).sort())
+      if (f.endsWith(".ts")) h.update(f).update(readFileSync(join(import.meta.dir, "..", d, f)));
+  for (const f of CODE_OUTSIDE) h.update(readFileSync(join(import.meta.dir, "..", f)));
   return h.digest("hex");
 }
 
@@ -483,14 +492,21 @@ export async function resolveTown(
         }
       }
       if (estimates.fresh) {
-        const input = await estimateInput(tx, townId, versions, base, settings);
+        const houseClaims = withoutRetired(rows, review).filter((r) =>
+          (HOUSE_CLAIM_KEYS as readonly string[]).includes(r.key),
+        );
+        const input = await estimateInput(tx, townId, versions, base, settings, houseClaims);
         const e = estimate(input);
         // Only what changed since the last run is written; the rest still counts from earlier rows.
         const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
         await writeClaims(
           tx,
           estimates.id,
-          write.map((c) => ({ ...c, method: "estimated" as const, confidence: "low" as const })),
+          write.map((c) => ({
+            ...c,
+            method: ("method" in c && c.method) || ("estimated" as const),
+            confidence: ("confidence" in c && c.confidence) || ("low" as const),
+          })),
         );
         log?.(
           `estimates: ${e.length} values for ${input.buildings.length} buildings, ${write.length} written, ${unchanged} unchanged`,
@@ -611,7 +627,19 @@ async function estimateInput(
   versions: { manifest: PackManifest }[],
   base: Map<string, Map<string, Winner>>,
   settings: Record<string, unknown>,
+  houseClaims: ClaimRow[],
 ): Promise<EstimateInput> {
+  const house_claims: HouseClaimRow[] = houseClaims.map((r) => ({
+    entity_id: r.entity_id,
+    key: r.key,
+    id: r.id,
+    value: r.value,
+    method: r.method,
+    confidence: r.confidence,
+    precedence: r.precedence,
+    as_of: r.as_of,
+    source_key: r.source_key,
+  }));
   const layers = versions.flatMap((v) => v.manifest.layers ?? []);
   const buildingKinds = [
     ...new Set(layers.filter((l) => l.render?.recipe === "building").map((l) => l.entity_kind)),
@@ -629,11 +657,19 @@ async function estimateInput(
     ),
   ];
   if (!buildingKinds.length && !poleKinds.length) return { buildings: [], settings };
+  const planRows = await sql<{ id: string; stable_key: string }[]>`
+    SELECT id, stable_key FROM entities WHERE town_id = ${townId} AND kind = 'house_plan' ORDER BY stable_key`;
+  const plans: PlanSource[] = planRows.map((p) => ({
+    entity_id: p.id,
+    stable_key: p.stable_key,
+    size: sizeOf(base.get(p.id)?.get("plan.size")?.value),
+  }));
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
   const roadGrid = await roadsGrid(sql, townId, roadKinds, base, P);
   const poles = await polesInput(sql, townId, poleKinds, roadGrid, base, P);
   if (!buildingKinds.length) return { buildings: [], poles, settings, frame: P };
+  const withHouse = { house_claims, plans };
   // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
     WITH fp AS (
@@ -684,6 +720,7 @@ async function estimateInput(
     settings,
     frame: P,
     poles,
+    ...withHouse,
     buildings: rows.map((r, i) => {
       const ring = rings[i]!;
       const vals: Record<string, unknown> = {};
@@ -699,12 +736,18 @@ async function estimateInput(
         road_bearing_deg: road,
         front_bearing_deg: road === null ? null : (snapFront(ring, road) ?? road),
         values: vals,
+        methods: Object.fromEntries([...(base.get(r.id) ?? [])].map(([k, w]) => [k, w.method])),
         in_published_area: inside(r.id),
         homes: inside(r.id) ? homes(r.id, ring) : undefined,
       };
     }),
   };
 }
+
+const sizeOf = (v: unknown): PlanSource["size"] => {
+  const r = PlanSize.safeParse(v);
+  return r.success ? r.data : null;
+};
 
 /**
  * Whether a building stands inside a published area of the town's active packs, by a point on its

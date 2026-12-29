@@ -1,0 +1,154 @@
+{
+  "name": "zz-houses",
+  "version": "1.0.0",
+  "kind": "core",
+  "title": "Houses (invented): one plan, three copies and a two-family whose halves differ",
+  "applies_to": {
+    "towns": [
+      "zz-qq-testville"
+    ]
+  },
+  "entities": [
+    {
+      "kind": "house_plan",
+      "stable_key": "plan-a",
+      "title": "Plan A"
+    }
+  ],
+  "claims": [
+    {
+      "entity": {
+        "kind": "house_plan",
+        "stable_key": "plan-a"
+      },
+      "key": "plan.size",
+      "value": {
+        "scope": "home",
+        "width_m": 9.5,
+        "depth_m": 12
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "the plan's size"
+    },
+    {
+      "entity": {
+        "kind": "house_plan",
+        "stable_key": "plan-a"
+      },
+      "key": "form.parts",
+      "value": {
+        "front.d1": {
+          "kind": "door",
+          "id": "front.d1",
+          "side": "front",
+          "u": 1,
+          "v": 0,
+          "w": 1,
+          "h": 2.1,
+          "type": "panel"
+        },
+        "front.w1": {
+          "kind": "window",
+          "id": "front.w1",
+          "side": "front",
+          "u": 5,
+          "v": 0.9,
+          "w": 1.2,
+          "h": 1.3,
+          "type": "double_hung"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "the plan, drawn once"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-100"
+      },
+      "key": "plan.ref",
+      "value": {
+        "main": {
+          "plan": "plan-a"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "a copy of plan A"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-101"
+      },
+      "key": "plan.ref",
+      "value": {
+        "main": {
+          "plan": "plan-a"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "a copy of plan A"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-102"
+      },
+      "key": "plan.ref",
+      "value": {
+        "main": {
+          "plan": "plan-a"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "a copy of plan A"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
+      "key": "form.parts",
+      "value": {
+        "11/front.d1": {
+          "kind": "door",
+          "id": "front.d1",
+          "side": "front",
+          "u": 1,
+          "v": 0,
+          "w": 1,
+          "h": 2.1,
+          "type": "panel"
+        },
+        "13/front.d1": {
+          "kind": "door",
+          "id": "front.d1",
+          "side": "front",
+          "u": 3,
+          "v": 0,
+          "w": 1,
+          "h": 2.1,
+          "type": "slab"
+        },
+        "13/front.w1": {
+          "kind": "window",
+          "id": "front.w1",
+          "side": "front",
+          "u": 5.5,
+          "v": 0.9,
+          "w": 1.2,
+          "h": 1.3,
+          "type": "double_hung"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "each half as written down"
+    }
+  ]
+}
