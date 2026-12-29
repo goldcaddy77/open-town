@@ -112,10 +112,11 @@ export const PART_SHAPES = {
   bay: z.object({ ...spot, depth_m: pos, form: z.enum(["square", "canted", "round"]).default("square") }),
   overhang: z.object({ ...spot, depth_m: pos }),
   roof: z.object({
-    ...spotless,
+    id: partId,
+    side: side.optional(),
     form: z.string().min(1),
     ridge: z.enum(["along", "across"]).default("along"),
-    overhang_m: z.number().min(0).default(0),
+    overhang_m: z.number().finite().min(0).default(0),
     cover: z.string().optional(),
     finish: role.default("roof"),
   }),
@@ -138,7 +139,8 @@ export const PART_SHAPES = {
   number_plate: z.object({ ...spot }),
   fixture: z.object({ ...spot, type: z.enum(FIXTURE_TYPES) }),
   finish: z.object({
-    ...spotless,
+    id: partId,
+    side: side.optional(),
     role,
     color: z.string().min(1),
     material: z.string().optional(),
@@ -148,24 +150,24 @@ export const PART_SHAPES = {
 export const PART_KINDS = Object.keys(PART_SHAPES) as (keyof typeof PART_SHAPES)[];
 export type PartKind = keyof typeof PART_SHAPES;
 
-const full = (k: PartKind) => PART_SHAPES[k].extend({ kind: z.literal(k) });
-export const Part = z.discriminatedUnion(
-  "kind",
-  PART_KINDS.map(full) as unknown as [ReturnType<typeof full>, ...ReturnType<typeof full>[]],
-);
-export type Part = z.infer<typeof Part>;
+// The schemas are built from the shapes at run time; the types are spelled out per kind so that
+// `part.kind === "window"` narrows.
+type Shapes = typeof PART_SHAPES;
+export type Part = { [K in PartKind]: z.infer<Shapes[K]> & { kind: K } }[PartKind];
+export type PartialPart = { [K in PartKind]: Partial<z.infer<Shapes[K]>> & { kind: K } }[PartKind];
 
-const partialOf = (k: PartKind) =>
+const full = (k: PartKind) => PART_SHAPES[k].extend({ kind: z.literal(k) }).strict();
+const union = (make: (k: PartKind) => z.ZodObject) =>
+  z.discriminatedUnion("kind", PART_KINDS.map(make) as unknown as [z.ZodObject, ...z.ZodObject[]]);
+export const Part = union(full) as unknown as z.ZodType<Part>;
+
+/** One entry's patch: any subset of a part's fields, and always its kind. */
+export const PartialPart = union((k) =>
   PART_SHAPES[k]
     .partial()
     .extend({ kind: z.literal(k) })
-    .strict();
-/** One entry's patch: any subset of a part's fields, and always its kind. */
-export const PartialPart = z.discriminatedUnion(
-  "kind",
-  PART_KINDS.map(partialOf) as unknown as [ReturnType<typeof partialOf>, ...ReturnType<typeof partialOf>[]],
-);
-export type PartialPart = z.infer<typeof PartialPart>;
+    .strict(),
+) as unknown as z.ZodType<PartialPart>;
 
 /** "Looked at on this home, same as the plan": the hash of the plan part it was checked against. */
 export const Agrees = z.object({ agrees: z.string().min(1) }).strict();
@@ -174,7 +176,13 @@ export const PartsClaim = z.record(z.string().min(1), z.union([PartialPart, Agre
 export type PartsClaim = z.infer<typeof PartsClaim>;
 
 /** A home's box: its share of the building's front, and its first floor above the building's base. */
-export const HomeFrame = z.object({ u0_m: m, width_m: pos, first_floor_m: m });
+export const HomeFrame = z.object({
+  u0_m: m,
+  width_m: pos,
+  first_floor_m: m,
+  /** Sides of this home that face outside; a part on any other side is on a party wall. */
+  exposed: z.array(side).default([...SIDES]),
+});
 export type HomeFrame = z.infer<typeof HomeFrame>;
 export const FormFrame = z.record(z.string().min(1), HomeFrame);
 export const PlanRef = z.record(z.string().min(1), z.object({ plan: z.string().min(1) }));
@@ -186,7 +194,7 @@ const method = z.enum(METHODS);
 export const PartProvenance = z.tuple([
   method,
   z.enum(CONFIDENCE),
-  z.string().min(1),
+  z.string().min(1).nullable(),
   z.enum(["own", "plan"]),
   method.optional(),
 ]);
@@ -198,6 +206,7 @@ export const House = z.object({
       plan: z.string().nullable(),
       mirror: z.boolean(),
       fit: z.enum(["good", "poor"]).nullable(),
+      exposed: z.array(side).default([...SIDES]),
     }),
   ),
   parts: z.array(z.object({ part: Part, p: PartProvenance })),
@@ -226,7 +235,10 @@ export function mirrorPart<P extends PartialPart>(part: P, length: number): P {
   const out: Record<string, unknown> = { ...part };
   const p = part as Record<string, unknown>;
   if (typeof p.side === "string") out.side = mirrorSide(p.side as Side);
-  if (typeof p.u === "number") out.u = length - p.u - (typeof p.w === "number" ? p.w : 0);
+  if (typeof p.u === "number") {
+    if (typeof p.w !== "number") throw new Error("cannot mirror a part with u but no w");
+    out.u = length - p.u - p.w;
+  }
   for (const k of ["run", "sidelights", "railing"])
     if (typeof p[k] === "string") out[k] = flip(p[k] as string);
   return out as P;
@@ -248,26 +260,41 @@ export function spanToU(
 }
 
 /** Parts on a side the home does not expose (a party wall) are dropped and listed. */
-export function dropHidden<T extends { id: string; side: Side }>(
+export function dropHidden<T extends { id: string; side?: Side | undefined }>(
   parts: readonly T[],
   exposed: readonly Side[],
-): { kept: T[]; issues: { code: string; id: string }[] } {
+): { kept: T[]; issues: { code: string; id: string; message: string }[] } {
   const kept: T[] = [];
-  const issues: { code: string; id: string }[] = [];
+  const issues: { code: string; id: string; message: string }[] = [];
   for (const p of parts) {
-    if (exposed.includes(p.side)) kept.push(p);
-    else issues.push({ code: "part_on_party_wall", id: p.id });
+    if (p.side === undefined || exposed.includes(p.side)) kept.push(p);
+    else
+      issues.push({
+        code: "part_on_party_wall",
+        id: p.id,
+        message: `part ${p.id} is on the ${p.side} side, which is a party wall`,
+      });
   }
   return { kept, issues };
 }
 
-/** Merge patches (strongest first) field by field. Result must pass the full schema; null anywhere strongest wins as absent. */
+/**
+ * Merge patches (strongest first) field by field. A null strongest patch means absent. A null further down
+ * ends the merge (weaker patches are ignored), and so does a patch of another kind. Result must pass the
+ * full schema.
+ */
 export function mergePatches(
   patches: readonly (PartialPart | null)[],
 ): { part: Part } | { part: null; absent: true } | { part: null; error: string } {
   if (patches.length && patches[0] === null) return { part: null, absent: true };
+  const used: PartialPart[] = [];
+  for (const patch of patches) {
+    if (patch === null || (used[0] && patch.kind !== used[0].kind)) break;
+    used.push(patch);
+  }
   const merged: Record<string, unknown> = {};
-  for (const patch of [...patches].reverse()) if (patch) Object.assign(merged, patch);
+  for (const patch of used.reverse())
+    for (const [k, v] of Object.entries(patch)) if (v !== undefined) merged[k] = v;
   const r = Part.safeParse(merged);
   return r.success
     ? { part: r.data }

@@ -16,6 +16,7 @@ import {
   VALUE_TYPES,
 } from "./vocab";
 
+const entityKind = z.string().regex(/^[a-z][a-z0-9_]*$/, "lowercase letters, digits and underscores");
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "lowercase letters, digits and dashes");
 /** Attribute keys are dotted lowercase words: `height.top_elevation_m`, `roof.form`. */
 export const attributeKey = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/, "dotted lowercase key");
@@ -147,7 +148,7 @@ export type InspectSpec = z.infer<typeof InspectSpec>;
 export const LayerSpec = z.object({
   key: slug,
   title: z.string().optional(),
-  entity_kind: z.string().regex(/^[a-z][a-z0-9_]*$/),
+  entity_kind: entityKind,
   geometry: z.enum(GEOMETRY_TYPES),
   role: z.enum(GEOMETRY_ROLES).optional(),
   from: slug,
@@ -262,7 +263,7 @@ export const ClaimSpec = z.object({
 
 /** A thing with no outline (a house plan) a pack declares so claims can hang on it. */
 export const EntityDecl = z.object({
-  kind: slug,
+  kind: entityKind,
   stable_key: z.string().min(1),
   title: z.string().min(1),
 });

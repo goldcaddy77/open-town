@@ -32,7 +32,7 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 
 - `form.parts` is a map of entries: `<home>/<part id>` on a building (`*` for the whole building), `<part id>` on a plan. An entry is a partial part, or `null` for "not there". The merged part must pass the full schema, or it is dropped and listed as an issue.
 - Each home lists its exposed sides. A part on a party wall is dropped and listed as an issue.
-- A plan is an entity (`house-plan`) declared in a pack's `entities`. `plan.ref[<home>]` names it; `plan.mirror[<home>]` is its own claim, since sameness and handedness have different evidence.
+- A plan is an entity (`house_plan`) declared in a pack's `entities`. `plan.ref[<home>]` names it; `plan.mirror[<home>]` is its own claim, since sameness and handedness have different evidence.
 - Mirroring maps `u` to `length - u - w`, swaps left and right sides, and flips turning steps, sidelights and railings. Mirroring twice returns the part.
 - Part centres scale by copy width over plan width; sizes do not. A width more than 5% off is `fit: poor`.
 - Merge order, per part and per field: own confirmed, plan confirmed, own recorded, plan recorded, own guess, plan guess, the estimator. Confirmed is `surveyed, measured, observed_photo, seen`; recorded is `recorded, reported`; guess is `derived, estimated`. A plan's fields are capped at the weaker of the reference's and the mirror's tier.

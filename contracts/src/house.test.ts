@@ -107,14 +107,20 @@ test("a part on a party wall is dropped and listed", () => {
     ["front", "right", "back"],
   );
   expect(r.kept.map((p) => p.id)).toEqual(["b"]);
-  expect(r.issues).toEqual([{ code: "part_on_party_wall", id: "a" }]);
+  expect(r.issues).toMatchObject([{ code: "part_on_party_wall", id: "a" }]);
+  expect(dropHidden([{ id: "r" }], ["front"]).kept).toHaveLength(1);
 });
 
 test("merging patches fills fields, honours null, and drops what fails the full schema", () => {
   const strong = PartialPart.parse({ kind: "window", shutters: true });
   const weak = PartialPart.parse({ kind: "window", ...valid.window, shutters: false });
   const ok = mergePatches([strong, weak]);
-  expect(ok.part && "shutters" in ok.part && ok.part.shutters).toBe(true);
+  expect(ok.part?.kind === "window" && ok.part.shutters).toBe(true);
+  // Another kind, or anything past a null, does not bleed in.
+  const porch = PartialPart.parse({ kind: "porch", railing: true });
+  const steps = PartialPart.parse({ kind: "steps", ...valid.steps });
+  expect(mergePatches([steps, porch]).part?.kind).toBe("steps");
+  expect(mergePatches([strong, null, weak]).part).toBeNull();
   expect(mergePatches([null, weak])).toEqual({ part: null, absent: true });
   expect(mergePatches([strong]).part).toBeNull();
 });
@@ -123,7 +129,7 @@ test("a manifest with entities and a by_entry attribute parses, and old manifest
   const base = { name: "x-pack", version: "1.0.0", kind: "layer", title: "t" };
   const next = PackManifest.parse({
     ...base,
-    entities: [{ kind: "house-plan", stable_key: "plan-a", title: "Plan A" }],
+    entities: [{ kind: "house_plan", stable_key: "plan-a", title: "Plan A" }],
     attributes: [{ key: "form.parts", type: "json", label: "Parts", merge: "by_entry" }],
   });
   expect(next.entities).toHaveLength(1);
