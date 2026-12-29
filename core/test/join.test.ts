@@ -73,3 +73,69 @@ test("with no street known, or none of the points on it, every point is joined a
   base.delete("p3");
   expect(cornerBuildings([rule], kinds, links, base)).toEqual([]);
 });
+
+// A card describes one home: a building takes its counts only from its one card.
+const sole = (key: string, from: string): DeriveRule => ({
+  entity_kind: "building",
+  key,
+  via: "contains",
+  from_key: from,
+  rule: "sole",
+  strength: "source",
+  to_kind: "card",
+});
+const SOLE_RULES = [
+  sole("stories", "home.storeys"),
+  sole("basement.garages", "home.garages"),
+  sole("building.living_units", "home.living_units"),
+];
+const card = (storeys: number, garages: number, units: number) =>
+  new Map([
+    ["home.storeys", win(storeys)],
+    ["home.garages", win(garages)],
+    ["home.living_units", win(units)],
+  ]);
+
+test("a building with one card takes the card's storeys, garages and living units", () => {
+  const kinds = new Map([
+    ["b1", "building"],
+    ["c1", "card"],
+  ]);
+  const links = [{ from: "b1", to: "c1", rel: "contains" }];
+  const out = applyDerive(SOLE_RULES, kinds, links, new Map([["c1", card(2, 1, 1)]]));
+  expect(Object.fromEntries(out.map((d) => [d.key, d.value]))).toEqual({
+    stories: 2,
+    "basement.garages": 1,
+    "building.living_units": 1,
+  });
+  // As strong as the card, so it replaces an estimate.
+  expect(out.every((d) => d.method === "recorded")).toBe(true);
+});
+
+test("a building with two cards of one storey each keeps its estimate, and takes no count", () => {
+  const kinds = new Map([
+    ["b1", "building"],
+    ["c1", "card"],
+    ["c2", "card"],
+  ]);
+  const links = ["c1", "c2"].map((to) => ({ from: "b1", to, rel: "contains" }));
+  const base = new Map([
+    ["c1", card(1, 1, 1)],
+    ["c2", card(1, 1, 1)],
+  ]);
+  expect(applyDerive(SOLE_RULES, kinds, links, base)).toEqual([]);
+  // A second card that has nothing to give still means the building is not one home.
+  base.set("c2", new Map());
+  expect(applyDerive(SOLE_RULES, kinds, links, base)).toEqual([]);
+});
+
+test("an address point in the building does not stop its one card from giving its counts", () => {
+  const kinds = new Map([
+    ["b1", "building"],
+    ["a1", "address"],
+    ["c1", "card"],
+  ]);
+  const links = ["a1", "c1"].map((to) => ({ from: "b1", to, rel: "contains" }));
+  const out = applyDerive(SOLE_RULES, kinds, links, new Map([["c1", card(2, 1, 1)]]));
+  expect(out.map((d) => d.key).sort()).toEqual(["basement.garages", "building.living_units", "stories"]);
+});

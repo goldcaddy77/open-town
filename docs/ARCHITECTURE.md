@@ -89,7 +89,9 @@ written once and reused.
   many, or when one's outline holds the other (`contains`: the address points inside a building).
   A derive rule copies a value across links with `unanimous_or_disputed` (two condo records that
   disagree produce `confidence: disputed`, not a silent pick) or `join_distinct` (two address
-  points in one building read `43-45 ELM ST`). By default a copy is `derived` and only fills a gap;
+  points in one building read `43-45 ELM ST`) or `sole` (the value of the one linked record, nothing
+  when two or more are linked: a card describes one home, so a building of several homes does not
+  take it as its own). By default a copy is `derived` and only fills a gap;
   with `"strength": "source"` it keeps the method of what it copies and competes under the usual
   ranking, which is how an address point's recorded label beats the label a buildings layer only
   reports. A joined label for a corner building (points on two streets) uses only the points on the
@@ -120,18 +122,27 @@ contributions arrive).
 ### Property cards
 
 The `property-cards` connector reads a town's public per-home cards (two pages each) for the accounts
-listed in the pack's `data/accounts.geojson`: a point inside each building, written by
-`opentown card-accounts` from the published areas, so only published homes are ever read. It keeps a
-fixed list of building fields (colour, siding, frame, storeys, roof structure and cover, foundation,
+listed in the pack's accounts file: a point inside each building, written by
+`opentown card-accounts` from the published areas, so only published homes are ever read. The list
+shows which area a deployment publishes, so it is kept in a private pack outside this repository
+(its own name, its own copy of the source and layer, `applies_to` naming the town, found through
+`OPENTOWN_PACK_DIRS`), and `card-accounts` refuses to write inside the checkout. It keeps a
+fixed list of building fields (colour, siding, frame, story height, roof structure and cover, foundation,
 living units, basement garages). Owner, sale, value and mailing fields are never looked for, so they
 reach no table, cache file or log; the card's photo and sketch are never requested. One request every
 few seconds (`OPENTOWN_CARD_DELAY_MS`); a card is fetched once and kept on disk
-(`OPENTOWN_CARD_CACHE_DIR`), so a rerun makes no requests. Cards become `card` entities whose
+(`OPENTOWN_CARD_CACHE_DIR`), so a rerun makes no requests. A page lists each field as a label and a
+value; `N/A` and an empty value are missing, never stored as a word. A page with none of the known
+labels is not cached and fails the ingest; a card with nothing filled in is not cached either. Cards become `card` entities whose
 outline is that point; `derive` rules with `"strength": "source"` copy their values to the building
 that contains the point as `recorded` claims, so they replace the estimates by rank alone, and a
-home that disagrees with its neighbour in the building shows as disputed. The pack's `map` turns the
-town's colour, siding and roof words into a small muted palette (matched in any case); the town's own
-word is kept beside it (`wall.color_word`). A field a card does not give is not written and is listed
+home that disagrees with its neighbour in the building shows as disputed. A card describes one home:
+its story height, living units and basement garages land on the card (`home.storeys`,
+`home.living_units`, `home.garages`) and a building takes them with the `sole` rule, so a building
+with two cards keeps its estimate. The card has no roof colour, which stays an estimate. The pack's
+`map` turns the town's colour and siding words into a small muted palette (matched in any case); the town's own
+word is kept beside it (`wall.color_word`, `wall.siding_word`), and a tapped house shows the town's
+word. A field a card does not give is not written and is listed
 in the sync log and the ingest counts (`missing_basement_garages`); nothing is guessed.
 
 ### Resolve

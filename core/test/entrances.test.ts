@@ -9,6 +9,7 @@ import {
   estimateWalks,
   type NearRoad,
   pointInRing,
+  windowsClearOfDoors,
 } from "../src/estimators/entrances";
 
 type Pt = [number, number];
@@ -246,4 +247,58 @@ test("an unmeasured road ends the walk at the default pavement edge, with no inv
   const w = estimateWalks(base({ roads: [bare] }), estimateDoors(base()))[0]!;
   // The default surface is 7 m wide, matching the road drawing, so the edge is 3.5 m from the centreline.
   expect(w.path.at(-1)![1]).toBeCloseTo(3.5, 1);
+});
+
+test("side-by-side homes with no known sides own no door", () => {
+  const input = base({ homes: [{ span: null }, { span: null }], arrangement: "side_by_side" });
+  const doors = estimateDoors(input);
+  expect(doors).toHaveLength(2);
+  expect(doors.map((d) => d.home)).toEqual([null, null]);
+  // With sides known, each door still belongs to its home; stacked homes keep their own door.
+  expect(estimateDoors(base({ homes: [{ span: [0, 0.5] }, { span: [0.5, 1] }] })).map((d) => d.home)).toEqual(
+    [0, 1],
+  );
+  expect(
+    estimateDoors(base({ homes: [{ span: null }, { span: null }], arrangement: "stacked" })).map(
+      (d) => d.home,
+    ),
+  ).toEqual([0, 1]);
+});
+
+test("no door overlaps a window, on a front with one door and on a front with two", () => {
+  // Facing south the run starts at the east end and runs west: a window at x metres is x metres west of it.
+  const fromEast = (ring: Pt[], doors: { e: number }[], at: number[]) => {
+    const east = Math.max(...ring.map((p) => p[0]));
+    return Math.min(
+      ...at.flatMap((x) => doors.map((d) => Math.abs(east - x - d.e))),
+      Number.POSITIVE_INFINITY,
+    );
+  };
+  // One door on a 12 m front with three bays: the middle bay's window would sit on the door.
+  const one = base();
+  const d1 = estimateDoors(one);
+  const w1 = windowsClearOfDoors(one.ring, 180, d1, 3, 1);
+  expect(w1.at_m.length).toBeGreaterThanOrEqual(2);
+  expect(fromEast(one.ring, d1, w1.at_m)).toBeGreaterThanOrEqual((1 + 0.9) / 2);
+  // Two doors on a narrow 6 m front, two bays: each window would sit on a door.
+  const narrow = base({ ring: box(-3, 8, 3, 18), homes: [{ span: [0, 0.5] }, { span: [0.5, 1] }] });
+  const d2 = estimateDoors(narrow);
+  expect(d2).toHaveLength(2);
+  const w2 = windowsClearOfDoors(narrow.ring, 180, d2, 2, 1);
+  expect(fromEast(narrow.ring, d2, w2.at_m)).toBeGreaterThanOrEqual((1 + 0.9) / 2);
+  // The doors are never the thing that moved.
+  expect(d2.map((d) => d.e)).toEqual([1.5, -1.5]);
+  // Without any door, every bay keeps its window.
+  expect(windowsClearOfDoors(one.ring, 180, [], 3, 1).at_m).toHaveLength(3);
+});
+
+test("estimate() publishes only windows that clear the doors", () => {
+  const out = keys(estimate({ settings: {}, frame, buildings: [building({})] }));
+  const open = out["openings.front"] as { windows_per_storey: number; windows_at_m: number[] };
+  // Upper storeys have no door, so they keep every bay; the ground floor loses the ones a door stands in.
+  expect(open.windows_per_storey).toBeGreaterThanOrEqual(open.windows_at_m.length);
+  const door = (out["door.positions"] as { position: Pt }[])[0]!.position;
+  const [de] = frame.toLocal(door[0], door[1], 0);
+  const east = Math.max(...houses[1]!.map((p) => p[0]));
+  for (const x of open.windows_at_m) expect(Math.abs(east - x - de!)).toBeGreaterThanOrEqual(0.95);
 });

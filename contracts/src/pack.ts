@@ -178,8 +178,10 @@ export const DeriveRule = z.object({
   /**
    * `unanimous_or_disputed`: one value, flagged disputed when the linked records disagree.
    * `join_distinct`: every distinct value, written as one (two address points in one building).
+   * `sole`: the value of the one linked record, and nothing when there are two or more (a card
+   * describes one home, so a building of several homes does not take it as its own).
    */
-  rule: z.enum(["unanimous_or_disputed", "join_distinct"]),
+  rule: z.enum(["unanimous_or_disputed", "join_distinct", "sole"]),
   /**
    * `derived` (default): the copy is a derived value, filled only where the entity has none.
    * `source`: the copy is as strong as the claim it copies (the same method) and competes with the
@@ -187,6 +189,8 @@ export const DeriveRule = z.object({
    * the label a buildings layer only reports.
    */
   strength: z.enum(["derived", "source"]).default("derived"),
+  /** Count only linked records of this kind (a building also contains address points). */
+  to_kind: z.string().min(1).optional(),
 });
 export type DeriveRule = z.infer<typeof DeriveRule>;
 

@@ -18,6 +18,7 @@ import {
   EXTERIOR_LABELS,
   INTERIOR_LABELS,
   parseCardPage,
+  readCardPage,
 } from "../src/connectors/cards";
 import { convertValue } from "../src/ingest";
 import { discoverPacks, loadPack } from "../src/packs";
@@ -25,33 +26,48 @@ import { discoverPacks, loadPack } from "../src/packs";
 const OWNER = "Zelda Quimby";
 const ROOT = join(import.meta.dir, "../..");
 
-const exterior = (o: { color?: string; siding?: string; storeys?: string }) => `
-<html><body><table>
-<tr><td>Owner:</td><td>${OWNER}</td></tr>
-<tr><td>Mailing Address:</td><td>1 Invented Lane</td></tr>
-<tr><td>Sale Price:</td><td>$999,999</td></tr>
-<tr><td>Assessed Value:</td><td>$850,000</td></tr>
-</table>
+const grid = (rows: [string, string][]) =>
+  `<dl class="property-grid">${rows.map(([k, v]) => `<dt>${k}</dt>\n<dd>${v}</dd>`).join("\n")}</dl>`;
+const exterior = (o: { color?: string; siding?: string; storeys?: string }) => {
+  // A card the town has not filled in shows N/A everywhere.
+  const v = (x: string) => (o.color ? x : "N/A");
+  return `
+<html><body>
+${grid([
+  ["Owner", OWNER],
+  ["Mailing Address", "1 Invented Lane"],
+  ["Sale Price", "$999,999"],
+  ["Assessed Value", "$850,000"],
+])}
 <img src="/photos/card.jpg"><img src="/sketches/card.gif">
-<table>
-${o.color ? `<tr><td>House Color:</td><td>${o.color}</td></tr>` : ""}
-${o.siding ? `<tr><td>Siding:</td><td>${o.siding}</td></tr>` : ""}
-<tr><td>Frame:</td><td>Wood</td></tr>
-${o.storeys ? `<tr><td>Stories:</td><td>${o.storeys}</td></tr>` : ""}
-<tr><td>Roof Structure:</td><td>Gable</td></tr>
-<tr><td>Roof Cover:</td><td>Asphalt</td></tr>
-<tr><td>Foundation:</td><td>Concrete</td></tr>
-<tr><td>Living Units:</td><td>1</td></tr>
-</table></body></html>`;
-const interior = (garages?: string) =>
-  `<html><body><table><tr><td>Owner of Record:</td><td>${OWNER}</td></tr>
-${garages === undefined ? "" : `<tr><td>Basement Garages:</td><td>${garages}</td></tr>`}</table></body></html>`;
+${grid([
+  ["Frame", v("Wood")],
+  ["Living units", v("1")],
+  ["House color", o.color ?? "N/A"],
+  ["Primary exterior siding", o.siding ?? "N/A"],
+  ["Second exterior siding", "N/A"],
+  ["Story height", o.storeys ?? "N/A"],
+  ["Roof structure", v("Gable")],
+  ["Roof cover", v("Asphalt Shgl")],
+  ["Foundation", v("Conc. Block")],
+])}
+</body></html>`;
+};
+/** A garage count of "" is how a home with no card yet shows it. */
+const interior = (garages: string) =>
+  `<html><body>${grid([
+    ["Owner of Record", OWNER],
+    ["# Basement garages", garages],
+  ])}</body></html>`;
 
 // Account 1 has a garage, 2 has none recorded, 3 says zero.
 const PAGES: Record<string, { ext: string; int: string }> = {
-  "1": { ext: exterior({ color: "Gray", siding: "Vinyl", storeys: "2" }), int: interior("2") },
-  "2": { ext: exterior({ color: "Cream", siding: "Brick", storeys: "1" }), int: interior() },
-  "3": { ext: exterior({ color: "BLUE", siding: "Wood", storeys: "1.5" }), int: interior("0") },
+  "1": { ext: exterior({ color: "GRAY", siding: "Vinyl", storeys: "2A" }), int: interior("2") },
+  "2": { ext: exterior({ color: "Mustard", siding: "Wood Shingle", storeys: "1T" }), int: interior("") },
+  "3": { ext: exterior({ color: "BEIGE", siding: "Clapboard", storeys: "1H" }), int: interior("0") },
+  // A card the town has not filled in yet, and a page this reader does not understand.
+  "5": { ext: exterior({}), int: interior("") },
+  "6": { ext: "<html><body><p>Maintenance</p></body></html>", int: interior("1") },
 };
 
 let server: ReturnType<typeof Bun.serve>;
@@ -84,7 +100,7 @@ beforeAll(() => {
     join(packDir, "accounts.geojson"),
     JSON.stringify({
       type: "FeatureCollection",
-      features: ["1", "2", "3", "4"].map((account, i) => ({
+      features: ["1", "2", "3", "4", "5"].map((account, i) => ({
         type: "Feature",
         properties: { account },
         geometry: { type: "Point", coordinates: [174.78 + i / 1000, -41.29] },
@@ -146,21 +162,29 @@ test("a page is reduced to the building fields; an owner name reaches no record,
   expect(result.records.map((r) => r.props)).toEqual([
     {
       account: "1",
-      house_color: "Gray",
+      house_color: "GRAY",
       siding: "Vinyl",
       storeys: "2",
-      roof_cover: "Asphalt",
+      roof_cover: "Asphalt Shgl",
       basement_garages: "2",
     },
-    { account: "2", house_color: "Cream", siding: "Brick", storeys: "1", roof_cover: "Asphalt" },
+    {
+      account: "2",
+      house_color: "Mustard",
+      siding: "Wood Shingle",
+      storeys: "1",
+      roof_cover: "Asphalt Shgl",
+    },
     {
       account: "3",
-      house_color: "BLUE",
-      siding: "Wood",
+      house_color: "BEIGE",
+      siding: "Clapboard",
       storeys: "1.5",
-      roof_cover: "Asphalt",
+      roof_cover: "Asphalt Shgl",
       basement_garages: "0",
     },
+    // Nothing filled in on the town's side yet: a record with no field, and no cache file.
+    { account: "5" },
   ]);
   const everything = [
     JSON.stringify(result),
@@ -180,8 +204,8 @@ test("a page is reduced to the building fields; an owner name reaches no record,
 
 test("a home with no basement garage count is listed as missing, never guessed", async () => {
   const { result } = await logged(() => connector().fetch(source(), { fields: FIELDS, packDir }));
-  // Account 2 gives none; 3 says zero, which is a count; 4 has no card at all.
-  expect(result.missing!.basement_garages).toEqual(["2", "4"]);
+  // Account 2 gives none (an empty value); 3 says zero, which is a count; 4 has no card at all; 5 is all N/A.
+  expect(result.missing!.basement_garages).toEqual(["2", "4", "5"]);
   expect(result.records.find((r) => r.props.account === "2")!.props).not.toHaveProperty("basement_garages");
   expect(result.records.find((r) => r.props.account === "3")!.props.basement_garages).toBe("0");
   expect(result.records.some((r) => r.props.account === "4")).toBe(false);
@@ -199,18 +223,18 @@ test("only the exterior and interior pages are asked for, once per account, then
   const first = requests.length;
   expect(first).toBeGreaterThanOrEqual(6);
 
-  // A second run reads the cache; the only requests are for the account with no card, which was
-  // never cached because a page that could not be read is tried again.
+  // A second run reads the cache; the only requests are for the account with no card and the one with
+  // nothing on it, which were never cached so that they are read again.
   requests = [];
   const second = await logged(() => connector().fetch(source(), { fields: FIELDS, packDir }));
-  expect(requests.every((r) => r.includes("AccountNumber=4&"))).toBe(true);
-  expect(second.result.records.length).toBe(3);
+  expect(requests.every((r) => /AccountNumber=[45]&/.test(r))).toBe(true);
+  expect(second.result.records.length).toBe(4);
 });
 
 test("with every card cached, a second run makes no network requests at all", async () => {
   const list = JSON.parse(readFileSync(join(packDir, "accounts.geojson"), "utf8"));
   list.features = list.features.filter(
-    (f: { properties: { account: string } }) => f.properties.account !== "4",
+    (f: { properties: { account: string } }) => !["4", "5"].includes(f.properties.account),
   );
   writeFileSync(join(packDir, "accounts.geojson"), JSON.stringify(list));
   requests = [];
@@ -311,4 +335,93 @@ test("an empty account list creates no cache folder", async () => {
   writeFileSync(join(empty, "accounts.geojson"), JSON.stringify({ type: "FeatureCollection", features: [] }));
   await logged(() => connector().fetch(source(), { fields: FIELDS, packDir: empty }));
   expect(existsSync(cacheDir)).toBe(false);
+});
+
+const only = (accounts: string[]) => {
+  const d = join(dir, `only-${accounts.join("-")}`);
+  mkdirSync(d, { recursive: true });
+  writeFileSync(
+    join(d, "accounts.geojson"),
+    JSON.stringify({
+      type: "FeatureCollection",
+      features: accounts.map((account, i) => ({
+        type: "Feature",
+        properties: { account },
+        geometry: { type: "Point", coordinates: [174.78 + i / 1000, -41.29] },
+      })),
+    }),
+  );
+  return d;
+};
+
+test("made-up pages in the town's label-and-value layout give every field, including the garage count", () => {
+  const ext = readCardPage(exterior({ color: "GREEN", siding: "Clapboard", storeys: "2A" }), EXTERIOR_LABELS);
+  expect(ext.fields).toEqual({
+    house_color: "GREEN",
+    siding: "Clapboard",
+    frame: "Wood",
+    storeys: "2",
+    roof_structure: "Gable",
+    roof_cover: "Asphalt Shgl",
+    foundation: "Conc. Block",
+    living_units: "1",
+  });
+  // The second siding is not a field of its own, and an owner is not looked for.
+  expect(JSON.stringify(ext)).not.toContain("Quimby");
+  expect(readCardPage(interior("2"), INTERIOR_LABELS).fields).toEqual({ basement_garages: "2" });
+});
+
+test("N/A and an empty value are missing: no field, so no claim", async () => {
+  const blank = readCardPage(exterior({}), EXTERIOR_LABELS);
+  expect(blank).toEqual({ fields: {}, known: 8 });
+  expect(readCardPage(interior(""), INTERIOR_LABELS)).toEqual({ fields: {}, known: 1 });
+  expect(
+    parseCardPage(`<dl><dt>Frame</dt><dd> n/a </dd><dt>Foundation</dt><dd>N/A</dd></dl>`, EXTERIOR_LABELS),
+  ).toEqual({});
+  // Through the connector the count is listed as missing and the record carries no such property.
+  rmSync(cacheDir, { recursive: true, force: true });
+  const { result } = await logged(() =>
+    connector().fetch(source(), { fields: FIELDS, packDir: only(["2", "5"]) }),
+  );
+  const two = result.records.find((r) => r.props.account === "2")!.props;
+  expect(result.missing!.basement_garages).toContain("2");
+  expect(two).not.toHaveProperty("basement_garages");
+  const five = result.records.find((r) => r.props.account === "5")!.props;
+  expect(Object.keys(five)).toEqual(["account"]);
+  expect(JSON.stringify(result)).not.toContain("N/A");
+});
+
+test("2A, 2T, 2H, 1A, 1T and 1H become 2, 2, 2.5, 1, 1 and 1.5 storeys", () => {
+  const read = (v: string) =>
+    parseCardPage(`<dl><dt>Story height</dt><dd>${v}</dd></dl>`, EXTERIOR_LABELS).storeys;
+  expect(["2A", "2T", "2H", "1A", "1T", "1H"].map(read)).toEqual(["2", "2", "2.5", "1", "1", "1.5"]);
+  expect(["2", "3", "N/A", "", "2X", "A"].map(read)).toEqual([
+    "2",
+    "3",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+  ]);
+});
+
+test("a page with no known label fails the ingest and leaves no cache file; a card of only N/A leaves none either", async () => {
+  rmSync(cacheDir, { recursive: true, force: true });
+  await expect(
+    logged(() => connector().fetch(source(), { fields: FIELDS, packDir: only(["6", "1"]) })),
+  ).rejects.toThrow(/1 account could not be read/);
+  // The readable card is kept; the misunderstood page and the empty card are not.
+  const files = () => readdirSync(siteCache()).sort();
+  expect(files()).toEqual(["1.json"]);
+  await logged(() => connector().fetch(source(), { fields: FIELDS, packDir: only(["5"]) }));
+  expect(files()).toEqual(["1.json"]);
+  // A cache file from an earlier reader holding nothing is read again, not trusted.
+  writeFileSync(
+    join(siteCache(), "2.json"),
+    JSON.stringify({ account: "2", read: "2026-01-01", fields: {} }),
+  );
+  requests = [];
+  const again = await logged(() => connector().fetch(source(), { fields: FIELDS, packDir: only(["2"]) }));
+  expect(requests.length).toBe(2);
+  expect(again.result.records[0]!.props.house_color).toBe("Mustard");
 });

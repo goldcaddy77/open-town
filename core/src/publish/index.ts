@@ -49,6 +49,38 @@ interface LayerRow {
 /** Keys an entity under a detail cap keeps: its public-record massing, nothing estimated or contributed. */
 const MASSING = /^height\./;
 
+interface SourceRow {
+  key: string;
+  title: string;
+  publisher: string;
+  license: string;
+  license_url: string | null;
+  redistribution: string;
+  attribution: string;
+  url: string | null;
+}
+
+/** One credit per source key: two packs that read the same source (a public layer and a private copy of it) are credited once. */
+export function attributionOf(sources: SourceRow[], forbidden: Set<string>) {
+  const seen = new Set<string>();
+  return sources
+    .filter((s) => {
+      if (forbidden.has(s.key) || seen.has(s.key)) return false;
+      seen.add(s.key);
+      return true;
+    })
+    .map((s) => ({
+      key: s.key,
+      title: s.title,
+      publisher: s.publisher,
+      license: s.license,
+      license_url: s.license_url,
+      redistribution: s.redistribution,
+      attribution: s.attribution,
+      url: s.url,
+    }));
+}
+
 export async function publishTown(
   sql: Sql,
   townId: string,
@@ -81,7 +113,7 @@ export async function publishTown(
   const sources =
     await sql`SELECT s.key, s.title, s.publisher, s.url, s.attribution, l.id AS license, l.url AS license_url,
       l.redistribution
-    FROM sources s JOIN licenses l ON l.id = s.license_id WHERE s.pack_version_id IN ${sql(versionIds)} ORDER BY s.key`;
+    FROM sources s JOIN licenses l ON l.id = s.license_id WHERE s.pack_version_id IN ${sql(versionIds)} ORDER BY s.key, s.pack_version_id`;
   const forbidden = new Set(
     sources.filter((s) => s.redistribution === "forbidden").map((s) => s.key as string),
   );
@@ -292,18 +324,7 @@ export async function publishTown(
     chunks: index,
     features: features.map((f) => ({ id: f.feature_id, settings: f.settings })),
     settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !k.startsWith("estimate."))),
-    attribution: sources
-      .filter((s) => !forbidden.has(s.key))
-      .map((s) => ({
-        key: s.key,
-        title: s.title,
-        publisher: s.publisher,
-        license: s.license,
-        license_url: s.license_url,
-        redistribution: s.redistribution,
-        attribution: s.attribution,
-        url: s.url,
-      })),
+    attribution: attributionOf(sources as unknown as SourceRow[], forbidden),
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
   });
   const ref = await put(manifest);

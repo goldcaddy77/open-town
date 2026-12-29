@@ -49,7 +49,9 @@
             "green": "#9fb09b",
             "brown": "#8b705b",
             "red": "#a65f50",
-            "black": "#4b4b4d"
+            "black": "#4b4b4d",
+            "mustard": "#cfae5c",
+            "orange": "#c98a55"
           }
         },
         "wall.color_word": {
@@ -76,26 +78,6 @@
         "wall.siding_word": {
           "from": "siding"
         },
-        "stories": {
-          "from": "storeys",
-          "type": "number"
-        },
-        "roof.color": {
-          "from": "roof_cover",
-          "map": {
-            "asphalt": "#4d4f55",
-            "asph/fgls/cmp": "#4d4f55",
-            "asphalt shingle": "#4d4f55",
-            "composition": "#4d4f55",
-            "slate": "#5d646b",
-            "wood": "#6b5b4b",
-            "wood shingle": "#6b5b4b",
-            "metal": "#7b8085",
-            "tile": "#9b5c46",
-            "rubber": "#3f4146",
-            "membrane": "#3f4146"
-          }
-        },
         "roof.cover": {
           "from": "roof_cover"
         },
@@ -108,11 +90,15 @@
         "building.foundation": {
           "from": "foundation"
         },
-        "building.living_units": {
+        "home.storeys": {
+          "from": "storeys",
+          "type": "number"
+        },
+        "home.living_units": {
           "from": "living_units",
           "type": "integer"
         },
-        "basement.garages": {
+        "home.garages": {
           "from": "basement_garages",
           "type": "integer"
         }
@@ -157,22 +143,6 @@
     },
     {
       "entity_kind": "building",
-      "key": "stories",
-      "via": "contains",
-      "from_key": "stories",
-      "rule": "unanimous_or_disputed",
-      "strength": "source"
-    },
-    {
-      "entity_kind": "building",
-      "key": "roof.color",
-      "via": "contains",
-      "from_key": "roof.color",
-      "rule": "unanimous_or_disputed",
-      "strength": "source"
-    },
-    {
-      "entity_kind": "building",
       "key": "roof.cover",
       "via": "contains",
       "from_key": "roof.cover",
@@ -205,18 +175,29 @@
     },
     {
       "entity_kind": "building",
+      "key": "stories",
+      "via": "contains",
+      "from_key": "home.storeys",
+      "rule": "sole",
+      "to_kind": "card",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
       "key": "building.living_units",
       "via": "contains",
-      "from_key": "building.living_units",
-      "rule": "unanimous_or_disputed",
+      "from_key": "home.living_units",
+      "rule": "sole",
+      "to_kind": "card",
       "strength": "source"
     },
     {
       "entity_kind": "building",
       "key": "basement.garages",
       "via": "contains",
-      "from_key": "basement.garages",
-      "rule": "unanimous_or_disputed",
+      "from_key": "home.garages",
+      "rule": "sole",
+      "to_kind": "card",
       "strength": "source"
     }
   ],

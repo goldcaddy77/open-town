@@ -256,13 +256,20 @@ export function applyDerive(
   for (const rule of rules) {
     const targets = new Map<string, string[]>();
     for (const l of links)
-      if (l.rel === rule.via && kinds.get(l.from) === rule.entity_kind) {
+      if (
+        l.rel === rule.via &&
+        kinds.get(l.from) === rule.entity_kind &&
+        (!rule.to_kind || kinds.get(l.to) === rule.to_kind)
+      ) {
         let t = targets.get(l.from);
         if (!t) targets.set(l.from, (t = []));
         t.push(l.to);
       }
     const strong = rule.strength === "source";
-    for (const [from, tos] of targets) {
+    for (const [from, linked] of targets) {
+      const tos = [...new Set(linked)];
+      // One record describes one home: with two or more linked, the entity keeps what it has.
+      if (rule.rule === "sole" && tos.length !== 1) continue;
       // A derived copy only fills a gap; a copy as strong as its source competes with what is there.
       if (!strong && base.get(from)?.has(rule.key)) continue;
       let cands = tos

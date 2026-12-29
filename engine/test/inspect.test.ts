@@ -67,7 +67,11 @@ test("a corrected number in the title names its source and date, and the town's 
       _id: "e1",
       _kind: "building",
       "address.label": "1A ORCHARD WAY",
-      homes: { arrangement: "side_by_side", estimated: [], homes: [home("11 ORCHARD WAY"), home("13 ORCHARD WAY")] },
+      homes: {
+        arrangement: "side_by_side",
+        estimated: [],
+        homes: [home("11 ORCHARD WAY"), home("13 ORCHARD WAY")],
+      },
       _p: { "address.label": ["seen", "high", "visit", "2026-11-20"] },
     },
   } as unknown as ChunkFeature;
@@ -75,4 +79,71 @@ test("a corrected number in the title names its source and date, and the town's 
   expect(i.title).toBe("1A Orchard Way");
   expect(i.notes).toContain("Address: Seen on site, Field visit, 20 Nov 2026.");
   expect(i.homes).toEqual([]);
+});
+
+test("a tapped house gives the town's words for colour and siding, with the card named as the source", () => {
+  const manifest = {
+    attribution: [{ key: "cards", title: "Testville property cards" }],
+    attributes: { "wall.color": { label: "Wall colour" }, "wall.material": { label: "Wall material" } },
+    settings: {},
+    frame: { origin: { lon: 0, lat: 0, h_m: 0 } },
+  } as unknown as ReleaseManifest;
+  const layer = {
+    key: "structures",
+    title: "Buildings",
+    inspect: { title: "House", rows: ["wall.color", "wall.material"] },
+  };
+  const feature = (p: object, prov: object) =>
+    ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [0, 0] },
+      properties: { _id: "e1", _kind: "building", ...p, _p: prov },
+    }) as unknown as ChunkFeature;
+  const card = {
+    "wall.color": "#9fb09b",
+    "wall.color_word": "GREEN",
+    "wall.material": "wood",
+    "wall.siding_word": "Vinyl",
+  };
+  const recorded = ["recorded", "medium", "cards"];
+  const rows = inspectFeature(
+    manifest,
+    layer as never,
+    feature(card, {
+      "wall.color": recorded,
+      "wall.color_word": recorded,
+      "wall.material": recorded,
+      "wall.siding_word": recorded,
+    }),
+  ).rows;
+  expect(rows.map((r) => [r.label, r.value, r.provenance, r.estimated])).toEqual([
+    ["Wall colour", "Green", "Recorded, testville property cards", false],
+    ["Wall material", "Vinyl", "Recorded, testville property cards", false],
+  ]);
+  // A house with no card still shows its estimates, and says so.
+  const estimated = ["estimated", "low", null];
+  const none = inspectFeature(
+    manifest,
+    layer as never,
+    feature(
+      { "wall.color": "#e9e4d8", "wall.material": "wood" },
+      { "wall.color": estimated, "wall.material": estimated },
+    ),
+  ).rows;
+  expect(none.map((r) => [r.value, r.estimated])).toEqual([
+    ["#E9E4D8", true],
+    ["Wood", true],
+  ]);
+  // Something seen on the house outranks the town's word.
+  const seen = inspectFeature(
+    manifest,
+    layer as never,
+    feature(card, {
+      "wall.color": ["seen", "high", null, "2026-12-01"],
+      "wall.color_word": recorded,
+      "wall.material": recorded,
+      "wall.siding_word": recorded,
+    }),
+  ).rows;
+  expect(seen[0]!.value).toBe("#9FB09B");
 });

@@ -12,16 +12,16 @@ import type { Connector, SourceRecord } from "./index";
 /** Field name -> the labels a page may show it under (compared in lower case, without a colon). */
 export const EXTERIOR_LABELS: Record<string, string[]> = {
   house_color: ["house color", "exterior color", "color"],
-  siding: ["siding", "exterior siding", "exterior wall"],
+  siding: ["primary exterior siding", "siding", "exterior siding", "exterior wall"],
   frame: ["frame"],
-  storeys: ["stories", "storeys", "story height"],
+  storeys: ["story height", "stories", "storeys"],
   roof_structure: ["roof structure"],
   roof_cover: ["roof cover"],
   foundation: ["foundation"],
   living_units: ["living units"],
 };
 export const INTERIOR_LABELS: Record<string, string[]> = {
-  basement_garages: ["basement garages", "number of basement garages", "bsmt garages"],
+  basement_garages: ["# basement garages", "basement garages", "number of basement garages", "bsmt garages"],
 };
 /** Every field this connector can ever emit; a mapped field outside it is simply never present. */
 export const CARD_FIELDS = [...Object.keys(EXTERIOR_LABELS), ...Object.keys(INTERIOR_LABELS)];
@@ -50,15 +50,56 @@ const NUMERIC: Record<string, RegExp> = {
   living_units: /^\d+$/,
   basement_garages: /^\d+$/,
 };
+/** What a page shows for a value it does not have. */
+const PLACEHOLDER = /^n\s*\/\s*a$/i;
 
 /**
- * The allowed fields of one page: the cell after a known label, in the same table row, is its value.
- * Only innermost cells count (a layout table wrapping a data table adds no text to a label), and a
- * label at the end of a row never reads the next row. Nothing else is kept.
+ * The roll's story height: a number, then sometimes a letter. A (attic) and T (a finished top floor
+ * counted whole) add nothing; H (half) adds a half. A plain number is kept as written.
  */
-export function parseCardPage(html: string, labels: Record<string, string[]>): Record<string, string> {
+export function storeysOf(raw: string): string | undefined {
+  const t = raw.trim();
+  if (/^\d+(?:\.\d+)?$/.test(t)) return t;
+  const m = /^(\d+)([ATHath])$/.exec(t);
+  if (!m) return undefined;
+  return m[2]!.toUpperCase() === "H" ? String(Number(m[1]) + 0.5) : String(Number(m[1]));
+}
+
+export interface CardPage {
+  /** The allowed fields the page gave. */
+  fields: Record<string, string>;
+  /** How many known labels the page showed, with a value or without. Zero: a page this reader does not understand. */
+  known: number;
+}
+
+/**
+ * The allowed fields of one page. A label and its value come from a definition list (a `dt` and the
+ * `dd` after it) or from a table row (the cell after a known label, in the same row). Only innermost
+ * cells count (a layout table wrapping a data table adds no text to a label), and a label at the end
+ * of a row never reads the next row. A placeholder or an empty value is no value. Nothing else is kept.
+ */
+export function readCardPage(html: string, labels: Record<string, string[]>): CardPage {
   const wanted = new Map<string, string>();
   for (const [field, names] of Object.entries(labels)) for (const n of names) wanted.set(n, field);
+  const norm = (c: string) => c.toLowerCase().replace(/\s*:\s*$/, "");
+  const out: Record<string, string> = {};
+  let known = 0;
+  const take = (label: string, raw: string) => {
+    const field = wanted.get(norm(label));
+    if (!field) return;
+    known++;
+    if (field in out) return;
+    if (wanted.has(norm(raw)) || PLACEHOLDER.test(raw) || !SAFE_VALUE.test(raw)) return;
+    const value = field === "storeys" ? storeysOf(raw) : raw;
+    if (value === undefined || (NUMERIC[field] && !NUMERIC[field]!.test(value))) return;
+    out[field] = value;
+  };
+
+  for (const m of html.matchAll(
+    /<dt\b[^>]*>((?:(?!<dt\b)[\s\S])*?)<\/dt\s*>\s*<dd\b[^>]*>([\s\S]*?)<\/dd\s*>/gi,
+  ))
+    take(cellText(m[1]!), cellText(m[2]!));
+
   // Each cell takes the id of its exact enclosing <tr> (a stack, so a nested table's row never reaches
   // a sibling outer cell); a cell outside any row gets an id no other cell shares.
   const stack: number[] = [];
@@ -79,18 +120,17 @@ export function parseCardPage(html: string, labels: Record<string, string[]>): R
     text: cellText(m[1]!),
     row: rowAt.get(m.index!)!,
   }));
-  const norm = (c: string) => c.toLowerCase().replace(/\s*:\s*$/, "");
-  const out: Record<string, string> = {};
-  for (let i = 0; i < cells.length - 1; i++) {
-    const field = wanted.get(norm(cells[i]!.text));
-    if (!field || field in out || cells[i + 1]!.row !== cells[i]!.row) continue;
-    const value = cells[i + 1]!.text;
-    if (wanted.has(norm(value)) || !SAFE_VALUE.test(value)) continue;
-    if (NUMERIC[field] && !NUMERIC[field]!.test(value)) continue;
-    out[field] = value;
+  for (let i = 0; i < cells.length; i++) {
+    if (!wanted.has(norm(cells[i]!.text))) continue;
+    const next = cells[i + 1];
+    if (next && next.row === cells[i]!.row) take(cells[i]!.text, next.text);
+    else known++;
   }
-  return out;
+  return { fields: out, known };
 }
+
+export const parseCardPage = (html: string, labels: Record<string, string[]>): Record<string, string> =>
+  readCardPage(html, labels).fields;
 
 interface CardFile {
   account: string;
@@ -150,6 +190,7 @@ export function createCardConnector(deps: CardDeps): Connector {
       const note = (field: string, account: string) => (missing[field] ??= []).push(account);
       const seen = new Set<string>();
       let latest = "";
+      let unread = 0;
       for (const f of list.features ?? []) {
         const account = String(f.properties?.account ?? "").trim();
         if (!ACCOUNT.test(account) || seen.has(account) || !f.geometry) continue;
@@ -158,6 +199,11 @@ export function createCardConnector(deps: CardDeps): Connector {
         let card: CardFile | null = existsSync(file)
           ? (JSON.parse(readFileSync(file, "utf8")) as CardFile)
           : null;
+        if (card) {
+          // A file from an earlier reader may hold a placeholder as a word, or nothing at all: neither counts.
+          for (const [k, v] of Object.entries(card.fields)) if (PLACEHOLDER.test(v)) delete card.fields[k];
+          if (!Object.keys(card.fields).length) card = null;
+        }
         if (!card) {
           const [ext, int] = [await get("Exterior", account), await get("Interior", account)];
           if (ext === null && int === null) {
@@ -165,16 +211,24 @@ export function createCardConnector(deps: CardDeps): Connector {
             for (const k of asked) note(k, account);
             continue;
           }
+          const pages = [
+            ext === null ? null : readCardPage(ext, EXTERIOR_LABELS),
+            int === null ? null : readCardPage(int, INTERIOR_LABELS),
+          ];
+          // A page with none of the known labels is not an empty card: nothing is kept, and the run says so.
+          if (pages.some((p) => p && p.known === 0)) {
+            unread++;
+            for (const k of asked) note(k, account);
+            continue;
+          }
           card = {
             account,
             read: deps.today(),
-            fields: {
-              ...parseCardPage(ext ?? "", EXTERIOR_LABELS),
-              ...parseCardPage(int ?? "", INTERIOR_LABELS),
-            },
+            fields: { ...pages[0]?.fields, ...pages[1]?.fields },
           };
-          // A page that could not be read is tried again next run, so a lapse never sticks.
-          if (ext !== null && int !== null) {
+          // A page that could not be read is tried again next run, so a lapse never sticks; so is a
+          // card with nothing on it yet, which is read again once the town fills it in.
+          if (ext !== null && int !== null && Object.keys(card.fields).length) {
             mkdirSync(cacheDir, { recursive: true });
             writeFileSync(file, `${JSON.stringify(card)}\n`);
           }
@@ -185,6 +239,10 @@ export function createCardConnector(deps: CardDeps): Connector {
         for (const k of fields) if (k in card.fields) props[k] = card.fields[k];
         records.push({ props, geometry: f.geometry });
       }
+      if (unread)
+        throw new Error(
+          `source ${source.key}: ${unread} account${unread === 1 ? "" : "s"} could not be read: the page has none of the known labels`,
+        );
       return {
         records,
         editedAt: latest ? new Date(`${latest}T00:00:00Z`) : null,

@@ -221,7 +221,48 @@ export function wallPlanes({ vertices: v, index: f }, { base, h }, stories, esti
   return { faces, levels };
 }
 
-export function wallTriangles(faces, modern, plain, aux, emit) {
+// Keep the part of a convex polygon where f(point) >= 0, and the part where it is not.
+function clipBy(poly, f) {
+  const inside = [], outside = [], eps = 1e-9;
+  let sawIn = false, sawOut = false;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length], u = f(a), v = f(b);
+    // A vertex on the line belongs to both sides.
+    if (u > eps) { inside.push(a); sawIn = true; }
+    else if (u < -eps) { outside.push(a); sawOut = true; }
+    else { inside.push(a); outside.push(a); }
+    if ((u > eps && v < -eps) || (u < -eps && v > eps)) {
+      const m = a.map((x, k) => x + ((b[k] - x) * u) / (u - v));
+      inside.push(m);
+      outside.push(m);
+    }
+  }
+  // A side with nothing strictly on it is only the boundary: no polygon.
+  return { inside: sawIn ? inside : [], outside: sawOut ? outside : [] };
+}
+const fan = (poly) => poly.slice(2).map((_, j) => [poly[0], poly[j + 1], poly[j + 2]]);
+
+// The tile columns a door stands in, for a wall of `count` tile columns (doors are
+// { x, y, half } in engine units, half the door's width).
+function doorBays(reg, ref, w, count, doors) {
+  const out = [];
+  for (const d of doors) {
+    if (Math.abs((d.x - ref[0]) * reg.nx + (d.y - ref[1]) * reg.ny) > 1) continue;
+    // A door faces its own wall, not the one running past its corner.
+    if (Number.isFinite(d.nx) && Math.abs(d.nx * reg.nx + d.ny * reg.ny) < 0.7) continue;
+    const u = ((d.x * reg.ny - d.y * reg.nx - reg.min) * count) / Math.max(w, 0.01);
+    const m = (d.half * count) / Math.max(w, 0.01) + 0.05;
+    if (u < -m || u > count + m) continue;
+    out.push([Math.floor(u - m), Math.ceil(u + m)]);
+  }
+  return out;
+}
+
+/**
+ * `doors` keeps a door from covering part of a window: the ground-floor tile columns a door
+ * stands in are drawn without windows (the window is dropped, never the door).
+ */
+export function wallTriangles(faces, modern, plain, aux, emit, doors = []) {
   for (const [pts, s, reg] of faces) {
     const w = reg.max - reg.min,
       count = Math.max(1, Math.round(w / (modern ? 6.4 : 8.3)));
@@ -235,8 +276,31 @@ export function wallTriangles(faces, modern, plain, aux, emit) {
       // The window cutoff is an eave for the lower face only.
       emit(tri, uv, noWindows, reg, noWindows && reg.cut < reg.hi ? 0 : reg.cut);
     }
+    const windowed = (tri) => {
+      const bays = doors.length ? doorBays(reg, tri[0], w, count, doors) : [];
+      if (!bays.length) return paint(tri, false);
+      const u = (p) => ((p[0] * reg.ny - p[1] * reg.nx - reg.min) * count) / Math.max(w, 0.01);
+      const ground = 0.52 + reg.band;
+      let rest = [tri];
+      for (const [a, b] of bays) {
+        const next = [];
+        for (const t of rest) {
+          let cur = t;
+          for (const f of [(p) => u(p) - a, (p) => b - u(p), (p) => ground - p[2]]) {
+            const c = clipBy(cur, f);
+            for (const o of fan(c.outside)) next.push(o);
+            cur = c.inside;
+            if (cur.length < 3) break;
+          }
+          if (cur.length >= 3) for (const o of fan(cur)) paint(o, true);
+        }
+        rest = next;
+      }
+      for (const t of rest) paint(t, false);
+    };
     if (plain || blank || aux || reg.cut >= reg.hi) {
-      paint(pts, blank);
+      if (blank) paint(pts, true);
+      else windowed(pts);
       continue;
     }
     for (const top of [true, false]) {
@@ -249,7 +313,11 @@ export function wallTriangles(faces, modern, plain, aux, emit) {
         if (top ? u >= 0 : u <= 0) poly.push(a);
         if (u * v < 0) poly.push(a.map((x, k) => x + ((b[k] - x) * u) / (u - v)));
       }
-      for (let j = 2; j < poly.length; j++) paint([poly[0], poly[j - 1], poly[j]], top);
+      for (let j = 2; j < poly.length; j++) {
+        const tri = [poly[0], poly[j - 1], poly[j]];
+        if (top) paint(tri, true);
+        else windowed(tri);
+      }
     }
   }
 }
@@ -274,12 +342,12 @@ export function buildShells(input) {
   }
   const roof = (pts, shade) => emit(pts, roofUV(pts), ROOF, shade);
   const wall = (pts, uv, blank, reg, eave) => emit(pts, uv, blank ? BLANK : WALL, undefined, eave);
-  for (const { row, model, footprint, height, stories, estimate, modern, building } of input) {
+  for (const { row, model, footprint, height, stories, estimate, modern, building, doors } of input) {
     const shape = model ?? extrude(footprint, height);
     const size = dimensions(shape);
     const start = surfaces.length;
     const { faces } = wallPlanes(shape, size, stories, estimate, null, roof);
-    wallTriangles(faces, modern, false, !building || size.h < 7, wall);
+    wallTriangles(faces, modern, false, !building || size.h < 7, wall, doors);
     rows.set(row, { ...size, start, end: surfaces.length });
   }
   return { rows, vertices: new Float32Array(vertices), surfaces: new Uint8Array(surfaces), eaves: new Float32Array(eaves) };
