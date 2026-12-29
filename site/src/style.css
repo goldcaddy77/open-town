@@ -264,7 +264,8 @@ button {
 .perf {
   position: absolute;
   right: 10px;
-  bottom: calc(var(--safe-b) + 10px);
+  bottom: calc(var(--safe-b) + 156px);
+  max-width: calc(100vw - 20px);
   margin: 0;
   padding: 6px 8px;
   border-radius: 6px;

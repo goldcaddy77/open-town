@@ -1,0 +1,143 @@
+// The parts of every described house of a layer, drawn at the detail level its distance from the camera gives
+// (see `levelAt`): one merged mesh per level, each drawing only the houses now at that level, so draw calls
+// follow the number of levels, never the number of houses. Like `TreeLevels` it is a `THREE.LOD`, so the
+// renderer updates it, and picking follows what is drawn.
+import * as THREE from "three";
+import type { PickedPart } from "../feature";
+import type { HouseBuilt } from "../house/build";
+import { levelAt } from "../scene/detail";
+import type { Level } from "../scene/geometry";
+
+/** How far the camera moves before houses are sorted into levels again, metres. */
+export const MOVE_M = 2;
+
+export interface LevelledHouse {
+  owner: number;
+  /** The house built at each level, 0 to 2. */
+  built: [HouseBuilt, HouseBuilt, HouseBuilt];
+  parts: [PickedPart[], PickedPart[], PickedPart[]];
+}
+
+interface Slice {
+  /** The first triangle of each house in this level's arrays, and one past the last. */
+  start: number[];
+  end: number[];
+  mesh: THREE.Mesh;
+  /** Per drawn triangle: its place in the arrays. */
+  drawnTri: number[];
+  owners: number[];
+  parts: (PickedPart | null)[];
+}
+
+export class HouseLevels extends THREE.LOD {
+  private slices: Slice[] = [];
+  private current: (Level | null)[];
+  private centres: [number, number][];
+  private last: THREE.Vector3 | null = null;
+
+  constructor(
+    private houses: LevelledHouse[],
+    material: THREE.Material,
+    lowPower: boolean,
+  ) {
+    super();
+    this.name = "house-parts";
+    this.current = houses.map(() => null);
+    this.centres = houses.map((h) => centreOf(h.built[0]));
+    for (const level of [0, 1, 2] as const) this.slices.push(this.slice(level, material, lowPower));
+  }
+
+  private slice(level: Level, material: THREE.Material, lowPower: boolean): Slice {
+    const pos: number[] = [];
+    const col: number[] = [];
+    const owners: number[] = [];
+    const parts: (PickedPart | null)[] = [];
+    const start: number[] = [];
+    const end: number[] = [];
+    for (const h of this.houses) {
+      const m = h.built[level].mesh;
+      start.push(owners.length);
+      for (const t of m.tags) parts.push(t >= 0 ? (h.parts[level][t] ?? null) : null);
+      for (const x of m.pos) pos.push(x);
+      for (const x of m.col) col.push(x);
+      for (let t = 0; t < m.size; t++) owners.push(h.owner);
+      end.push(owners.length);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    g.computeVertexNormals();
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(0), 1));
+    const mesh = new THREE.Mesh(g, material);
+    mesh.name = `house-parts-L${level}`;
+    mesh.castShadow = !lowPower;
+    mesh.receiveShadow = true;
+    mesh.frustumCulled = false;
+    mesh.visible = false;
+    this.add(mesh);
+    return { start, end, mesh, drawnTri: [], owners, parts };
+  }
+
+  /** The meshes to pick on, and which house and part a face of each belongs to. */
+  pickables() {
+    return this.slices.map((s) => ({
+      mesh: s.mesh,
+      owner: (face: number) => (s.drawnTri[face] === undefined ? -1 : (s.owners[s.drawnTri[face]!] ?? -1)),
+      part: (face: number) => (s.drawnTri[face] === undefined ? null : (s.parts[s.drawnTri[face]!] ?? null)),
+    }));
+  }
+
+  /** The level each house is drawn at now, in input order. */
+  drawnLevels(): (Level | null)[] {
+    return [...this.current];
+  }
+
+  /** Sorts every house into its level for an eye at (x, z) in this object's own frame; null puts all at 0. */
+  partition(eye: [number, number] | null) {
+    const chosen: number[][] = [[], [], []];
+    this.houses.forEach((_, i) => {
+      const c = this.centres[i]!;
+      const d = eye ? Math.hypot(c[0] - eye[0], c[1] - eye[1]) : 0;
+      const level = levelAt(d, this.current[i]!);
+      this.current[i] = level;
+      chosen[level]!.push(i);
+    });
+    this.slices.forEach((s, level) => {
+      s.drawnTri = [];
+      for (const i of chosen[level]!)
+        for (let t = s.start[i]!; t < s.end[i]!; t++) {
+          s.drawnTri.push(t);
+        }
+      const index = new Uint32Array(s.drawnTri.length * 3);
+      s.drawnTri.forEach((t, n) => {
+        index[n * 3] = t * 3;
+        index[n * 3 + 1] = t * 3 + 1;
+        index[n * 3 + 2] = t * 3 + 2;
+      });
+      s.mesh.geometry.setIndex(new THREE.BufferAttribute(index, 1));
+      s.mesh.visible = index.length > 0;
+    });
+  }
+
+  override update(camera: THREE.Camera) {
+    const at = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    this.worldToLocal(at);
+    if (this.last && this.last.distanceTo(at) < MOVE_M) return;
+    this.last = at;
+    this.partition([at.x, at.z]);
+  }
+}
+
+/** Where a house stands in its frame: the middle of its triangles, east and south. */
+function centreOf(b: HouseBuilt): [number, number] {
+  const p = b.mesh.pos;
+  if (!p.length) return [0, 0];
+  let x = 0;
+  let z = 0;
+  for (let i = 0; i < p.length; i += 3) {
+    x += p[i]!;
+    z += p[i + 2]!;
+  }
+  const n = p.length / 3;
+  return [x / n, z / n];
+}

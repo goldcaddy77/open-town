@@ -52,7 +52,7 @@ export interface SceneCounts {
   levels: Level[];
 }
 
-/** Counts a scene whose homes are each seen from `distance_m(home)` at the level that distance gives. */
+/** Counts a scene whose homes are each seen from `levelOf` at the level that distance gives. */
 export function countScene(houses: readonly SceneHouse[], levelOf: (h: SceneHouse) => Level): SceneCounts {
   const cells = new Set<string>();
   const homes: number[] = [];
@@ -70,9 +70,14 @@ export function countScene(houses: readonly SceneHouse[], levelOf: (h: SceneHous
 }
 
 export interface Measured {
+  /** Compressed transfer of the first view, KB. */
+  transferFirstKb?: number;
   transferKb?: number;
   shellKb?: number;
   firstFrameS?: number;
+  /** Seconds until every home within 60 m, and every home, is at full detail. */
+  detailNearS?: number;
+  detailAllS?: number;
   longTasksOver50?: number;
   drawCalls?: number;
   triangles?: number;
@@ -91,7 +96,7 @@ export interface BudgetRow {
   ok: boolean | null;
 }
 
-/** One row per line of the budget table that a page can count; null where it was not measured. */
+/** One row per line of the budget table; null where it was not measured. */
 export function budgetRows(m: Measured, phone: boolean): BudgetRow[] {
   const side = phone ? "phone" : "desktop";
   const row = (name: string, value: number | undefined, limit: number, kind: "max" | "min" = "max") => ({
@@ -102,9 +107,12 @@ export function budgetRows(m: Measured, phone: boolean): BudgetRow[] {
     ok: value === undefined ? null : kind === "max" ? value <= limit : value >= limit,
   });
   return [
+    row("transfer, first view (KB)", m.transferFirstKb, BUDGET.transfer_first_mb * 1024),
     row("transfer, area (KB)", m.transferKb, BUDGET.transfer_area_mb * 1024),
     row("shell script (KB)", m.shellKb, BUDGET.shell_kb),
     row("first frame (s)", m.firstFrameS, BUDGET.first_frame_s),
+    row("full detail within 60 m (s)", m.detailNearS, BUDGET.detail_near_s),
+    row("full detail, everything (s)", m.detailAllS, BUDGET.detail_all_s),
     row("tasks over 50 ms", m.longTasksOver50, 0),
     row(`draw calls, ${side}`, m.drawCalls, BUDGET.draw_calls[side]),
     row(`triangles, ${side}`, m.triangles, BUDGET.triangles[side]),

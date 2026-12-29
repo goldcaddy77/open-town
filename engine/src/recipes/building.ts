@@ -11,8 +11,10 @@ import { buildHouse, type HouseBuilt } from "../house/build";
 import { snapBearing } from "../house/frame";
 import { roofOverride } from "../house/roof";
 import { partEstimated, partSentence, partTitle } from "../house/words";
+import type { Level } from "../scene/geometry";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
+import { HouseLevels, type LevelledHouse } from "./house-levels";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
 
 const facadeCache = new Map<string, THREE.Material>();
@@ -85,7 +87,7 @@ export const building = defineRecipe({
     const looks: { kind: string; variant: number; wall: THREE.Color; roof: THREE.Color }[] = [];
     const owners: number[] = [];
     const solids: Solid[] = [];
-    const houses: { built: HouseBuilt; owner: number }[] = [];
+    const houses: LevelledHouse[] = [];
     features.forEach((f, i) => {
       const p = f.properties;
       const base = num(f, spec, "base", "height.base_elevation_m") ?? 0;
@@ -114,15 +116,20 @@ export const building = defineRecipe({
           ridge_bearing_deg: ringRidge,
         });
         if (!model.vertices.length) continue;
-        const built = houseOf(
-          f,
-          ring,
-          (eave ?? top) - base,
-          top - base,
-          { form: model.fellBack ? "flat" : ringRoof, ridge_bearing_deg: ringRidge },
-          ctx.settings["estimate.foundation_m"],
-        );
-        if (built) houses.push({ built, owner: i });
+        const eaveM = (eave ?? top) - base;
+        const roofOf = { form: model.fellBack ? ("flat" as const) : ringRoof, ridge_bearing_deg: ringRidge };
+        const foundation = ctx.settings["estimate.foundation_m"];
+        const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0);
+        const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1);
+        const far = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 2);
+        if (built && near && far) {
+          const all = [built, near, far] as LevelledHouse["built"];
+          houses.push({
+            owner: i,
+            built: all,
+            parts: all.map((b) => pickedParts(b)) as LevelledHouse["parts"],
+          });
+        }
         const stories = typeof p.stories === "number" ? (p.stories as number) : undefined;
         inputs.push({
           row: inputs.length,
@@ -208,14 +215,10 @@ export const building = defineRecipe({
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
-    const mesh = houseMesh(houses, ctx.lowPower);
-    if (mesh) {
-      root.add(mesh.mesh);
-      pickables.push({
-        mesh: mesh.mesh,
-        owner: (face) => mesh.owners[face] ?? -1,
-        part: (face) => mesh.parts[face] ?? null,
-      });
+    if (houses.length) {
+      const levels = new HouseLevels(houses, houseMaterial(), ctx.lowPower);
+      root.add(levels);
+      pickables.push(...levels.pickables());
     }
     return { object: root, pickables, features, solids };
   },
@@ -229,6 +232,7 @@ function houseOf(
   top_m: number,
   roof: { form: RoofForm; ridge_bearing_deg: number | null },
   foundation_m: unknown,
+  level: Level,
 ): HouseBuilt | null {
   const p = f.properties;
   if (p.house === undefined || p.house === null) return null;
@@ -247,50 +251,29 @@ function houseOf(
       (h) => h.span,
     ),
     foundation_m: typeof foundation_m === "number" ? foundation_m : 0.6,
+    level,
   });
 }
 
-/** One mesh for every described house of the layer, each triangle answering to its building. */
-function houseMesh(
-  houses: { built: HouseBuilt; owner: number }[],
-  lowPower: boolean,
-): { mesh: THREE.Mesh; owners: number[]; parts: (PickedPart | null)[] } | null {
-  const pos: number[] = [];
-  const col: number[] = [];
-  const owners: number[] = [];
-  const parts: (PickedPart | null)[] = [];
-  for (const { built, owner } of houses) {
-    const picked = built.drawn.map(
-      (d): PickedPart => ({
-        id: d.part.id,
-        title: partTitle(d.part),
-        how: partSentence(d.how),
-        estimated: partEstimated(d.how),
-      }),
-    );
-    for (const t of built.mesh.tags) parts.push(t >= 0 ? (picked[t] ?? null) : null);
-    for (const x of built.mesh.pos) pos.push(x);
-    for (const x of built.mesh.col) col.push(x);
-    for (let t = 0; t < built.mesh.size; t++) owners.push(owner);
-  }
-  if (!pos.length) return null;
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-  g.computeVertexNormals();
-  const mesh = new THREE.Mesh(
-    g,
-    new THREE.MeshLambertMaterial({
-      vertexColors: true,
-      side: THREE.DoubleSide,
-      // Parts sit a few millimetres off the shell: pull them toward the camera so they never fight it.
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+/** What a tap on each drawn part says, in the order the mesh's triangle tags number them. */
+function pickedParts(built: HouseBuilt): PickedPart[] {
+  return built.drawn.map(
+    (d): PickedPart => ({
+      id: d.part.id,
+      title: partTitle(d.part),
+      how: partSentence(d.how),
+      estimated: partEstimated(d.how),
     }),
   );
-  mesh.name = "house-parts";
-  mesh.castShadow = !lowPower;
-  mesh.receiveShadow = true;
-  return { mesh, owners, parts };
+}
+
+function houseMaterial(): THREE.Material {
+  return new THREE.MeshLambertMaterial({
+    vertexColors: true,
+    side: THREE.DoubleSide,
+    // Parts sit a few millimetres off the shell: pull them toward the camera so they never fight it.
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
 }

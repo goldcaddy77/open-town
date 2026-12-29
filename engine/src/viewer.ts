@@ -52,8 +52,9 @@ function fnv(s: string): number {
 }
 
 export async function createViewer(opts: ViewerOptions) {
-  const t0 = performance.now();
   const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
+  // Building time counts from when the data has arrived, not from the request.
+  const t0 = performance.now();
   const { manifest, area } = loaded;
   const frame = projector(manifest.frame.origin);
   const det = opts.deterministic ?? null;
@@ -364,6 +365,7 @@ export async function createViewer(opts: ViewerOptions) {
       skyDome.position.copy(camera.position);
       renderer.render(scene, camera);
       stats.drawCalls = renderer.info.render.calls;
+      stats.triangles = renderer.info.render.triangles;
       dirty = false;
       frames++;
     }
@@ -379,6 +381,7 @@ export async function createViewer(opts: ViewerOptions) {
     skyDome.position.copy(camera.position);
     renderer.render(scene, camera);
     stats.drawCalls = renderer.info.render.calls;
+    stats.triangles = renderer.info.render.triangles;
   } else renderer.setAnimationLoop(frameOnce);
   opts.onStats?.(stats);
 

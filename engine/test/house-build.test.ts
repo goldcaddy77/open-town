@@ -394,3 +394,13 @@ test("a garage door below the base draws its foundation wall past an extra point
   expect(extent(split.mesh, 0)[0]).toBeCloseTo(extent(plain.mesh, 0)[0], 3);
   expect(extent(plain.mesh, 0)[0]).toBeLessThan(7.6 - 0.1);
 });
+
+test("a window is one card at level 1 and nothing at level 2, and each level draws no more than the one before", () => {
+  const parts = [win("w1", "front", 1), win("w2", "front", 8), described("front")];
+  const at = (level: 0 | 1 | 2) =>
+    buildHouse({ ring: RING, bearing_deg: 0, frames, wall_height_m: 5, house: house(parts), level })!;
+  const [l0, l1, l2] = [at(0), at(1), at(2)];
+  expect(l1.mesh.size).toBe(4);
+  expect(l2.mesh.size).toBe(0);
+  expect(l0.mesh.size).toBeGreaterThan(l1.mesh.size);
+});
