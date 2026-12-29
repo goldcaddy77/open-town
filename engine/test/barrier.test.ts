@@ -1,0 +1,127 @@
+// The barrier recipe: posts at every bend, instanced parts, and the same build twice.
+import { expect, test } from "bun:test";
+import { type ChunkFeature, projector } from "@opentown/contracts";
+import * as THREE from "three";
+import { barrier, finishColor, planBarrier } from "../src/recipes/barrier";
+import type { RecipeContext } from "../src/recipes/types";
+
+const P = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
+const at = (e: number, n: number) => P.toLonLat(e, n, 0).slice(0, 2) as [number, number];
+const bent: [number, number][] = [
+  [0, 0],
+  [10, 0],
+  [10, 6],
+  [4, 9],
+];
+const feature = (props: Record<string, unknown>): ChunkFeature =>
+  ({
+    type: "Feature",
+    geometry: { type: "LineString", coordinates: bent.map(([e, n]) => at(e, n)) },
+    properties: { _id: "fence-1", ...props },
+  }) as unknown as ChunkFeature;
+const ctx = { frame: P, settings: {}, materials: {}, hash: () => 0, lowPower: false } as RecipeContext;
+const build = (props: Record<string, unknown>) => barrier.build([feature(props)], {} as never, ctx);
+
+const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9;
+
+test("a picket fence along a bent line has a post at every bend", () => {
+  const plan = planBarrier(bent, "picket");
+  for (const v of bent) expect(plan.posts.some((p) => near(p, v))).toBe(true);
+  expect(plan.pickets.length).toBeGreaterThan(40);
+});
+
+test("posts and pickets are instanced, with sizes and positions as planned", () => {
+  const { object } = build({ "barrier.kind": "picket", "barrier.height_m": 1.1 });
+  const inst = object.children.filter((c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh);
+  expect(inst).toHaveLength(2);
+  const plan = planBarrier(bent, "picket", 1.1);
+  const [posts, pickets] = inst as [THREE.InstancedMesh, THREE.InstancedMesh];
+  expect(posts.count).toBe(plan.posts.length);
+  expect(pickets.count).toBe(plan.pickets.length);
+  const m = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+  posts.getMatrixAt(plan.posts.length - 1, m);
+  m.decompose(pos, new THREE.Quaternion(), scale);
+  expect(pos.x).toBeCloseTo(4, 5);
+  expect(pos.z).toBeCloseTo(-9, 5);
+  expect(scale.y).toBeCloseTo(1.15, 5);
+  // the two rails: 2 per run, 3 runs, 12 triangles per box
+  const rails = object.children.find(
+    (c): c is THREE.Mesh => c instanceof THREE.Mesh && !(c instanceof THREE.InstancedMesh),
+  )!;
+  expect(rails.geometry.getAttribute("position").count / 3).toBe(2 * 3 * 12);
+});
+
+test("a stone wall is solid with a block at each bend and no instances", () => {
+  const { object, pickables } = build({ "barrier.kind": "stone_wall" });
+  expect(object.children.some((c) => c instanceof THREE.InstancedMesh)).toBe(false);
+  const mesh = pickables[0]!.mesh;
+  expect(mesh.geometry.getAttribute("position").count / 3).toBe((3 + 2) * 12);
+  expect(pickables[0]!.owner(0)).toBe(0);
+});
+
+test("building twice gives the same triangles and matrices", () => {
+  const a = build({ "barrier.kind": "picket", "barrier.finish": "white" });
+  const b = build({ "barrier.kind": "picket", "barrier.finish": "white" });
+  const dump = (o: THREE.Object3D) =>
+    o.children.map((c) =>
+      c instanceof THREE.InstancedMesh
+        ? Array.from(c.instanceMatrix.array)
+        : Array.from((c as THREE.Mesh).geometry.getAttribute("position").array),
+    );
+  expect(dump(a.object)).toEqual(dump(b.object));
+});
+
+test("an unknown kind falls back to a picket fence", () => {
+  expect(build({ "barrier.kind": "moat" }).object.children.length).toBe(build({}).object.children.length);
+});
+
+test("runs and pickets follow the line on a diagonal, ends meeting the posts", () => {
+  const diag: [number, number][] = [
+    [0, 0],
+    [10, 10],
+  ];
+  const plan = planBarrier(diag, "picket");
+  for (const p of plan.pickets) expect(p.yaw).toBeCloseTo(Math.PI / 4, 9);
+  const f = {
+    type: "Feature",
+    geometry: { type: "LineString", coordinates: diag.map(([e, n]) => at(e, n)) },
+    properties: { "barrier.kind": "stone_wall" },
+  } as unknown as ChunkFeature;
+  const { object } = barrier.build([f], {} as never, ctx);
+  const pos = (object.children[0] as THREE.Mesh).geometry.getAttribute("position");
+  const box = new THREE.Box3().setFromBufferAttribute(pos as THREE.BufferAttribute);
+  // the wall spans east 0..10 and south 0..10 (z = -north), reaching both end vertices
+  expect(box.min.x).toBeLessThan(0.2);
+  expect(box.max.x).toBeGreaterThan(9.8);
+  expect(box.min.z).toBeLessThan(-9.8);
+  expect(box.max.z).toBeGreaterThan(-0.2);
+  const mid = new THREE.Vector3();
+  new THREE.Box3().setFromBufferAttribute(pos as THREE.BufferAttribute).getCenter(mid);
+  expect(mid.z).toBeCloseTo(-5, 1);
+});
+
+test("no picket touches a post", () => {
+  const plan = planBarrier(bent, "picket");
+  const half = 0.05 + 0.035;
+  for (const p of plan.pickets)
+    for (const q of plan.posts) expect(Math.hypot(p.at[0] - q[0], p.at[1] - q[1])).toBeGreaterThan(half);
+});
+
+test("a closed line has one post and one corner at the closing vertex", () => {
+  const sq: [number, number][] = [
+    [0, 0],
+    [5, 0],
+    [5, 5],
+    [0, 5],
+    [0, 0],
+  ];
+  const plan = planBarrier(sq, "picket");
+  expect(plan.closed).toBe(true);
+  expect(plan.posts.filter((p) => near(p, [0, 0]))).toHaveLength(1);
+});
+
+test("an inherited object key is not a finish", () => {
+  expect(finishColor("toString", "picket")).toBe("#f2f0ea");
+});
