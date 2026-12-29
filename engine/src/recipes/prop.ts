@@ -35,8 +35,13 @@ const KITS: Record<string, { kit: Kit; height: number; color: string }> = {
       const arms = Math.max(0, Math.min(3, Math.round(hw.arms ?? 1)));
       const parts: THREE.BufferGeometry[] = [post(0.13, h)];
       for (let a = 0; a < arms; a++) parts.push(box(1.6, 0.1, 0.1, 0, h - 0.9 - a * 0.6));
-      if (hw.lamp) parts.push(box(0.5, 0.12, 0.25, 0.9, h - 1.1));
-      if (hw.transformer) parts.push(new THREE.CylinderGeometry(0.3, 0.3, 0.8, 10).translate(0, h - 1.9, 0));
+      // A bracket carries the lamp head out from the post, below the first crossarm.
+      if (hw.lamp) parts.push(box(0.95, 0.07, 0.07, 0.475, h - 1.06), box(0.5, 0.12, 0.25, 0.9, h - 1.1));
+      // The transformer hangs under the lowest crossarm, so no arm passes through it.
+      if (hw.transformer) {
+        const lowest = h - 0.9 - (Math.max(arms, 1) - 1) * 0.6;
+        parts.push(new THREE.CylinderGeometry(0.3, 0.3, 0.8, 10).translate(0, lowest - 0.4, 0));
+      }
       return parts;
     },
   },
@@ -58,47 +63,74 @@ export function turnOf(heading: number | null, hashed: number): number {
   return ((hashed % 360) * Math.PI) / 180;
 }
 
-function flag(f: ChunkFeature, spec: RenderSpec, specKey: string): boolean | null {
-  const key = typeof spec[specKey] === "string" ? (spec[specKey] as string) : "";
+function flag(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: string): boolean | null {
+  const key = typeof spec[specKey] === "string" ? (spec[specKey] as string) : fallbackKey;
   const v = f.properties[key];
   return typeof v === "boolean" ? v : null;
 }
 
+function text(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: string): string | null {
+  const key = typeof spec[specKey] === "string" ? (spec[specKey] as string) : fallbackKey;
+  const v = f.properties[key];
+  return typeof v === "string" ? v : null;
+}
+
+const MATERIAL_COLOR: Record<string, string> = { wood: "#6b5a4a", steel: "#5d6168", concrete: "#9a9a94" };
+
+/** Shared by `prop` and `pole`: one kit per point, turned to its heading, hardware from the standard pole keys. */
+export function buildProps(
+  features: ChunkFeature[],
+  spec: RenderSpec,
+  ctx: RecipeContext,
+  name: string,
+  model: string,
+): Built {
+  const parts = new Map<string, { geoms: THREE.BufferGeometry[]; owners: number[] }>();
+  features.forEach((f, i) => {
+    const at = pointOf(f, ctx.frame);
+    if (!at) return;
+    const stated = typeof spec.model === "string" && spec.model in KITS ? spec.model : model;
+    const kind = text(f, spec, "kind", "pole.kind");
+    const kitName = name === "pole" && kind && /light/.test(kind) ? "kit:light-pole" : stated;
+    const kit = KITS[kitName]!;
+    const material = text(f, spec, "material", "pole.material");
+    const color = (name === "pole" && material && MATERIAL_COLOR[material]) || kit.color;
+    const h = num(f, spec, "height", "pole.height_m") ?? Number(spec.default_height_m ?? kit.height);
+    const turn = turnOf(num(f, spec, "heading", "pole.heading_deg"), ctx.hash(f.properties._id));
+    const hw: Hardware = {
+      arms: num(f, spec, "arms", "pole.arms"),
+      lamp: flag(f, spec, "lamp", "pole.lamp"),
+      transformer: flag(f, spec, "transformer", "pole.transformer"),
+    };
+    const bucket = parts.get(color) ?? { geoms: [], owners: [] };
+    parts.set(color, bucket);
+    for (const g of kit.kit(h, hw)) {
+      const placed = g.toNonIndexed().rotateY(turn).translate(at[0], 0, -at[1]);
+      bucket.geoms.push(placed);
+      for (let t = 0; t < placed.attributes.position!.count / 3; t++) bucket.owners.push(i);
+    }
+  });
+  const group = new THREE.Group();
+  group.name = name;
+  const pickables: Built["pickables"] = [];
+  for (const [color, { geoms, owners }] of parts) {
+    const mesh = new THREE.Mesh(mergeNonIndexed(geoms), new THREE.MeshLambertMaterial({ color }));
+    mesh.castShadow = !ctx.lowPower;
+    group.add(mesh);
+    pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+  }
+  return { object: group, pickables, features };
+}
+
 export const prop = defineRecipe({
   name: "prop",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
-    const kitName = typeof spec.model === "string" && spec.model in KITS ? spec.model : "kit:post";
-    const kit = KITS[kitName]!;
-    const parts: THREE.BufferGeometry[] = [];
-    const owners: number[] = [];
-    features.forEach((f, i) => {
-      const at = pointOf(f, ctx.frame);
-      if (!at) return;
-      const h = num(f, spec, "height", "") ?? Number(spec.default_height_m ?? kit.height);
-      const turn = turnOf(num(f, spec, "heading", ""), ctx.hash(f.properties._id));
-      const hw: Hardware = {
-        arms: num(f, spec, "arms", ""),
-        lamp: flag(f, spec, "lamp"),
-        transformer: flag(f, spec, "transformer"),
-      };
-      for (const g of kit.kit(h, hw)) {
-        const placed = g.toNonIndexed().rotateY(turn).translate(at[0], 0, -at[1]);
-        parts.push(placed);
-        for (let t = 0; t < placed.attributes.position!.count / 3; t++) owners.push(i);
-      }
-    });
-    const group = new THREE.Group();
-    group.name = "prop";
-    const pickables: Built["pickables"] = [];
-    if (parts.length) {
-      const merged = mergeNonIndexed(parts);
-      const mesh = new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ color: kit.color }));
-      mesh.castShadow = !ctx.lowPower;
-      group.add(mesh);
-      pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
-    }
-    return { object: group, pickables, features };
-  },
+  build: (features, spec, ctx) => buildProps(features, spec, ctx, "prop", "kit:post"),
+});
+
+/** A utility or lamp pole: the prop kits with the standard `pole.*` keys read by default. */
+export const pole = defineRecipe({
+  name: "pole",
+  build: (features, spec, ctx) => buildProps(features, spec, ctx, "pole", "kit:pole"),
 });
 
 export function mergeNonIndexed(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {

@@ -21,5 +21,5 @@ export function poleHeading(at: Pt, roads: Pick<NearRoad, "line">[]): number | n
     }
   if (!best || best.d < 1e-6) return null;
   const deg = (Math.atan2(best.to[0] - at[0], best.to[1] - at[1]) * 180) / Math.PI;
-  return Math.round((((deg % 360) + 360) % 360) * 10) / 10;
+  return (Math.round((((deg % 360) + 360) % 360) * 10) / 10) % 360;
 }

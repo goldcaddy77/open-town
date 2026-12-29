@@ -64,7 +64,11 @@ export const RESTRICTION_KINDS = ["detail_cap", "no_evidence"] as const;
 export type RestrictionKind = (typeof RESTRICTION_KINDS)[number];
 
 /** Render recipes the engine ships. A layer names one; a new look is a new recipe (code, reviewed). */
+<<<<<<< HEAD
 export const RECIPES = ["building", "ribbon", "prop", "tree", "barrier"] as const;
+=======
+export const RECIPES = ["building", "ribbon", "prop", "pole", "tree"] as const;
+>>>>>>> 4712dc24 (CAD-3300: add the pole recipe, read pole.* keys by default, fix lamp and transformer hardware)
 export type RecipeName = (typeof RECIPES)[number];
 
 /** Source protocols the core ships. A new protocol is a new connector (code, reviewed). */

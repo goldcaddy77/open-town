@@ -42,6 +42,7 @@ const CODE_FILES = [
   "estimators/index.ts",
   "estimators/homes.ts",
   "estimators/entrances.ts",
+  "estimators/poles.ts",
 ];
 export function codeFingerprint(): string {
   const h = createHash("sha256");
@@ -536,7 +537,11 @@ async function estimateInput(
   const poleKinds = [
     ...new Set(
       layers
-        .filter((l) => l.render?.recipe === "prop" && /^kit:(light-)?pole$/.test(String(l.render.model)))
+        .filter(
+          (l) =>
+            l.render?.recipe === "pole" ||
+            (l.render?.recipe === "prop" && /^kit:(light-)?pole$/.test(String(l.render.model))),
+        )
         .map((l) => l.entity_kind),
     ),
   ];
@@ -617,9 +622,12 @@ async function polesInput(
 ): Promise<PoleInput[]> {
   if (!poleKinds.length) return [];
   const rows = await sql<{ id: string; geom: string }[]>`
-    SELECT rg.entity_id AS id, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
+    SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
     FROM resolved_geometry rg
-    JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(poleKinds)}`;
+    JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(poleKinds)}
+    WHERE rg.role = 'point'
+    ORDER BY rg.entity_id`;
+  if (!rows.length) return [];
   const at = rows.map((r) => {
     const c = (JSON.parse(r.geom) as { coordinates: number[] }).coordinates;
     return P.toLocal(c[0]!, c[1]!, 0).slice(0, 2) as Pt;
