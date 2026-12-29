@@ -109,8 +109,8 @@ function porchTriangles(o: Vec3, t: Vec3, w: number, h: number, n: Vec3, d: numb
   return [
     ...box(o, t, w, slab, n, d),
     ...box(add(o, [0, 1, 0], h - slab), t, w, slab, n, d),
-    ...box(o, t, post, h, n, post),
-    ...box(add(add(o, t, w - post), n, d - post), t, post, h, n, post),
+    ...box(add(add(o, [0, 1, 0], slab), n, d - post), t, post, h - 2 * slab, n, post),
+    ...box(add(add(add(o, [0, 1, 0], slab), t, w - post), n, d - post), t, post, h - 2 * slab, n, post),
   ];
 }
 

@@ -54,6 +54,28 @@ function sky(): THREE.CanvasTexture {
   return t;
 }
 
+/** A 1 m grid with light grain, so the ground reads as a surface and not a flat fill. */
+function groundTexture(): THREE.CanvasTexture {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d")!;
+  g.fillStyle = "#b9c4a8";
+  g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 3000; i++) {
+    const v = 150 + ((i * 7919) % 70);
+    g.fillStyle = `rgb(${v},${v + 14},${v - 20})`;
+    g.fillRect((i * 131) % 256, (i * 197) % 256, 2, 2);
+  }
+  g.strokeStyle = "#9fab8e";
+  g.strokeRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(400, 400);
+  t.anisotropy = 8;
+  return t;
+}
+
 export async function openScene(name: string, cameraName: string | null): Promise<void> {
   const res = await fetch(`${location.origin}/scenes/${encodeURIComponent(name)}/scene.json`);
   // A static host answers an unknown path with the page itself, so look at what came back.
@@ -68,17 +90,24 @@ export async function openScene(name: string, cameraName: string | null): Promis
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
   document.body.replaceChildren(canvas);
   renderer.setSize(innerWidth, innerHeight, false);
+  renderer.shadowMap.enabled = true;
+  document.title = scene.title;
   const three = new THREE.Scene();
   three.background = sky();
+  three.fog = new THREE.Fog("#eaf1f7", 35, 220);
   three.add(new THREE.HemisphereLight("#ffffff", "#8a8a80", 2.2));
   const sun = new THREE.DirectionalLight("#ffffff", 1.5);
   sun.position.set(-20, 40, 30);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 150 });
   three.add(sun);
   // Below the lowest part, so a garage door under the first floor is never buried.
   const ground = new THREE.Mesh(
     new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2),
-    new THREE.MeshLambertMaterial({ color: "#b9c4a8" }),
+    new THREE.MeshLambertMaterial({ map: groundTexture() }),
   );
+  ground.receiveShadow = true;
   ground.position.y = Math.min(0, scene.snapshot.bounds.min[1]) - 0.01;
   three.add(ground);
 
@@ -88,7 +117,9 @@ export async function openScene(name: string, cameraName: string | null): Promis
       g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
       g.computeVertexNormals();
       const color = KIND_COLOURS[kind] ?? FALLBACK_COLOUR;
-      three.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide })));
+      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      mesh.castShadow = mesh.receiveShadow = true;
+      three.add(mesh);
     }
   }
 

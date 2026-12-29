@@ -99,7 +99,7 @@ pictureTest("testville-cam1.png", async () => {
   return first;
 });
 
-// One scene of the scene book, drawn from files: the openings house, seen from across the street.
+// One scene of the scene book, drawn from files: the openings house, three-quarter view.
 pictureTest("scene-openings.png", async () => {
   const page = await open("/scenes/openings?camera=three-quarter", { width: 800, height: 600 });
   const buf = await page.locator("#scene-book").screenshot();
