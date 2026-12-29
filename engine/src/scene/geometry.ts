@@ -120,8 +120,16 @@ export function houseGroups(
   b: HouseBox,
   placed: Placed = { at: [0, 0], yaw_deg: 0 },
 ): { kind: string; tris: Vec3[] }[] {
+  // The body reaches down to the lowest part, so a garage door below the first floor has a wall behind it.
+  const low = Math.min(
+    0,
+    ...house.parts.map(({ part }) => ("v" in part && typeof part.v === "number" ? part.v : 0)),
+  );
   const raw: { kind: string; tris: Vec3[] }[] = [
-    { kind: "wall", tris: box([0, 0, -b.depth_m], [1, 0, 0], b.width_m, b.height_m, [0, 0, 1], b.depth_m) },
+    {
+      kind: "wall",
+      tris: box([0, low, -b.depth_m], [1, 0, 0], b.width_m, b.height_m - low, [0, 0, 1], b.depth_m),
+    },
   ];
   for (const { part } of house.parts) {
     if (part.kind === "roof") {

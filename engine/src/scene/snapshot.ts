@@ -50,7 +50,8 @@ export function snapshotScene(houses: readonly SceneHouse[]): Snapshot {
     issues += house.issues.length;
     for (const { part, p } of house.parts) {
       parts[part.kind] = (parts[part.kind] ?? 0) + 1;
-      if (p[0] === "estimated" || p[0] === "derived") estimated++;
+      const weak = (m: unknown) => m === "estimated" || m === "derived";
+      if (weak(p[0]) || weak(p[4])) estimated++;
     }
   }
   return {

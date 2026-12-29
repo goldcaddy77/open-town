@@ -163,19 +163,7 @@ test("on a phone, tapping each half of a two-family shows that half's home first
   const cam = { position: { e: -30, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
   const page = await open(`/testville?camera=${encodeURIComponent(JSON.stringify(cam))}`);
   const tapAt = async (x: number) => {
-    // A tap is dropped when the slow software renderer delays its release past the tap limit, so a
-    // tap that opened nothing is made again; what it opens is still checked exactly.
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await page.mouse.click(x, 320);
-      const opened = await page
-        .waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 4000 })
-        .then(
-          () => true,
-          () => false,
-        );
-      if (opened) break;
-    }
-    await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 1000 });
+    await tapUntilInspected(page, x, 320);
     const r = await page.evaluate(() => ({
       title: document.getElementById("inspect-title")!.textContent,
       homes: [...document.querySelectorAll("#inspect-homes li strong")].map((e) => e.textContent),

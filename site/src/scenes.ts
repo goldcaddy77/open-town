@@ -55,7 +55,7 @@ function sky(): THREE.CanvasTexture {
 }
 
 /** A 1 m grid with light grain, so the ground reads as a surface and not a flat fill. */
-function groundTexture(): THREE.CanvasTexture {
+function groundTexture(size: number): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = 256;
   const g = c.getContext("2d")!;
@@ -72,7 +72,7 @@ function groundTexture(): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(400, 400);
+  t.repeat.set(size, size);
   t.anisotropy = 8;
   return t;
 }
@@ -101,11 +101,11 @@ export async function openScene(name: string, cameraName: string | null): Promis
   const cz = (min[2] + max[2]) / 2;
   const span = Math.max(max[0] - min[0], max[2] - min[2]);
   // Haze only on a perspective view, and only beyond the scene, so an elevation stays clear.
-  if (!cam.ortho_height_m) {
-    const camDist = Math.hypot(cam.position[0] - cx, cam.position[2] - cz);
-    const near = camDist + span * 0.6;
-    three.fog = new THREE.Fog("#eaf1f7", near, near + 185);
-  }
+  const camDist = Math.hypot(cam.position[0] - cx, cam.position[2] - cz);
+  const near = camDist + span * 0.6;
+  if (!cam.ortho_height_m) three.fog = new THREE.Fog("#eaf1f7", near, near + 185);
+  // The ground reaches past where the fog is total, so its edge never shows against the sky.
+  const groundSize = Math.ceil(2 * (camDist + span + 300));
   three.add(new THREE.HemisphereLight("#ffffff", "#8a8a80", 2.2));
   const sun = new THREE.DirectionalLight("#ffffff", 1.5);
   sun.position.set(cx - 20, 40, cz + 30);
@@ -119,15 +119,33 @@ export async function openScene(name: string, cameraName: string | null): Promis
   three.add(sun, sun.target);
   // Below the lowest part, so a garage door under the first floor is never buried.
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2),
-    new THREE.MeshLambertMaterial({ map: groundTexture() }),
+    new THREE.PlaneGeometry(groundSize, groundSize).rotateX(-Math.PI / 2),
+    new THREE.MeshLambertMaterial({ map: groundTexture(groundSize) }),
   );
   ground.receiveShadow = true;
-  ground.position.y = Math.min(0, scene.snapshot.bounds.min[1]) - 0.01;
+  const groundY = Math.min(0, scene.snapshot.bounds.min[1]) - 0.01;
+  ground.position.set(cx, groundY, cz);
   three.add(ground);
 
   for (const h of scene.houses) {
-    for (const { kind, tris } of houseGroups(h.house, h.box, h.placed)) {
+    const groups = houseGroups(h.house, h.box, h.placed);
+    // A house whose body stops above the lowered ground stands on a plinth down to it.
+    const low = Math.min(...(groups[0]?.tris ?? []).map((v) => v[1]));
+    if (Number.isFinite(low) && low - groundY > 0.001) {
+      const plinth = new THREE.Mesh(
+        new THREE.BoxGeometry(h.box.width_m, low - groundY, h.box.depth_m).translate(
+          h.box.width_m / 2,
+          groundY + (low - groundY) / 2,
+          -h.box.depth_m / 2,
+        ),
+        new THREE.MeshLambertMaterial({ color: KIND_COLOURS.wall }),
+      );
+      plinth.rotation.y = (h.placed.yaw_deg * Math.PI) / 180;
+      plinth.position.set(h.placed.at[0], 0, h.placed.at[1]);
+      plinth.castShadow = plinth.receiveShadow = true;
+      three.add(plinth);
+    }
+    for (const { kind, tris } of groups) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
       g.computeVertexNormals();
@@ -138,15 +156,24 @@ export async function openScene(name: string, cameraName: string | null): Promis
     }
   }
 
-  const aspect = innerWidth / innerHeight;
-  let camera: THREE.Camera;
-  if (cam.ortho_height_m) {
-    // Never crop: tall enough for the height, and wide enough for the width at this aspect.
-    const h = Math.max(cam.ortho_height_m, (cam.ortho_width_m ?? 0) / aspect);
-    camera = new THREE.OrthographicCamera(-(h * aspect) / 2, (h * aspect) / 2, h / 2, -h / 2, 0.1, 500);
-  } else camera = new THREE.PerspectiveCamera(50, aspect, 0.1, 500);
-  camera.position.set(...cam.position);
-  camera.lookAt(...cam.target);
-  renderer.render(three, camera);
+  // A walk-eye camera stands on the ground, which may sit below the first floor.
+  const lift = cam.name === "walk-eye" ? groundY : 0;
+  const frame = (): THREE.Camera => {
+    const aspect = innerWidth / innerHeight;
+    let camera: THREE.Camera;
+    if (cam.ortho_height_m) {
+      // Never crop: tall enough for the height, and wide enough for the width at this aspect.
+      const h = Math.max(cam.ortho_height_m, (cam.ortho_width_m ?? 0) / aspect);
+      camera = new THREE.OrthographicCamera(-(h * aspect) / 2, (h * aspect) / 2, h / 2, -h / 2, 0.1, 500);
+    } else camera = new THREE.PerspectiveCamera(50, aspect, 0.1, 500);
+    camera.position.set(cam.position[0], cam.position[1] + lift, cam.position[2]);
+    camera.lookAt(cam.target[0], cam.target[1] + lift, cam.target[2]);
+    return camera;
+  };
+  renderer.render(three, frame());
+  addEventListener("resize", () => {
+    renderer.setSize(innerWidth, innerHeight, false);
+    renderer.render(three, frame());
+  });
   window.__opentown = { ready: true };
 }
