@@ -11,7 +11,12 @@ afterAll(() => db?.drop());
 test("migrations apply once by content hash", async () => {
   expect(await migrate(db.sql)).toEqual([]);
   const rows = await db.sql`SELECT tag FROM opentown_migrations ORDER BY tag`;
-  expect(rows.map((r) => r.tag)).toEqual(["0000_init", "0001_claims_append_only", "0002_claims_no_truncate"]);
+  expect(rows.map((r) => r.tag)).toEqual([
+    "0000_init",
+    "0001_claims_append_only",
+    "0002_claims_no_truncate",
+    "0003_estimate_cleanup",
+  ]);
   const [pg] = await db.sql`SELECT postgis_version() AS v`;
   expect(pg!.v).toBeTruthy();
 });
@@ -37,4 +42,50 @@ test("claims refuse update and delete", async () => {
 test("destructive helpers refuse non-test databases", () => {
   expect(() => assertTestDatabase("postgres://h/opentown")).toThrow(/not a _test/);
   expect(() => assertTestDatabase("postgres://h/opentown_x_test")).not.toThrow();
+});
+
+test("cleanup deletes only superseded estimate claims and keeps pinned ones", async () => {
+  const sql = db.sql;
+  const { cleanEstimates } = await import("../src/estimate-cleanup");
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES ('core-estimates', 'core', 'Estimates') RETURNING id`;
+  const [v] =
+    await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256)
+    VALUES (${p!.id}, '1.0.0', '{}', 'e', 'e') RETURNING id`;
+  const [o] = await sql`SELECT id FROM packs WHERE name = 'p'`;
+  const [ov] = await sql`SELECT id FROM pack_versions WHERE pack_id = ${o!.id}`;
+  const [ent] = await sql`SELECT id FROM entities WHERE stable_key = 'a'`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id)
+    VALUES ('est', 'string', 'Est', ${p!.id})`;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES ('zz-u', 'u', 'U', 'R', 'ZZ', 32760, 'none')`;
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence, enabled)
+    VALUES ('zz-u', ${p!.id}, ${v!.id}, 1, true)`;
+  const add = async (value: string) =>
+    (
+      await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+      VALUES (${ent!.id}, 'est', ${value}::jsonb, ${v!.id}, 'estimated', 'low') RETURNING id`
+    )[0]!.id as string;
+  const old = await add('"a"');
+  const pinned = await add('"b"');
+  const live = await add('"c"');
+  await sql`INSERT INTO resolution_pins (entity_id, key, claim_id, reason) VALUES (${ent!.id}, 'est', ${pinned}, 'test')`;
+
+  const dry = await cleanEstimates(sql, false);
+  expect(dry.deleted).toBe(1);
+  expect((await sql`SELECT id FROM claims WHERE id = ${old}`).length).toBe(1);
+
+  const done = await cleanEstimates(sql, true);
+  expect(done.deleted).toBe(1);
+  const left = (await sql`SELECT id FROM claims WHERE pack_version_id = ${v!.id}`).map((r) => r.id);
+  expect(left.sort()).toEqual([pinned, live].sort());
+
+  // A claim of another pack is never deletable, even with the cleanup setting on.
+  const [other] = await sql`SELECT id FROM claims WHERE pack_version_id = ${ov!.id}`;
+  expect(
+    sql.begin(async (tx) => {
+      await tx`SELECT set_config('opentown.estimate_cleanup', 'on', true)`;
+      await tx`DELETE FROM claims WHERE id = ${other!.id}`;
+    }),
+  ).rejects.toThrow(/append-only/);
 });

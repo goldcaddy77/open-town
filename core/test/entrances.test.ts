@@ -302,3 +302,27 @@ test("estimate() publishes only windows that clear the doors", () => {
   const east = Math.max(...houses[1]!.map((p) => p[0]));
   for (const x of open.windows_at_m) expect(Math.abs(east - x - de!)).toBeGreaterThanOrEqual(0.95);
 });
+
+test("a building outside every published area gets no parts, only massing", () => {
+  const out = keys(
+    estimate({
+      settings: {},
+      frame,
+      buildings: [
+        {
+          ...building({}),
+          in_published_area: false,
+          homes: { records: [], inside: [], neighbours: [], source_id: null },
+        },
+      ],
+    }),
+  );
+  for (const k of ["homes", "door.positions", "door.style", "front_walk.paths", "openings.front"])
+    expect(k in out).toBe(false);
+  expect(out["roof.form"]).toBeDefined();
+  expect(
+    keys(estimate({ settings: {}, frame, buildings: [{ ...building({}), in_published_area: true }] }))[
+      "door.positions"
+    ],
+  ).toBeDefined();
+});

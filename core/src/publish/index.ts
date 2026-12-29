@@ -15,8 +15,8 @@ import {
   ReleaseManifest,
   type Where,
 } from "@opentown/contracts";
+import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import type { Sql } from "../db";
-import { matchesWhere } from "../ingest";
 import { townSettings } from "../resolve";
 import type { Store } from "../store";
 
@@ -137,19 +137,12 @@ export async function publishTown(
     const selLayer = layers.find((l) => l.key === sel.layer);
     if (!selLayer) throw new Error(`area ${a.slug} selects from unknown layer ${sel.layer}`);
     // Attribute conditions are evaluated in code against resolved values, the same function ingest uses.
-    const cands = await sql<{ id: string; vals: Record<string, unknown> }[]>`
-      SELECT e.id, COALESCE(jsonb_object_agg(r.key, r.value) FILTER (WHERE r.key IS NOT NULL), '{}') AS vals
-      FROM entities e LEFT JOIN resolved r ON r.entity_id = e.id
-      WHERE e.town_id = ${townId} AND e.kind = ${selLayer.entity_kind} GROUP BY e.id`;
-    const chosen = cands.filter((c) => matchesWhere(c.vals, sel.where)).map((c) => c.id);
-    if (!chosen.length) throw new Error(`area ${a.slug}: its selector matches nothing`);
-    const [geo] = await sql`
-      WITH u AS (
-        SELECT ST_Union(ST_Buffer(rg.geom::geography, ${sel.buffer_m})::geometry) AS g
-        FROM resolved_geometry rg WHERE rg.entity_id IN ${sql(chosen)}
-      )
-      SELECT ST_AsGeoJSON(g) AS area, ST_XMin(g) AS w, ST_YMin(g) AS s, ST_XMax(g) AS e, ST_YMax(g) AS n FROM u`;
-    await sql`UPDATE coverage_areas SET area = ST_SetSRID(ST_GeomFromGeoJSON(${geo!.area}), 4326) WHERE id = ${a.id}`;
+    const geo = await cutArea(
+      sql,
+      a as unknown as AreaRow,
+      await resolvedCandidates(sql, townId, selLayer.entity_kind),
+    );
+    if (!geo) throw new Error(`area ${a.slug}: its selector matches nothing`);
     const areaIds = new Set<string>();
     const perLayer: Record<string, number> = {};
     for (const l of drawn) {
@@ -253,17 +246,17 @@ export async function publishTown(
       }
     }
     counts.push({ slug: a.slug, entities: perLayer });
-    const outline = JSON.parse(geo!.area);
+    const outline = JSON.parse(geo.area);
     const polys = outline.type === "MultiPolygon" ? outline.coordinates : [outline.coordinates];
     areas.push({
       slug: a.slug,
       title: a.title,
-      bounds: [geo!.w, geo!.s, geo!.e, geo!.n],
+      bounds: [geo.w, geo.s, geo.e, geo.n],
       outline: polys.map((p: number[][][]) =>
         p[0]!.map(([x, y]) => [round7(x!), round7(y!)] as [number, number]),
       ),
       start_camera:
-        (a.start_camera as CameraSpec) ?? (await startCamera(sql, townId, chosen, drawn, a.id, P, eye)),
+        (a.start_camera as CameraSpec) ?? (await startCamera(sql, townId, geo.chosen, drawn, a.id, P, eye)),
       chunks: [...areaIds].sort(),
       default: a.is_default,
       listed: a.listed,

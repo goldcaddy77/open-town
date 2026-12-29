@@ -6,6 +6,7 @@
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
+//   opentown clean-estimates [--dry-run]      delete estimate rows nothing refers to; prints the claims table size before and after
 //   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
 //   opentown card-accounts --town ID --out FILE   the property-card accounts of the published areas
 //   opentown build-site --out DIR             all of the above into DIR, plus the site shell
@@ -17,6 +18,7 @@ import { writeFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
 import { connect, provision } from "./db";
+import { cleanEstimates } from "./estimate-cleanup";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
@@ -144,6 +146,15 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "clean-estimates": {
+      const sql = connect(databaseUrl());
+      try {
+        console.log(JSON.stringify(await cleanEstimates(sql, !all.includes("--dry-run"))));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
     case "revoke": {
       const [name, version] = (sub ?? "").split("@");
       const reason = arg(rest, "--reason");
@@ -191,7 +202,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | sync | resolve | flagged | publish | revoke | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | sync | resolve | flagged | publish | clean-estimates | revoke | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
