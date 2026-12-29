@@ -1,3 +1,4 @@
+export * from "./binary";
 export * from "./frame";
 export * from "./house";
 export * from "./pack";
