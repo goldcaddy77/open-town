@@ -233,3 +233,19 @@ test("a seen span replaces the guessed one under the same key, and a null remove
   expect(key in (gone.value as object)).toBe(false);
   expect(gone.entries[key]!.removed).toBe(true);
 });
+
+test("the pole and corner chosen do not depend on which vertex the ring starts at", () => {
+  const big: [number, number][] = [
+    [0, 10],
+    [10, 10],
+    [10, 26],
+    [0, 26],
+  ];
+  const poles = [pole("a", [-5, 6]), pole("b", [23, 6])];
+  const run = (r: [number, number][]) =>
+    estimateDrops(poles, [house({ ring: r })], DEFAULT_WIRES, DEFAULT_DROP, geo);
+  const front = run(big);
+  const rotated = run([big[2]!, big[3]!, big[0]!, big[1]!]);
+  expect([...front.keys()]).toEqual(["a"]);
+  expect(rotated).toEqual(front);
+});

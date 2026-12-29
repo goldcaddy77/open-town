@@ -221,20 +221,21 @@ export function estimateDrops(
   const carriers = poles.filter(carriesWires);
   if (!carriers.length) return out;
   for (const b of buildings) {
-    const probe = b.attach?.at ?? b.ring[0];
-    if (!probe) continue;
+    // Each pole with the end it would serve; the shortest drop wins, whatever vertex the ring starts at.
     let pole: WirePole | null = null;
+    let end: Pt | null = null;
     let pd = Infinity;
     for (const p of carriers) {
-      const d = Math.hypot(p.at[0] - probe[0], p.at[1] - probe[1]);
+      const e = b.attach ? b.attach.at : nearestCorner(b.ring, p.at);
+      if (!e) continue;
+      const d = Math.hypot(p.at[0] - e[0], p.at[1] - e[1]);
       if (d < pd || (d === pd && pole && p.entity_id < pole.entity_id)) {
         pd = d;
         pole = p;
+        end = e;
       }
     }
-    if (!pole) continue;
-    const end = b.attach ? b.attach.at : nearestCorner(b.ring, pole.at);
-    if (!end) continue;
+    if (!pole || !end) continue;
     const endH = b.attach ? b.attach.h_m : b.eave_h_m - drop.below_eave_m;
     const len = Math.hypot(end[0] - pole.at[0], end[1] - pole.at[1]);
     if (len > drop.max_m || len < 1e-6) continue;

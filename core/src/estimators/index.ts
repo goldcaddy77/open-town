@@ -254,13 +254,19 @@ export function estimate(input: EstimateInput): Estimate[] {
     if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
       doors = addEntrances(b, input.frame, s, add, house);
     const front = num(v["frame.front_bearing_deg"]);
-    if (detailed && (v["structure.kind"] ?? "building") === "building" && b.ring.length > 2) {
+    // A building marked not standing is not published, so nothing hangs from a pole to it.
+    if (
+      detailed &&
+      (v["structure.kind"] ?? "building") === "building" &&
+      v["building.standing"] !== false &&
+      b.ring.length > 2
+    ) {
       const baseElev = num(v["height.base_elevation_m"]) ?? 0;
       dropTargets.push({
         stable_key: b.stable_key,
         ring: b.ring,
         eave_h_m: Math.max(1, (num(v["height.eave_elevation_m"]) ?? baseElev + 3) - baseElev),
-        attach: house && front !== null ? serviceAttach(house.house, b.ring, front) : null,
+        attach: house && front !== null ? serviceAttach(house.house, b.ring, front, foundation) : null,
       });
     }
     if (detailed && front !== null) {
@@ -321,13 +327,19 @@ function serviceAttach(
   house: House,
   ring: [number, number][],
   front: number,
+  foundation: number,
 ): { at: [number, number]; h_m: number } | null {
   const f = buildingFrame(ring, front);
   for (const pp of house.parts) {
     const d = pp.part;
     if (d.kind !== "fixture" || d.type !== "service_attach") continue;
-    const hit = wallAt(f, d.side, d.u);
-    if (hit) return { at: [hit.p[0], hit.p[1]], h_m: Math.max(0.5, d.v + d.h / 2) };
+    // `v` is measured up from the first floor, which the wire heights (above the ground) do not know.
+    const floor =
+      house.homes.find((h) => h.home === pp.home)?.frame?.first_floor_m ??
+      house.homes[0]?.frame?.first_floor_m ??
+      foundation;
+    const hit = wallAt(f, d.side, d.u + d.w / 2);
+    if (hit) return { at: [hit.p[0], hit.p[1]], h_m: Math.max(0.5, floor + d.v + d.h / 2) };
   }
   return null;
 }
