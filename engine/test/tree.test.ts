@@ -1,7 +1,14 @@
 // The tree recipe: each habit stays under its triangle cap, trees are drawn at their own size,
 // and draw calls do not grow with the number of trees.
 import { expect, test } from "bun:test";
-import { type ChunkFeature, projector, type ReleaseManifest, TREE_HABITS } from "@opentown/contracts";
+import { readFileSync } from "node:fs";
+import {
+  type ChunkFeature,
+  projector,
+  type ReleaseManifest,
+  TREE_HABITS,
+  type TreeHabit,
+} from "@opentown/contracts";
 import * as THREE from "three";
 import { inspectFeature } from "../src/inspect";
 import { tree } from "../src/recipes/tree";
@@ -194,4 +201,47 @@ test("inspecting a tree says what is estimated, and says nothing for one that is
     ).notes.join(" ");
   expect(note({})).toContain("estimated");
   expect(note({ "tree.standing": false })).not.toContain("estimated");
+});
+
+test("spacing, hyphens and case do not stop a species word matching its table key", () => {
+  for (const key of ["Honey Locust", "honeylocust", "honey-locust"]) {
+    for (const word of ["Honey Locust", "honeylocust", "honey-locust"]) {
+      expect(habitFor(undefined, word, { [key]: "spreading" }, "conifer")).toBe("spreading");
+    }
+  }
+});
+
+test("the tree pack's own table gives each listed species its shape", () => {
+  const pack = JSON.parse(
+    readFileSync(new URL("../../packs/ma-arlington-trees/pack.json", import.meta.url), "utf8"),
+  );
+  const table = pack.settings["tree.habit_table"] as Record<string, string>;
+  const want: Record<string, string> = {
+    "Honey Locust": "spreading",
+    Ash: "oval",
+    Elm: "vase",
+    Oak: "round",
+    Cherry: "round",
+    Linden: "pyramidal",
+    "Japanese Lilac": "ornamental",
+    "Japanese Tree Lilac": "ornamental",
+    Hawthorn: "ornamental",
+    "Hedge Maple": "round",
+    "Common Hackberry": "oval",
+    "Black Tupelo": "pyramidal",
+    "Tulip Tree": "oval",
+    "Common Chokecherry": "multi_stem",
+    "Common Serviceberry": "multi_stem",
+    Sweetgum: "pyramidal",
+    "Amur Maackia": "round",
+    Yellowwood: "spreading",
+  };
+  // "weeping" is used by no listed word, so a missing row cannot pass by falling to the default.
+  for (const [word, habit] of Object.entries(want)) {
+    expect(habitFor(undefined, word, table, "weeping")).toBe(habit as TreeHabit);
+  }
+});
+
+test("a word not in the table keeps the default shape", () => {
+  expect(habitFor(undefined, "Mystery Tree", { oak: "round" }, "weeping")).toBe("weeping");
 });

@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-trees",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "layer",
   "title": "Arlington public shade trees",
   "description": "Standing street trees from the town's shade tree layer, drawn by habit and measured size.",
@@ -76,7 +76,24 @@
       "crabapple": "ornamental",
       "weeping willow": "weeping",
       "white pine": "conifer",
-      "blue spruce": "conifer"
+      "blue spruce": "conifer",
+      "ash": "oval",
+      "elm": "vase",
+      "oak": "round",
+      "cherry": "round",
+      "linden": "pyramidal",
+      "japanese lilac": "ornamental",
+      "japanese tree lilac": "ornamental",
+      "hawthorn": "ornamental",
+      "hedge maple": "round",
+      "common hackberry": "oval",
+      "black tupelo": "pyramidal",
+      "tulip tree": "oval",
+      "common chokecherry": "multi_stem",
+      "common serviceberry": "multi_stem",
+      "sweetgum": "pyramidal",
+      "amur maackia": "round",
+      "yellowwood": "spreading"
     }
   }
 }
