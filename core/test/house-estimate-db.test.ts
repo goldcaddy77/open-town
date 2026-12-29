@@ -33,10 +33,19 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
   // Colours today's keys give fill in as finish parts; the parts someone wrote are the rest.
   // The palette's colours reach the houses as finish parts.
   for (const r of rows) expect(r.value.parts.some((p) => p.part.kind === "finish")).toBe(true);
+  // Every house also carries the estimator's own windows and doors; what is checked below is the rest.
+  const guessedHere = (p: Placed) => /^(main|\d+)\.(front|right|back|left)\./.test(p.part.id);
+  for (const r of rows) expect(r.value.parts.some(guessedHere)).toBe(true);
   const by = Object.fromEntries(
     rows.map((r) => [
       r.stable_key,
-      { ...r, value: { ...r.value, parts: r.value.parts.filter((p) => p.part.kind !== "finish") } },
+      {
+        ...r,
+        value: {
+          ...r.value,
+          parts: r.value.parts.filter((p) => p.part.kind !== "finish" && !guessedHere(p)),
+        },
+      },
     ]),
   );
   expect(Object.keys(by)).toEqual(["TV-100", "TV-101", "TV-102", "TV-105"]);

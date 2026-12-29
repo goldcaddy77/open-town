@@ -292,15 +292,16 @@ test("no door overlaps a window, on a front with one door and on a front with tw
   expect(windowsClearOfDoors(one.ring, 180, [], 3, 1).at_m).toHaveLength(3);
 });
 
-test("estimate() publishes only windows that clear the doors", () => {
+test("estimate() puts no window on the ground floor where the door stands", () => {
   const out = keys(estimate({ settings: {}, frame, buildings: [building({})] }));
-  const open = out["openings.front"] as { windows_per_storey: number; windows_at_m: number[] };
-  // Upper storeys have no door, so they keep every bay; the ground floor loses the ones a door stands in.
-  expect(open.windows_per_storey).toBeGreaterThanOrEqual(open.windows_at_m.length);
-  const door = (out["door.positions"] as { position: Pt }[])[0]!.position;
-  const [de] = frame.toLocal(door[0], door[1], 0);
-  const east = Math.max(...houses[1]!.map((p) => p[0]));
-  for (const x of open.windows_at_m) expect(Math.abs(east - x - de!)).toBeGreaterThanOrEqual(0.95);
+  expect(out["openings.front"]).toBeUndefined();
+  const house = (out.house as { parts: { part: Record<string, unknown> }[] }).parts.map((p) => p.part);
+  const door = house.find((p) => p.kind === "door") as { u: number; w: number };
+  for (const p of house)
+    if (p.kind === "window" && p.side === "front" && (p.v as number) < 2)
+      expect(
+        (p.u as number) + (p.w as number) <= door.u - 0.1 || (p.u as number) >= door.u + door.w + 0.1,
+      ).toBe(true);
 });
 
 test("a building outside every published area gets no parts, only massing", () => {
@@ -317,7 +318,7 @@ test("a building outside every published area gets no parts, only massing", () =
       ],
     }),
   );
-  for (const k of ["homes", "door.positions", "door.style", "front_walk.paths", "openings.front"])
+  for (const k of ["homes", "door.positions", "door.style", "front_walk.paths", "house"])
     expect(k in out).toBe(false);
   expect(out["roof.form"]).toBeDefined();
   expect(

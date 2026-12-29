@@ -12,6 +12,7 @@ import {
   spanToU,
 } from "@opentown/contracts";
 import { MAX_STEP_RISE_M, MIN_STEP_RISE_M } from "../estimators/entrances";
+import { describedSides, estimateParts } from "../estimators/parts";
 import { type Candidate, pick } from "../resolve/pick";
 import { buildingFrame, wallAt } from "./frame";
 import { type Box, composeBuilding, issueOrder, type MirrorClaim, type PlanIn, type PlanRef } from "./house";
@@ -163,6 +164,13 @@ export interface HouseStepInput {
   finishes?: Box["finishes"];
   /** Parts the estimator guesses (rung 7), keyed `<home>/<part id>`. */
   guessed?: readonly PartsClaimIn[];
+  /** What the estimator needs to guess windows and a door per home; without it nothing is guessed. */
+  guess?: {
+    storeys: number;
+    storey_m: number;
+    bay_m: number;
+    door: { width_m: number; height_m: number };
+  };
 }
 
 export interface HouseStepOutput {
@@ -226,7 +234,25 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
   for (const [key, p] of Object.entries(input.plans))
     plans[key] = { claims: partsClaims(p.claims, "plan"), ...(p.size ? { size: p.size } : {}) };
 
-  const own = [...partsClaims(input.claims, "own"), ...(input.guessed ?? [])];
+  const ownClaims = partsClaims(input.claims, "own");
+  const described = describedSides(
+    ownClaims,
+    ids,
+    Object.fromEntries(Object.entries(refs).map(([home, r]) => [home, plans[r.plan]?.claims ?? []] as const)),
+    frames,
+    f.W,
+  );
+  const estimated = input.guess
+    ? estimateParts({
+        ids,
+        frames,
+        width_m: f.W,
+        depth_m: f.D,
+        described,
+        ...input.guess,
+      })
+    : [];
+  const own = [...ownClaims, ...(input.guessed ?? []), ...estimated];
   const house = composeBuilding(own, plans, refs, mirrors, frames, {
     width_m: f.W,
     depth_m: f.D,
