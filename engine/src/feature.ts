@@ -24,6 +24,16 @@ export interface InspectHome {
   tapped: boolean;
 }
 
+/** A part of a house under a tap: what it is, and how it is known. */
+export interface PickedPart {
+  id: string;
+  /** "Window, front". */
+  title: string;
+  /** One plain sentence on how the part is known; an estimate always says "Estimated". */
+  how: string;
+  estimated: boolean;
+}
+
 export interface Inspection {
   entityId: string;
   layer: string;
@@ -32,6 +42,8 @@ export interface Inspection {
   notes: string[];
   /** Every home in the building, the tapped one first, when it holds more than one. */
   homes: InspectHome[];
+  /** The part that was tapped, when the tap landed on one; the panel shows it before the house. */
+  part?: PickedPart;
 }
 
 export interface Hit {
@@ -39,6 +51,8 @@ export interface Hit {
   layer: string;
   /** Local metres. */
   point: [number, number, number];
+  /** The window, door or other part of a described house under the pixel. */
+  part?: PickedPart;
 }
 
 /** Everything a feature may touch. */
@@ -79,7 +93,7 @@ export interface FeatureContext {
      * What is known about an entity. With the tapped point (local metres), a house holding several
      * homes lists the home on that side first.
      */
-    inspect(entityId: string, point?: readonly number[]): Inspection | null;
+    inspect(entityId: string, point?: readonly number[], part?: PickedPart): Inspection | null;
   };
   ui: {
     showInspection(i: Inspection | null): void;

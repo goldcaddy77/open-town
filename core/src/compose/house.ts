@@ -196,7 +196,8 @@ export function composeBuilding(
   if (wholeClaims.length) {
     const r = mergeParts(wholeClaims);
     for (const i of r.issues) issues.push({ code: i.code, id: i.key, message: i.message });
-    for (const mp of r.parts) outParts.push({ part: mp.part, p: mp.p });
+    for (const mp of r.parts)
+      outParts.push({ part: mp.part, p: mp.p, ...(mp.as_of ? { as_of: mp.as_of } : {}) });
   }
 
   for (const home of homeIds) {
@@ -235,11 +236,11 @@ export function composeBuilding(
       if (Object.keys(value).length) claims.push({ ...c, value });
     }
     // `agrees` counts only from a confirmed own claim.
-    const agreed = new Map<string, string[]>();
+    const agreed = new Map<string, { hash: string; claim: PartsClaimIn }[]>();
     for (const c of claims)
       for (const [k, v] of Object.entries(c.value))
         if (isAgrees(v)) {
-          if (tierOf(c.method) === 0) agreed.set(k, [...(agreed.get(k) ?? []), v.agrees]);
+          if (tierOf(c.method) === 0) agreed.set(k, [...(agreed.get(k) ?? []), { hash: v.agrees, claim: c }]);
           else
             issues.push({
               code: "agrees_not_confirmed",
@@ -272,8 +273,30 @@ export function composeBuilding(
     const checked: string[] = [];
     for (const k of [...agreed.keys()].sort()) {
       const now = planMerged[plan ?? ""]?.get(k);
-      if (now && agreed.get(k)!.includes(partHash(now))) checked.push(k);
-      else
+      const hit = now
+        ? agreed
+            .get(k)!
+            .filter((a) => a.hash === partHash(now))
+            .sort((a, b) => cmp(b.claim.as_of ?? "", a.claim.as_of ?? ""))[0]
+        : undefined;
+      if (hit) {
+        checked.push(k);
+        // A plan part checked on this home is this home's own: it carries the check's method and day.
+        const mp = r.parts.find((x) => x.key === k);
+        if (mp && mp.p[3] === "plan") {
+          const c = hit.claim;
+          const placed = mp.p[4] ?? (mirror && mc && tierOf(mc.method) === 2 ? "estimated" : undefined);
+          mp.p = [
+            c.method,
+            c.confidence,
+            c.source_key,
+            "own",
+            ...(placed ? [placed] : []),
+          ] as MergedPart["p"];
+          if (c.as_of && (c.method === "observed_photo" || c.method === "seen")) mp.as_of = c.as_of;
+          else delete mp.as_of;
+        }
+      } else
         issues.push({
           code: "plan_changed_after_check",
           home,
@@ -308,12 +331,18 @@ export function composeBuilding(
       });
     }
     for (const mp of [...kept, ...filled])
-      outParts.push({ home, part: toBuildingFrame(mp.part, frame, box), p: mp.p });
+      outParts.push({
+        home,
+        part: toBuildingFrame(mp.part, frame, box),
+        p: mp.p,
+        ...("as_of" in mp && mp.as_of ? { as_of: mp.as_of as string } : {}),
+      });
     homesOut.push({
       home,
       plan,
       mirror,
       fit,
+      ...(plan && mc && mc.mirror && tierOf(mc.method) === 2 ? { mirror_assumed: true } : {}),
       checked,
       exposed: SIDES.filter((s) => frame.exposed.includes(s)),
       frame: { u0_m: frame.u0_m, width_m: frame.width_m, first_floor_m: frame.first_floor_m },

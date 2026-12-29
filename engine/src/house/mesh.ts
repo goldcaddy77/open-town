@@ -7,6 +7,10 @@ export type P3 = [number, number, number];
 export class Mesher {
   pos: number[] = [];
   col: number[] = [];
+  /** The tag given to every triangle drawn from now on (which part it belongs to); -1 for none. */
+  tag = -1;
+  /** One tag per triangle. */
+  tags: number[] = [];
 
   /** A quad whose front faces the way `out` (east, up, north) points, whatever order its corners come in. */
   quad(a: P3, b: P3, c: P3, d: P3, out: P3, color: [number, number, number]) {
@@ -22,6 +26,7 @@ export class Mesher {
     ];
     const flip = n[0]! * o[0] + n[1]! * o[1] + n[2]! * o[2] < 0;
     const tris = flip ? [A, C, B, A, D, C] : [A, B, C, A, C, D];
+    this.tags.push(this.tag, this.tag);
     for (const v of tris) {
       this.pos.push(v[0], v[1], v[2]);
       this.col.push(color[0], color[1], color[2]);

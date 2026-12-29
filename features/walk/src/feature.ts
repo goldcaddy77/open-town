@@ -71,7 +71,7 @@ export default defineFeature({
           const hit = ctx.query.pick(tap.x, tap.y);
           if (hit?.entityId) {
             // The tapped point picks which home of a shared house is shown first.
-            const info = ctx.query.inspect(hit.entityId, hit.point);
+            const info = ctx.query.inspect(hit.entityId, hit.point, hit.part);
             if (
               info &&
               info.layer &&

@@ -3,6 +3,7 @@
 // recipe in data; a new look is a new recipe, written once and reused by every layer that wants it.
 import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
 import type * as THREE from "three";
+import type { PickedPart } from "../feature";
 
 export interface RecipeContext {
   frame: Projector;
@@ -37,7 +38,12 @@ export interface Walkway {
 export interface Built {
   object: THREE.Object3D;
   /** For picking: which feature a mesh triangle (or an instanced mesh's instance) belongs to. */
-  pickables: { mesh: THREE.Mesh; owner(faceIndex: number): number }[];
+  pickables: {
+    mesh: THREE.Mesh;
+    owner(faceIndex: number): number;
+    /** The part of a described house a triangle belongs to, when it belongs to one. */
+    part?(faceIndex: number): PickedPart | null;
+  }[];
   features: ChunkFeature[];
   solids?: Solid[];
   walkways?: Walkway[];

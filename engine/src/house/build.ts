@@ -17,6 +17,7 @@ import { resolveFinishes } from "./materials";
 import { Mesher } from "./mesh";
 import { BUILDERS } from "./parts";
 import type { PartCtx } from "./parts/types";
+import type { PartHow } from "./words";
 
 const TOL_M = 0.01;
 
@@ -49,6 +50,14 @@ export interface HouseBuilt {
   /** Sides whose every exposing home describes them: the shell leaves them blank. */
   blank: Side[];
   issues: HouseIssue[];
+  /** The parts drawn, in the order the mesh's triangle tags number them. */
+  drawn: DrawnPart[];
+}
+
+export interface DrawnPart {
+  home: string;
+  part: Part;
+  how: PartHow;
 }
 
 /** A home's span along a side of the box, as `u` from that side's left end. */
@@ -120,7 +129,8 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
   const mesh = new Mesher();
   const described = new Map<string, Set<Side>>();
   const finishes = new Map<string, { role: FinishRole; color: string; material?: string | undefined }[]>();
-  const drawn: { home: string; part: Part }[] = [];
+  const drawn: { home: string; part: Part; how: PartHow }[] = [];
+  const homeOf = new Map(house.homes.map((h) => [h.home, h]));
 
   for (const entry of house.parts) {
     const part = entry.part;
@@ -165,10 +175,15 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
         continue;
       }
     }
-    drawn.push({ home, part });
+    drawn.push({
+      home,
+      part,
+      how: { p: entry.p, as_of: entry.as_of, mirror_assumed: homeOf.get(home)?.mirror_assumed },
+    });
   }
 
-  for (const { home, part } of drawn) {
+  for (const [at, { home, part }] of drawn.entries()) {
+    mesh.tag = at;
     const build = BUILDERS[part.kind] as ((p: Part, c: PartCtx) => void) | undefined;
     if (!build) continue;
     const ctx: PartCtx = {
@@ -195,12 +210,13 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
     };
     build(part, ctx);
   }
+  mesh.tag = -1;
 
   const blank = SIDES.filter((s) => {
     const showing = house.homes.filter((h) => frames.get(h.home)!.exposed.includes(s));
     return showing.length > 0 && showing.every((h) => described.get(h.home)?.has(s));
   });
-  return { frame, mesh, blank, issues };
+  return { frame, mesh, blank, issues, drawn };
 }
 
 /**

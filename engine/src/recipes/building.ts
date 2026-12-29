@@ -6,7 +6,9 @@ import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
+import type { PickedPart } from "../feature";
 import { buildHouse, type HouseBuilt, onSide } from "../house/build";
+import { partEstimated, partSentence, partTitle } from "../house/words";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
@@ -193,7 +195,11 @@ export const building = defineRecipe({
     const mesh = houseMesh(houses, ctx.lowPower);
     if (mesh) {
       root.add(mesh.mesh);
-      pickables.push({ mesh: mesh.mesh, owner: (face) => mesh.owners[face] ?? -1 });
+      pickables.push({
+        mesh: mesh.mesh,
+        owner: (face) => mesh.owners[face] ?? -1,
+        part: (face) => mesh.parts[face] ?? null,
+      });
     }
     return { object: root, pickables, features, solids };
   },
@@ -228,11 +234,21 @@ function houseOf(
 function houseMesh(
   houses: { built: HouseBuilt; owner: number }[],
   lowPower: boolean,
-): { mesh: THREE.Mesh; owners: number[] } | null {
+): { mesh: THREE.Mesh; owners: number[]; parts: (PickedPart | null)[] } | null {
   const pos: number[] = [];
   const col: number[] = [];
   const owners: number[] = [];
+  const parts: (PickedPart | null)[] = [];
   for (const { built, owner } of houses) {
+    const picked = built.drawn.map(
+      (d): PickedPart => ({
+        id: d.part.id,
+        title: partTitle(d.part),
+        how: partSentence(d.how),
+        estimated: partEstimated(d.how),
+      }),
+    );
+    for (const t of built.mesh.tags) parts.push(t >= 0 ? (picked[t] ?? null) : null);
     for (const x of built.mesh.pos) pos.push(x);
     for (const x of built.mesh.col) col.push(x);
     for (let t = 0; t < built.mesh.size; t++) owners.push(owner);
@@ -256,5 +272,5 @@ function houseMesh(
   mesh.name = "house-parts";
   mesh.castShadow = !lowPower;
   mesh.receiveShadow = true;
-  return { mesh, owners };
+  return { mesh, owners, parts };
 }

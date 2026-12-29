@@ -212,6 +212,8 @@ export const House = z.object({
       plan: z.string().nullable(),
       mirror: z.boolean(),
       fit: z.enum(["good", "poor"]).nullable(),
+      /** True when the home is the mirror image of its plan only by assumption (an estimated mirror claim). */
+      mirror_assumed: z.boolean().optional(),
       /** Plan part ids this home has looked at and found the same as the plan (`agrees` matched). */
       checked: z.array(z.string()).optional(),
       exposed: z.array(side).default([...SIDES]),
@@ -220,7 +222,15 @@ export const House = z.object({
     }),
   ),
   /** `home` names the home a part belongs to; without it the engine finds it from the part's place. */
-  parts: z.array(z.object({ home: z.string().min(1).optional(), part: Part, p: PartProvenance })),
+  parts: z.array(
+    z.object({
+      home: z.string().min(1).optional(),
+      part: Part,
+      p: PartProvenance,
+      /** The day a photo check or a visit was made, as `YYYY-MM-DD`, when the claim carries one. */
+      as_of: z.string().min(1).optional(),
+    }),
+  ),
   issues: z.array(
     z.object({
       code: z.string().min(1),
