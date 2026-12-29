@@ -41,7 +41,15 @@ function showInspection(i: Inspection | null) {
     sheet.hidden = true;
     return;
   }
-  $("inspect-title").textContent = i.title;
+  // A tapped part leads (its name, then how it is known); the house follows under its own address.
+  const part = $("inspect-part");
+  const house = $("inspect-house");
+  $("inspect-title").textContent = i.part ? i.part.title : i.title;
+  part.hidden = !i.part;
+  part.textContent = i.part?.how ?? "";
+  part.classList.toggle("est", !!i.part?.estimated);
+  house.hidden = !i.part;
+  house.textContent = i.part ? i.title : "";
   // A building with several homes lists them, the tapped side first.
   $("inspect-homes").replaceChildren(
     ...i.homes.map((h) => {

@@ -293,11 +293,18 @@ export async function createViewer(opts: ViewerOptions) {
         const at = h.instanceId ?? h.faceIndex;
         const idx = pk && at != null ? pk.owner(at) : -1;
         const f = pk && idx >= 0 ? pk.features[idx] : undefined;
-        return { entityId: f?.properties._id ?? "", layer: pk?.layer.key ?? "", point: p };
+        const part = f && pk?.part && at != null ? pk.part(at) : null;
+        return {
+          entityId: f?.properties._id ?? "",
+          layer: pk?.layer.key ?? "",
+          point: p,
+          ...(part ? { part } : {}),
+        };
       },
-      inspect(id, point): Inspection | null {
+      inspect(id, point, part): Inspection | null {
         const e = byId.get(id);
-        return e ? inspectFeature(manifest, e.layer, e.feature, point) : null;
+        const i = e ? inspectFeature(manifest, e.layer, e.feature, point) : null;
+        return i && part ? { ...i, part } : i;
       },
     },
     ui: opts.ui,

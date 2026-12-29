@@ -196,7 +196,8 @@ export function composeBuilding(
   if (wholeClaims.length) {
     const r = mergeParts(wholeClaims);
     for (const i of r.issues) issues.push({ code: i.code, id: i.key, message: i.message });
-    for (const mp of r.parts) outParts.push({ part: mp.part, p: mp.p });
+    for (const mp of r.parts)
+      outParts.push({ part: mp.part, p: mp.p, ...(mp.as_of ? { as_of: mp.as_of } : {}) });
   }
 
   for (const home of homeIds) {
@@ -308,12 +309,18 @@ export function composeBuilding(
       });
     }
     for (const mp of [...kept, ...filled])
-      outParts.push({ home, part: toBuildingFrame(mp.part, frame, box), p: mp.p });
+      outParts.push({
+        home,
+        part: toBuildingFrame(mp.part, frame, box),
+        p: mp.p,
+        ...("as_of" in mp && mp.as_of ? { as_of: mp.as_of as string } : {}),
+      });
     homesOut.push({
       home,
       plan,
       mirror,
       fit,
+      ...(plan && !mc ? { mirror_assumed: true } : {}),
       checked,
       exposed: SIDES.filter((s) => frame.exposed.includes(s)),
       frame: { u0_m: frame.u0_m, width_m: frame.width_m, first_floor_m: frame.first_floor_m },

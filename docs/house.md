@@ -73,3 +73,15 @@ The hash in `{ agrees }` is `partHash` of the plan part as merged in plan space,
 - The front doors of the house give `door.positions` (and so the walks): the wall at the door's middle is found by the same ray the engine casts (`core/src/compose/frame.ts`, held to the engine's by a test), the steps are the `steps` part under the door, or the home's floor height. A home with no door part keeps its estimated door.
 - The code fingerprint covers `core/src/compose/*`, the estimators and `contracts/src/house.ts`, so a rule change composes again everywhere.
 - Publish adds `quality.house` to the manifest: `buildings` drawn, `described` and `share`, `homes`, `parts` by origin (`own`, `plan`), `issues` by code, and `dropped` (parts refused: `part_on_party_wall`, `invalid_part`). `houseQuality` in `core/src/publish/quality.ts` is the pure function.
+
+## Tapping a part
+
+A tap returns the part under the pixel (`Hit.part`), and the panel shows it before the house: the part's name, one sentence on how it is known, then the house's own address and rows. The sentence is `partSentence` in `engine/src/house/words.ts`, from a part's provenance `p` plus the entry's optional `as_of` and the home's optional `mirror_assumed`:
+
+- own, `observed_photo`: "Checked against a photo, 20 Dec 2026" (the date is left off when the claim has none)
+- own, `seen`: "Seen on site"; other own methods use their plain name ("Measured", "Recorded"...)
+- from the plan, not estimated: "From the shared plan, not yet checked on this home"
+- `estimated`, whoever it came from: "Estimated", or "Estimated: assumed to be the mirror image of its plan" when the home points at a plan with no mirror claim
+- when the position is known less well than the part: ", position estimated" follows
+
+An estimated part always starts with "Estimated". `as_of` is kept on a part only when its method is `observed_photo` or `seen`.

@@ -39,6 +39,8 @@ export interface MergedPart {
   part: Part;
   /** [method, confidence, source, origin, placement method when weaker]. */
   p: [Method, Confidence, string | null, "own" | "plan", Method?];
+  /** The day of the leading claim, kept only when it says how the part was checked (a photo or a visit). */
+  as_of?: string;
 }
 
 export interface MergeIssue {
@@ -219,7 +221,8 @@ export function mergeParts(claims: readonly PartsClaimIn[]): MergeResult {
     const conf: Confidence = bad.length ? "disputed" : lead.confidence;
     const p: MergedPart["p"] = [existence, conf, lead.source_key, lead.origin === "plan" ? "plan" : "own"];
     if (placed) p.push(placed);
-    parts.push({ key, part: merged.part, p });
+    const dated = lead.as_of && (existence === "observed_photo" || existence === "seen");
+    parts.push({ key, part: merged.part, p, ...(dated ? { as_of: lead.as_of! } : {}) });
   }
   const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   issues.sort((a, b) => cmp(a.key, b.key) || cmp(a.code, b.code) || cmp(a.message, b.message));
