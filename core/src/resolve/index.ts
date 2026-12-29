@@ -53,6 +53,7 @@ const CODE_FILES = [
   "estimators/homes.ts",
   "estimators/entrances.ts",
   "estimators/poles.ts",
+  "estimators/wires.ts",
   "estimators/front.ts",
 ];
 export function codeFingerprint(): string {
@@ -632,7 +633,7 @@ async function estimateInput(
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
   const roadGrid = await roadsGrid(sql, townId, roadKinds, base, P);
   const poles = await polesInput(sql, townId, poleKinds, roadGrid, base, P);
-  if (!buildingKinds.length) return { buildings: [], poles, settings };
+  if (!buildingKinds.length) return { buildings: [], poles, settings, frame: P };
   // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
     WITH fp AS (
@@ -760,8 +761,8 @@ async function polesInput(
   P: ReturnType<typeof projector>,
 ): Promise<PoleInput[]> {
   if (!poleKinds.length) return [];
-  const rows = await sql<{ id: string; geom: string }[]>`
-    SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
+  const rows = await sql<{ id: string; stable_key: string; geom: string }[]>`
+    SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, e.stable_key, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
     FROM resolved_geometry rg
     JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(poleKinds)}
     WHERE rg.role = 'point'
@@ -791,7 +792,7 @@ async function polesInput(
   return rows.map((r, i) => {
     const values: Record<string, unknown> = {};
     for (const [k, w] of base.get(r.id) ?? []) values[k] = w.value;
-    return { entity_id: r.id, at: at[i]!, roads: site(i).roads, values };
+    return { entity_id: r.id, stable_key: r.stable_key, at: at[i]!, roads: site(i).roads, values };
   });
 }
 

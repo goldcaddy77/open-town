@@ -185,6 +185,21 @@ export function entranceNote(prov: Record<string, readonly unknown[] | undefined
   return null;
 }
 
+/** Says whether a pole's wires are guessed or were seen; nothing when it has none. */
+export function wireNote(
+  prov: Record<string, readonly unknown[] | undefined>,
+  entries?: Record<string, readonly unknown[] | undefined>,
+): string | null {
+  const w = prov["wire.spans"];
+  if (!w) return null;
+  // Each span has its own provenance: judge by the spans left, not the key's lead.
+  const methods = entries ? Object.values(entries).map((e) => e?.[0]) : [w[0]];
+  if (!methods.length) return null;
+  const est = methods.filter((m) => m === "estimated").length;
+  if (est === methods.length) return "Wires are estimated.";
+  return est ? "Some wires are estimated, some seen in a photo." : "Wires seen in a photo.";
+}
+
 /** Said when the town's outline was recorded in or before the year the house was built. */
 export const OLD_OUTLINE = "The town's outline may show the house that stood here before.";
 
@@ -255,6 +270,8 @@ export function inspectFeature(
   }
   const entrance = entranceNote(p._p);
   if (entrance) notes.push(entrance);
+  const wires = wireNote(p._p, p._pe?.["wire.spans"]);
+  if (wires) notes.push(wires);
   // The town's numbers for the homes inside never override what someone has seen on the house.
   const homes = seenInTitle.length
     ? { homes: [] as InspectHome[], notes: [] as string[], title: null }

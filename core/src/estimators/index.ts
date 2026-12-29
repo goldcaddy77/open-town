@@ -14,6 +14,7 @@ import {
 } from "./entrances";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 import { poleHeading } from "./poles";
+import { estimateWires, wireSettings } from "./wires";
 
 export interface EstimateInput {
   settings: Record<string, unknown>;
@@ -48,6 +49,7 @@ export interface EstimateInput {
 /** A pole (a point), with the roads around it in local metres. */
 export interface PoleInput {
   entity_id: string;
+  stable_key: string;
   at: [number, number];
   roads: NearRoad[];
   /** Values resolved before estimating; a stated heading is never replaced. */
@@ -242,6 +244,20 @@ export function estimate(input: EstimateInput): Estimate[] {
         key: "pole.heading_deg",
         value: heading,
         note: "toward the nearest road",
+      });
+  }
+  if (input.frame && input.poles?.length) {
+    const frame = input.frame;
+    const spans = estimateWires(input.poles, wireSettings(s["estimate.wires"]), (p) => {
+      const g = frame.toLonLat(p[0], p[1], 0);
+      return [Math.round(g[0]! * 1e8) / 1e8, Math.round(g[1]! * 1e8) / 1e8];
+    });
+    for (const [entity_id, value] of spans)
+      out.push({
+        entity_id,
+        key: "wire.spans",
+        value,
+        note: "pole to the next pole along the same side of the road",
       });
   }
   return out;

@@ -138,6 +138,93 @@ function text(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: s
 
 const MATERIAL_COLOR: Record<string, string> = { wood: "#6b5a4a", steel: "#5d6168", concrete: "#9a9a94" };
 
+const WIRE_SEGMENTS = 8;
+const WIRE_RADIUS_M = 0.03;
+const WIRE_SPACING_M = 0.4;
+export const WIRE_HIDE_M = 150;
+
+/** Height of a span at fraction t: the chord less a parabola whose lowest point is `sag` below it. */
+export function spanHeight(fromH: number, toH: number, sag: number, t: number): number {
+  return fromH + (toH - fromH) * t - 4 * sag * t * (1 - t);
+}
+
+interface WireSpan {
+  to: [number, number];
+  from_h_m: number;
+  to_h_m: number;
+  sag_m: number;
+  n: number;
+}
+
+function spansOf(v: unknown): WireSpan[] {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return [];
+  return Object.values(v as Record<string, unknown>).filter((s): s is WireSpan => {
+    const w = s as Partial<WireSpan> | null;
+    return (
+      !!w &&
+      Array.isArray(w.to) &&
+      w.to.length >= 2 &&
+      Number.isFinite(w.to[0]) &&
+      Number.isFinite(w.to[1]) &&
+      [w.from_h_m, w.to_h_m, w.sag_m].every((x) => typeof x === "number" && Number.isFinite(x))
+    );
+  });
+}
+
+/** One span as a parabola in eight segments of a three-sided tube; `side` shifts it across the span. */
+export function wireTriangles(
+  a: [number, number],
+  b: [number, number],
+  span: Pick<WireSpan, "from_h_m" | "to_h_m" | "sag_m">,
+  ground: (e: number, n: number) => number,
+  side = 0,
+): number[] {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const px = (-(b[1] - a[1]) / len) * side;
+  const pn = ((b[0] - a[0]) / len) * side;
+  // Rings stand square to the span: `right` is the horizontal perpendicular in world axes, `up` is vertical.
+  const rx = (b[1] - a[1]) / len;
+  const rz = (b[0] - a[0]) / len;
+  const gA = ground(a[0], a[1]);
+  const gB = ground(b[0], b[1]);
+  const ring = (t: number): THREE.Vector3[] => {
+    const e = a[0] + (b[0] - a[0]) * t + px;
+    const n = a[1] + (b[1] - a[1]) * t + pn;
+    const y = spanHeight(gA + span.from_h_m, gB + span.to_h_m, span.sag_m, t);
+    return [0, 1, 2].map((k) => {
+      const ang = Math.PI / 2 + (k * 2 * Math.PI) / 3;
+      const c = Math.cos(ang) * WIRE_RADIUS_M;
+      return new THREE.Vector3(e + rx * c, y + Math.sin(ang) * WIRE_RADIUS_M, -n + rz * c);
+    });
+  };
+  const out: number[] = [];
+  let prev = ring(0);
+  for (let i = 1; i <= WIRE_SEGMENTS; i++) {
+    const next = ring(i / WIRE_SEGMENTS);
+    for (let k = 0; k < 3; k++) {
+      const k2 = (k + 1) % 3;
+      for (const v of [prev[k]!, next[k]!, next[k2]!, prev[k]!, next[k2]!, prev[k2]!])
+        out.push(v.x, v.y, v.z);
+    }
+    prev = next;
+  }
+  return out;
+}
+
+/** The wires of one chunk as a single mesh, hidden once the camera is past `WIRE_HIDE_M` from all of it. */
+export class WireSet extends THREE.LOD {
+  constructor(private mesh: THREE.Mesh) {
+    super();
+    this.add(mesh);
+  }
+  override update(camera: THREE.Camera) {
+    const box = this.mesh.geometry.boundingSphere;
+    if (!box) return;
+    const at = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    this.mesh.visible = at.distanceTo(box.center) - box.radius < WIRE_HIDE_M;
+  }
+}
+
 /** Shared by `prop` and `pole`: one kit per point, turned to its heading, hardware from the standard pole keys. */
 export function buildProps(
   features: ChunkFeature[],
@@ -174,6 +261,43 @@ export function buildProps(
   const group = new THREE.Group();
   group.name = name;
   const pickables: Built["pickables"] = [];
+  if (name === "pole") {
+    // One mesh per chunk-sized cell, so a cell far from the camera hides on its own.
+    const cell = Number(ctx.settings["publish.chunk_size_m"] ?? 200) || 200;
+    const cells = new Map<string, { tris: number[]; owners: number[] }>();
+    features.forEach((f, i) => {
+      const at = pointOf(f, ctx.frame);
+      if (!at) return;
+      const key = `${Math.floor(at[0] / cell)}:${Math.floor(at[1] / cell)}`;
+      const bucket = cells.get(key) ?? { tris: [], owners: [] };
+      cells.set(key, bucket);
+      for (const sp of spansOf(f.properties["wire.spans"])) {
+        const to = ctx.frame.toLocal(sp.to[0], sp.to[1], 0);
+        const n = Math.max(1, Math.min(6, Math.round(sp.n || 1)));
+        for (let c = 0; c < n; c++) {
+          const t = wireTriangles(
+            at,
+            [to[0]!, to[1]!],
+            sp,
+            ctx.groundHeight,
+            (c - (n - 1) / 2) * WIRE_SPACING_M,
+          );
+          for (const v of t) bucket.tris.push(v);
+          for (let k = 0; k < t.length / 9; k++) bucket.owners.push(i);
+        }
+      }
+    });
+    for (const { tris, owners } of cells.values()) {
+      if (!tris.length) continue;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
+      g.computeVertexNormals();
+      g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: "#1d1d1f" }));
+      group.add(new WireSet(mesh));
+      pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+    }
+  }
   for (const [color, { geoms, owners }] of parts) {
     const mesh = new THREE.Mesh(mergeNonIndexed(geoms), new THREE.MeshLambertMaterial({ color }));
     mesh.castShadow = !ctx.lowPower;
