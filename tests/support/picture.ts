@@ -9,8 +9,8 @@ import type { Sql } from "../../core/src/db";
 export const GOLDEN_DIR = join(import.meta.dir, "../golden");
 /** Every picture test's name starts with this, so scripts/pictures.ts can run them and nothing else. */
 export const PICTURE_PREFIX = "picture: ";
-/** Software GL differs a little between platforms; a broken scene differs a lot. */
-const TOLERANCE = 6;
+/** The Mini and GitHub draw the same scene within 0.004; a few houses changing brick colour moves it by about 2. */
+const TOLERANCE = 0.1;
 
 /**
  * Gives every place in a test database the same id on every run. Where a source states no colour, the

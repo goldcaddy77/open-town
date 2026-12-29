@@ -29,7 +29,7 @@ test("a made picture passes, and one that looks different fails", () => {
   const path = join(tmp, "a.png");
   comparePicture(path, flat(100), true);
   comparePicture(path, flat(100), false);
-  expect(() => comparePicture(path, flat(120), false)).toThrow("differs from the render by 20.00");
+  expect(() => comparePicture(path, flat(101), false)).toThrow("differs from the render by 1.00");
 });
 
 test("a check on GitHub refuses to make pictures", () => {
