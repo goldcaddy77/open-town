@@ -42,7 +42,7 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 
 ## Drawing it
 
-`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall`, `window`, `door`, `garage_door`, `steps`, `porch` and `deck` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
+`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall`, `window`, `door`, `garage_door`, `steps`, `porch`, `deck`, `bay`, `overhang`, `light`, `number_plate` and `fixture` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
 
 The `building` recipe draws a building that has a `house` value from it. A side is drawn blank, with its parts on it, when every home that shows that side describes it with a `side` part; every other side is built as before. A building with no `house` value builds exactly as before.
 
@@ -60,6 +60,19 @@ The hash in `{ agrees }` is `partHash` of the plan part as merged in plan space,
 - Steps that would cover a door or garage door on the same wall (a tread above its sill within its width) are not drawn, and `steps_cover_door` is listed. They are never shifted.
 - `porch`: `h` is the roof's upper surface at the wall above the porch floor; `posts` stand evenly along the outer edge. Roof forms drawn: `shed`, `flat`, `gable`; any other form leaves the porch without a roof and lists `porch_roof_form_unsupported`. `enclosed` draws a knee wall and glazing instead of a railing.
 - `deck`: `h` is the railing's height over the floor; `posts` hold the floor up from the base.
+
+## Windows, shutters and lites
+
+- `lites` is the glass pattern as lites per sash, `6/6` (upper over lower, with a middle rail) or one number (`9`) for one field. Each sash is a grid as square as it gets, wider than high (6 is 3 by 2). Anything else is left undrawn and listed as `window_lites_unreadable`.
+- `shutters: true` draws a pair in the `shutter` finish, each half the window's width at most (0.6 m), flat panels, 0.03 m clear of the trim, the window's height. They never reach over another window, a door, a bay, the end of the home's share of the side or a corner. Where both neighbours have shutters the gap is shared. A shutter under 0.12 m wide is not drawn and `shutter_no_room` is listed. A window on a bay gets none.
+- Shutters are drawn only for a window whose description says so; nothing is guessed.
+
+## Bays, overhangs, lights, plates and fixtures
+
+- `bay`: `u`, `v`, `w`, `h` give the opening on the wall, `depth_m` how far it stands out. `form` is `square` (a box), `canted` (sides at 45 degrees, narrower where the bay is) or `round` (a bow of six facets). Faces are in the wall finish, the top in the roof finish.
+- A `window`, `light`, `number_plate` or `fixture` whose middle lies within a bay's width and height sits on the bay's face: the facet its middle lies on. `w` is metres along the face. A part that crosses a facet corner is refused (`<kind>_spans_corner`). A square bay's side faces have no width along `u` and take no parts.
+- `overhang`: the band from `v` up by `h`, `u` to `u + w`, stands `depth_m` out: front, returns, underside (trim finish) and top.
+- `light`: a dark housing standing 0.14 m out (less on a narrow part) with a lit lens. `number_plate`: a flat plate with a border, no digits. `fixture`: one box of the part's size, by `type` (`meter`, `service_attach`, `downspout`, `hose`, `wall_mailbox`, `condenser`) giving depth and colour.
 
 ## In a release
 

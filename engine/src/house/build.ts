@@ -204,6 +204,37 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
           const y0 = frames.get(o.home)!.first_floor_m + d.v;
           return { id: d.id, u0: d.u, u1: d.u + d.w, y0, y1: y0 + d.h };
         }),
+      windows: drawn
+        .filter((o) => o.part.kind === "window" && o.part.side === ("side" in part ? part.side : undefined))
+        .map((o) => {
+          const d = o.part as Extract<Part, { kind: "window" }>;
+          const y0 = frames.get(o.home)!.first_floor_m + d.v;
+          return {
+            id: d.id,
+            u0: d.u,
+            u1: d.u + d.w,
+            y0,
+            y1: y0 + d.h,
+            shutters: d.shutters,
+            self: o.part === part,
+          };
+        }),
+      bays: drawn
+        .filter((o) => o.part.kind === "bay" && o.part.side === ("side" in part ? part.side : undefined))
+        .map((o) => {
+          const d = o.part as Extract<Part, { kind: "bay" }>;
+          const y0 = frames.get(o.home)!.first_floor_m + d.v;
+          return {
+            id: d.id,
+            side: d.side,
+            u: d.u,
+            w: d.w,
+            y0,
+            y1: y0 + d.h,
+            depth_m: d.depth_m,
+            form: d.form,
+          };
+        }),
       finishes: resolveFinishes(finishes.get(home) ?? [], input.colors),
       mesh,
       issue: (code, message) => issues.push({ code, home, id: part.id, message }),

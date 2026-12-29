@@ -33,6 +33,15 @@ export class Mesher {
     }
   }
 
+  /** A triangle whose front faces the way `out` points, whatever order its corners come in. */
+  tri(a: P3, b: P3, c: P3, out: P3, color: [number, number, number]) {
+    this.quad(a, b, c, c, out, color);
+    // `quad` makes two triangles; the second is degenerate (c, c), so drop it.
+    this.tags.pop();
+    this.pos.length -= 9;
+    this.col.length -= 9;
+  }
+
   /** A rectangle on a wall: `at` is its centre on the wall (east, north), `y0`..`y1` its height. */
   rect(
     at: V2,

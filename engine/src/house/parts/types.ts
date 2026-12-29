@@ -1,7 +1,19 @@
-import type { FinishRole, Part, PartKind } from "@opentown/contracts";
+import type { FinishRole, Part, PartKind, Side } from "@opentown/contracts";
 import type { BuildingFrame } from "../frame";
 import type { Finish } from "../materials";
 import type { Mesher } from "../mesh";
+
+/** A bay a part may sit on: its place on the side and its shape. */
+export interface BayHost {
+  id: string;
+  side: Side;
+  u: number;
+  w: number;
+  y0: number;
+  y1: number;
+  depth_m: number;
+  form: "square" | "canted" | "round";
+}
 
 /** What a part builder is given. Colours are looked up by role; nothing here names a colour. */
 export interface PartCtx {
@@ -16,6 +28,10 @@ export interface PartCtx {
   owns(p: readonly [number, number], normal: readonly [number, number]): boolean;
   /** Doors and garage doors already placed on the part's side, in `u` and height above the base. */
   doors: { id: string; u0: number; u1: number; y0: number; y1: number }[];
+  /** Windows on the part's side, in `u` and height above the base. */
+  windows: { id: string; u0: number; u1: number; y0: number; y1: number; shutters: boolean; self: boolean }[];
+  /** Bays on the part's side, in `u` and height above the base. */
+  bays: BayHost[];
   finishes: Record<FinishRole, Finish>;
   mesh: Mesher;
   /** A builder may refuse a part; the reason is listed as an issue. */
