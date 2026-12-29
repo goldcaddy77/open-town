@@ -164,3 +164,23 @@ test("a described house draws no door of its own, and still has its steps and wa
   // Four steps of five faces, and no door box.
   expect(solids!.owners.length).toBe(4 * 5 * 2);
 });
+
+test("a described house with its own steps gets no guessed ones drawn over them", () => {
+  const plain = house(0, 0);
+  const part = { kind: "steps", id: "front.s", side: "front", u: 1, v: 0, w: 1, h: 1, rise_m: 0.8 };
+  const described = {
+    ...plain,
+    properties: {
+      ...plain.properties,
+      "frame.front_bearing_deg": 180,
+      house: {
+        v: 1,
+        homes: [{ home: "a", plan: null, mirror: false, fit: null }],
+        parts: [{ part, p: ["seen", "high", null, "own"] }],
+        issues: [],
+      },
+    },
+  } as unknown as ChunkFeature;
+  const [, solids] = entranceMeshes([{ f: described, owner: 0 }], P, false);
+  expect(solids).toBeUndefined();
+});

@@ -42,14 +42,15 @@
     "kind": "steps",
     "id": "front.s1",
     "side": "front",
-    "u": 1.5,
-    "v": -0.15,
+    "u": 4,
+    "v": 0,
     "w": 1,
-    "h": 0.15,
-    "rise_m": 0.15,
-    "run": "straight",
-    "railing": "none",
-    "finish": "porch_floor"
+    "h": 0.8,
+    "rise_m": 0.8,
+    "run": "left",
+    "railing": "both",
+    "finish": "porch_floor",
+    "landing_m": 0.6
    },
    "p": [
     "measured",
@@ -63,14 +64,38 @@
     "kind": "porch",
     "id": "front.p1",
     "side": "front",
-    "u": 2.5,
-    "v": -0.15,
-    "w": 4,
-    "h": 2.75,
+    "u": 6,
+    "v": 0,
+    "w": 3.5,
+    "h": 2.6,
     "depth_m": 1.8,
-    "posts": 2,
-    "railing": true,
+    "posts": 3,
+    "railing": false,
     "skirt": false,
+    "finish": "porch_floor",
+    "roof_form": "gable",
+    "enclosed": true
+   },
+   "p": [
+    "estimated",
+    "low",
+    "estimate",
+    "own"
+   ]
+  },
+  {
+   "part": {
+    "kind": "deck",
+    "id": "back.k1",
+    "side": "back",
+    "u": 2,
+    "v": 0,
+    "w": 5,
+    "h": 0.9,
+    "depth_m": 3,
+    "posts": 3,
+    "railing": true,
+    "skirt": true,
     "finish": "porch_floor"
    },
    "p": [

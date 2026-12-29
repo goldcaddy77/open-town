@@ -14,6 +14,8 @@ export interface PartCtx {
   span: [number, number] | null;
   /** Whether a wall point (with its outward normal) lies in this home's share of the front axis. */
   owns(p: readonly [number, number], normal: readonly [number, number]): boolean;
+  /** Doors and garage doors already placed on the part's side, in `u` and height above the base. */
+  doors: { id: string; u0: number; u1: number; y0: number; y1: number }[];
   finishes: Record<FinishRole, Finish>;
   mesh: Mesher;
   /** A builder may refuse a part; the reason is listed as an issue. */
