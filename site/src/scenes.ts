@@ -57,7 +57,7 @@ function sky(): THREE.CanvasTexture {
 }
 
 /** A 1 m grid with light grain, so the ground reads as a surface and not a flat fill. */
-function groundTexture(size: number): THREE.CanvasTexture {
+function groundTexture(): THREE.CanvasTexture {
   const c = document.createElement("canvas");
   c.width = c.height = 256;
   const g = c.getContext("2d")!;
@@ -74,7 +74,6 @@ function groundTexture(size: number): THREE.CanvasTexture {
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(size, size);
   t.anisotropy = 8;
   return t;
 }
@@ -128,20 +127,33 @@ export async function openScene(name: string, cameraName: string | null): Promis
     0.01;
   const cuts: Cut[] = [];
   for (const { h, part } of parts) {
-    if (part.kind !== "garage_door" || part.side !== "front" || vOf(part) >= groundY) continue;
+    if (part.kind !== "garage_door" || vOf(part) >= groundY) continue;
     const a = (h.placed.yaw_deg * Math.PI) / 180;
     const [sn, cs] = [Math.sin(a), Math.cos(a)];
-    // House frame (along the front, metres in front of it) to the ground's (east, north).
-    const toEN = (xl: number, ahead: number): GroundPt => [
-      h.placed.at[0] + xl * cs + ahead * sn,
-      -(h.placed.at[1] - xl * sn + ahead * cs),
+    // House-local (x, z) to the ground's (east, north).
+    const toEN = (x: number, z: number): GroundPt => [
+      h.placed.at[0] + x * cs + z * sn,
+      -(h.placed.at[1] - x * sn + z * cs),
     ];
-    const u0 = part.u - 0.2;
-    const u1 = part.u + part.w + 0.2;
+    const { width_m: bw, depth_m: bd } = h.box;
+    const f = {
+      front: { o: [0, 0], t: [1, 0], n: [0, 1], len: bw },
+      right: { o: [bw, 0], t: [0, -1], n: [1, 0], len: bd },
+      back: { o: [bw, -bd], t: [-1, 0], n: [0, -1], len: bw },
+      left: { o: [0, -bd], t: [0, 1], n: [-1, 0], len: bd },
+    }[part.side];
+    // Side frame (along the wall, metres out from it) to the ground's coordinates.
+    const at = (u: number, out: number): GroundPt =>
+      toEN(f.o[0]! + f.t[0]! * u + f.n[0]! * out, f.o[1]! + f.t[1]! * u + f.n[1]! * out);
+    const u0 = Math.max(0, part.u - 0.2);
+    const u1 = Math.min(f.len, part.u + part.w + 0.2);
+    // The cut starts a little under the house so its end wall hides inside the body, and runs just
+    // past the door face so the ramp does not clip the door.
+    const tuck = -Math.min(0.5, Math.min(bw, bd) / 2);
     cuts.push({
-      polygon: [toEN(u0, 0), toEN(u1, 0), toEN(u1, CUT_LENGTH_M), toEN(u0, CUT_LENGTH_M)],
-      from: toEN((u0 + u1) / 2, CUT_LENGTH_M),
-      to: toEN((u0 + u1) / 2, 0),
+      polygon: [at(u0, tuck), at(u1, tuck), at(u1, CUT_LENGTH_M), at(u0, CUT_LENGTH_M)],
+      from: at((u0 + u1) / 2, CUT_LENGTH_M),
+      to: at((u0 + u1) / 2, 0.1),
       sill_m: vOf(part) - groundY,
     });
   }
@@ -166,8 +178,8 @@ export async function openScene(name: string, cameraName: string | null): Promis
     mesh.receiveShadow = true;
     three.add(mesh);
   };
-  addGround(gm.ground, new THREE.MeshLambertMaterial({ map: groundTexture(1) }), true);
-  const concrete = new THREE.MeshLambertMaterial({ color: "#a8a8a2", side: THREE.DoubleSide });
+  addGround(gm.ground, new THREE.MeshLambertMaterial({ map: groundTexture() }), true);
+  const concrete = new THREE.MeshLambertMaterial({ color: "#a8a8a2" });
   addGround(gm.floor, concrete, false);
   addGround(gm.walls, concrete, false);
 
