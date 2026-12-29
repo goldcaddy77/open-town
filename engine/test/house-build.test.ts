@@ -370,3 +370,27 @@ test("a door across a corner is refused and listed", () => {
   expect(built.mesh.size).toBe(0);
   expect(built.issues.map((i) => i.code)).toEqual(["door_spans_corner"]);
 });
+
+test("a garage door below the base draws its foundation wall past an extra point on the straight wall", () => {
+  const garage = partOf({
+    kind: "garage_door",
+    id: "front.g1",
+    side: "front",
+    u: 2,
+    v: -1,
+    w: 2.4,
+    h: 2.1,
+    panels: 4,
+    glass_row: false,
+    finish: "garage",
+  });
+  const on = (ring: V2[]) =>
+    buildHouse({ ring, bearing_deg: 0, frames, wall_height_m: 5, house: house([garage]) })!;
+  const plain = on(RING);
+  // u 2 to 4.4 is x 10 to 7.6; the extra point is 0.2 m past the far jamb, inside the 0.6 m skirt.
+  const split = on([RING[0]!, RING[1]!, RING[2]!, [7.4, 8.004], RING[3]!]);
+  expect(split.issues).toEqual([]);
+  expect(split.mesh.size).toBe(plain.mesh.size);
+  expect(extent(split.mesh, 0)[0]).toBeCloseTo(extent(plain.mesh, 0)[0], 3);
+  expect(extent(plain.mesh, 0)[0]).toBeLessThan(7.6 - 0.1);
+});

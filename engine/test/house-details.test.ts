@@ -255,3 +255,28 @@ test("a window on a bay gets no shutters and no issue, and a bayed window is no 
   const plain = build([bayPart("square"), win("w", 5, { v: 0.6, h: 1.2 })]);
   expect(onBay.mesh.size).toBe(plain.mesh.size);
 });
+
+test("shutters run past an extra footprint point on a straight wall and stop at a real jog", () => {
+  const withRing = (ring: V2[], parts: unknown[]) =>
+    buildHouse({ ring, bearing_deg: 0, frames, wall_height_m: 5, house: house(parts) })!;
+  const plain = withRing(RING, [win("w", 2.8, { shutters: true })]);
+  const split = withRing(
+    [RING[0]!, RING[1]!, RING[2]!, [9, 8], RING[3]!],
+    [win("w", 2.8, { shutters: true })],
+  );
+  expect(split.issues).toEqual(plain.issues);
+  expect(split.mesh.pos.length).toBe(plain.mesh.pos.length);
+  // A real 0.3 m jog at x 9 ends the shutter there.
+  const jog = withRing(
+    [
+      [0, 0],
+      [12, 0],
+      [12, 8],
+      [9, 8],
+      [9, 8.3],
+      [0, 8.3],
+    ],
+    [win("w", 2.8, { shutters: true })],
+  );
+  expect(jog.mesh.pos.length).toBeLessThan(plain.mesh.pos.length);
+});

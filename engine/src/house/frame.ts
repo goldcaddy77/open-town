@@ -164,6 +164,42 @@ export function wallAt(f: BuildingFrame, side: Side, u: number): WallHit | null 
   };
 }
 
+/** How far, in metres, a wall may stray from straight and still be one wall: published points are rounded. */
+export const STRAIGHT_M = 0.03;
+
+/**
+ * Whether the wall seen from `side` between `u0` and `u1` is one straight wall: every point the ray reaches
+ * there lies within STRAIGHT_M of the wall at `ref` (default: the middle) and faces the same way. Extra
+ * footprint points along a straight wall do not matter; a corner, a jog or a notch does.
+ */
+export function straightWall(
+  f: BuildingFrame,
+  side: Side,
+  u0: number,
+  u1: number,
+  ref?: WallHit | null,
+): boolean {
+  const lo = Math.min(u0, u1);
+  const hi = Math.max(u0, u1);
+  const base = ref ?? wallAt(f, side, (lo + hi) / 2);
+  if (!base) return false;
+  const { dir, origin } = sideAxes(f, side);
+  const cuts = [lo, hi];
+  for (const p of f.ring) {
+    const u = (p[0] - origin[0]) * dir[0] + (p[1] - origin[1]) * dir[1];
+    if (u > lo + 1e-6 && u < hi - 1e-6) cuts.push(u - 1e-6, u, u + 1e-6);
+  }
+  cuts.sort((a, b) => a - b);
+  const samples = [...cuts];
+  for (let i = 1; i < cuts.length; i++) samples.push((cuts[i - 1]! + cuts[i]!) / 2);
+  for (const u of samples) {
+    const hit = wallAt(f, side, u);
+    if (!hit || dot(hit.normal, base.normal) < FACING) return false;
+    if (Math.abs(dot([hit.p[0] - base.p[0], hit.p[1] - base.p[1]], base.normal)) > STRAIGHT_M) return false;
+  }
+  return true;
+}
+
 export interface PlaceInput {
   side: Side;
   u: number;
@@ -190,7 +226,8 @@ export type Placed =
 
 /**
  * A part at `u`, `v` (its lower left corner, `w` by `h` metres) on the real wall. The wall is found at
- * the part's centre; a part whose ends land on another edge (a corner or a jog) is refused.
+ * the part's centre; a part is refused when the wall under it is not one straight wall (a corner, a jog or a notch).
+ * Extra footprint points along a straight wall do not matter.
  */
 export function placeOnWall(f: BuildingFrame, c: PlaceInput): Placed {
   if (c.exposed && !c.exposed.includes(c.side))
@@ -209,15 +246,12 @@ export function placeOnWall(f: BuildingFrame, c: PlaceInput): Placed {
       code: "off_wall",
       message: `the wall at u=${c.u + c.w / 2} does not face the ${c.side}`,
     };
-  for (const end of [c.u, c.u + c.w]) {
-    const hit = wallAt(f, c.side, end);
-    if (!hit || hit.edge !== mid.edge)
-      return {
-        ok: false,
-        code: "spans_corner",
-        message: `the part crosses a corner or jog on the ${c.side}`,
-      };
-  }
+  if (!straightWall(f, c.side, c.u, c.u + c.w, mid))
+    return {
+      ok: false,
+      code: "spans_corner",
+      message: `the part crosses a corner or jog on the ${c.side}`,
+    };
   const y0 = (c.first_floor_m ?? 0) + c.v;
   return {
     ok: true,
