@@ -2,7 +2,7 @@
 //   bun scripts/pictures.ts PULL_REQUEST_NUMBER
 // Run it on the Mini, where the pictures are made. It works in its own temporary checkout, on the
 // branch with main merged in, because that is what the pull request's check renders.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -59,6 +59,8 @@ export async function refreshPictures({ clone, branch, base, render }: Refresh):
       // A picture whose test is gone is not rendered again, and stays removed.
     }
     const merged = await must(dir, "git", "rev-parse", "HEAD");
+    // Removing the last picture takes its folder along.
+    mkdirSync(join(dir, PICTURES), { recursive: true });
     await render(dir);
     await must(dir, "git", "add", "--all", "--", PICTURES);
     const staged = await must(dir, "git", "diff", "--cached", "--name-only");
