@@ -1,0 +1,325 @@
+// The house steps inside estimate(): pure input to output, no database. Invented town: a street along n = 0,
+// houses on its north side facing south, so a front `u` runs from the west end of the wall.
+import { expect, test } from "bun:test";
+import { House, projector } from "@opentown/contracts";
+import { buildingFrame, wallAt as engineWallAt } from "../../engine/src/house/frame";
+import { doorsFromHouse, type HouseClaimRow } from "../src/compose/estimate-house";
+import { buildingFrame as coreFrame, wallAt } from "../src/compose/frame";
+import { estimate } from "../src/estimators";
+import type { NearRoad } from "../src/estimators/entrances";
+import { houseQuality } from "../src/publish/quality";
+
+type Pt = [number, number];
+const box = (x0: number, y0: number, x1: number, y1: number): Pt[] => [
+  [x0, y0],
+  [x1, y0],
+  [x1, y1],
+  [x0, y1],
+  [x0, y0],
+];
+const street: NearRoad = {
+  line: [
+    [-60, 0],
+    [60, 0],
+  ],
+  surface_width_m: 6,
+  sidewalk_left_m: 1.5,
+  sidewalk_right_m: 1.5,
+};
+const frame = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
+const ring = box(-6, 8, 6, 18);
+const neighbours = [box(-26, 8, -14, 18), box(14, 8, 26, 18)];
+
+const door = { kind: "door", id: "front.d1", side: "front", u: 1, v: 0, w: 1, h: 2.1, type: "panel" };
+const win = {
+  kind: "window",
+  id: "front.w1",
+  side: "front",
+  u: 4,
+  v: 0.9,
+  w: 1.2,
+  h: 1.3,
+  type: "double_hung",
+};
+const single = { arrangement: "single", homes: [{ number: "7", unit: null, span: null }] };
+const pair = {
+  arrangement: "side_by_side",
+  homes: [
+    { number: "7", unit: null, span: [0, 0.5] },
+    { number: "9", unit: null, span: [0.5, 1] },
+  ],
+};
+
+let n = 0;
+const row = (
+  entity_id: string,
+  key: string,
+  value: unknown,
+  method: HouseClaimRow["method"],
+): HouseClaimRow => ({
+  entity_id,
+  key,
+  id: `c${++n}`,
+  value,
+  method,
+  confidence: "medium",
+  precedence: 100,
+  as_of: null,
+  source_key: null,
+});
+
+const run = (
+  claims: HouseClaimRow[],
+  homes: unknown = single,
+  extra: Record<string, unknown> = {},
+  plans: {
+    entity_id: string;
+    stable_key: string;
+    size?: { scope: "home"; width_m: number; depth_m: number };
+  }[] = [],
+) =>
+  estimate({
+    settings: {},
+    frame,
+    house_claims: claims,
+    plans,
+    buildings: [
+      {
+        entity_id: "b1",
+        stable_key: "k1",
+        ring,
+        front_bearing_deg: 180,
+        site: { others: neighbours, roads: [street] },
+        values: { "structure.kind": "building", homes, ...extra },
+      },
+    ],
+  });
+const byKey = (e: ReturnType<typeof estimate>) => Object.fromEntries(e.map((x) => [x.key, x]));
+
+test("a composed house's door is the door the walk starts from", () => {
+  const out = byKey(run([row("b1", "form.parts", { "7/front.d1": door, "7/front.w1": win }, "seen")]));
+  const house = House.parse(out.house!.value);
+  expect(house.parts.map((p) => p.part.id)).toEqual(["front.d1", "front.w1"]);
+  const doors = out["door.positions"]!.value as { position: Pt; bearing_deg: number }[];
+  expect(doors).toHaveLength(1);
+  // The door is 1 m wide at u = 1 from the west end (x = -6): centre x = -4.5, on the south wall (n = 8).
+  const [e, nn] = frame.toLocal(doors[0]!.position[0], doors[0]!.position[1], 0);
+  expect(e).toBeCloseTo(-4.5, 3);
+  expect(nn).toBeCloseTo(8, 3);
+  expect(doors[0]!.bearing_deg).toBe(180);
+  // The walk estimate starts at that door, not at the middle of the wall.
+  const walk = (out["front_walk.paths"]!.value as { path: Pt[] }[])[0]!;
+  expect(walk.path[0]).toEqual(doors[0]!.position);
+});
+
+test("each output keeps its own method; nothing is stamped estimated that is not", () => {
+  const out = byKey(run([row("b1", "form.parts", { "7/front.d1": door }, "seen")]));
+  expect(out.house).toMatchObject({ method: "derived", confidence: "medium" });
+  expect(out["door.positions"]).toMatchObject({ method: "derived", confidence: "medium" });
+  // The frame is the estimator's own guess and says so by leaving the method off (resolve writes it as estimated).
+  expect(out["form.frame"]!.method).toBeUndefined();
+  const p = House.parse(out.house!.value).parts[0]!.p;
+  expect(p[0]).toBe("seen");
+});
+
+test("a confirmed part never comes out as estimated, however it is inherited", () => {
+  const plan = {
+    entity_id: "p1",
+    stable_key: "plan-a",
+    size: { scope: "home" as const, width_m: 6, depth_m: 10 },
+  };
+  const claims = [
+    row("b1", "form.parts", { "7/front.d1": door }, "seen"),
+    row("p1", "form.parts", { "front.d1": { ...door, u: 2 }, "front.w1": win }, "seen"),
+    row("b1", "plan.ref", { "7": { plan: "plan-a" } }, "seen"),
+  ];
+  const house = House.parse(byKey(run(claims, pair, {}, [plan])).house!.value);
+  const own = house.parts.find((p) => p.part.id === "front.d1")!;
+  expect(own.p[0]).toBe("seen");
+  expect(own.p[3]).toBe("own");
+  // Home 7 starts 6 m along the front (span 0 to 0.5 runs from the right), so its door at u = 1 is at 7.
+  expect((own.part as { u: number }).u).toBeCloseTo(7, 3);
+  // The plan's window is inherited with no mirror claim: it shows as estimated, never as seen.
+  const inherited = house.parts.find((p) => p.part.id === "front.w1")!;
+  expect(inherited.p[3]).toBe("plan");
+  expect(inherited.p[0]).toBe("estimated");
+});
+
+test("with a reference and no mirror claim, the party wall decides the hand, as an estimate", () => {
+  const plan = {
+    entity_id: "p1",
+    stable_key: "plan-a",
+    size: { scope: "home" as const, width_m: 6, depth_m: 10 },
+  };
+  const claims = [
+    row("p1", "form.parts", { "front.w1": win }, "seen"),
+    row("b1", "plan.ref", { "7": { plan: "plan-a" }, "9": { plan: "plan-a" } }, "seen"),
+  ];
+  const out = byKey(run(claims, pair, {}, [plan]));
+  // Home 7 is the right-hand half (span 0 to 0.5 runs from the right): party wall on its left, so the mirror image.
+  expect(out["plan.mirror"]!.value).toEqual({ "7": true, "9": false });
+  const house = House.parse(out.house!.value);
+  expect(house.homes.map((h) => [h.home, h.mirror])).toEqual([
+    ["7", true],
+    ["9", false],
+  ]);
+});
+
+test("the halves of a two-family are never copied onto each other", () => {
+  const claims = [row("b1", "form.parts", { "7/front.d1": door }, "seen")];
+  const house = House.parse(byKey(run(claims, pair)).house!.value);
+  expect(house.parts.map((p) => p.home)).toEqual(["7"]);
+});
+
+test("a building nobody described gets no house and no frame claim", () => {
+  const out = byKey(run([]));
+  expect(out.house).toBeUndefined();
+  expect(out["form.frame"]).toBeUndefined();
+  // Today's estimated door and walk are untouched.
+  expect(out["door.positions"]).toBeDefined();
+});
+
+test("a house another source gives is kept, and its doors still feed the walk", () => {
+  const given = House.parse(
+    byKey(run([row("b1", "form.parts", { "7/front.d1": door }, "seen")])).house!.value,
+  );
+  const out = byKey(run([], single, { house: given }));
+  expect(out.house).toBeUndefined();
+  expect(out["door.positions"]).toBeDefined();
+});
+
+test("a second run over the same claims gives the same output", () => {
+  const claims = [row("b1", "form.parts", { "7/front.d1": door, "7/front.w1": win }, "seen")];
+  expect(JSON.stringify(run(claims))).toBe(JSON.stringify(run([...claims].reverse())));
+});
+
+test("the wall finder here matches the engine's", () => {
+  const rings: Pt[][] = [
+    ring,
+    [
+      [0, 0],
+      [10, 0],
+      [10, 4],
+      [6, 4],
+      [6, 9],
+      [0, 9],
+      [0, 0],
+    ],
+  ];
+  for (const r of rings)
+    for (const bearing of [180, 90, 200]) {
+      const a = buildingFrame(r, bearing);
+      const b = coreFrame(r, bearing);
+      expect(b.bearing_deg).toBeCloseTo(a.bearing_deg, 9);
+      for (const side of ["front", "right", "back", "left"] as const)
+        for (const u of [0.5, 2, 5]) expect(wallAt(b, side, u)).toEqual(engineWallAt(a, side, u));
+    }
+});
+const described = (own: number, plan: number, issues: string[] = []) =>
+  House.parse({
+    v: 1,
+    homes: [{ home: "a", plan: null, mirror: false, fit: null }],
+    parts: [
+      ...Array.from({ length: own }, (_, i) => ({
+        home: "a",
+        part: { kind: "number_plate", id: `own.${i}`, side: "front", u: 1, v: 1, w: 0.2, h: 0.1 },
+        p: ["seen", "high", null, "own"],
+      })),
+      ...Array.from({ length: plan }, (_, i) => ({
+        home: "a",
+        part: { kind: "number_plate", id: `plan.${i}`, side: "front", u: 2, v: 1, w: 0.2, h: 0.1 },
+        p: ["estimated", "low", null, "plan"],
+      })),
+    ],
+    issues: issues.map((code) => ({ code, message: code })),
+  });
+
+test("the quality report for a hand-made release", () => {
+  const q = houseQuality([
+    described(2, 1, ["part_on_party_wall"]),
+    described(0, 3, ["fit_poor", "invalid_part", "part_on_party_wall"]),
+    undefined,
+    { not: "a house" },
+    House.parse({ v: 1, homes: [], parts: [], issues: [] }),
+  ]);
+  expect(q).toEqual({
+    buildings: 5,
+    described: 2,
+    share: 0.4,
+    homes: 2,
+    parts: { own: 2, plan: 4 },
+    issues: { fit_poor: 1, invalid_part: 1, part_on_party_wall: 2 },
+    dropped: 3,
+  });
+  expect(houseQuality([])).toMatchObject({ buildings: 0, described: 0, share: 0 });
+});
+
+test("a building whose records name no home has one, called main, and its doors name no home", () => {
+  const out = byKey(
+    estimate({
+      settings: {},
+      frame,
+      house_claims: [row("b1", "form.parts", { "main/front.d1": door }, "recorded")],
+      buildings: [
+        {
+          entity_id: "b1",
+          stable_key: "k1",
+          ring,
+          front_bearing_deg: 180,
+          site: { others: neighbours, roads: [street] },
+          values: { "structure.kind": "building" },
+        },
+      ],
+    }),
+  );
+  expect(House.parse(out.house!.value).homes.map((h) => h.home)).toEqual(["main"]);
+  expect((out["door.positions"]!.value as { home: number | null }[])[0]!.home).toBeNull();
+});
+
+test("a colour the town guesses fills a missing finish as a guess, and alone it describes nothing", () => {
+  const settings = {
+    "estimate.palette": [
+      { wall_material: "clapboard", wall_color: "#aabbcc", trim_color: "#ffffff", roof_color: "#444444" },
+    ],
+  };
+  const make = (claims: HouseClaimRow[]) =>
+    byKey(
+      estimate({
+        settings,
+        frame,
+        house_claims: claims,
+        buildings: [
+          {
+            entity_id: "b1",
+            stable_key: "k1",
+            ring,
+            front_bearing_deg: 180,
+            site: { others: neighbours, roads: [street] },
+            values: { "structure.kind": "building", homes: single },
+          },
+        ],
+      }),
+    );
+  const with_door = House.parse(make([row("b1", "form.parts", { "7/front.d1": door }, "seen")]).house!.value);
+  const wall = with_door.parts.find((p) => p.part.id === "finish.wall")!;
+  expect(wall.p[0]).toBe("estimated");
+  expect(with_door.parts.find((p) => p.part.id === "front.d1")!.p[0]).toBe("seen");
+  expect(make([row("b1", "plan.mirror", { "7": false }, "seen")]).house).toBeUndefined();
+});
+
+test("a door written for the whole building feeds the walk, and a guessed position marks it a guess", () => {
+  const out = byKey(run([row("b1", "form.parts", { "*/front.d1": door }, "seen")]));
+  const doors = out["door.positions"]!.value as { position: Pt }[];
+  expect(doors).toHaveLength(1);
+  const [e] = frame.toLocal(doors[0]!.position[0], doors[0]!.position[1], 0);
+  expect(e).toBeCloseTo(-4.5, 3);
+  expect(out["door.positions"]).toMatchObject({ method: "derived" });
+  // Seen to exist, but where it sits is only a guess: the doors say so.
+  const house = House.parse(out.house!.value);
+  house.parts[0]!.p[4] = "estimated";
+  const guessed = doorsFromHouse(house, ring, 180, ["7"], 0.18);
+  expect(guessed).toHaveLength(1);
+  expect(guessed[0]!.guessed).toBe(true);
+  // A nonsense step height does not make steps infinite.
+  expect(Number.isFinite(doorsFromHouse(house, ring, 180, ["7"], 0)[0]!.steps)).toBe(true);
+});

@@ -20,6 +20,7 @@ import type { Sql } from "../db";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { houseQuality } from "./quality";
 
 export interface PublishResult {
   seq: number;
@@ -132,6 +133,8 @@ export async function publishTown(
   const areas: ReleaseArea[] = [];
   const counts: PublishResult["areas"] = [];
   const placed = new Set<string>();
+  /** One entry per building the release draws: its published house value, or undefined. */
+  const drawnBuildings: unknown[] = [];
 
   for (const a of areaRows) {
     const sel = a.selector as { layer: string; where: Where; buffer_m: number };
@@ -249,6 +252,7 @@ export async function publishTown(
         areaIds.add(chunkOf(geom, P, chunkSize));
         if (placed.has(placeKey)) continue;
         placed.add(placeKey);
+        if (l.render?.recipe === "building") drawnBuildings.push(props.house);
         const cid = chunkOf(geom, P, chunkSize);
         let c = chunks.get(cid);
         if (!c) chunks.set(cid, (c = new Map()));
@@ -331,6 +335,7 @@ export async function publishTown(
     settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !k.startsWith("estimate."))),
     attribution: attributionOf(sources as unknown as SourceRow[], forbidden),
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
+    quality: { house: houseQuality(drawnBuildings) },
   });
   const ref = await put(manifest);
   await sql.begin(async (tx) => {

@@ -65,6 +65,22 @@ export const Attribution = z.object({
   url: z.string().nullable(),
 });
 
+/**
+ * What a release says about its described houses. `share` is described buildings over the buildings the
+ * release draws (0 to 1, three places); `parts` counts every part by where its claim lives; `issues` counts
+ * the composer's issues by code; `dropped` is the parts it refused (a party wall or an invalid part).
+ */
+export const HouseQuality = z.object({
+  buildings: z.number().int().min(0),
+  described: z.number().int().min(0),
+  share: z.number().min(0).max(1),
+  homes: z.number().int().min(0),
+  parts: z.object({ own: z.number().int().min(0), plan: z.number().int().min(0) }),
+  issues: z.record(z.string(), z.number().int().min(0)),
+  dropped: z.number().int().min(0),
+});
+export type HouseQuality = z.infer<typeof HouseQuality>;
+
 export const ReleaseManifest = z.object({
   schema: z.literal(RELEASE_SCHEMA),
   town: z.object({ id: z.string(), slug: z.string(), name: z.string() }),
@@ -79,6 +95,8 @@ export const ReleaseManifest = z.object({
   settings: z.record(z.string(), z.unknown()),
   attribution: z.array(Attribution),
   packs: z.array(z.object({ name: z.string(), version: z.string(), precedence: z.number() })),
+  /** The quality report: how much of what the release draws is described house by house. */
+  quality: z.object({ house: HouseQuality }).optional(),
 });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 

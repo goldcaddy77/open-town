@@ -107,6 +107,13 @@ function fitPatch(patch: PartialPart, ratio: number, whole: Part | undefined): P
   return { ...patch, u: (p.u + w / 2) * ratio - w / 2 } as PartialPart;
 }
 
+/** The one order issues are listed in. */
+export const issueOrder = (a: Issue, b: Issue) =>
+  cmp(a.home ?? "", b.home ?? "") ||
+  cmp(a.id ?? "", b.id ?? "") ||
+  cmp(a.code, b.code) ||
+  cmp(a.message, b.message);
+
 const sortClaims = (c: PartsClaimIn[]) => [...c].sort((a, b) => cmp(a.id, b.id));
 
 export function composeBuilding(
@@ -313,12 +320,7 @@ export function composeBuilding(
     });
   }
 
-  const order = (a: Issue, b: Issue) =>
-    cmp(a.home ?? "", b.home ?? "") ||
-    cmp(a.id ?? "", b.id ?? "") ||
-    cmp(a.code, b.code) ||
-    cmp(a.message, b.message);
-  issues.sort(order);
+  issues.sort(issueOrder);
   outParts.sort(
     (a, b) => cmp(a.home ?? "", b.home ?? "") || cmp(a.part.kind, b.part.kind) || cmp(a.part.id, b.part.id),
   );

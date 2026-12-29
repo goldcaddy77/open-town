@@ -2,7 +2,16 @@
 // Generic rules only; every table and number comes from settings (core defaults, overridden by the
 // town pack). A pick that needs variety is seeded by the entity's stable key, so it holds across
 // releases. Measured values are never touched: an estimate is written only where nothing else is.
-import type { Projector } from "@opentown/contracts";
+import { type Confidence, House, type Method, type Projector } from "@opentown/contracts";
+import {
+  doorsFromHouse,
+  finishesFrom,
+  type HomesValue,
+  type HouseClaimRow,
+  homeIds,
+  houseStep,
+  type PlanSource,
+} from "../compose/estimate-house";
 import {
   type Door,
   type DoorStyle,
@@ -21,6 +30,10 @@ export interface EstimateInput {
   /** The town's frame; doors and walks are stored as longitude and latitude. */
   frame?: Projector;
   poles?: PoleInput[];
+  /** Raw claims on the house keys (`form.parts`, `form.frame`, `plan.ref`, `plan.mirror`), buildings and plans alike. */
+  house_claims?: HouseClaimRow[];
+  /** The house plans the town has. */
+  plans?: PlanSource[];
   buildings: {
     entity_id: string;
     stable_key: string;
@@ -34,6 +47,10 @@ export interface EstimateInput {
     site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
+    /** Colour and material values safe to publish inside `house`; falls back to `values`. */
+    finish_values?: Record<string, unknown>;
+    /** How each resolved value is known; a key missing here counts as derived. */
+    methods?: Record<string, Method>;
     /** False for a building outside every published area: massing only, no homes, doors or walks. */
     in_published_area?: boolean;
     /** Per-home records linked to the building, address points inside it, and nearby ones. */
@@ -61,6 +78,9 @@ export interface Estimate {
   key: string;
   value: unknown;
   note: string;
+  /** How the value is known; `estimated` when absent. A value composed from claims keeps what they say. */
+  method?: Method;
+  confidence?: Confidence;
   /** The source an estimate rests on, when it composes recorded values (for credit and licences). */
   source_id?: string | null;
 }
@@ -143,13 +163,23 @@ export function estimate(input: EstimateInput): Estimate[] {
   const palette = (s["estimate.palette"] ?? []) as Swatch[];
   const byEra = (s["estimate.palette_by_era"] ?? []) as { until_year: number; palette: Swatch[] }[];
   const out: Estimate[] = [];
+  const ctx = houseContext(input);
 
   for (const b of input.buildings) {
     const v = b.values;
-    const add = (key: string, value: unknown, note: string, source_id?: string | null) => {
+    const mine = new Set<string>();
+    const add: Add = (key, value, note, source_id, how) => {
       if (v[key] === undefined && value !== undefined && value !== null) {
-        out.push({ entity_id: b.entity_id, key, value, note, ...(source_id ? { source_id } : {}) });
+        out.push({
+          entity_id: b.entity_id,
+          key,
+          value,
+          note,
+          ...(source_id ? { source_id } : {}),
+          ...(how ?? {}),
+        });
         v[key] = value;
+        mine.add(key);
       }
     };
     const base = num(v["height.base_elevation_m"]) ?? 0;
@@ -196,9 +226,7 @@ export function estimate(input: EstimateInput): Estimate[] {
       });
       if (h) add("homes", h, "records and address points; arrangement and sides estimated", source_id);
     }
-    let doors: Door[] = [];
-    if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
-      doors = addEntrances(b, input.frame, s, add);
+    // Guessed colours come before the house, which fills a home's missing finishes from them.
     const year = num(v["built.year"]);
     const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
     const swatches = era?.length ? era : palette;
@@ -218,6 +246,11 @@ export function estimate(input: EstimateInput): Estimate[] {
       add("trim.color", pick.trim_color, "palette pick");
       add("roof.color", pick.roof_color, "palette pick");
     }
+    const houseRun = detailed && (v["structure.kind"] ?? "building") === "building";
+    const house = houseRun ? composeHouse(b, ctx, v, mine, foundation, out) : null;
+    let doors: Door[] = [];
+    if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
+      doors = addEntrances(b, input.frame, s, add, house);
     const front = num(v["frame.front_bearing_deg"]);
     if (detailed && front !== null) {
       const len = frontEdge(b.ring, front);
@@ -263,7 +296,100 @@ export function estimate(input: EstimateInput): Estimate[] {
   return out;
 }
 
-type Add = (key: string, value: unknown, note: string, source_id?: string | null) => void;
+type Add = (
+  key: string,
+  value: unknown,
+  note: string,
+  source_id?: string | null,
+  how?: { method: Method; confidence: Confidence },
+) => void;
+
+interface HouseContext {
+  byEntity: Map<string, HouseClaimRow[]>;
+  plans: Record<string, { claims: HouseClaimRow[]; size?: PlanSource["size"] }>;
+}
+
+function houseContext(input: EstimateInput): HouseContext {
+  const byEntity = new Map<string, HouseClaimRow[]>();
+  for (const c of input.house_claims ?? []) {
+    let l = byEntity.get(c.entity_id);
+    if (!l) byEntity.set(c.entity_id, (l = []));
+    l.push(c);
+  }
+  const plans: HouseContext["plans"] = {};
+  for (const p of input.plans ?? [])
+    plans[p.stable_key] = { claims: byEntity.get(p.entity_id) ?? [], size: p.size ?? null };
+  return { byEntity, plans };
+}
+
+/** A composed house and the home ids its doors are indexed by. */
+interface HouseRun {
+  house: House;
+  ids: string[];
+  /** True when the building has no `homes` value: its one home is `main`, and its doors name no home. */
+  implicit: boolean;
+}
+
+/** The one home of a building whose records name none. */
+const MAIN_HOME: HomesValue = { arrangement: "single", homes: [{ number: "main", unit: null, span: null }] };
+
+/**
+ * Home boxes, mirrors, then `composeBuilding`, each its own output with its own method. A building with no
+ * house claim is left alone; a `house` value another source gives (a person saw it whole) is kept as it is.
+ */
+function composeHouse(
+  b: EstimateInput["buildings"][number],
+  ctx: HouseContext,
+  v: Record<string, unknown>,
+  mine: ReadonlySet<string>,
+  foundation: number,
+  out: Estimate[],
+): HouseRun | null {
+  const front = num(v["frame.front_bearing_deg"]);
+  const recorded = v.homes as HomesValue | undefined;
+  const claims = ctx.byEntity.get(b.entity_id) ?? [];
+  const implicit = !recorded?.homes?.length;
+  // A building whose records name no home still has one, once someone describes it.
+  const homes = implicit ? (claims.length || v.house !== undefined ? MAIN_HOME : undefined) : recorded;
+  if (front === null || !homes) return null;
+  const ids = homeIds(homes.homes);
+  if (v.house !== undefined) {
+    const given = House.safeParse(v.house);
+    return given.success ? { house: given.data, ids, implicit } : null;
+  }
+  if (!claims.length) return null;
+  // The colours this run guessed (`mine`) join the recorded ones; a recorded colour is never replaced.
+  const finishVals: Record<string, unknown> = b.finish_values
+    ? { ...b.finish_values, ...Object.fromEntries([...mine].map((k) => [k, v[k]])) }
+    : v;
+  const r = houseStep({
+    ring: b.ring,
+    front_bearing_deg: front,
+    homes,
+    claims,
+    plans: ctx.plans,
+    foundation_m: foundation,
+    finishes: finishesFrom(finishVals, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
+  });
+  const push = (key: string, value: unknown, note: string) =>
+    out.push({ entity_id: b.entity_id, key, value, note });
+  if (Object.keys(r.frameEstimates).length)
+    push("form.frame", r.frameEstimates, "from the homes' spans and the foundation height");
+  if (Object.keys(r.mirrorEstimates).length)
+    push("plan.mirror", r.mirrorEstimates, "from which side the party wall is on");
+  if (!r.house) return null;
+  const guessedOnly = r.house.parts.every((p) => p.p[0] === "estimated");
+  out.push({
+    entity_id: b.entity_id,
+    key: "house",
+    value: r.house,
+    note: `composed from ${r.house.parts.length} parts of the home claims and their plans`,
+    method: guessedOnly ? "estimated" : "derived",
+    confidence: guessedOnly ? "low" : "medium",
+  });
+  v.house = r.house;
+  return { house: r.house, ids, implicit };
+}
 
 const DEFAULT_DOOR: DoorStyle = { material: "wood", color: "#7a5a3c", width_m: 1, height_m: 2.1 };
 const DEFAULT_WALK: WalkStyle = { material: "concrete", color: "#c9c9c4", width_m: 1 };
@@ -287,6 +413,7 @@ function addEntrances(
   frame: Projector,
   s: Record<string, unknown>,
   add: Add,
+  house: HouseRun | null,
 ): Door[] {
   const v = b.values;
   const site = b.site!;
@@ -340,7 +467,18 @@ function addEntrances(
         };
       });
   } else {
-    doors = estimateDoors(input);
+    const estimated = estimateDoors(input);
+    // The composed house's front doors replace the estimated door of their home; a home with none keeps its estimate.
+    const front = num(v["frame.front_bearing_deg"]);
+    const described =
+      house && front !== null ? doorsFromHouse(house.house, b.ring, front, house.ids, input.step_rise_m) : [];
+    const covered = new Set(described.map((d) => d.home));
+    const rest = estimated.filter((d) => (d.home === null ? !described.length : !covered.has(d.home)));
+    doors = [
+      ...described.map(({ guessed: _g, home, ...d }) => ({ ...d, home: house?.implicit ? null : home })),
+      ...rest,
+    ];
+    const guessed = rest.length > 0 || described.some((d) => d.guessed);
     if (doors.length)
       add(
         "door.positions",
@@ -353,7 +491,13 @@ function addEntrances(
             rise_m: d.rise_m,
           }),
         ),
-        "on the wall facing the street, one per home",
+        described.length
+          ? "the composed house's front doors, and the street wall for any home without one"
+          : "on the wall facing the street, one per home",
+        null,
+        described.length
+          ? { method: guessed ? "estimated" : "derived", confidence: guessed ? "low" : "medium" }
+          : undefined,
       );
   }
   if (!doors.length) return [];
