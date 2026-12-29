@@ -82,6 +82,7 @@ const sole = (key: string, from: string): DeriveRule => ({
   from_key: from,
   rule: "sole",
   strength: "source",
+  to_kind: "card",
 });
 const SOLE_RULES = [
   sole("stories", "home.storeys"),
@@ -126,4 +127,15 @@ test("a building with two cards of one storey each keeps its estimate, and takes
   // A second card that has nothing to give still means the building is not one home.
   base.set("c2", new Map());
   expect(applyDerive(SOLE_RULES, kinds, links, base)).toEqual([]);
+});
+
+test("an address point in the building does not stop its one card from giving its counts", () => {
+  const kinds = new Map([
+    ["b1", "building"],
+    ["a1", "address"],
+    ["c1", "card"],
+  ]);
+  const links = ["a1", "c1"].map((to) => ({ from: "b1", to, rel: "contains" }));
+  const out = applyDerive(SOLE_RULES, kinds, links, new Map([["c1", card(2, 1, 1)]]));
+  expect(out.map((d) => d.key).sort()).toEqual(["basement.garages", "building.living_units", "stories"]);
 });

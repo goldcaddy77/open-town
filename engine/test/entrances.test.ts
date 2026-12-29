@@ -47,3 +47,71 @@ test("a walk is a flat strip that faces up", () => {
   const n = g.getAttribute("normal");
   for (let i = 0; i < n.count; i++) expect(n.getY(i)).toBeGreaterThan(0.99);
 });
+
+// No door covers part of a window: the ground-floor bay a door stands in is drawn without windows.
+import { BLANK, buildShells, WALL } from "../oc/building-geometry.mjs";
+
+function groundWindowsAt(width: number, doors: number[]): { window: number[]; door: number[] } {
+  // A box `width` feet along the east-west wall, 20 ft deep, 24 ft tall; its south wall faces the street.
+  const d = 20;
+  const h = 24;
+  const v: number[] = [];
+  for (const [x, y] of [
+    [0, 0],
+    [width, 0],
+    [width, d],
+    [0, d],
+  ])
+    v.push(x!, y!, 0);
+  for (const [x, y] of [
+    [0, 0],
+    [width, 0],
+    [width, d],
+    [0, d],
+  ])
+    v.push(x!, y!, h);
+  const quads = [
+    [0, 1, 5, 4],
+    [1, 2, 6, 5],
+    [2, 3, 7, 6],
+    [3, 0, 4, 7],
+  ];
+  const index = quads.flatMap(([a, b, c, e]) => [a!, b!, c!, a!, c!, e!]);
+  const half = 1.6;
+  const out = buildShells([
+    {
+      row: 0,
+      model: { vertices: v, index, floor: 0 },
+      building: true,
+      stories: 2,
+      modern: false,
+      doors: doors.map((x) => ({ x, y: 0, half })),
+    },
+  ]);
+  const win: number[] = [];
+  const near: number[] = [];
+  const stride = 18;
+  out.surfaces.forEach((s: number, t: number) => {
+    if (s !== WALL) return;
+    // A windowed triangle on the south wall (y = 0) whose lowest point is the ground floor.
+    const xs = [0, 1, 2].map((j) => out.vertices[t * stride + j * 6]!);
+    const ys = [0, 1, 2].map((j) => -out.vertices[t * stride + j * 6 + 2]!);
+    const zs = [0, 1, 2].map((j) => out.vertices[t * stride + j * 6 + 1]!);
+    if (ys.some((y) => Math.abs(y) > 0.01) || Math.min(...zs) > 1) return;
+    win.push(Math.min(...xs), Math.max(...xs));
+  });
+  void near;
+  void BLANK;
+  return { window: win, door: doors };
+}
+
+for (const [name, width, doors] of [
+  ["one door", 40, [20]],
+  ["two doors", 20, [5, 15]],
+] as const) {
+  test(`${name} on a front: no ground-floor window is drawn where a door stands`, () => {
+    const { window: spans } = groundWindowsAt(width, [...doors]);
+    for (let i = 0; i < spans.length; i += 2)
+      for (const x of doors) expect(spans[i]! < x + 1.6 && spans[i + 1]! > x - 1.6).toBe(false);
+  });
+}

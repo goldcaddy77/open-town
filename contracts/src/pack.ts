@@ -189,6 +189,8 @@ export const DeriveRule = z.object({
    * the label a buildings layer only reports.
    */
   strength: z.enum(["derived", "source"]).default("derived"),
+  /** Count only linked records of this kind (a building also contains address points). */
+  to_kind: z.string().min(1).optional(),
 });
 export type DeriveRule = z.infer<typeof DeriveRule>;
 

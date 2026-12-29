@@ -179,6 +179,7 @@
       "via": "contains",
       "from_key": "home.storeys",
       "rule": "sole",
+      "to_kind": "card",
       "strength": "source"
     },
     {
@@ -187,6 +188,7 @@
       "via": "contains",
       "from_key": "home.living_units",
       "rule": "sole",
+      "to_kind": "card",
       "strength": "source"
     },
     {
@@ -195,6 +197,7 @@
       "via": "contains",
       "from_key": "home.garages",
       "rule": "sole",
+      "to_kind": "card",
       "strength": "source"
     }
   ],

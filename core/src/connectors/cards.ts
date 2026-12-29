@@ -95,7 +95,9 @@ export function readCardPage(html: string, labels: Record<string, string[]>): Ca
     out[field] = value;
   };
 
-  for (const m of html.matchAll(/<dt\b[^>]*>([\s\S]*?)<\/dt\s*>\s*<dd\b[^>]*>([\s\S]*?)<\/dd\s*>/gi))
+  for (const m of html.matchAll(
+    /<dt\b[^>]*>((?:(?!<dt\b)[\s\S])*?)<\/dt\s*>\s*<dd\b[^>]*>([\s\S]*?)<\/dd\s*>/gi,
+  ))
     take(cellText(m[1]!), cellText(m[2]!));
 
   // Each cell takes the id of its exact enclosing <tr> (a stack, so a nested table's row never reaches

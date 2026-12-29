@@ -5,7 +5,7 @@ import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
-import { FOOT_M } from "../adapters/frame";
+import { FOOT_M, toEngine } from "../adapters/frame";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
@@ -47,6 +47,22 @@ class Batch {
   constructor(readonly material: THREE.Material) {}
 }
 
+/** The doors drawn on a building, in the shell builder's units, so no window is drawn behind one. */
+function doorsOf(f: ChunkFeature, ctx: RecipeContext): { x: number; y: number; half: number }[] {
+  const p = f.properties;
+  const list = Array.isArray(p["door.positions"]) ? (p["door.positions"] as { position?: unknown }[]) : [];
+  const style = (p["door.style"] ?? {}) as { width_m?: number };
+  const half = toEngine(Number.isFinite(style.width_m) ? style.width_m! : 1) / 2;
+  const out: { x: number; y: number; half: number }[] = [];
+  for (const d of list) {
+    const pos = d?.position;
+    if (!Array.isArray(pos) || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) continue;
+    const l = ctx.frame.toLocal(pos[0], pos[1], 0);
+    out.push({ x: toEngine(l[0]!), y: toEngine(l[1]!), half });
+  }
+  return out;
+}
+
 export const building = defineRecipe({
   name: "building",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
@@ -75,7 +91,14 @@ export const building = defineRecipe({
         });
         if (!model.vertices.length) continue;
         const stories = typeof p.stories === "number" ? (p.stories as number) : undefined;
-        inputs.push({ row: inputs.length, model, building: !outbuilding, stories, modern: false });
+        inputs.push({
+          row: inputs.length,
+          model,
+          building: !outbuilding,
+          stories,
+          modern: false,
+          doors: doorsOf(f, ctx),
+        });
         owners.push(i);
         const kind = FACADE_KINDS.includes(p["wall.material"] as string)
           ? (p["wall.material"] as string)

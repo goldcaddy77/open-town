@@ -256,7 +256,11 @@ export function applyDerive(
   for (const rule of rules) {
     const targets = new Map<string, string[]>();
     for (const l of links)
-      if (l.rel === rule.via && kinds.get(l.from) === rule.entity_kind) {
+      if (
+        l.rel === rule.via &&
+        kinds.get(l.from) === rule.entity_kind &&
+        (!rule.to_kind || kinds.get(l.to) === rule.to_kind)
+      ) {
         let t = targets.get(l.from);
         if (!t) targets.set(l.from, (t = []));
         t.push(l.to);

@@ -113,7 +113,7 @@ export async function publishTown(
   const sources =
     await sql`SELECT s.key, s.title, s.publisher, s.url, s.attribution, l.id AS license, l.url AS license_url,
       l.redistribution
-    FROM sources s JOIN licenses l ON l.id = s.license_id WHERE s.pack_version_id IN ${sql(versionIds)} ORDER BY s.key`;
+    FROM sources s JOIN licenses l ON l.id = s.license_id WHERE s.pack_version_id IN ${sql(versionIds)} ORDER BY s.key, s.pack_version_id`;
   const forbidden = new Set(
     sources.filter((s) => s.redistribution === "forbidden").map((s) => s.key as string),
   );

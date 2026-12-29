@@ -1,8 +1,8 @@
 // The accounts to read: one per home in a building inside a published coverage area. Cards are read
 // for published areas only, never for the whole town. Each account becomes a point inside its
 // building, which is how a card finds its building.
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Sql } from "./db";
 
 const CHECKOUT = join(import.meta.dir, "../..");
@@ -11,15 +11,37 @@ const CHECKOUT = join(import.meta.dir, "../..");
  * The list shows which area a deployment publishes, so it never goes inside this public checkout:
  * the path is resolved (links followed, as far as it exists) and refused when it lands in the checkout.
  */
-export function assertOutsideCheckout(out: string, checkout: string = CHECKOUT): string {
-  const target = resolve(out);
-  let existing = target;
+const present = (p: string) => {
+  try {
+    lstatSync(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Where a path really lands: links followed, a dangling link by what it points at. */
+function landing(path: string, hops = 0): string {
+  if (hops > 40) throw new Error("card-accounts: too many links in the output path");
+  let existing = path;
   const rest: string[] = [];
-  while (!existsSync(existing) && dirname(existing) !== existing) {
-    rest.unshift(existing.slice(dirname(existing).length + 1));
+  while (!present(existing) && dirname(existing) !== existing) {
+    rest.unshift(basename(existing));
     existing = dirname(existing);
   }
-  const real = join(realpathSync(existing), ...rest);
+  let real: string;
+  try {
+    real = realpathSync(existing);
+  } catch {
+    // A link whose target does not exist yet: follow it by hand.
+    real = landing(resolve(dirname(existing), readlinkSync(existing)), hops + 1);
+  }
+  return join(real, ...rest);
+}
+
+export function assertOutsideCheckout(out: string, checkout: string = CHECKOUT): string {
+  const target = resolve(out);
+  const real = landing(target);
   const root = realpathSync(checkout);
   const rel = relative(root, real);
   const inside = rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));

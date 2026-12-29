@@ -206,7 +206,7 @@ export function estimate(input: EstimateInput): Estimate[] {
       const w = windowsClearOfDoors(b.ring, front, doors, bays, doorWidth);
       add(
         "openings.front",
-        { windows_per_storey: w.at_m.length, windows_at_m: w.at_m, door: true },
+        { windows_per_storey: bays, windows_at_m: w.at_m, door: true },
         doors.length ? "a window per bay that is clear of the doors, one door" : "a window per bay, one door",
       );
     }
