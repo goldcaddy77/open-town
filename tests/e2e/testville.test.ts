@@ -46,7 +46,7 @@ afterAll(async () => {
   server?.stop(true);
   await db?.drop();
   if (out) rmSync(out, { recursive: true, force: true });
-});
+}, 60_000);
 
 const base = () => `http://localhost:${server.port}`;
 const read = (p: string) => JSON.parse(readFileSync(join(out, p), "utf8"));
