@@ -1,6 +1,5 @@
 // The `garage-cut` scene: an invented house whose driveway slopes down to a garage under it. Pure data
 // and rules, no three.js and no database: the same input builds the same triangles. Metres, east/north.
-import type { House } from "@opentown/contracts";
 import { planDriveway } from "../driveway";
 import { Ground, type Pt } from "../ground";
 import { buildHouse, type HouseBuilt } from "../house/build";
@@ -73,7 +72,7 @@ export function garageCutScene(): GarageCutScene {
         },
       ],
       issues: [],
-    } as unknown as House,
+    },
   });
   if (!house) throw new Error("garage-cut: the house did not build");
   const sill = GARAGE_CUT_FIRST_FLOOR_M + v;

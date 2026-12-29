@@ -287,7 +287,7 @@ export class Ground {
     }
     for (const c of this.cuts) {
       const f = clipToRect(ccw(c.polygon), rect);
-      if (f.length >= 3) emit(floor, f, (p) => this.floorAt(c, p));
+      if (f.length >= 3 && polygonArea(f) > 1e-9) emit(floor, f, (p) => this.floorAt(c, p));
     }
     for (const w of this.wallPieces(WALL_MIN_M, rect)) {
       const top = (p: Pt) => this.base(p[0], p[1]);

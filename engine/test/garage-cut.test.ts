@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { buildHouse } from "../src/house/build";
 import { GARAGE_CUT_DROP_M, garageCutScene } from "../src/scenes/garage-cut";
 
 const scene = garageCutScene();
@@ -70,4 +71,79 @@ test("it builds the same size, position and triangle count twice", () => {
   const xs = scene.house.mesh.pos.filter((_, i) => i % 3 === 0);
   expect(Math.min(...xs)).toBeCloseTo(6.0, 6);
   expect(Math.max(...xs)).toBeCloseTo(9.6, 6);
+});
+
+const RING: [number, number][] = [
+  [0, 0],
+  [12, 0],
+  [12, 8],
+  [0, 8],
+];
+const door = (u: number, home: string) => ({
+  part: {
+    kind: "garage_door" as const,
+    id: `${home}.g`,
+    side: "front" as const,
+    u,
+    w: 2.4,
+    h: 2.1,
+    v: -2.9,
+    panels: 4,
+    glass_row: false,
+    finish: "garage" as const,
+  },
+  p: ["seen", "high", null, "own"],
+  home,
+});
+const build = (parts: ReturnType<typeof door>[], homes: string[]) =>
+  buildHouse({
+    ring: RING,
+    bearing_deg: 0,
+    wall_height_m: 5,
+    frames: Object.fromEntries(
+      homes.map((h, i) => [h, { u0_m: i * 6, width_m: homes.length > 1 ? 6 : 12, first_floor_m: 0.5 }]),
+    ),
+    house: {
+      v: 1,
+      homes: homes.map((h) => ({
+        home: h,
+        plan: null,
+        mirror: false,
+        fit: null,
+        exposed: ["front", "back", "left", "right"],
+      })),
+      parts,
+      issues: [],
+    },
+  })!;
+const extent = (pos: ArrayLike<number>, axis: number) => {
+  const v = Array.from({ length: pos.length / 3 }, (_, i) => pos[i * 3 + axis]!);
+  return [Math.min(...v), Math.max(...v)] as const;
+};
+
+test("the skirt stops at the corner when the door is nearer it than the skirt is wide", () => {
+  const b = build([door(0.3, "a")], ["a"]);
+  expect(b.issues).toEqual([]);
+  // u runs east to west on the north front: u = 0.3 .. 2.7 is x = 9.3 .. 11.7, skirt 0.6 on the far side.
+  const [x0, x1] = extent(b.mesh.pos, 0);
+  expect(x1).toBeCloseTo(12, 6);
+  expect(x0).toBeCloseTo(9.3 - 0.6, 6);
+});
+
+test("the skirt stays inside the home's share on a two-family house", () => {
+  const b = build([door(3.4, "a"), door(6.2, "b")], ["a", "b"]);
+  expect(b.issues).toEqual([]);
+  // Home a's door ends at u = 5.8: its skirt may not cross u = 6 (x = 6).
+  const xs = b.mesh.pos as ArrayLike<number>;
+  const a = build([door(3.4, "a")], ["a", "b"]);
+  const [lo] = extent(a.mesh.pos, 0);
+  expect(lo).toBeGreaterThanOrEqual(6 - 1e-6);
+  expect(xs.length).toBeGreaterThan(a.mesh.pos.length);
+});
+
+test("the door and its skirt sit in front of the house end", () => {
+  const [z0] = extent(scene.house.mesh.pos, 2);
+  // North is -z in the mesh: the front wall is at z = -8 and nothing reaches back behind it.
+  expect(z0).toBeLessThan(-8 + 1e-6);
+  expect(extent(scene.house.mesh.pos, 2)[1]).toBeLessThan(-8 + 1e-6 + 0.1);
 });

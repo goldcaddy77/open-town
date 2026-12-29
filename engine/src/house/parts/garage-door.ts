@@ -1,7 +1,7 @@
 // A garage door: trim around a sectional door in the garage finish, a groove between sections and,
 // when asked, a row of glass in the top section. `v` may be negative: a garage under the house sits below
 // the first floor.
-import { placeOnWall, wallAt } from "../frame";
+import { placeOnWall, sideAxes, wallAt } from "../frame";
 import { rgb } from "../materials";
 import type { Builder } from "./types";
 import { WALL_OFFSET_M } from "./wall";
@@ -45,13 +45,37 @@ export const garage_door: Builder<"garage_door"> = (part, ctx) => {
   // to the sill beside and above the door, as far as the wall runs straight.
   if (y0 < 0) {
     const foundation = rgb(ctx.finishes.foundation.color);
-    const edge = wallAt(ctx.frame, part.side, part.u + part.w / 2)?.edge;
-    const reach = (u: number, sign: 1 | -1) => {
-      const hit = wallAt(ctx.frame, part.side, u + sign * SKIRT_M);
-      return hit && hit.edge === edge ? SKIRT_M : 0;
+    // How far, in `u`, the wall beside the jamb runs on the door's own footprint edge, up to SKIRT_M,
+    // and no further than the home's own share of the side.
+    const reach = (from: number, sign: 1 | -1, room: number) => {
+      const limit = Math.max(0, Math.min(SKIRT_M, room));
+      const same = (d: number) => wallAt(ctx.frame, part.side, from + sign * d)?.edge === placed.edge;
+      const STEP = 0.02;
+      let good = 0;
+      for (let d = STEP; d < limit + STEP; d += STEP) {
+        const next = Math.min(d, limit);
+        if (!same(next)) {
+          let lo = good;
+          let hi = next;
+          for (let i = 0; i < 20; i++) {
+            const mid = (lo + hi) / 2;
+            if (same(mid)) lo = mid;
+            else hi = mid;
+          }
+          return lo;
+        }
+        good = next;
+        if (next >= limit) break;
+      }
+      return good;
     };
-    const left = reach(part.u, -1);
-    const right = reach(part.u + part.w, 1);
+    const lower = reach(part.u, -1, ctx.span ? part.u - ctx.span[0] : SKIRT_M);
+    const upper = reach(part.u + part.w, 1, ctx.span ? ctx.span[1] - (part.u + part.w) : SKIRT_M);
+    // `u` may grow against the tangent: put each reach on the side of the door it belongs to.
+    const along =
+      tangent[0] * sideAxes(ctx.frame, part.side).dir[0] + tangent[1] * sideAxes(ctx.frame, part.side).dir[1];
+    const left = along >= 0 ? lower : upper;
+    const right = along >= 0 ? upper : lower;
     rect(-half - left, -half, y0, 0, foundation, WALL_OFFSET_M * 2);
     rect(half, half + right, y0, 0, foundation, WALL_OFFSET_M * 2);
     if (y1 < 0) rect(-half, half, y1, 0, foundation, WALL_OFFSET_M * 2);
