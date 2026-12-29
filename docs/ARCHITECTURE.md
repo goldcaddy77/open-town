@@ -168,7 +168,7 @@ there before). No building is named anywhere; the data surfaces them.
 | `roof.ridge_bearing_deg` | Long axis of the footprint's minimum-area rectangle. Roof heights stay measured. |
 | `stories` | Eave height above ground, less a foundation, over a storey height. |
 | `wall.material`, `wall.color`, `trim.color`, `roof.color` | A weighted palette (optionally by era), picked by a hash of the entity's stable key, so it holds across releases. |
-| `frame.front_bearing_deg` | True bearing to the nearest walkable road centreline. |
+| `frame.front_bearing_deg` | The outward bearing of the longest footprint wall facing the nearest road (the raw bearing toward the road is measured in metres and kept as `road_bearing_deg` on the estimator input). |
 | `openings.front` | A window per bay along the front wall, one door. In this slice the facade texture draws the windows. |
 | `homes` | The homes in a building: one per per-home record it links to (`has_record`), matched by the numbers on the address points inside it, with number, unit and storeys each. A record for a whole range ("1-3") splits into one home per number, marked estimated. Homes sharing one street number, or each with fewer storeys than the building, are `stacked`; otherwise `side_by_side`, and each gets an equal share (`span`) of the front's run, ordered the way numbers rise among the neighbours on the same street. Arrangement and sides are always estimated. |
 

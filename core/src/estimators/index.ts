@@ -25,8 +25,10 @@ export interface EstimateInput {
     stable_key: string;
     /** Exterior ring in local metres (east, north). */
     ring: [number, number][];
-    /** True bearing from the building to its nearest road centreline, degrees. */
+    /** True bearing the front faces: the footprint wall that looks toward the street, degrees. */
     front_bearing_deg: number | null;
+    /** Raw true bearing from the building's middle to its nearest road centreline, measured in metres. */
+    road_bearing_deg?: number | null;
     /** What stands and runs around the building, in local metres, for doors and walks. */
     site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
     /** Values resolved before estimating. */
@@ -172,7 +174,13 @@ export function estimate(input: EstimateInput): Estimate[] {
       "eave height over storey height",
     );
     if (b.front_bearing_deg !== null)
-      add("frame.front_bearing_deg", Math.round(b.front_bearing_deg * 10) / 10, "toward the nearest road");
+      add(
+        "frame.front_bearing_deg",
+        (Math.round(b.front_bearing_deg * 10) / 10) % 360,
+        b.road_bearing_deg == null || b.road_bearing_deg === b.front_bearing_deg
+          ? "toward the nearest road"
+          : "the longest wall facing the nearest road",
+      );
     if (b.homes && (v["structure.kind"] ?? "building") === "building") {
       const { source_id, ...from } = b.homes;
       const h = estimateHomes({

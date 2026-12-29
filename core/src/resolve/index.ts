@@ -16,6 +16,7 @@ import {
 import type { Sql } from "../db";
 import { type EstimateInput, estimate, type PoleInput } from "../estimators";
 import { type NearRoad, pointInRing } from "../estimators/entrances";
+import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./corrections";
 import { boxOf, Grid } from "./grid";
@@ -43,6 +44,7 @@ const CODE_FILES = [
   "estimators/homes.ts",
   "estimators/entrances.ts",
   "estimators/poles.ts",
+  "estimators/front.ts",
 ];
 export function codeFingerprint(): string {
   const h = createHash("sha256");
@@ -550,7 +552,7 @@ async function estimateInput(
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
   const poles = await polesInput(sql, townId, poleKinds, roadKinds, base, P);
   if (!buildingKinds.length) return { buildings: [], poles, settings };
-  // Footprints in WGS84 (projected exactly below), and the true bearing to the nearest road centreline.
+  // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
     WITH fp AS (
       SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, e.stable_key, ST_GeometryN(ST_Multi(rg.geom), 1) AS geom
@@ -598,12 +600,16 @@ async function estimateInput(
       const ring = rings[i]!;
       const vals: Record<string, unknown> = {};
       for (const [k, w] of base.get(r.id) ?? []) vals[k] = w.value;
+      const near = site(i);
+      // Raw bearing toward the nearest road, taken in metres; the front snaps to the wall facing it.
+      const road = roadBearing(ringCentre(ring), near.roads) ?? r.front;
       return {
-        site: site(i),
+        site: near,
         entity_id: r.id,
         stable_key: r.stable_key,
         ring,
-        front_bearing_deg: r.front,
+        road_bearing_deg: road,
+        front_bearing_deg: road === null ? null : (snapFront(ring, road) ?? road),
         values: vals,
         homes: homes(r.id, ring),
       };
