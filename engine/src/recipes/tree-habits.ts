@@ -13,7 +13,10 @@ export const FAR_TRIANGLE_CAP = 24;
 const isHabit = (v: unknown): v is TreeHabit =>
   typeof v === "string" && (TREE_HABITS as readonly string[]).includes(v);
 
-/** Habit from an explicit claim, else the pack table by species (case-insensitive), else the default. */
+/** A species word compared without case, spaces or hyphens. */
+const speciesKey = (s: string): string => s.toLowerCase().replace(/[\s-]+/g, "");
+
+/** Habit from an explicit claim, else the pack table by species (ignoring case, spaces and hyphens), else the default. */
 export function habitFor(
   habit: unknown,
   species: unknown,
@@ -22,8 +25,8 @@ export function habitFor(
 ): TreeHabit {
   if (isHabit(habit)) return habit;
   if (typeof species === "string") {
-    const key = species.trim().toLowerCase();
-    for (const [k, v] of Object.entries(table)) if (k.trim().toLowerCase() === key && isHabit(v)) return v;
+    const key = speciesKey(species);
+    for (const [k, v] of Object.entries(table)) if (speciesKey(k) === key && isHabit(v)) return v;
   }
   return isHabit(fallback) ? fallback : "round";
 }

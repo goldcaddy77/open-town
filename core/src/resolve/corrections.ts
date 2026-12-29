@@ -5,6 +5,7 @@
 
 import type { Confidence, Method } from "@opentown/contracts";
 import { pick } from "./pick";
+import { SEEDER_ESTIMATES } from "./seeders";
 
 export interface ReviewClaim {
   id: string;
@@ -59,7 +60,7 @@ export function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /** Packs whose claims are guesses, never a town's record. */
-const NOT_A_RECORD = new Set(["core-estimates"]);
+const NOT_A_RECORD = new Set([SEEDER_ESTIMATES]);
 /** Packs that carry people's corrections and contributions, not what the town recorded. */
 const NOT_TOWN_KINDS = new Set(["corrections", "contribution"]);
 

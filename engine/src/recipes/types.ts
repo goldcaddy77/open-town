@@ -15,6 +15,10 @@ export interface RecipeContext {
   lowPower: boolean;
   /** Ground height at a local point, metres (east, north); things are placed on it. */
   groundHeight(e: number, n: number): number;
+  /** Base ground height, before driveway cuts, metres. Streets and curbs follow it. */
+  baseHeight?(e: number, n: number): number;
+  /** Driveway outlines in local metres: a road's curb drops where one crosses it. */
+  driveways?: readonly (readonly (readonly [number, number])[])[];
 }
 
 /** A footprint the walker cannot enter, as a ring in local metres. */

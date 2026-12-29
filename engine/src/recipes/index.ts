@@ -3,8 +3,9 @@ import { barrier } from "./barrier";
 import { building } from "./building";
 import { pole, prop } from "./prop";
 import { ribbon } from "./ribbon";
+import { surface } from "./surface";
 import { tree } from "./tree";
 import type { Recipe } from "./types";
 
-export const recipes: Record<RecipeName, Recipe> = { building, ribbon, prop, pole, tree, barrier };
+export const recipes: Record<RecipeName, Recipe> = { building, ribbon, prop, pole, tree, barrier, surface };
 export * from "./types";

@@ -326,3 +326,21 @@ test("a building outside every published area gets no parts, only massing", () =
     ],
   ).toBeDefined();
 });
+
+test("a step rise outside a walkable range is clamped", () => {
+  expect(estimateDoors(base({ step_rise_m: 0 }))[0]!.steps).toBe(6);
+  expect(estimateDoors(base({ step_rise_m: 5 }))[0]!.steps).toBe(3);
+  expect(estimateDoors(base({ step_rise_m: Number.NaN }))[0]!.steps).toBe(4);
+});
+
+test("the short stub from a door to its stoop keeps its width clear", () => {
+  // A road so wide the stoop already sits inside the sidewalk's edge, so the stub is the whole walk.
+  const wide: NearRoad = { ...street, surface_width_m: 14 };
+  const door = estimateDoors(base({ roads: [wide] }));
+  const clearWalk = estimateWalks(base({ roads: [wide] }), door)[0]!;
+  expect(clearWalk.reaches_sidewalk).toBe(true);
+  // A post beside the stub, clear of its foot but not of its middle.
+  const post = box(-0.1, 7.6, 0.1, 7.9);
+  const blocked = estimateWalks(base({ roads: [wide], others: [post] }), door)[0]!;
+  expect(blocked.reaches_sidewalk).toBe(false);
+});
