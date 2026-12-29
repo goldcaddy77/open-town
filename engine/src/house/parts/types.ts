@@ -1,0 +1,23 @@
+import type { FinishRole, Part, PartKind } from "@opentown/contracts";
+import type { BuildingFrame } from "../frame";
+import type { Finish } from "../materials";
+import type { Mesher } from "../mesh";
+
+/** What a part builder is given. Colours are looked up by role; nothing here names a colour. */
+export interface PartCtx {
+  frame: BuildingFrame;
+  /** The home's first floor above the building's base, metres. */
+  first_floor_m: number;
+  /** Eave height above the building's base, metres. */
+  wall_height_m: number;
+  /** The home's share of the part's side as `u` from its left end, or null when it holds the whole side. */
+  span: [number, number] | null;
+  /** Whether a wall point (with its outward normal) lies in this home's share of the front axis. */
+  owns(p: readonly [number, number], normal: readonly [number, number]): boolean;
+  finishes: Record<FinishRole, Finish>;
+  mesh: Mesher;
+  /** A builder may refuse a part; the reason is listed as an issue. */
+  issue(code: string, message: string): void;
+}
+
+export type Builder<K extends PartKind> = (part: Extract<Part, { kind: K }>, ctx: PartCtx) => void;
