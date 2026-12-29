@@ -10,6 +10,7 @@ import { syncPacks } from "../src/sync";
 const ROOT = join(import.meta.dir, "../..");
 const CORE = join(ROOT, "packs/core");
 const KEYS = join(ROOT, "packs/street-keys");
+const HOUSE = join(ROOT, "packs/house-keys");
 const TV = join(ROOT, "tests/fixtures/packs");
 const BENCHES = join(ROOT, "tests/fixtures/extra-packs/zz-benches");
 const TOWN = "zz-qq-testville";
@@ -40,6 +41,16 @@ test("a setting in a key pack is read for a town that never lists it", async () 
   const db = await fresh("keys_after");
   await syncPacks(db.sql, [CORE, KEYS, TV]);
   await expectKeySettings(db);
+});
+
+test("the house key pack attaches to a town that never lists it", async () => {
+  const db = await fresh("house_keys");
+  await syncPacks(db.sql, [CORE, KEYS, HOUSE, TV]);
+  const rows = await db.sql`SELECT p.name FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+    JOIN towns t ON t.id = tp.town_id WHERE t.slug = ${TOWN}`;
+  const names = rows.map((r) => r.name);
+  expect(names).toContain("house-keys");
+  expect(names).toContain("street-keys");
 });
 
 test("a key pack synced after the town exists still reaches it", async () => {

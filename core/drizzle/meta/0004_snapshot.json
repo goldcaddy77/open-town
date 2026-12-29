@@ -64,15 +64,15 @@
         "attribute_defs_defined_by_pack_id_packs_id_fk": {
           "name": "attribute_defs_defined_by_pack_id_packs_id_fk",
           "tableFrom": "attribute_defs",
+          "tableTo": "packs",
           "columnsFrom": [
             "defined_by_pack_id"
           ],
-          "tableTo": "packs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -184,9 +184,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "claims_pack_version": {
           "name": "claims_pack_version",
@@ -199,76 +199,76 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "claims_entity_id_entities_id_fk": {
           "name": "claims_entity_id_entities_id_fk",
           "tableFrom": "claims",
+          "tableTo": "entities",
           "columnsFrom": [
             "entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "claims_key_attribute_defs_key_fk": {
           "name": "claims_key_attribute_defs_key_fk",
           "tableFrom": "claims",
+          "tableTo": "attribute_defs",
           "columnsFrom": [
             "key"
           ],
-          "tableTo": "attribute_defs",
           "columnsTo": [
             "key"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "claims_pack_version_id_pack_versions_id_fk": {
           "name": "claims_pack_version_id_pack_versions_id_fk",
           "tableFrom": "claims",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "claims_source_id_sources_id_fk": {
           "name": "claims_source_id_sources_id_fk",
           "tableFrom": "claims",
+          "tableTo": "sources",
           "columnsFrom": [
             "source_id"
           ],
-          "tableTo": "sources",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "claims_evidence_id_evidence_id_fk": {
           "name": "claims_evidence_id_evidence_id_fk",
           "tableFrom": "claims",
+          "tableTo": "evidence",
           "columnsFrom": [
             "evidence_id"
           ],
-          "tableTo": "evidence",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -357,40 +357,40 @@
         "coverage_areas_town_id_towns_id_fk": {
           "name": "coverage_areas_town_id_towns_id_fk",
           "tableFrom": "coverage_areas",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "coverage_areas_pack_version_id_pack_versions_id_fk": {
           "name": "coverage_areas_pack_version_id_pack_versions_id_fk",
           "tableFrom": "coverage_areas",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "coverage_areas_town_id_slug_pack_version_id_unique": {
           "name": "coverage_areas_town_id_slug_pack_version_id_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "town_id",
             "slug",
             "pack_version_id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -445,40 +445,40 @@
         "entities_town_id_towns_id_fk": {
           "name": "entities_town_id_towns_id_fk",
           "tableFrom": "entities",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "entities_created_by_pack_version_id_pack_versions_id_fk": {
           "name": "entities_created_by_pack_version_id_pack_versions_id_fk",
           "tableFrom": "entities",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "created_by_pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "entities_town_id_kind_stable_key_unique": {
           "name": "entities_town_id_kind_stable_key_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "town_id",
             "kind",
             "stable_key"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -557,9 +557,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "entity_links_pack": {
           "name": "entity_links_pack",
@@ -572,50 +572,50 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "entity_links_from_entity_id_entities_id_fk": {
           "name": "entity_links_from_entity_id_entities_id_fk",
           "tableFrom": "entity_links",
+          "tableTo": "entities",
           "columnsFrom": [
             "from_entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "entity_links_to_entity_id_entities_id_fk": {
           "name": "entity_links_to_entity_id_entities_id_fk",
           "tableFrom": "entity_links",
+          "tableTo": "entities",
           "columnsFrom": [
             "to_entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "entity_links_pack_version_id_pack_versions_id_fk": {
           "name": "entity_links_pack_version_id_pack_versions_id_fk",
           "tableFrom": "entity_links",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -679,15 +679,15 @@
         "entity_restrictions_entity_id_entities_id_fk": {
           "name": "entity_restrictions_entity_id_entities_id_fk",
           "tableFrom": "entity_restrictions",
+          "tableTo": "entities",
           "columnsFrom": [
             "entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -757,15 +757,15 @@
         "evidence_license_id_licenses_id_fk": {
           "name": "evidence_license_id_licenses_id_fk",
           "tableFrom": "evidence",
+          "tableTo": "licenses",
           "columnsFrom": [
             "license_id"
           ],
-          "tableTo": "licenses",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -865,9 +865,9 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "btree",
-          "concurrently": false
+          "with": {}
         },
         "geometry_claims_geom": {
           "name": "geometry_claims_geom",
@@ -880,63 +880,63 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "gist",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "geometry_claims_entity_id_entities_id_fk": {
           "name": "geometry_claims_entity_id_entities_id_fk",
           "tableFrom": "geometry_claims",
+          "tableTo": "entities",
           "columnsFrom": [
             "entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "geometry_claims_pack_version_id_pack_versions_id_fk": {
           "name": "geometry_claims_pack_version_id_pack_versions_id_fk",
           "tableFrom": "geometry_claims",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "geometry_claims_source_id_sources_id_fk": {
           "name": "geometry_claims_source_id_sources_id_fk",
           "tableFrom": "geometry_claims",
+          "tableTo": "sources",
           "columnsFrom": [
             "source_id"
           ],
-          "tableTo": "sources",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "geometry_claims_evidence_id_evidence_id_fk": {
           "name": "geometry_claims_evidence_id_evidence_id_fk",
           "tableFrom": "geometry_claims",
+          "tableTo": "evidence",
           "columnsFrom": [
             "evidence_id"
           ],
-          "tableTo": "evidence",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -993,39 +993,39 @@
         "ingest_runs_town_id_towns_id_fk": {
           "name": "ingest_runs_town_id_towns_id_fk",
           "tableFrom": "ingest_runs",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "ingest_runs_pack_version_id_pack_versions_id_fk": {
           "name": "ingest_runs_pack_version_id_pack_versions_id_fk",
           "tableFrom": "ingest_runs",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "ingest_runs_town_id_pack_version_id_unique": {
           "name": "ingest_runs_town_id_pack_version_id_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "town_id",
             "pack_version_id"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1103,39 +1103,39 @@
         "layers_pack_version_id_pack_versions_id_fk": {
           "name": "layers_pack_version_id_pack_versions_id_fk",
           "tableFrom": "layers",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "layers_source_id_sources_id_fk": {
           "name": "layers_source_id_sources_id_fk",
           "tableFrom": "layers",
+          "tableTo": "sources",
           "columnsFrom": [
             "source_id"
           ],
-          "tableTo": "sources",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "layers_pack_version_id_key_unique": {
           "name": "layers_pack_version_id_key_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "pack_version_id",
             "key"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1272,26 +1272,26 @@
         "pack_versions_pack_id_packs_id_fk": {
           "name": "pack_versions_pack_id_packs_id_fk",
           "tableFrom": "pack_versions",
+          "tableTo": "packs",
           "columnsFrom": [
             "pack_id"
           ],
-          "tableTo": "packs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "pack_versions_pack_id_version_unique": {
           "name": "pack_versions_pack_id_version_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "pack_id",
             "version"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1346,25 +1346,25 @@
         "packs_default_license_id_licenses_id_fk": {
           "name": "packs_default_license_id_licenses_id_fk",
           "tableFrom": "packs",
+          "tableTo": "licenses",
           "columnsFrom": [
             "default_license_id"
           ],
-          "tableTo": "licenses",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "packs_name_unique": {
           "name": "packs_name_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "name"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1399,28 +1399,28 @@
         "release_packs_release_id_releases_id_fk": {
           "name": "release_packs_release_id_releases_id_fk",
           "tableFrom": "release_packs",
+          "tableTo": "releases",
           "columnsFrom": [
             "release_id"
           ],
-          "tableTo": "releases",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "release_packs_pack_version_id_pack_versions_id_fk": {
           "name": "release_packs_pack_version_id_pack_versions_id_fk",
           "tableFrom": "release_packs",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -1504,39 +1504,39 @@
         "releases_town_id_towns_id_fk": {
           "name": "releases_town_id_towns_id_fk",
           "tableFrom": "releases",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "releases_resolve_run_id_resolve_runs_id_fk": {
           "name": "releases_resolve_run_id_resolve_runs_id_fk",
           "tableFrom": "releases",
+          "tableTo": "resolve_runs",
           "columnsFrom": [
             "resolve_run_id"
           ],
-          "tableTo": "resolve_runs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "releases_town_id_seq_unique": {
           "name": "releases_town_id_seq_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "town_id",
             "seq"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -1579,33 +1579,49 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "resolution_pins_claim": {
+          "name": "resolution_pins_claim",
+          "columns": [
+            {
+              "expression": "claim_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "resolution_pins_entity_id_entities_id_fk": {
           "name": "resolution_pins_entity_id_entities_id_fk",
           "tableFrom": "resolution_pins",
+          "tableTo": "entities",
           "columnsFrom": [
             "entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "resolution_pins_claim_id_claims_id_fk": {
           "name": "resolution_pins_claim_id_claims_id_fk",
           "tableFrom": "resolution_pins",
+          "tableTo": "claims",
           "columnsFrom": [
             "claim_id"
           ],
-          "tableTo": "claims",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -1670,15 +1686,15 @@
         "resolve_runs_town_id_towns_id_fk": {
           "name": "resolve_runs_town_id_towns_id_fk",
           "tableFrom": "resolve_runs",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -1746,46 +1762,62 @@
           "notNull": true
         }
       },
-      "indexes": {},
+      "indexes": {
+        "resolved_claim": {
+          "name": "resolved_claim",
+          "columns": [
+            {
+              "expression": "claim_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "resolved_entity_id_entities_id_fk": {
           "name": "resolved_entity_id_entities_id_fk",
           "tableFrom": "resolved",
+          "tableTo": "entities",
           "columnsFrom": [
             "entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "resolved_claim_id_claims_id_fk": {
           "name": "resolved_claim_id_claims_id_fk",
           "tableFrom": "resolved",
+          "tableTo": "claims",
           "columnsFrom": [
             "claim_id"
           ],
-          "tableTo": "claims",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "resolved_resolve_run_id_resolve_runs_id_fk": {
           "name": "resolved_resolve_run_id_resolve_runs_id_fk",
           "tableFrom": "resolved",
+          "tableTo": "resolve_runs",
           "columnsFrom": [
             "resolve_run_id"
           ],
-          "tableTo": "resolve_runs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -1873,50 +1905,50 @@
             }
           ],
           "isUnique": false,
-          "with": {},
+          "concurrently": false,
           "method": "gist",
-          "concurrently": false
+          "with": {}
         }
       },
       "foreignKeys": {
         "resolved_geometry_entity_id_entities_id_fk": {
           "name": "resolved_geometry_entity_id_entities_id_fk",
           "tableFrom": "resolved_geometry",
+          "tableTo": "entities",
           "columnsFrom": [
             "entity_id"
           ],
-          "tableTo": "entities",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "resolved_geometry_geometry_claim_id_geometry_claims_id_fk": {
           "name": "resolved_geometry_geometry_claim_id_geometry_claims_id_fk",
           "tableFrom": "resolved_geometry",
+          "tableTo": "geometry_claims",
           "columnsFrom": [
             "geometry_claim_id"
           ],
-          "tableTo": "geometry_claims",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "resolved_geometry_resolve_run_id_resolve_runs_id_fk": {
           "name": "resolved_geometry_resolve_run_id_resolve_runs_id_fk",
           "tableFrom": "resolved_geometry",
+          "tableTo": "resolve_runs",
           "columnsFrom": [
             "resolve_run_id"
           ],
-          "tableTo": "resolve_runs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -2028,39 +2060,39 @@
         "sources_pack_version_id_pack_versions_id_fk": {
           "name": "sources_pack_version_id_pack_versions_id_fk",
           "tableFrom": "sources",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "sources_license_id_licenses_id_fk": {
           "name": "sources_license_id_licenses_id_fk",
           "tableFrom": "sources",
+          "tableTo": "licenses",
           "columnsFrom": [
             "license_id"
           ],
-          "tableTo": "licenses",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "sources_pack_version_id_key_unique": {
           "name": "sources_pack_version_id_key_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "pack_version_id",
             "key"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -2103,15 +2135,15 @@
         "town_features_town_id_towns_id_fk": {
           "name": "town_features_town_id_towns_id_fk",
           "tableFrom": "town_features",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -2169,41 +2201,41 @@
         "town_packs_town_id_towns_id_fk": {
           "name": "town_packs_town_id_towns_id_fk",
           "tableFrom": "town_packs",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "town_packs_pack_id_packs_id_fk": {
           "name": "town_packs_pack_id_packs_id_fk",
           "tableFrom": "town_packs",
+          "tableTo": "packs",
           "columnsFrom": [
             "pack_id"
           ],
-          "tableTo": "packs",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "town_packs_active_version_id_pack_versions_id_fk": {
           "name": "town_packs_active_version_id_pack_versions_id_fk",
           "tableFrom": "town_packs",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "active_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -2254,28 +2286,28 @@
         "town_settings_town_id_towns_id_fk": {
           "name": "town_settings_town_id_towns_id_fk",
           "tableFrom": "town_settings",
+          "tableTo": "towns",
           "columnsFrom": [
             "town_id"
           ],
-          "tableTo": "towns",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         },
         "town_settings_pack_version_id_pack_versions_id_fk": {
           "name": "town_settings_pack_version_id_pack_versions_id_fk",
           "tableFrom": "town_settings",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {
@@ -2395,25 +2427,25 @@
         "towns_town_pack_version_id_pack_versions_id_fk": {
           "name": "towns_town_pack_version_id_pack_versions_id_fk",
           "tableFrom": "towns",
+          "tableTo": "pack_versions",
           "columnsFrom": [
             "town_pack_version_id"
           ],
-          "tableTo": "pack_versions",
           "columnsTo": [
             "id"
           ],
-          "onUpdate": "no action",
-          "onDelete": "no action"
+          "onDelete": "no action",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {
         "towns_slug_unique": {
           "name": "towns_slug_unique",
+          "nullsNotDistinct": false,
           "columns": [
             "slug"
-          ],
-          "nullsNotDistinct": false
+          ]
         }
       },
       "policies": {},
@@ -2423,10 +2455,10 @@
   },
   "enums": {},
   "schemas": {},
-  "views": {},
   "sequences": {},
   "roles": {},
   "policies": {},
+  "views": {},
   "_meta": {
     "columns": {},
     "schemas": {},

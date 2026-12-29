@@ -1,9 +1,10 @@
 {
   "name": "house-keys",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "core",
+  "applies_to": { "towns": "*" },
   "title": "House description keys",
-  "description": "Attribute keys for a house written down part by part. A core-kind pack (so its keys install first), not named core-*: nothing here is seeder output.",
+  "description": "Attribute keys for a house written down part by part. A core-kind pack, so its keys install first; it applies to every town.",
   "attributes": [
     { "key": "form.parts", "type": "json", "merge": "by_entry", "public": false, "label": "House parts", "description": "Entries keyed <home>/<part id> on a building (* for the whole building), <part id> on a house plan. Each is a partial part, or null for not there." },
     { "key": "form.frame", "type": "json", "merge": "by_entry", "public": false, "label": "Home boxes", "description": "Per home: u0_m, width_m, first_floor_m." },
