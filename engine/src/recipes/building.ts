@@ -7,7 +7,7 @@ import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geo
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
-import { buildHouse, type HouseBuilt, onSide } from "../house/build";
+import { buildHouse, type HouseBuilt } from "../house/build";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
@@ -114,9 +114,8 @@ export const building = defineRecipe({
           stories,
           modern: false,
           doors: doorsOf(f, ctx),
-          forceBlank: built
-            ? (pts: readonly (readonly number[])[]) => built.blank.some((s) => onSide(built.frame, s, pts))
-            : undefined,
+          // A described house draws its own windows and doors as parts: the shell carries no textured ones.
+          forceBlank: built ? () => true : undefined,
         });
         owners.push(i);
         const kind = FACADE_KINDS.includes(p["wall.material"] as string)

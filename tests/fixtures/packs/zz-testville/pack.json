@@ -53,7 +53,7 @@
       "render": { "recipe": "building" },
       "inspect": {
         "title": "{address.label}",
-        "rows": ["structure.kind", "height.base_elevation_m", "height.eave_elevation_m", "height.top_elevation_m", "built.year", "roof.form", "stories", "wall.material", "wall.color", "openings.front"]
+        "rows": ["structure.kind", "height.base_elevation_m", "height.eave_elevation_m", "height.top_elevation_m", "built.year", "roof.form", "stories", "wall.material", "wall.color"]
       }
     },
     {

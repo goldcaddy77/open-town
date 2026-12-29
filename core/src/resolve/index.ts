@@ -57,6 +57,7 @@ const CODE_FILES = [
   "estimators/diff.ts",
   "estimators/homes.ts",
   "estimators/entrances.ts",
+  "estimators/parts.ts",
   "estimators/poles.ts",
   "estimators/wires.ts",
   "estimators/front.ts",
@@ -510,7 +511,11 @@ export async function resolveTown(
             !(r.source_id && forbidden.has(r.source_id)),
         );
         const input = await estimateInput(tx, townId, versions, base, settings, houseClaims, forbidden);
-        const e = estimate(input);
+        // A town whose packs do not define a key (the house keys, say) has nothing to write it under.
+        const defined = new Set(
+          (await tx<{ key: string }[]>`SELECT key FROM attribute_defs`).map((r) => r.key),
+        );
+        const e = estimate(input).filter((c) => defined.has(c.key));
         // Only what changed since the last run is written; the rest still counts from earlier rows.
         const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
         await writeClaims(

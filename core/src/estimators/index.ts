@@ -20,7 +20,6 @@ import {
   estimateWalks,
   type NearRoad,
   type WalkStyle,
-  windowsClearOfDoors,
 } from "./entrances";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 import { poleHeading } from "./poles";
@@ -130,28 +129,6 @@ export function longAxisBearing(ring: [number, number][]): number {
   return best?.bearing ?? 0;
 }
 
-/** Length of the footprint edge facing the given bearing most squarely, metres. */
-function frontEdge(ring: [number, number][], bearing: number): number {
-  const b = (bearing * Math.PI) / 180;
-  const dir: [number, number] = [Math.sin(b), Math.cos(b)];
-  let best = 0;
-  let bestLen = 0;
-  for (let i = 0; i + 1 < ring.length; i++) {
-    const p = ring[i]!;
-    const q = ring[i + 1]!;
-    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    if (len < 0.5) continue;
-    // Outward normal either way; the facing is the absolute alignment.
-    const n: [number, number] = [(q[1] - p[1]) / len, -(q[0] - p[0]) / len];
-    const facing = Math.abs(n[0] * dir[0] + n[1] * dir[1]) * Math.min(1, len / 4);
-    if (facing > best) {
-      best = facing;
-      bestLen = len;
-    }
-  }
-  return bestLen;
-}
-
 export function estimate(input: EstimateInput): Estimate[] {
   const s = input.settings;
   const storey = num(s["estimate.storey_height_m"]) ?? 3;
@@ -249,10 +226,15 @@ export function estimate(input: EstimateInput): Estimate[] {
       add("roof.color", pick.roof_color, "palette pick");
     }
     const houseRun = detailed && (v["structure.kind"] ?? "building") === "building";
-    const house = houseRun ? composeHouse(b, ctx, v, mine, foundation, out) : null;
-    let doors: Door[] = [];
+    const house = houseRun
+      ? composeHouse(b, ctx, v, mine, foundation, out, {
+          storey_m: storey,
+          bay_m: bay,
+          door: doorStyle(s),
+        })
+      : null;
     if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
-      doors = addEntrances(b, input.frame, s, add, house);
+      addEntrances(b, input.frame, s, add, house);
     const front = num(v["frame.front_bearing_deg"]);
     // A building marked not standing is not published, so nothing hangs from a pole to it.
     if (
@@ -268,21 +250,6 @@ export function estimate(input: EstimateInput): Estimate[] {
         eave_h_m: Math.max(1, (num(v["height.eave_elevation_m"]) ?? baseElev + 3) - baseElev),
         attach: house && front !== null ? serviceAttach(house.house, b.ring, front, foundation) : null,
       });
-    }
-    if (detailed && front !== null) {
-      const len = frontEdge(b.ring, front);
-      const bays = Math.max(1, Math.round(len / bay));
-      // A door never covers part of a window: the window moves aside, or goes.
-      const doorWidth = Math.max(
-        0,
-        Number((s["estimate.door"] as { width_m?: number } | undefined)?.width_m) || DEFAULT_DOOR.width_m,
-      );
-      const w = windowsClearOfDoors(b.ring, front, doors, bays, doorWidth);
-      add(
-        "openings.front",
-        { windows_per_storey: bays, windows_at_m: w.at_m, door: true },
-        doors.length ? "a window per bay that is clear of the doors, one door" : "a window per bay, one door",
-      );
     }
   }
   for (const p of input.poles ?? []) {
@@ -382,8 +349,9 @@ interface HouseRun {
 const MAIN_HOME: HomesValue = { arrangement: "single", homes: [{ number: "main", unit: null, span: null }] };
 
 /**
- * Home boxes, mirrors, then `composeBuilding`, each its own output with its own method. A building with no
- * house claim is left alone; a `house` value another source gives (a person saw it whole) is kept as it is.
+ * Home boxes, mirrors, then `composeBuilding`, each its own output with its own method. Every side no other
+ * source describes gets estimated windows and a door; a `house` value another source gives (a person saw it
+ * whole) is kept as it is.
  */
 function composeHouse(
   b: EstimateInput["buildings"][number],
@@ -392,24 +360,26 @@ function composeHouse(
   mine: ReadonlySet<string>,
   foundation: number,
   out: Estimate[],
+  guess: { storey_m: number; bay_m: number; door: { width_m: number; height_m: number } },
 ): HouseRun | null {
   const front = num(v["frame.front_bearing_deg"]);
   const recorded = v.homes as HomesValue | undefined;
   const claims = ctx.byEntity.get(b.entity_id) ?? [];
   const implicit = !recorded?.homes?.length;
-  // A building whose records name no home still has one, once someone describes it.
-  const homes = implicit ? (claims.length || v.house !== undefined ? MAIN_HOME : undefined) : recorded;
+  // A building whose records name no home still has one: the estimator describes it too.
+  const homes = implicit ? MAIN_HOME : recorded;
   if (front === null || !homes) return null;
   const ids = homeIds(homes.homes);
   if (v.house !== undefined) {
     const given = House.safeParse(v.house);
     return given.success ? { house: given.data, ids, implicit } : null;
   }
-  if (!claims.length) return null;
   // The colours this run guessed (`mine`) join the recorded ones; a recorded colour is never replaced.
   const finishVals: Record<string, unknown> = b.finish_values
     ? { ...b.finish_values, ...Object.fromEntries([...mine].map((k) => [k, v[k]])) }
     : v;
+  const eave = num(v["height.eave_elevation_m"]);
+  const eaveAbove = eave === null ? null : eave - (num(v["height.base_elevation_m"]) ?? 0) - foundation;
   const r = houseStep({
     ring: b.ring,
     front_bearing_deg: front,
@@ -417,6 +387,11 @@ function composeHouse(
     claims,
     plans: ctx.plans,
     foundation_m: foundation,
+    guess: {
+      ...guess,
+      storeys: num(v.stories) ?? 1,
+      ...(eaveAbove !== null ? { above_floor_m: eaveAbove } : {}),
+    },
     finishes: finishesFrom(finishVals, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
   });
   const push = (key: string, value: unknown, note: string) =>
@@ -437,6 +412,15 @@ function composeHouse(
   });
   v.house = r.house;
   return { house: r.house, ids, implicit };
+}
+
+/** The door's size, from the `estimate.door` setting. */
+function doorStyle(s: Record<string, unknown>): { width_m: number; height_m: number } {
+  const d = (s["estimate.door"] ?? {}) as Partial<DoorStyle>;
+  return {
+    width_m: Math.max(0.5, Number(d.width_m) || DEFAULT_DOOR.width_m),
+    height_m: Math.max(1.5, Number(d.height_m) || DEFAULT_DOOR.height_m),
+  };
 }
 
 const DEFAULT_DOOR: DoorStyle = { material: "wood", color: "#7a5a3c", width_m: 1, height_m: 2.1 };

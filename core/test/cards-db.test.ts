@@ -66,7 +66,12 @@ afterAll(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-const roots = () => [join(ROOT, "packs/core"), join(ROOT, "tests/fixtures/packs"), join(dir, "packs")];
+const roots = () => [
+  join(ROOT, "packs/core"),
+  join(ROOT, "packs/house-keys"),
+  join(ROOT, "tests/fixtures/packs"),
+  join(dir, "packs"),
+];
 
 async function resolvedOf(account: string, key: string) {
   const [r] = await db.sql`SELECT r.value, r.method FROM resolved r

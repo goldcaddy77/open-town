@@ -14,6 +14,7 @@ import { syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
 const CORE = join(ROOT, "packs/core");
+const HOUSE_KEYS = join(ROOT, "packs/house-keys");
 const TV = join(ROOT, "tests/fixtures/packs");
 const TOWN = "zz-qq-testville";
 const dbs: TestDb[] = [];
@@ -55,7 +56,7 @@ test("a resolve that ran before linking re-derives once the links exist", async 
   await resolveTown(db.sql, TOWN);
   expect((await label(db, "11 "))!.method).toBe("reported");
   // The retried sync links; the next resolve must see it.
-  await syncPacks(db.sql, [CORE, TV]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV]);
   await resolveTown(db.sql, TOWN);
   expect(await label(db, "11-13")).toEqual({ v: "11-13 ORCHARD WAY", method: "recorded" });
 }, 60_000);
@@ -70,7 +71,7 @@ test("homes never publish values from a source whose licence forbids redistribut
   m.licenses.push({ id: "roll-closed", name: "Closed roll", redistribution: "forbidden" });
   m.sources.find((s: { key: string }) => s.key === "roll").license = "roll-closed";
   writeFileSync(f, JSON.stringify(m));
-  await syncPacks(db.sql, [CORE, root]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, root]);
   await resolveTown(db.sql, TOWN);
   const out = scratch();
   await publishTown(db.sql, TOWN, localStore(out));
@@ -145,10 +146,10 @@ test("an address point corrected out of a building stops counting there", async 
   const db = await freshDatabase("homes_moved");
   dbs.push(db);
   // First inside house 15, then corrected to the middle of the street.
-  await syncPacks(db.sql, [CORE, TV, pointPack("1.0.0", [174.7806671, -41.2902893])]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV, pointPack("1.0.0", [174.7806671, -41.2902893])]);
   await resolveTown(db.sql, TOWN);
   expect((await label(db, "15"))!.v).toBe("15-17 ORCHARD WAY");
-  await syncPacks(db.sql, [CORE, TV, pointPack("1.0.1", [174.7806671, -41.2905])]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV, pointPack("1.0.1", [174.7806671, -41.2905])]);
   await resolveTown(db.sql, TOWN);
   expect(await label(db, "15")).toEqual({ v: "15 ORCHARD WAY", method: "reported" });
 }, 60_000);

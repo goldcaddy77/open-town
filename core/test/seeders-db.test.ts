@@ -39,7 +39,7 @@ async function expectKeySettings(db: TestDb) {
 
 test("a setting in a key pack is read for a town that never lists it", async () => {
   const db = await fresh("keys_after");
-  await syncPacks(db.sql, [CORE, KEYS, TV]);
+  await syncPacks(db.sql, [CORE, KEYS, HOUSE, TV]);
   await expectKeySettings(db);
 });
 
@@ -56,13 +56,13 @@ test("the house key pack attaches to a town that never lists it", async () => {
 test("a key pack synced after the town exists still reaches it", async () => {
   const db = await fresh("keys_before");
   await syncPacks(db.sql, [CORE, TV]);
-  await syncPacks(db.sql, [CORE, KEYS, TV]);
+  await syncPacks(db.sql, [CORE, KEYS, HOUSE, TV]);
   await expectKeySettings(db);
 });
 
 test("a pack named core-* that is not a seeder keeps its claims", async () => {
   const db = await fresh("core_claims");
-  await syncPacks(db.sql, [CORE, KEYS, TV, BENCHES]);
+  await syncPacks(db.sql, [CORE, KEYS, HOUSE, TV, BENCHES]);
   const root = mkdtempSync(join(tmpdir(), "opentown-seeders-"));
   dirs.push(root);
   mkdirSync(join(root, "core-extras"));
@@ -84,7 +84,7 @@ test("a pack named core-* that is not a seeder keeps its claims", async () => {
       ],
     }),
   );
-  await syncPacks(db.sql, [CORE, KEYS, TV, BENCHES, root]);
+  await syncPacks(db.sql, [CORE, KEYS, HOUSE, TV, BENCHES, root]);
   await resolveTown(db.sql, TOWN);
   const [r] = await db.sql`SELECT r.value FROM resolved r JOIN entities e ON e.id = r.entity_id
     WHERE e.stable_key = 'TV-100' AND r.key = 'wall.color'`;

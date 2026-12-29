@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-buildings",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "kind": "building-set",
   "title": "Arlington building outlines and heights",
   "description": "Footprints with ground, eave and top elevations from the town's structures layer.",
@@ -66,8 +66,7 @@
           "roof.color",
           "basement.garages",
           "wall.material",
-          "wall.color",
-          "openings.front"
+          "wall.color"
         ]
       }
     }

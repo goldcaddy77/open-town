@@ -2,11 +2,13 @@
 // houses on its north side facing south, so a front `u` runs from the west end of the wall.
 import { expect, test } from "bun:test";
 import { House, projector } from "@opentown/contracts";
+import { buildHouse } from "../../engine/src/house/build";
 import { buildingFrame, wallAt as engineWallAt } from "../../engine/src/house/frame";
 import { doorsFromHouse, type HouseClaimRow } from "../src/compose/estimate-house";
 import { buildingFrame as coreFrame, wallAt } from "../src/compose/frame";
 import { estimate } from "../src/estimators";
 import type { NearRoad } from "../src/estimators/entrances";
+import { describedSides, estimateParts } from "../src/estimators/parts";
 import { houseQuality } from "../src/publish/quality";
 
 type Pt = [number, number];
@@ -99,7 +101,12 @@ const byKey = (e: ReturnType<typeof estimate>) => Object.fromEntries(e.map((x) =
 test("a composed house's door is the door the walk starts from", () => {
   const out = byKey(run([row("b1", "form.parts", { "7/front.d1": door, "7/front.w1": win }, "seen")]));
   const house = House.parse(out.house!.value);
-  expect(house.parts.map((p) => p.part.id)).toEqual(["front.d1", "front.w1"]);
+  const given = house.parts.filter((p) => p.p[0] !== "estimated");
+  expect(given.map((p) => p.part.id)).toEqual(["front.d1", "front.w1"]);
+  // A home with a described front and nothing else: estimated parts on the other sides only.
+  const guessed = house.parts.filter((p) => p.p[0] === "estimated");
+  expect(guessed.length).toBeGreaterThan(0);
+  expect(guessed.every((p) => "side" in p.part && p.part.side !== "front")).toBe(true);
   const doors = out["door.positions"]!.value as { position: Pt; bearing_deg: number }[];
   expect(doors).toHaveLength(1);
   // The door is 1 m wide at u = 1 from the west end (x = -6): centre x = -4.5, on the south wall (n = 8).
@@ -120,6 +127,24 @@ test("each output keeps its own method; nothing is stamped estimated that is not
   expect(out["form.frame"]!.method).toBeUndefined();
   const p = House.parse(out.house!.value).parts[0]!.p;
   expect(p[0]).toBe("seen");
+});
+
+test("every estimated part carries estimated, and parts on a side another source gives are not guessed", () => {
+  const house = House.parse(byKey(run([])).house!.value);
+  expect(house.parts.length).toBeGreaterThan(0);
+  for (const p of house.parts) expect(p.p[0]).toBe("estimated");
+  const sides = new Set(house.parts.map((p) => ("side" in p.part ? p.part.side : null)));
+  expect([...sides].sort()).toEqual(["back", "front", "left", "right"]);
+  // One door, on the front.
+  expect(house.parts.filter((p) => p.part.kind === "door").map((p) => p.part.id)).toEqual(["7.front.door"]);
+  // A side marker alone also keeps the guesses off that side.
+  const marked = House.parse(
+    byKey(run([row("b1", "form.parts", { "7/back": { kind: "side", id: "back", side: "back" } }, "seen")]))
+      .house!.value,
+  );
+  expect(marked.parts.some((p) => p.p[0] === "estimated" && "side" in p.part && p.part.side === "back")).toBe(
+    false,
+  );
 });
 
 test("a confirmed part never comes out as estimated, however it is inherited", () => {
@@ -176,9 +201,11 @@ test("left- and right-hand copies get opposite mirrors, every inherited part rea
   const same = byKey(run(claims, pair, {}, homes(6)));
   expect(same["plan.mirror"]!.value).toEqual({ "7": true, "9": false });
   const h = House.parse(same.house!.value);
-  expect(h.parts.length).toBe(4);
-  for (const p of h.parts) {
-    expect(p.p[3]).toBe("plan");
+  // The plan describes the front only; the estimator adds its own parts on the other sides.
+  const inherited = h.parts.filter((p) => p.p[3] === "plan");
+  expect(inherited.length).toBe(4);
+  for (const p of inherited) {
+    expect(p.part.side).toBe("front");
     expect(p.p[0]).toBe("estimated");
   }
   expect(h.homes.map((x) => x.fit)).toEqual(["good", "good"]);
@@ -193,15 +220,77 @@ test("left- and right-hand copies get opposite mirrors, every inherited part rea
 test("the halves of a two-family are never copied onto each other", () => {
   const claims = [row("b1", "form.parts", { "7/front.d1": door }, "seen")];
   const house = House.parse(byKey(run(claims, pair)).house!.value);
-  expect(house.parts.map((p) => p.home)).toEqual(["7"]);
+  const given = house.parts.filter((p) => p.p[0] !== "estimated");
+  expect(given.map((p) => p.home)).toEqual(["7"]);
+  // Each half is estimated on its own box, on its exposed sides only: 7 has no left wall, 9 has no right.
+  const sidesOf = (home: string) =>
+    new Set(
+      house.parts
+        .filter((p) => p.home === home && p.p[0] === "estimated")
+        .map((p) => ("side" in p.part ? p.part.side : null)),
+    );
+  expect(sidesOf("7")).toEqual(new Set(["back", "right"]));
+  expect(sidesOf("9")).toEqual(new Set(["front", "back", "left"]));
+  // Nothing of 7's is placed on 9's half of the front (7 holds u from 6 to 12, 9 from 0 to 6).
+  for (const p of house.parts)
+    if (p.p[0] === "estimated" && p.part.kind === "window" && p.part.side === "front")
+      expect(p.part.u + p.part.w / 2).toBeLessThan(6);
 });
 
-test("a building nobody described gets no house and no frame claim", () => {
+test("both halves of an undescribed two-family keep every estimated part inside the building", () => {
+  const out = byKey(run([], pair));
+  const house = House.parse(out.house!.value);
+  for (const home of ["7", "9"])
+    for (const side of ["front", "back"])
+      for (const p of house.parts)
+        if (p.home === home && "side" in p.part && p.part.side === side && "u" in p.part) {
+          expect(p.part.u).toBeGreaterThanOrEqual(-1e-9);
+          expect(p.part.u + p.part.w).toBeLessThanOrEqual(12 + 1e-9);
+        }
+  const built = buildHouse({
+    ring,
+    bearing_deg: 180,
+    house: out.house!.value,
+    wall_height_m: 6.5,
+    foundation_m: 0.6,
+  });
+  expect(built).not.toBeNull();
+  expect(built!.issues.filter((i) => i.code === "part_outside_home")).toEqual([]);
+  // Each half has its own front door.
+  expect(
+    house.parts
+      .filter((p) => p.part.kind === "door")
+      .map((p) => p.home)
+      .sort(),
+  ).toEqual(["7", "9"]);
+});
+
+test("a building nobody described gets a house of estimated parts and a frame claim", () => {
   const out = byKey(run([]));
-  expect(out.house).toBeUndefined();
-  expect(out["form.frame"]).toBeUndefined();
-  // Today's estimated door and walk are untouched.
+  expect(out.house).toMatchObject({ method: "estimated", confidence: "low" });
+  expect(out["form.frame"]).toBeDefined();
+  expect(out["openings.front"]).toBeUndefined();
   expect(out["door.positions"]).toBeDefined();
+});
+
+test("outside a published area nothing is estimated", () => {
+  const out = byKey(
+    estimate({
+      settings: {},
+      frame,
+      buildings: [
+        {
+          entity_id: "b1",
+          stable_key: "k1",
+          ring,
+          front_bearing_deg: 180,
+          in_published_area: false,
+          values: { "structure.kind": "building" },
+        },
+      ],
+    }),
+  );
+  expect(out.house).toBeUndefined();
 });
 
 test("a house another source gives is kept, and its doors still feed the walk", () => {
@@ -301,7 +390,7 @@ test("a building whose records name no home has one, called main, and its doors 
   expect((out["door.positions"]!.value as { home: number | null }[])[0]!.home).toBeNull();
 });
 
-test("a colour the town guesses fills a missing finish as a guess, and alone it describes nothing", () => {
+test("a colour the town guesses fills a missing finish as a guess, and alone it is a guess like the rest", () => {
   const settings = {
     "estimate.palette": [
       { wall_material: "clapboard", wall_color: "#aabbcc", trim_color: "#ffffff", roof_color: "#444444" },
@@ -329,7 +418,8 @@ test("a colour the town guesses fills a missing finish as a guess, and alone it 
   const wall = with_door.parts.find((p) => p.part.id === "finish.wall")!;
   expect(wall.p[0]).toBe("estimated");
   expect(with_door.parts.find((p) => p.part.id === "front.d1")!.p[0]).toBe("seen");
-  expect(make([row("b1", "plan.mirror", { "7": false }, "seen")]).house).toBeUndefined();
+  // The finish is a guess, and so is every part: nothing here is described by a person.
+  for (const p of House.parse(make([]).house!.value).parts) expect(p.p[0]).toBe("estimated");
 });
 
 test("a door written for the whole building feeds the walk, and a guessed position marks it a guess", () => {
@@ -347,4 +437,54 @@ test("a door written for the whole building feeds the walk, and a guessed positi
   expect(guessed[0]!.guessed).toBe(true);
   // A nonsense step height does not make steps infinite.
   expect(Number.isFinite(doorsFromHouse(house, ring, 180, ["7"], 0)[0]!.steps)).toBe(true);
+});
+
+test("a patch that leaves out side does not hide the side its base part describes", () => {
+  const base = {
+    kind: "window",
+    id: "front.w1",
+    side: "front",
+    u: 2,
+    v: 0.9,
+    w: 1.2,
+    h: 1.3,
+    type: "double_hung",
+  };
+  const claims = [
+    { value: { "main/front.w1": base }, method: "recorded" as const, id: "a" },
+    { value: { "main/front.w1": { kind: "window", shutters: true } }, method: "seen" as const, id: "b" },
+  ];
+  expect(
+    describedSides(claims as never, ["main"])
+      .get("main")!
+      .has("front"),
+  ).toBe(true);
+  const gone = [...claims, { value: { "main/front.w1": null }, method: "surveyed" as const, id: "c" }];
+  expect(
+    describedSides(gone as never, ["main"])
+      .get("main")!
+      .has("front"),
+  ).toBe(false);
+});
+
+test("stacked homes on a narrow front get no doors closer than the gap", () => {
+  const ids = ["1", "2", "3", "4", "5", "6"];
+  const frame = { u0_m: 0, width_m: 4, first_floor_m: 0.5, exposed: ["front", "back"] } as never;
+  const out = estimateParts({
+    ids,
+    frames: Object.fromEntries(ids.map((i) => [i, frame])),
+    width_m: 4,
+    depth_m: 8,
+    storeys: 3,
+    storey_m: 2.8,
+    bay_m: 3,
+    door: { width_m: 1, height_m: 2.1 },
+    described: new Map(),
+  });
+  const us = Object.values(out[0]!.value as Record<string, { kind: string; u: number; w: number }>)
+    .filter((p) => p.kind === "door")
+    .map((p) => p.u + p.w / 2)
+    .sort((a, b) => a - b);
+  expect(us.length).toBeLessThanOrEqual(2);
+  for (let i = 1; i < us.length; i++) expect(us[i]! - us[i - 1]!).toBeGreaterThanOrEqual(1.8);
 });

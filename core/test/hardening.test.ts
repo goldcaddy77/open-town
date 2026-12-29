@@ -16,6 +16,7 @@ import { revokePackVersion, syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
 const CORE = join(ROOT, "packs/core");
+const HOUSE_KEYS = join(ROOT, "packs/house-keys");
 const TV = join(ROOT, "tests/fixtures/packs");
 const BENCHES = join(ROOT, "tests/fixtures/extra-packs/zz-benches");
 const TOWN = "zz-qq-testville";
@@ -65,9 +66,9 @@ test("an ingest that fails part way leaves nothing to duplicate on retry", async
     return real(s, o);
   };
   try {
-    expect(syncPacks(db.sql, [CORE, TV])).rejects.toThrow(/injected outage/);
+    expect(syncPacks(db.sql, [CORE, HOUSE_KEYS, TV])).rejects.toThrow(/injected outage/);
     await Bun.sleep(50);
-    await syncPacks(db.sql, [CORE, TV]);
+    await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV]);
   } finally {
     connectors["geojson-file"].fetch = real;
   }
@@ -80,10 +81,13 @@ test("an ingest that fails part way leaves nothing to duplicate on retry", async
 
 test("two syncs at once ingest once", async () => {
   const db = await fresh("concurrent");
-  await syncPacks(db.sql, [CORE]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS]);
   const other = connect(db.url);
   try {
-    const results = await Promise.allSettled([syncPacks(db.sql, [CORE, TV]), syncPacks(other, [CORE, TV])]);
+    const results = await Promise.allSettled([
+      syncPacks(db.sql, [CORE, HOUSE_KEYS, TV]),
+      syncPacks(other, [CORE, HOUSE_KEYS, TV]),
+    ]);
     expect(results.map((r) => r.status)).toEqual(["fulfilled", "fulfilled"]);
   } finally {
     await other.end();
@@ -93,13 +97,13 @@ test("two syncs at once ingest once", async () => {
 
 test("a revoked version on disk does not come back on the next sync", async () => {
   const db = await fresh("revoke");
-  await syncPacks(db.sql, [CORE, TV, BENCHES]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV, BENCHES]);
   const v2 = copyPack(BENCHES, (m) => {
     m.version = "1.0.1";
   });
-  await syncPacks(db.sql, [CORE, TV, v2]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV, v2]);
   await revokePackVersion(db.sql, "zz-benches", "1.0.1", "test");
-  await syncPacks(db.sql, [CORE, TV, v2]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV, v2]);
   const [tp] = await db.sql`SELECT v.version, v.status, tp.enabled FROM town_packs tp
     JOIN pack_versions v ON v.id = tp.active_version_id JOIN packs p ON p.id = tp.pack_id WHERE p.name = 'zz-benches'`;
   expect({ ...tp }).toEqual({ version: "1.0.0", status: "active", enabled: true });
@@ -110,7 +114,7 @@ test("a revoked version on disk does not come back on the next sync", async () =
 
 test("a resolve that dies while writing estimates writes them on the next run", async () => {
   const db = await fresh("seeder");
-  await syncPacks(db.sql, [CORE, TV]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV]);
   await db.sql.unsafe(`CREATE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.method = 'estimated' THEN RAISE EXCEPTION 'injected crash'; END IF; RETURN NEW; END $$`);
   await db.sql.unsafe("CREATE TRIGGER boom BEFORE INSERT ON claims FOR EACH ROW EXECUTE FUNCTION boom()");
@@ -166,7 +170,7 @@ test("an outline from a source that forbids redistribution is never published", 
     m.attributes = [];
     (m.layers as { fields: unknown }[])[0]!.fields = {};
   });
-  await syncPacks(db.sql, [CORE, TV, root]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV, root]);
   await resolveTown(db.sql, TOWN);
   const out = scratch();
   await publishTown(db.sql, TOWN, localStore(out));
@@ -194,7 +198,7 @@ test("a corrections pack named before its target still applies on a fresh databa
     }),
   );
   // Its target lives in a layer pack whose name sorts after it.
-  await syncPacks(db.sql, [CORE, root, TV, BENCHES]);
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, root, TV, BENCHES]);
   await resolveTown(db.sql, TOWN);
   const [r] = await db.sql`SELECT r.value FROM resolved r JOIN entities e ON e.id = r.entity_id
     WHERE e.stable_key = 'B1' AND r.key = 'bench.seats'`;
