@@ -212,7 +212,7 @@ export const House = z.object({
       plan: z.string().nullable(),
       mirror: z.boolean(),
       fit: z.enum(["good", "poor"]).nullable(),
-      /** True when the home points at a plan but nobody has said whether it is the mirror image. */
+      /** True when the home is the mirror image of its plan only by assumption (an estimated mirror claim). */
       mirror_assumed: z.boolean().optional(),
       /** Plan part ids this home has looked at and found the same as the plan (`agrees` matched). */
       checked: z.array(z.string()).optional(),

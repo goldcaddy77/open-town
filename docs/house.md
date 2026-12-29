@@ -81,7 +81,7 @@ A tap returns the part under the pixel (`Hit.part`), and the panel shows it befo
 - own, `observed_photo`: "Checked against a photo, 20 Dec 2026" (the date is left off when the claim has none)
 - own, `seen`: "Seen on site"; other own methods use their plain name ("Measured", "Recorded"...)
 - from the plan, not estimated: "From the shared plan, not yet checked on this home"
-- `estimated`, whoever it came from: "Estimated", or "Estimated: assumed to be the mirror image of its plan" when the home points at a plan with no mirror claim
+- `estimated`, whoever it came from: "Estimated", or "Estimated: assumed to be the mirror image of its plan" when the home's mirror claim is itself an estimate (`mirror: true`, method `estimated`)
 - when the position is known less well than the part: ", position estimated" follows
 
 An estimated part always starts with "Estimated". `as_of` is kept on a part only when its method is `observed_photo` or `seen`.

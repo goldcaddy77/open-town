@@ -1,12 +1,12 @@
 // What the inspect panel says about one part of a described house: how its existence is known, and how
 // its place is known when that is weaker. Pure: a part's provenance in, one sentence out.
-import { type Method, methodRank, type Part } from "@opentown/contracts";
+import type { Method, Part } from "@opentown/contracts";
 import { plainDate } from "../inspect";
 
 export interface PartHow {
   p: readonly [Method, string, string | null, "own" | "plan", Method?];
   as_of?: string | undefined;
-  /** The part's home points at a plan, and nobody has said whether it is the mirror image. */
+  /** The part's home is the mirror image of its plan only by assumption (an estimated mirror claim). */
   mirror_assumed?: boolean | undefined;
 }
 
@@ -39,7 +39,7 @@ export function partSentence(how: PartHow): string {
     s = OWN_WORDS[method];
     if (method === "observed_photo" && how.as_of) s += `, ${plainDate(how.as_of)}`;
   }
-  return placed && methodRank(placed) > methodRank(method) ? `${s}, position estimated` : s;
+  return placed && isEstimate(placed) && !isEstimate(method) ? `${s}, position estimated` : s;
 }
 
 /** True when anything about the part is a guess: its existence or its position. */

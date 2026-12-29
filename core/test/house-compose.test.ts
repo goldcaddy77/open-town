@@ -302,3 +302,34 @@ test("side elevations draw every home's parts over the walls, and whole-building
   );
   expect(bottom).toBeLessThanOrEqual(Number(vb[2]));
 });
+
+const provOf = (h: ReturnType<typeof compose>, home: string) => {
+  const e = h.parts.find((x) => x.home === home && x.part.id === "front.w1")!;
+  return { p: e.p, as_of: e.as_of };
+};
+
+test("mirror_assumed is set only for an estimated mirror claim", () => {
+  const est = { mirror: true, method: "estimated", confidence: "low" } as const;
+  const run = (m: Record<string, unknown>) =>
+    composeBuilding([], { p: plan() }, { a: { plan: "p", ...ev } }, m as never, { a: frames.a }, box);
+  expect(run({}).homes[0]!.mirror_assumed).toBeUndefined();
+  expect(run({ a: { mirror: false, ...ev } }).homes[0]!.mirror_assumed).toBeUndefined();
+  expect(run({ a: { mirror: true, ...ev } }).homes[0]!.mirror_assumed).toBeUndefined();
+  const h = run({ a: est });
+  expect(h.homes[0]!.mirror_assumed).toBe(true);
+  expect(provOf(h as never, "a").p[0]).toBe("estimated");
+});
+
+test("a plan part checked on a home becomes that home's own, with the check's method and day", () => {
+  const hash = partHash(Part.parse(win));
+  const run = (c: Partial<PartsClaimIn>) =>
+    compose(plan(), [claim({ value: { "a/front.w1": { agrees: hash } }, ...c })]);
+  expect(provOf(compose(plan()), "a").p[3]).toBe("plan");
+  const photo = provOf(run({ method: "observed_photo", as_of: "2026-12-20" }), "a");
+  expect(photo.p.slice(0, 4)).toEqual(["observed_photo", "high", null, "own"]);
+  expect(photo.as_of).toBe("2026-12-20");
+  expect(provOf(run({ method: "seen" }), "a").p[0]).toBe("seen");
+  expect(provOf(run({ method: "seen" }), "a").p[3]).toBe("own");
+  // the neighbour on the same plan is untouched
+  expect(provOf(run({ method: "seen" }), "c").p[3]).toBe("plan");
+});

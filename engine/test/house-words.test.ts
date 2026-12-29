@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { House } from "@opentown/contracts";
+import { House, Part } from "@opentown/contracts";
 import { buildHouse } from "../src/house/build";
-import { partEstimated, partSentence } from "../src/house/words";
+import { partEstimated, partSentence, partTitle } from "../src/house/words";
 
 const win = {
   kind: "window",
@@ -41,9 +41,29 @@ test("each origin and method has its sentence", () => {
   expect(say(["seen", "high", "plan", "plan"])).toBe("From the shared plan, not yet checked on this home");
   expect(say(["estimated", "low", null, "own"])).toBe("Estimated");
   expect(say(["estimated", "low", null, "plan"])).toBe("Estimated");
-  expect(say(["estimated", "low", null, "plan"], { mirror_assumed: true })).toBe(
+  expect(say(["estimated", "low", null, "plan"], { mirror: true, mirror_assumed: true })).toBe(
     "Estimated: assumed to be the mirror image of its plan",
   );
+});
+
+test("every own method has its plain word, and the title names the kind and side", () => {
+  const words = {
+    surveyed: "Surveyed",
+    measured: "Measured",
+    recorded: "Recorded",
+    reported: "Reported",
+    derived: "From linked records",
+  };
+  for (const [m, w] of Object.entries(words)) expect(say([m, "high", "src", "own"])).toBe(w);
+  expect(partTitle(Part.parse(win))).toBe("Window, front");
+  expect(
+    partTitle(Part.parse({ kind: "garage_door", id: "g", side: "front", u: 1, v: 0, w: 2, h: 2, panels: 4 })),
+  ).toBe("Garage door, front");
+});
+
+test("a position that is only recorded is not called estimated", () => {
+  expect(say(["seen", "high", "visit", "own", "recorded"])).toBe("Seen on site");
+  expect(partEstimated({ p: ["seen", "high", null, "own", "recorded"] })).toBe(false);
 });
 
 test("a weaker position is said after the sentence", () => {
