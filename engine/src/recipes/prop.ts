@@ -125,6 +125,7 @@ export function buildProps(
 
 export const prop = defineRecipe({
   name: "prop",
+<<<<<<< HEAD
   build: (features, spec, ctx) => buildProps(features, spec, ctx, "prop", "kit:post"),
 });
 
@@ -132,6 +133,39 @@ export const prop = defineRecipe({
 export const pole = defineRecipe({
   name: "pole",
   build: (features, spec, ctx) => buildProps(features, spec, ctx, "pole", "kit:pole"),
+=======
+  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+    const kitName = typeof spec.model === "string" && spec.model in KITS ? spec.model : "kit:post";
+    const kit = KITS[kitName]!;
+    const parts: THREE.BufferGeometry[] = [];
+    const owners: number[] = [];
+    features.forEach((f, i) => {
+      const at = pointOf(f, ctx.frame);
+      if (!at) return;
+      const h = num(f, spec, "height", "") ?? Number(spec.default_height_m ?? kit.height);
+      const turn = ((ctx.hash(f.properties._id) % 360) * Math.PI) / 180;
+      for (const g of kit.kit(h)) {
+        const placed = g
+          .toNonIndexed()
+          .rotateY(turn)
+          .translate(at[0], ctx.groundHeight(at[0], at[1]), -at[1]);
+        parts.push(placed);
+        for (let t = 0; t < placed.attributes.position!.count / 3; t++) owners.push(i);
+      }
+    });
+    const group = new THREE.Group();
+    group.name = "prop";
+    const pickables: Built["pickables"] = [];
+    if (parts.length) {
+      const merged = mergeNonIndexed(parts);
+      const mesh = new THREE.Mesh(merged, new THREE.MeshLambertMaterial({ color: kit.color }));
+      mesh.castShadow = !ctx.lowPower;
+      group.add(mesh);
+      pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+    }
+    return { object: group, pickables, features };
+  },
+>>>>>>> 27277632 (CAD-3302: walker slides stay out of buildings, wall ends block alike, walks follow the ground)
 });
 
 export function mergeNonIndexed(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {

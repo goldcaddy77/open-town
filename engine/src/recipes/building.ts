@@ -179,7 +179,7 @@ export const building = defineRecipe({
     const homes = features
       .map((f, owner) => ({ f, owner }))
       .filter(({ f }) => f.properties["structure.kind"] !== "outbuilding");
-    for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower)) {
+    for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower, ctx.groundHeight)) {
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }

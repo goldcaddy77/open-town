@@ -20,6 +20,7 @@ function strip(
   to: number,
   y: number,
   tile: number,
+  ground: (e: number, n: number) => number,
 ) {
   if (line.length < 2) return;
   const normals: [number, number][] = [];
@@ -48,7 +49,7 @@ function strip(
     for (const k of [0, 1, 2, 0, 2, 3]) {
       const v = pts[k]!;
       // Three.js: x east, y up, z south.
-      out.pos.push(v[0], y, -v[1]);
+      out.pos.push(v[0], y + ground(v[0], v[1]), -v[1]);
       out.uv.push(v[2] / tile, v[3] / tile);
     }
     out.owners.push(owner, owner);
@@ -88,14 +89,23 @@ export const ribbon = defineRecipe({
       // Overlapping strips at junctions: a per-road lift keeps them from fighting for the same pixels.
       const lift = 0.01 + (i % 4) * 0.003;
       for (const line of linesOf(f, ctx.frame)) {
-        strip(road, i, line, -half, half, lift, 6);
+        strip(road, i, line, -half, half, lift, 6, ctx.groundHeight);
         for (const [side, w] of [
           [1, left],
           [-1, right],
         ] as const) {
           if (!w) continue;
-          strip(curb, i, line, side * half, side * (half + 0.15), curbHeight + lift, 1);
-          strip(walk, i, line, side * (half + 0.15), side * (half + 0.15 + w), curbHeight + lift, 1.5);
+          strip(curb, i, line, side * half, side * (half + 0.15), curbHeight + lift, 1, ctx.groundHeight);
+          strip(
+            walk,
+            i,
+            line,
+            side * (half + 0.15),
+            side * (half + 0.15 + w),
+            curbHeight + lift,
+            1.5,
+            ctx.groundHeight,
+          );
         }
         if (spec.walkable)
           walkways.push({ id: f.properties._id, name: String(f.properties["road.name"] ?? ""), line });
