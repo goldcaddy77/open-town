@@ -1,7 +1,8 @@
 {
   "name": "core",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "kind": "core",
+  "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
   "description": "The attribute keys the engine's recipes and the estimators read, and default settings a town pack may override.",
   "attributes": [

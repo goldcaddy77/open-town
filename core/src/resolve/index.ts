@@ -25,6 +25,7 @@ import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./co
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
+import { isSeederPack, mergeSettings, SEEDER_DERIVED, SEEDER_ESTIMATES } from "./seeders";
 
 export interface ResolveResult {
   runId: string;
@@ -84,13 +85,8 @@ async function activeVersions(sql: Sql, townId: string) {
 
 export async function townSettings(sql: Sql, townId: string): Promise<Record<string, unknown>> {
   const versions = await activeVersions(sql, townId);
-  const out: Record<string, unknown> = {};
   // Core defaults first, then every other pack's settings by ascending precedence: the town wins.
-  for (const v of [...versions].sort((a, b) => a.precedence - b.precedence))
-    if (v.manifest.kind === "core") Object.assign(out, v.manifest.settings);
-  for (const v of [...versions].sort((a, b) => a.precedence - b.precedence))
-    if (v.manifest.kind !== "core") Object.assign(out, v.manifest.settings);
-  return out;
+  return mergeSettings(versions);
 }
 
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
@@ -103,6 +99,7 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
+<<<<<<< HEAD
     WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name IN ('core-derived', 'core-estimates'))
       AND (p.name <> 'core-estimates' OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
 }
@@ -122,6 +119,9 @@ async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string
     SELECT c.entity_id, c.key, c.value FROM claims c
     WHERE c.pack_version_id = ${versionId} AND ${CURRENT_ESTIMATE_CLAIM(sql)}`;
   return new Map(rows.map((r) => [estimateId(r.entity_id, r.key), r.value] as const));
+=======
+    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND (p.name = ${SEEDER_DERIVED} OR p.name = ${SEEDER_ESTIMATES}))`;
+>>>>>>> ef23b8f2 (Street and house settings reach the live town (CAD-3308))
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -371,9 +371,7 @@ export async function resolveTown(
   const inputs = createHash("sha256")
     .update(
       JSON.stringify(
-        versions
-          .filter((v) => v.name !== "core-derived" && v.name !== "core-estimates")
-          .map((v) => [v.name, v.content_sha256, v.precedence]),
+        versions.filter((v) => !isSeederPack(v.name)).map((v) => [v.name, v.content_sha256, v.precedence]),
       ),
     )
     .update(JSON.stringify(settings))
@@ -404,8 +402,13 @@ export async function resolveTown(
   // version that looks current with no claims, and its values would never be written.
   await sql.begin(async (txRaw) => {
     const tx = txRaw as unknown as Sql;
+<<<<<<< HEAD
     const derived = await seederVersion(tx, townId, "core-derived", fp);
     const estimates = await estimatesVersion(tx, townId, fp);
+=======
+    const derived = await seederVersion(tx, townId, SEEDER_DERIVED, fp);
+    const estimates = await seederVersion(tx, townId, SEEDER_ESTIMATES, fp);
+>>>>>>> ef23b8f2 (Street and house settings reach the live town (CAD-3308))
     if (derived.fresh || estimates.fresh) {
       const rows = await loadClaims(tx, townId, true);
       // Derived values come from the town's records alone: what someone has seen is laid over them.
@@ -423,7 +426,7 @@ export async function resolveTown(
       const derivedRows: ReviewClaim[] = d.map((r, i) => ({
         ...r,
         id: `derived-${i}`,
-        pack: "core-derived",
+        pack: SEEDER_DERIVED,
         as_of: r.as_of ?? null,
       }));
       const review = reviewCorrections([...rows, ...derivedRows]);

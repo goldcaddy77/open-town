@@ -1,7 +1,8 @@
 {
-  "name": "core-street",
+  "name": "street-keys",
   "version": "1.0.0",
   "kind": "core",
+  "applies_to": { "towns": "*" },
   "title": "Street furniture and tree attributes",
   "description": "The attribute keys the tree recipe reads, and the species-to-habit table a town pack fills in.",
   "attributes": [
