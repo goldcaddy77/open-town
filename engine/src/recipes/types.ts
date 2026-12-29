@@ -30,7 +30,7 @@ export interface Walkway {
 
 export interface Built {
   object: THREE.Object3D;
-  /** For picking: which feature a mesh triangle belongs to. */
+  /** For picking: which feature a mesh triangle (or an instanced mesh's instance) belongs to. */
   pickables: { mesh: THREE.Mesh; owner(faceIndex: number): number }[];
   features: ChunkFeature[];
   solids?: Solid[];

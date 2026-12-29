@@ -233,7 +233,9 @@ export async function createViewer(opts: ViewerOptions) {
         const p: [number, number, number] = [h.point.x, -h.point.z, h.point.y];
         if (h.object === ground) return { entityId: "", layer: "", point: p };
         const pk = pickables.find((q) => q.mesh === h.object);
-        const idx = pk && h.faceIndex != null ? pk.owner(h.faceIndex) : -1;
+        // An instanced mesh owns by instance; every other mesh by triangle.
+        const at = h.instanceId ?? h.faceIndex;
+        const idx = pk && at != null ? pk.owner(at) : -1;
         const f = pk && idx >= 0 ? pk.features[idx] : undefined;
         return { entityId: f?.properties._id ?? "", layer: pk?.layer.key ?? "", point: p };
       },
@@ -271,7 +273,10 @@ export async function createViewer(opts: ViewerOptions) {
     (n, b) =>
       n +
       b.result.pickables.reduce(
-        (m, p) => m + (p.mesh.geometry.index?.count ?? p.mesh.geometry.attributes.position!.count) / 3,
+        (m, p) =>
+          m +
+          ((p.mesh.geometry.index?.count ?? p.mesh.geometry.attributes.position!.count) / 3) *
+            (p.mesh instanceof THREE.InstancedMesh ? p.mesh.count : 1),
         0,
       ),
     0,

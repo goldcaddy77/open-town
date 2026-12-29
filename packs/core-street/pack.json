@@ -1,0 +1,21 @@
+{
+  "name": "core-street",
+  "version": "1.0.0",
+  "kind": "core",
+  "title": "Street furniture and tree attributes",
+  "description": "The attribute keys the tree recipe reads, and the species-to-habit table a town pack fills in.",
+  "attributes": [
+    { "key": "tree.species", "type": "string", "label": "Species" },
+    { "key": "tree.habit", "type": "string", "label": "Shape", "description": "One of round, oval, vase, columnar, pyramidal, weeping, spreading, conifer, multi_stem, ornamental. Mapped from the species by `tree.habit_table` when not claimed.", "contributable": true },
+    { "key": "tree.height_m", "type": "number", "unit": "m", "label": "Height", "contributable": true },
+    { "key": "tree.dbh_m", "type": "number", "unit": "m", "label": "Trunk diameter", "contributable": true },
+    { "key": "tree.crown_spread_m", "type": "number", "unit": "m", "label": "Crown spread", "contributable": true },
+    { "key": "tree.crown_base_m", "type": "number", "unit": "m", "label": "Height of lowest branches", "contributable": true },
+    { "key": "tree.leaf", "type": "string", "label": "Leaf" },
+    { "key": "tree.standing", "type": "boolean", "label": "Still standing", "contributable": true }
+  ],
+  "settings": {
+    "tree.habit_table": {},
+    "tree.default_habit": "round"
+  }
+}

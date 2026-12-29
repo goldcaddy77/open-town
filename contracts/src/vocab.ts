@@ -70,3 +70,18 @@ export type RecipeName = (typeof RECIPES)[number];
 /** Source protocols the core ships. A new protocol is a new connector (code, reviewed). */
 export const CONNECTORS = ["arcgis-featureserver", "geojson-file", "observation", "property-cards"] as const;
 export type ConnectorName = (typeof CONNECTORS)[number];
+
+/** Tree shapes the `tree` recipe draws. A pack table maps the town's species word to one of these. */
+export const TREE_HABITS = [
+  "round",
+  "oval",
+  "vase",
+  "columnar",
+  "pyramidal",
+  "weeping",
+  "spreading",
+  "conifer",
+  "multi_stem",
+  "ornamental",
+] as const;
+export type TreeHabit = (typeof TREE_HABITS)[number];
