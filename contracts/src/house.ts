@@ -188,6 +188,7 @@ export const FormFrame = z.record(z.string().min(1), HomeFrame);
 export const PlanRef = z.record(z.string().min(1), z.object({ plan: z.string().min(1) }));
 export const PlanMirror = z.record(z.string().min(1), z.boolean());
 export const PlanSize = z.object({ scope: z.enum(["home", "building"]), width_m: pos, depth_m: pos });
+export type PlanSize = z.infer<typeof PlanSize>;
 
 const method = z.enum(METHODS);
 /** `[how existence is known, confidence, source, origin (own or plan), how position is known if weaker]`. */
@@ -200,12 +201,16 @@ export const PartProvenance = z.tuple([
 ]);
 export const House = z.object({
   v: z.literal(1),
+  /** The building box in metres, so a side can be drawn without the footprint. */
+  box: z.object({ width_m: pos, depth_m: pos }).optional(),
   homes: z.array(
     z.object({
       home: z.string().min(1),
       plan: z.string().nullable(),
       mirror: z.boolean(),
       fit: z.enum(["good", "poor"]).nullable(),
+      /** Plan part ids this home has looked at and found the same as the plan (`agrees` matched). */
+      checked: z.array(z.string()).optional(),
       exposed: z.array(side).default([...SIDES]),
       /** The home's box, carried with the published value (`form.frame` itself is not published). */
       frame: HomeFrame.omit({ exposed: true }).optional(),
@@ -303,3 +308,40 @@ export function mergePatches(
     ? { part: r.data }
     : { part: null, error: r.error.issues.map((i) => i.message).join("; ") };
 }
+
+const evidence = {
+  method: z.enum(METHODS),
+  confidence: z.enum(CONFIDENCE),
+  source_key: z.string().nullable().optional(),
+};
+const fileClaim = z.object({
+  id: z.string().min(1),
+  value: PartsClaim,
+  method: z.enum(METHODS),
+  confidence: z.enum(CONFIDENCE),
+  precedence: z.number().default(100),
+  as_of: z.string().nullable().default(null),
+  source_key: z.string().nullable().default(null),
+  origin: z.enum(["own", "plan", "estimator"]).default("own"),
+});
+const filePlan = z.object({ claims: z.array(fileClaim), size: PlanSize.optional() });
+/** The input of `opentown house check | compose | elevation`: one building on a file, no database. */
+export const HouseFile = z.object({
+  box: z.object({
+    width_m: pos,
+    depth_m: pos,
+    finishes: z
+      .record(
+        z.string(),
+        z.object({ color: z.string().min(1), material: z.string().optional(), method: method.optional() }),
+      )
+      .optional(),
+  }),
+  frames: z.record(z.string(), HomeFrame),
+  own: z.array(fileClaim).default([]),
+  plans: z.record(z.string(), filePlan).default({}),
+  refs: z.record(z.string(), z.object({ plan: z.string(), ...evidence })).default({}),
+  mirrors: z.record(z.string(), z.object({ mirror: z.boolean(), ...evidence })).default({}),
+  previous_plans: z.record(z.string(), filePlan).default({}),
+});
+export type HouseFile = z.infer<typeof HouseFile>;

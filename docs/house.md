@@ -47,3 +47,9 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 The `building` recipe draws a building that has a `house` value from it. A side is drawn blank, with its parts on it, when every home that shows that side describes it with a `side` part; every other side is built as before. A building with no `house` value builds exactly as before.
 
 A `garage_door` whose sill is below the base also draws the foundation wall down to the sill: beside each jamb (0.6 m, less where the wall jogs) and over the door. The `garage-cut` scene (`engine/src/scenes/garage-cut.ts`, test `engine/test/garage-cut.test.ts`) puts one on an invented house with its sloping drive.
+
+## Composing from files
+
+`composeBuilding(own, plans, refs, mirrors, frames, box)` in `core/src/compose/house.ts` is the pure step from claims to one `House`; `elevationSvg(house, side)` in `core/src/compose/elevation.ts` draws one side. `opentown house check | compose | elevation FILE [--side S]` runs them on a JSON file (shape: `HouseFile` in `contracts/src/house.ts`), with no database. `check` fails on a finish on a plan, a plan version that drops an id its predecessor had (`previous_plans`), an invalid part, a conflict, or a missing home or plan. Party-wall parts, poor fit and `plan_changed_after_check` are listed and do not fail it.
+
+The hash in `{ agrees }` is `partHash` of the plan part as merged in plan space, before mirror and fit, so every copy shares it. An `agrees` counts only from a confirmed own claim. Without a mirror claim a reference counts as an assumed mirror, so inherited parts show as estimated. Whole-building entries (`*/<id>`) are merged once and are in the building frame; `<home>/<id>` entries are in the home's box. Home-box `u` moves into the building frame on front and back.

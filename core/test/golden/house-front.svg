@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="940" height="365" viewBox="0 0 940 365" data-side="front">
+<rect data-home="a" x="20" y="20" width="300" height="325" fill="#cfc6b4" stroke="#333" stroke-width="1"/>
+<rect data-home="b" x="320" y="20" width="300" height="325" fill="#8899aa" stroke="#333" stroke-width="1"/>
+<rect data-home="c" x="620" y="20" width="300" height="325" fill="#cfc6b4" stroke="#333" stroke-width="1"/>
+<g data-home="a">
+<rect data-part="front.d1" data-kind="door" x="70" y="215" width="50" height="105" fill="#4a5a6a" stroke="#333" stroke-width="2"/>
+<rect data-part="front.w1" data-kind="window" x="195" y="210" width="60" height="65" fill="#bcd" stroke="#ffffff" stroke-width="2"/>
+</g>
+<g data-home="b">
+<rect data-part="front.d1" data-kind="door" x="520" y="215" width="50" height="105" fill="#4a5a6a" stroke="#333" stroke-width="2"/>
+<rect data-part="front.w1" data-kind="window" x="385" y="210" width="60" height="65" fill="#bcd" stroke="#ffffff" stroke-width="2"/>
+</g>
+<g data-home="c">
+<rect data-part="front.d1" data-kind="door" x="670" y="215" width="50" height="105" fill="#4a5a6a" stroke="#333" stroke-width="2"/>
+<rect data-part="front.w1" data-kind="window" x="795" y="210" width="60" height="65" fill="#bcd" stroke="#ffffff" stroke-width="2"/>
+</g>
+<line x1="0" y1="345" x2="940" y2="345" stroke="#555" stroke-width="1"/>
+</svg>
