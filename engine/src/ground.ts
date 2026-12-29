@@ -191,7 +191,7 @@ export class Ground {
         let lo = 0;
         let hi = 1;
         if (Math.abs(tb - ta) < 1e-12) {
-          if (ta < k) continue;
+          if (ta <= k) continue;
         } else if (tb > ta) lo = Math.max(lo, (k - ta) / (tb - ta));
         else hi = Math.min(hi, (k - ta) / (tb - ta));
         let spans: [number, number][] = lo < hi ? [[lo, hi]] : [];

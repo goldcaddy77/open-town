@@ -68,6 +68,33 @@ test("a stone wall is solid with a block at each bend and no instances", () => {
   expect(pickables[0]!.owner(0)).toBe(0);
 });
 
+test("barriers stand on the ground height", () => {
+  const raised = { ...ctx, groundHeight: () => 2 } as RecipeContext;
+  const base = barrier.build([feature({ "barrier.kind": "picket" })], {} as never, ctx);
+  const up = barrier.build([feature({ "barrier.kind": "picket" })], {} as never, raised);
+  const ys = (o: THREE.Object3D) => {
+    const out: number[] = [];
+    for (const c of o.children) {
+      if (c instanceof THREE.InstancedMesh) {
+        const m = new THREE.Matrix4();
+        c.getMatrixAt(0, m);
+        out.push(new THREE.Vector3().setFromMatrixPosition(m).y);
+      } else {
+        const pos = (c as THREE.Mesh).geometry.getAttribute("position");
+        out.push(pos.getY(0));
+      }
+    }
+    return out;
+  };
+  const a = ys(base.object);
+  const b = ys(up.object);
+  expect(b.length).toBe(a.length);
+  a.forEach((y, i) => expect(b[i]!).toBeCloseTo(y + 2, 5));
+  const wall = barrier.build([feature({ "barrier.kind": "stone_wall" })], {} as never, raised);
+  const box = new THREE.Box3().setFromObject(wall.object);
+  expect(box.min.y).toBeCloseTo(2, 5);
+});
+
 test("building twice gives the same triangles and matrices", () => {
   const a = build({ "barrier.kind": "picket", "barrier.finish": "white" });
   const b = build({ "barrier.kind": "picket", "barrier.finish": "white" });

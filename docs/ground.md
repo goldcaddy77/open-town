@@ -1,10 +1,10 @@
 # Ground
 
-`engine/src/ground.ts` owns ground height. `height(e, n) = base(e, n)`, lowered by local cuts. The base is flat now; a per-chunk heightfield can replace `base()` later without touching a cut. The viewer builds one `Ground` and everything goes through it: `ctx.query.groundHeight`, the ground mesh, recipe placement (`RecipeContext.groundHeight`: props, trees, road strips) and walker collision (`blocks`).
+`engine/src/ground.ts` owns ground height. `height(e, n) = base(e, n)`, lowered by local cuts. The base is flat now; a per-chunk heightfield can replace `base()` later without touching a cut. The viewer builds one `Ground` and everything goes through it: `ctx.query.groundHeight`, the ground mesh, recipe placement (`RecipeContext.groundHeight`: props, trees, road strips, front walks, barriers) and walker collision (`blocks`).
 
 ## Cuts
 
-A cut is one convex polygon plus an axis. At `from` (street end) the floor meets the base. At `to` (house end) the floor sits `sill_m` from the base there (first floor level minus the garage drop, so negative). Between them the depth is linear along the axis. Both ends are relative to the base, so a cut works unchanged on real terrain. A concave outline is several cuts. Rings may be closed (GeoJSON repeats the first point); closing and repeated vertices are dropped.
+A cut is one convex polygon plus an axis. At `from` (street end) the floor meets the base. At `to` (house end) the floor sits `sill_m` from the base there (first floor level minus the garage drop, so negative). Between them the depth is linear along the axis. `from` and `to` must bound the polygon along the axis: past either end the depth stays clamped, but the drawn floor and walls only interpolate between polygon vertices. Both ends are relative to the base, so a cut works unchanged on real terrain. A concave outline is several cuts. Rings may be closed (GeoJSON repeats the first point); closing and repeated vertices are dropped.
 
 ## Mesh
 
