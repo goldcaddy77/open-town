@@ -262,11 +262,11 @@ function doorBays(reg, ref, w, count, doors) {
  * `doors` keeps a door from covering part of a window: the ground-floor tile columns a door
  * stands in are drawn without windows (the window is dropped, never the door).
  */
-export function wallTriangles(faces, modern, plain, aux, emit, doors = []) {
+export function wallTriangles(faces, modern, plain, aux, emit, doors = [], forceBlank = null) {
   for (const [pts, s, reg] of faces) {
     const w = reg.max - reg.min,
       count = Math.max(1, Math.round(w / (modern ? 6.4 : 8.3)));
-    const blank = w < 4.5 || reg.hi - reg.lo < 6 || reg.lo > 4;
+    const blank = w < 4.5 || reg.hi - reg.lo < 6 || reg.lo > 4 || (forceBlank !== null && forceBlank(pts));
     function paint(tri, noWindows) {
       const uv = tri.map(([x, y, z]) => [
         ((x * reg.ny - y * reg.nx - reg.min) * count) / Math.max(w, 0.01),
@@ -342,12 +342,12 @@ export function buildShells(input) {
   }
   const roof = (pts, shade) => emit(pts, roofUV(pts), ROOF, shade);
   const wall = (pts, uv, blank, reg, eave) => emit(pts, uv, blank ? BLANK : WALL, undefined, eave);
-  for (const { row, model, footprint, height, stories, estimate, modern, building, doors } of input) {
+  for (const { row, model, footprint, height, stories, estimate, modern, building, doors, forceBlank } of input) {
     const shape = model ?? extrude(footprint, height);
     const size = dimensions(shape);
     const start = surfaces.length;
     const { faces } = wallPlanes(shape, size, stories, estimate, null, roof);
-    wallTriangles(faces, modern, false, !building || size.h < 7, wall, doors);
+    wallTriangles(faces, modern, false, !building || size.h < 7, wall, doors, forceBlank ?? null);
     rows.set(row, { ...size, start, end: surfaces.length });
   }
   return { rows, vertices: new Float32Array(vertices), surfaces: new Uint8Array(surfaces), eaves: new Float32Array(eaves) };

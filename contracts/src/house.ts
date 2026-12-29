@@ -207,9 +207,12 @@ export const House = z.object({
       mirror: z.boolean(),
       fit: z.enum(["good", "poor"]).nullable(),
       exposed: z.array(side).default([...SIDES]),
+      /** The home's box, carried with the published value (`form.frame` itself is not published). */
+      frame: HomeFrame.omit({ exposed: true }).optional(),
     }),
   ),
-  parts: z.array(z.object({ part: Part, p: PartProvenance })),
+  /** `home` names the home a part belongs to; without it the engine finds it from the part's place. */
+  parts: z.array(z.object({ home: z.string().min(1).optional(), part: Part, p: PartProvenance })),
   issues: z.array(
     z.object({
       code: z.string().min(1),

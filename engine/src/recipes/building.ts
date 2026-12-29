@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
+import { buildHouse, type HouseBuilt, onSide } from "../house/build";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
@@ -80,6 +81,7 @@ export const building = defineRecipe({
     const looks: { kind: string; variant: number; wall: THREE.Color; roof: THREE.Color }[] = [];
     const owners: number[] = [];
     const solids: Solid[] = [];
+    const houses: { built: HouseBuilt; owner: number }[] = [];
     features.forEach((f, i) => {
       const p = f.properties;
       const base = num(f, spec, "base", "height.base_elevation_m") ?? 0;
@@ -100,6 +102,8 @@ export const building = defineRecipe({
           ridge_bearing_deg: ridge,
         });
         if (!model.vertices.length) continue;
+        const built = houseOf(f, ring, (eave ?? top) - base, ctx.settings["estimate.foundation_m"]);
+        if (built) houses.push({ built, owner: i });
         const stories = typeof p.stories === "number" ? (p.stories as number) : undefined;
         inputs.push({
           row: inputs.length,
@@ -108,6 +112,9 @@ export const building = defineRecipe({
           stories,
           modern: false,
           doors: doorsOf(f, ctx),
+          forceBlank: built
+            ? (pts: readonly (readonly number[])[]) => built.blank.some((s) => onSide(built.frame, s, pts))
+            : undefined,
         });
         owners.push(i);
         const kind = FACADE_KINDS.includes(p["wall.material"] as string)
@@ -183,6 +190,71 @@ export const building = defineRecipe({
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
+    const mesh = houseMesh(houses, ctx.lowPower);
+    if (mesh) {
+      root.add(mesh.mesh);
+      pickables.push({ mesh: mesh.mesh, owner: (face) => mesh.owners[face] ?? -1 });
+    }
     return { object: root, pickables, features, solids };
   },
 });
+
+/** A building with a `house` value is drawn from it; without one it is untouched. */
+function houseOf(
+  f: ChunkFeature,
+  ring: [number, number][],
+  eave_m: number,
+  foundation_m: unknown,
+): HouseBuilt | null {
+  const p = f.properties;
+  if (p.house === undefined || p.house === null) return null;
+  const bearing = p["frame.front_bearing_deg"];
+  if (typeof bearing !== "number" || !Number.isFinite(bearing)) return null;
+  return buildHouse({
+    ring,
+    bearing_deg: bearing,
+    house: p.house,
+    frames: p["form.frame"] as never,
+    colors: { wall: p["wall.color"], trim: p["trim.color"], roof: p["roof.color"] },
+    wall_height_m: eave_m,
+    spans: (p.homes as { homes?: { span?: [number, number] | null }[] } | undefined)?.homes?.map(
+      (h) => h.span,
+    ),
+    foundation_m: typeof foundation_m === "number" ? foundation_m : 0.6,
+  });
+}
+
+/** One mesh for every described house of the layer, each triangle answering to its building. */
+function houseMesh(
+  houses: { built: HouseBuilt; owner: number }[],
+  lowPower: boolean,
+): { mesh: THREE.Mesh; owners: number[] } | null {
+  const pos: number[] = [];
+  const col: number[] = [];
+  const owners: number[] = [];
+  for (const { built, owner } of houses) {
+    for (const x of built.mesh.pos) pos.push(x);
+    for (const x of built.mesh.col) col.push(x);
+    for (let t = 0; t < built.mesh.size; t++) owners.push(owner);
+  }
+  if (!pos.length) return null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  const mesh = new THREE.Mesh(
+    g,
+    new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      // Parts sit a few millimetres off the shell: pull them toward the camera so they never fight it.
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    }),
+  );
+  mesh.name = "house-parts";
+  mesh.castShadow = !lowPower;
+  mesh.receiveShadow = true;
+  return { mesh, owners };
+}
