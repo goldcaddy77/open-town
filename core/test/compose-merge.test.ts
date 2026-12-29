@@ -1,0 +1,116 @@
+import { expect, test } from "bun:test";
+import { mergeParts, type PartsClaimIn } from "../src/compose/merge";
+
+let n = 0;
+const claim = (over: Partial<PartsClaimIn> & Pick<PartsClaimIn, "value">): PartsClaimIn => ({
+  id: `c${++n}`,
+  method: "seen",
+  confidence: "high",
+  precedence: 100,
+  as_of: null,
+  source_key: null,
+  origin: "own",
+  ...over,
+});
+const win = { kind: "window", id: "front.w1", side: "front", u: 1, v: 1, w: 1, h: 1.2, type: "double_hung" };
+
+test("confirmed beats guessed, even from a stronger pack", () => {
+  const r = mergeParts([
+    claim({ method: "estimated", precedence: 900, value: { "a/front.w1": { ...win, type: "casement" } } }),
+    claim({ method: "observed_photo", value: { "a/front.w1": win } }),
+  ]);
+  expect((r.parts[0]!.part as { type: string }).type).toBe("double_hung");
+  expect(r.parts[0]!.p[0]).toBe("observed_photo");
+});
+
+test("plan confirmed beats own recorded", () => {
+  const r = mergeParts([
+    claim({ method: "recorded", value: { k: { ...win, type: "own" } } }),
+    claim({ method: "seen", origin: "plan", value: { k: { ...win, type: "plan" } } }),
+  ]);
+  expect((r.parts[0]!.part as { type: string }).type).toBe("plan");
+  expect(r.parts[0]!.p[3]).toBe("plan");
+});
+
+test("a plan capped by a weak reference ranks as a guess", () => {
+  const r = mergeParts([
+    claim({ method: "seen", origin: "plan", cap: 2, value: { k: { ...win, type: "plan" } } }),
+    claim({ method: "estimated", value: { k: { ...win, type: "own" } } }),
+  ]);
+  expect((r.parts[0]!.part as { type: string }).type).toBe("own");
+});
+
+test("a patch changes one field and keeps the rest", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { k: { kind: "window", shutters: true } } }),
+    claim({ method: "estimated", origin: "plan", value: { k: win } }),
+  ]);
+  const part = r.parts[0]!.part as { shutters: boolean; type: string; u: number };
+  expect(part.shutters).toBe(true);
+  expect(part.type).toBe("double_hung");
+  expect(part.u).toBe(1);
+  expect(r.parts[0]!.p[0]).toBe("seen");
+});
+
+test("placement provenance shows a weaker method for position", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { k: { kind: "window", type: "slider" } } }),
+    claim({ method: "estimated", value: { k: win } }),
+  ]);
+  expect(r.parts[0]!.p[4]).toBe("estimated");
+});
+
+test("a null removes the part, and a weaker null does not", () => {
+  const r = mergeParts([
+    claim({ method: "seen", value: { gone: null, kept: win } }),
+    claim({ method: "estimated", value: { gone: win, kept: null } }),
+  ]);
+  expect(r.removed).toEqual(["gone"]);
+  expect(r.parts.map((p) => p.key)).toEqual(["kept"]);
+});
+
+test("two equal claims that disagree are reported", () => {
+  const r = mergeParts([
+    claim({ value: { k: { ...win, type: "a" } } }),
+    claim({ value: { k: { ...win, type: "b" } } }),
+  ]);
+  expect(r.issues.map((i) => i.code)).toEqual(["conflict"]);
+  expect(r.parts[0]!.p[1]).toBe("disputed");
+});
+
+test("equal claims that agree are not a conflict", () => {
+  const r = mergeParts([claim({ value: { k: win } }), claim({ value: { k: win } })]);
+  expect(r.issues).toEqual([]);
+});
+
+test("a merged part that fails the schema is dropped and listed", () => {
+  const r = mergeParts([claim({ value: { k: { kind: "window", type: "x" } } })]);
+  expect(r.parts).toEqual([]);
+  expect(r.issues[0]!.code).toBe("invalid_part");
+  expect(r.issues[0]!.key).toBe("k");
+});
+
+test("agrees entries are recorded, not merged", () => {
+  const r = mergeParts([
+    claim({ value: { k: { agrees: "h1" } } }),
+    claim({ origin: "plan", value: { k: win } }),
+  ]);
+  expect(r.checked).toEqual({ k: ["h1"] });
+  expect(r.parts).toHaveLength(1);
+});
+
+test("the result is the same for any input order", () => {
+  const cs = [
+    claim({ value: { k: { ...win, type: "a" }, m: win } }),
+    claim({ value: { k: { ...win, type: "b" } } }),
+    claim({ method: "estimated", origin: "plan", value: { k: win, m: null } }),
+    claim({ method: "recorded", as_of: "2020-01-01", value: { k: { kind: "window", shutters: true } } }),
+    claim({ method: "recorded", as_of: "2021-01-01", value: { k: { kind: "window", shutters: false } } }),
+  ];
+  const want = JSON.stringify(mergeParts(cs));
+  const perms = (a: PartsClaimIn[]): PartsClaimIn[][] =>
+    a.length < 2
+      ? [a]
+      : a.flatMap((x, i) => perms([...a.slice(0, i), ...a.slice(i + 1)]).map((r) => [x, ...r]));
+  for (const p of perms(cs)) expect(JSON.stringify(mergeParts(p))).toBe(want);
+});
