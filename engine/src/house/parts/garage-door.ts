@@ -1,7 +1,7 @@
 // A garage door: trim around a sectional door in the garage finish, a groove between sections and,
 // when asked, a row of glass in the top section. `v` may be negative: a garage under the house sits below
 // the first floor.
-import { placeOnWall, sideAxes, wallAt } from "../frame";
+import { placeOnWall, sideAxes, straightWall } from "../frame";
 import { rgb } from "../materials";
 import type { Builder } from "./types";
 import { WALL_OFFSET_M } from "./wall";
@@ -45,11 +45,14 @@ export const garage_door: Builder<"garage_door"> = (part, ctx) => {
   // to the sill beside and above the door, as far as the wall runs straight.
   if (y0 < 0) {
     const foundation = rgb(ctx.finishes.foundation.color);
-    // How far, in `u`, the wall beside the jamb runs on the door's own footprint edge, up to SKIRT_M,
+    // How far, in `u`, the wall beside the jamb runs on the door's own straight wall, up to SKIRT_M,
     // and no further than the home's own share of the side.
     const reach = (from: number, sign: 1 | -1, room: number) => {
       const limit = Math.max(0, Math.min(SKIRT_M, room));
-      const same = (d: number) => wallAt(ctx.frame, part.side, from + sign * d)?.edge === placed.edge;
+      const same = (d: number) => {
+        const end = from + sign * d;
+        return straightWall(ctx.frame, part.side, Math.min(part.u, end), Math.max(part.u + part.w, end));
+      };
       const STEP = 0.02;
       let good = 0;
       for (let d = STEP; d < limit + STEP; d += STEP) {

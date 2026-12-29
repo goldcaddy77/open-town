@@ -111,3 +111,75 @@ test("the bearing snaps to the wall that faces the street", () => {
   expect(snapBearing(BOX, 80)).toBeCloseTo(90);
   expect(snapBearing(BOX.slice().reverse(), 350)).toBeCloseTo(0);
 });
+
+// An invented 12 by 8 house, front to the north: a part 2 m wide at u 2 (x 8 to 10 on the front).
+const part = { side: "front" as Side, u: 2, v: 0, w: 2, h: 1 };
+const placedOn = (ring: V2[]) =>
+  [ring, [...ring].reverse()].map((r) => placeOnWall(buildingFrame(r, 0), part));
+const OUTLINES: [string, V2[], boolean][] = [
+  [
+    "plain",
+    [
+      [0, 0],
+      [12, 0],
+      [12, 8],
+      [0, 8],
+    ],
+    true,
+  ],
+  [
+    "extra point on the line",
+    [
+      [0, 0],
+      [12, 0],
+      [12, 8],
+      [9, 8],
+      [0, 8],
+    ],
+    true,
+  ],
+  [
+    "extra point 1 cm off the line",
+    [
+      [0, 0],
+      [12, 0],
+      [12, 8],
+      [9, 8.01],
+      [0, 8],
+    ],
+    true,
+  ],
+  [
+    "a 0.3 m jog",
+    [
+      [12, 8],
+      [9, 8],
+      [9, 8.3],
+      [0, 8.3],
+      [0, 0],
+      [12, 0],
+    ],
+    false,
+  ],
+  [
+    "a notch narrower than the part",
+    [
+      [0, 0],
+      [12, 0],
+      [12, 8],
+      [9.2, 8],
+      [9.2, 7.5],
+      [8.8, 7.5],
+      [8.8, 8],
+      [0, 8],
+    ],
+    false,
+  ],
+];
+for (const [name, ring, ok] of OUTLINES)
+  test(`a part across ${name}: ${ok ? "placed" : "refused"}, either winding`, () => {
+    for (const p of placedOn(ring)) {
+      expect(p.ok).toBe(ok);
+      if (!p.ok) expect(p.code).toBe("spans_corner");
+    }
+  });
