@@ -147,15 +147,26 @@ export async function openScene(name: string, cameraName: string | null): Promis
       toEN(f.o[0]! + f.t[0]! * u + f.n[0]! * out, f.o[1]! + f.t[1]! * u + f.n[1]! * out);
     const u0 = Math.max(0, part.u - 0.2);
     const u1 = Math.min(f.len, part.u + part.w + 0.2);
-    // The cut starts a little under the house so its end wall hides inside the body, and runs just
-    // past the door face so the ramp does not clip the door.
+    // A flat landing starts a little under the house (its end wall hides inside the body) and
+    // reaches just past the door face; the ramp rises from there, so it never clips the door.
     const tuck = -Math.min(0.5, Math.min(bw, bd) / 2);
-    cuts.push({
-      polygon: [at(u0, tuck), at(u1, tuck), at(u1, CUT_LENGTH_M), at(u0, CUT_LENGTH_M)],
-      from: at((u0 + u1) / 2, CUT_LENGTH_M),
-      to: at((u0 + u1) / 2, 0.1),
-      sill_m: vOf(part) - groundY,
-    });
+    const landing = 0.1;
+    const mid = (u0 + u1) / 2;
+    const sill_m = vOf(part) - groundY;
+    cuts.push(
+      {
+        polygon: [at(u0, tuck), at(u1, tuck), at(u1, landing), at(u0, landing)],
+        from: at(mid, landing),
+        to: at(mid, landing),
+        sill_m,
+      },
+      {
+        polygon: [at(u0, landing), at(u1, landing), at(u1, CUT_LENGTH_M), at(u0, CUT_LENGTH_M)],
+        from: at(mid, CUT_LENGTH_M),
+        to: at(mid, landing),
+        sill_m,
+      },
+    );
   }
   const groundModel = new Ground({ base: () => groundY, cuts });
   const gm = groundModel.mesh(
