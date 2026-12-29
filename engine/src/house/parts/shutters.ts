@@ -3,7 +3,7 @@
 // on the same wall (where both have shutters the gap between them is shared), the end of the home's share
 // of the side, or a corner or jog in the wall. What does not fit is narrowed; under `MIN_M` it is dropped
 // and listed as `shutter_no_room`.
-import { sideAxes, wallAt } from "../frame";
+import { sideAxes, straightWall, wallAt } from "../frame";
 import { rgb } from "../materials";
 import { bayOf, type Hosted } from "./place";
 import type { PartCtx } from "./types";
@@ -61,7 +61,8 @@ export function drawShutters(
     let width = Math.min(want, room);
     // Narrow it to the stretch of wall that runs straight from the trim: a corner or jog ends it.
     if (width >= MIN_M && mid) {
-      const same = (d: number) => wallAt(ctx.frame, part.side, from + dirU * (GAP_M + d))?.edge === mid.edge;
+      const same = (d: number) =>
+        straightWall(ctx.frame, part.side, from + dirU * GAP_M, from + dirU * (GAP_M + d), mid);
       if (!same(width)) {
         let lo = 0;
         let hi = width;
