@@ -112,6 +112,24 @@ test("a plan's described side counts for a mirrored home on the other side", () 
   expect([...flipped.get("7")!]).toEqual(["right"]);
 });
 
+test("a mirrored home's own side is not flipped again", () => {
+  const plan = [
+    {
+      value: { w1: { kind: "window", id: "w1", side: "left", u: 1, v: 1, w: 1, h: 1, type: "double_hung" } },
+    },
+  ];
+  const full = {
+    value: {
+      "7/w1": { kind: "window", id: "w1", side: "right", u: 1, v: 1, w: 1, h: 1, type: "double_hung" },
+    },
+  };
+  const partial = { value: { "7/w1": { kind: "window", side: "right", shutters: true } } };
+  for (const own of [full, partial])
+    expect([...describedSides([own] as never, ["7"], { "7": plan }, {}, 0, { "7": true }).get("7")!]).toEqual(
+      ["right"],
+    );
+});
+
 test("an entry a stronger claim removed does not describe its side", () => {
   const weak = {
     id: "a",

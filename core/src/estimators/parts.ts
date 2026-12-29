@@ -121,10 +121,19 @@ export function describedSides(
       // The home's own patches go on top of its plan's: only a removed entry, or a side marked not
       // described, takes the plan's part out of the count.
       const mine = ownPatches.get(`${home}/${k}`) ?? [];
-      const v = fold([...mine, ...planned]);
+      // Own patches are already in the home's space: only the plan's patches turn with a mirrored copy.
+      const base =
+        mirrored[home] === true
+          ? planned.map((q) =>
+              isMap(q) && (SIDES as readonly unknown[]).includes(q.side)
+                ? { ...q, side: mirrorSide(q.side as Side) }
+                : q,
+            )
+          : planned;
+      const v = fold([...mine, ...base]);
       const m = fold(mine);
       if (mine[0] === null || (isMap(m) && m.kind === "side" && m.described === false)) continue;
-      mark(home, v, mirrored[home] === true);
+      mark(home, v);
     }
   return out;
 }
