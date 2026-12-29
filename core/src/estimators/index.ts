@@ -13,11 +13,13 @@ import {
   windowsClearOfDoors,
 } from "./entrances";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
+import { poleHeading } from "./poles";
 
 export interface EstimateInput {
   settings: Record<string, unknown>;
   /** The town's frame; doors and walks are stored as longitude and latitude. */
   frame?: Projector;
+  poles?: PoleInput[];
   buildings: {
     entity_id: string;
     stable_key: string;
@@ -37,6 +39,15 @@ export interface EstimateInput {
       source_id: string | null;
     };
   }[];
+}
+
+/** A pole (a point), with the roads around it in local metres. */
+export interface PoleInput {
+  entity_id: string;
+  at: [number, number];
+  roads: NearRoad[];
+  /** Values resolved before estimating; a stated heading is never replaced. */
+  values: Record<string, unknown>;
 }
 
 export interface Estimate {
@@ -210,6 +221,17 @@ export function estimate(input: EstimateInput): Estimate[] {
         doors.length ? "a window per bay that is clear of the doors, one door" : "a window per bay, one door",
       );
     }
+  }
+  for (const p of input.poles ?? []) {
+    if (num(p.values["pole.heading_deg"]) !== null) continue;
+    const heading = poleHeading(p.at, p.roads);
+    if (heading !== null)
+      out.push({
+        entity_id: p.entity_id,
+        key: "pole.heading_deg",
+        value: heading,
+        note: "toward the nearest road",
+      });
   }
   return out;
 }

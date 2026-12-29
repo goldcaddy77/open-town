@@ -14,7 +14,7 @@ import {
   projector,
 } from "@opentown/contracts";
 import type { Sql } from "../db";
-import { type EstimateInput, estimate } from "../estimators";
+import { type EstimateInput, estimate, type PoleInput } from "../estimators";
 import { type NearRoad, pointInRing } from "../estimators/entrances";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./corrections";
@@ -533,9 +533,18 @@ async function estimateInput(
     ...new Set(layers.filter((l) => l.render?.recipe === "building").map((l) => l.entity_kind)),
   ];
   const roadKinds = roadKindsOf(versions);
-  if (!buildingKinds.length) return { buildings: [], settings };
+  const poleKinds = [
+    ...new Set(
+      layers
+        .filter((l) => l.render?.recipe === "prop" && /^kit:(light-)?pole$/.test(String(l.render.model)))
+        .map((l) => l.entity_kind),
+    ),
+  ];
+  if (!buildingKinds.length && !poleKinds.length) return { buildings: [], settings };
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
+  const poles = await polesInput(sql, townId, poleKinds, roadKinds, base, P);
+  if (!buildingKinds.length) return { buildings: [], poles, settings };
   // Footprints in WGS84 (projected exactly below), and the true bearing to the nearest road centreline.
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
     WITH fp AS (
@@ -579,6 +588,7 @@ async function estimateInput(
   return {
     settings,
     frame: P,
+    poles,
     buildings: rows.map((r, i) => {
       const ring = rings[i]!;
       const vals: Record<string, unknown> = {};
@@ -594,6 +604,49 @@ async function estimateInput(
       };
     }),
   };
+}
+
+/** Each pole's place in local metres and the roads around it, for estimating which way it faces. */
+async function polesInput(
+  sql: Sql,
+  townId: string,
+  poleKinds: string[],
+  roadKinds: string[],
+  base: Map<string, Map<string, Winner>>,
+  P: ReturnType<typeof projector>,
+): Promise<PoleInput[]> {
+  if (!poleKinds.length) return [];
+  const rows = await sql<{ id: string; geom: string }[]>`
+    SELECT rg.entity_id AS id, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
+    FROM resolved_geometry rg
+    JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(poleKinds)}`;
+  const at = rows.map((r) => {
+    const c = (JSON.parse(r.geom) as { coordinates: number[] }).coordinates;
+    return P.toLocal(c[0]!, c[1]!, 0).slice(0, 2) as Pt;
+  });
+  // A point has no outline: a tiny square lets the road lookup of the walks serve poles too.
+  const squares = at.map(([x, y]): Pt[] => [
+    [x - 0.1, y - 0.1],
+    [x + 0.1, y - 0.1],
+    [x + 0.1, y + 0.1],
+    [x - 0.1, y + 0.1],
+    [x - 0.1, y - 0.1],
+  ]);
+  const site = await siteInput(
+    sql,
+    townId,
+    roadKinds,
+    [],
+    base,
+    P,
+    rows.map((r) => r.id),
+    squares,
+  );
+  return rows.map((r, i) => {
+    const values: Record<string, unknown> = {};
+    for (const [k, w] of base.get(r.id) ?? []) values[k] = w.value;
+    return { entity_id: r.id, at: at[i]!, roads: site(i).roads, values };
+  });
 }
 
 /** How far around a building its doors and walks look for other buildings, lots and roads. */
