@@ -55,7 +55,7 @@ export function isBarrierKind(v: unknown): v is BarrierKind {
 /** A finish word from the table, or a #rrggbb colour; anything else keeps the kind's own colour. */
 export function finishColor(finish: unknown, kind: BarrierKind): string {
   if (typeof finish === "string") {
-    if (finish in FINISHES) return FINISHES[finish]!;
+    if (Object.hasOwn(FINISHES, finish)) return FINISHES[finish]!;
     if (/^#[0-9a-fA-F]{6}$/.test(finish)) return finish;
   }
   return KINDS[kind].color;
@@ -70,17 +70,23 @@ export interface BarrierPlan {
   pickets: { at: [number, number]; yaw: number }[];
   /** Straight runs between consecutive vertices. */
   runs: { a: [number, number]; b: [number, number] }[];
+  /** The line ends where it starts: the closing vertex is one post and one corner. */
+  closed: boolean;
 }
 
 const PICKET_PITCH = 0.14;
+const PICKET_WIDTH = 0.07;
 
 /** Where the parts of one barrier go. Pure: no randomness, no scene. */
 export function planBarrier(line: [number, number][], kind: BarrierKind, height?: number): BarrierPlan {
   const info = KINDS[kind];
   const h = height && height > 0 ? height : info.height;
-  const plan: BarrierPlan = { kind, height: h, posts: [], pickets: [], runs: [] };
+  const plan: BarrierPlan = { kind, height: h, posts: [], pickets: [], runs: [], closed: false };
   const pts = line.filter((p, i) => i === 0 || p[0] !== line[i - 1]![0] || p[1] !== line[i - 1]![1]);
   if (pts.length < 2) return plan;
+  const first = pts[0]!;
+  const last = pts[pts.length - 1]!;
+  plan.closed = pts.length > 2 && first[0] === last[0] && first[1] === last[1];
   const usesPosts = info.postSpacing > 0;
   const picketed = kind === "picket";
   if (usesPosts) plan.posts.push(pts[0]!);
@@ -98,14 +104,19 @@ export function planBarrier(line: [number, number][], kind: BarrierKind, height?
         const t = (len * k) / bays;
         plan.posts.push([a[0] + ux * t, a[1] + uy * t]);
       }
-      plan.posts.push(b);
+      if (!(plan.closed && i === pts.length - 1)) plan.posts.push(b);
     }
     if (picketed) {
-      const gap = info.postSize / 2 + PICKET_PITCH / 2;
-      const n = Math.max(0, Math.floor((len - 2 * gap) / PICKET_PITCH) + 1);
-      for (let k = 0; k < n; k++) {
-        const t = gap + k * PICKET_PITCH;
-        plan.pickets.push({ at: [a[0] + ux * t, a[1] + uy * t], yaw });
+      // pickets sit in each post-to-post bay, clear of every post
+      const bays = Math.max(1, Math.ceil(len / info.postSpacing));
+      const bayLen = len / bays;
+      const gap = info.postSize / 2 + PICKET_WIDTH / 2 + 0.02;
+      const n = bayLen >= 2 * gap ? Math.floor((bayLen - 2 * gap) / PICKET_PITCH) + 1 : 0;
+      for (let bay = 0; bay < bays; bay++) {
+        for (let k = 0; k < n; k++) {
+          const t = bay * bayLen + gap + k * PICKET_PITCH;
+          plan.pickets.push({ at: [a[0] + ux * t, a[1] + uy * t], yaw });
+        }
       }
     }
   }
@@ -147,7 +158,7 @@ export const barrier = defineRecipe({
           const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
           const yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
           const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          const place = (g: THREE.BufferGeometry, y: number) => g.rotateY(-yaw).translate(mid[0], y, -mid[1]);
+          const place = (g: THREE.BufferGeometry, y: number) => g.rotateY(yaw).translate(mid[0], y, -mid[1]);
           if (info.solid) {
             addBox(place(new THREE.BoxGeometry(len, plan.height, info.thick), plan.height / 2));
           } else if (kind === "chain_link") {
@@ -163,7 +174,7 @@ export const barrier = defineRecipe({
         }
         if (info.solid) {
           // a square block at each bend closes the corner where two runs meet at an angle
-          for (const p of plan.runs.slice(1).map((r) => r.a)) {
+          for (const p of (plan.closed ? plan.runs : plan.runs.slice(1)).map((r) => r.a)) {
             addBox(
               new THREE.BoxGeometry(info.thick, plan.height, info.thick).translate(
                 p[0],
@@ -174,10 +185,9 @@ export const barrier = defineRecipe({
           }
         }
         if (plan.posts.length) {
-          const k = `${color}`;
-          const list = postMats.get(k) ?? [];
+          const list = postMats.get(color) ?? [];
           list.push({ at: plan.posts, h: plan.height + 0.05, size: info.postSize });
-          postMats.set(k, list);
+          postMats.set(color, list);
         }
         if (plan.pickets.length) {
           const list = picketMats.get(color) ?? [];
@@ -216,11 +226,11 @@ export const barrier = defineRecipe({
     for (const [color, list] of picketMats) {
       const im = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial({ color }), list.length);
       list.forEach((p, n) => {
-        q.setFromAxisAngle(up, -p.yaw);
+        q.setFromAxisAngle(up, p.yaw);
         m4.compose(
           new THREE.Vector3(p.at[0], p.h * 0.45, -p.at[1]),
           q,
-          new THREE.Vector3(0.07, p.h * 0.9, 0.02),
+          new THREE.Vector3(PICKET_WIDTH, p.h * 0.9, 0.02),
         );
         im.setMatrixAt(n, m4);
       });
