@@ -1,4 +1,5 @@
 export * from "./frame";
+export * from "./house";
 export * from "./pack";
 export * from "./release";
 export * from "./units";

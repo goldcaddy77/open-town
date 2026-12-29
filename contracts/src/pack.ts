@@ -16,6 +16,7 @@ import {
   VALUE_TYPES,
 } from "./vocab";
 
+const entityKind = z.string().regex(/^[a-z][a-z0-9_]*$/, "lowercase letters, digits and underscores");
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "lowercase letters, digits and dashes");
 /** Attribute keys are dotted lowercase words: `height.top_elevation_m`, `roof.form`. */
 export const attributeKey = z.string().regex(/^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/, "dotted lowercase key");
@@ -74,6 +75,8 @@ export const AttributeDef = z.object({
   contributable: z.boolean().default(false),
   /** Served in published chunks. Non-public keys stay in the database. */
   public: z.boolean().default(true),
+  /** `whole`: the winning claim's value stands alone. `by_entry`: values are maps merged entry by entry. */
+  merge: z.enum(["whole", "by_entry"]).default("whole"),
 });
 export type AttributeDef = z.infer<typeof AttributeDef>;
 
@@ -145,7 +148,7 @@ export type InspectSpec = z.infer<typeof InspectSpec>;
 export const LayerSpec = z.object({
   key: slug,
   title: z.string().optional(),
-  entity_kind: z.string().regex(/^[a-z][a-z0-9_]*$/),
+  entity_kind: entityKind,
   geometry: z.enum(GEOMETRY_TYPES),
   role: z.enum(GEOMETRY_ROLES).optional(),
   from: slug,
@@ -258,6 +261,14 @@ export const ClaimSpec = z.object({
   source: slug.optional(),
 });
 
+/** A thing with no outline (a house plan) a pack declares so claims can hang on it. */
+export const EntityDecl = z.object({
+  kind: entityKind,
+  stable_key: z.string().min(1),
+  title: z.string().min(1),
+});
+export type EntityDecl = z.infer<typeof EntityDecl>;
+
 export const PackManifest = z
   .object({
     $schema: z.string().optional(),
@@ -275,6 +286,7 @@ export const PackManifest = z
     licenses: z.array(License).default([]),
     sources: z.array(Source).default([]),
     attributes: z.array(AttributeDef).default([]),
+    entities: z.array(EntityDecl).default([]),
     layers: z.array(LayerSpec).default([]),
     derive: z.array(DeriveRule).default([]),
     town: TownSpec.optional(),
