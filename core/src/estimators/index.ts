@@ -33,6 +33,8 @@ export interface EstimateInput {
     site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
+    /** False for a building outside every published area: massing only, no homes, doors or walks. */
+    in_published_area?: boolean;
     /** Per-home records linked to the building, address points inside it, and nearby ones. */
     homes?: {
       records: HomeRecord[];
@@ -181,7 +183,8 @@ export function estimate(input: EstimateInput): Estimate[] {
           ? "toward the nearest road"
           : "the longest wall facing the nearest road",
       );
-    if (b.homes && (v["structure.kind"] ?? "building") === "building") {
+    const detailed = b.in_published_area !== false;
+    if (detailed && b.homes && (v["structure.kind"] ?? "building") === "building") {
       const { source_id, ...from } = b.homes;
       const h = estimateHomes({
         ring: b.ring,
@@ -192,7 +195,7 @@ export function estimate(input: EstimateInput): Estimate[] {
       if (h) add("homes", h, "records and address points; arrangement and sides estimated", source_id);
     }
     let doors: Door[] = [];
-    if (input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
+    if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
       doors = addEntrances(b, input.frame, s, add);
     const year = num(v["built.year"]);
     const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
@@ -214,7 +217,7 @@ export function estimate(input: EstimateInput): Estimate[] {
       add("roof.color", pick.roof_color, "palette pick");
     }
     const front = num(v["frame.front_bearing_deg"]);
-    if (front !== null) {
+    if (detailed && front !== null) {
       const len = frontEdge(b.ring, front);
       const bays = Math.max(1, Math.round(len / bay));
       // A door never covers part of a window: the window moves aside, or goes.

@@ -461,3 +461,45 @@ test("what someone has seen beats the town's record until the town catches up", 
   expect(note).toContain("The town's outline may show the house that stood here before.");
   expect(note).toContain("Outline: estimated, structures.");
 });
+
+test("a second sync after a one-house change writes only that house's estimate rows", async () => {
+  const estimateRows = async () =>
+    db.sql<{ id: string; stable_key: string }[]>`
+      SELECT c.id, e.stable_key FROM claims c JOIN entities e ON e.id = c.entity_id
+      JOIN pack_versions v ON v.id = c.pack_version_id JOIN packs p ON p.id = v.pack_id
+      WHERE p.name = 'core-estimates'`;
+  await resolveTown(db.sql, TOWN);
+  const before = await estimateRows();
+  const known = new Set(before.map((r) => r.id));
+  // An unchanged second run writes nothing.
+  await resolveTown(db.sql, TOWN);
+  expect((await estimateRows()).length).toBe(before.length);
+  const dir = mkdtempSync(join(tmpdir(), "opentown-one-"));
+  made.push(dir);
+  await Bun.write(
+    join(dir, "one", "pack.json"),
+    JSON.stringify({
+      name: "zz-one",
+      version: "1.0.0",
+      kind: "corrections",
+      title: "One house",
+      applies_to: { towns: [TOWN] },
+      precedence: 50,
+      claims: [
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "roof.form",
+          value: "hip",
+          method: "observed_photo",
+        },
+      ],
+    }),
+  );
+  await syncPacks(db.sql, [...PACKS, dir]);
+  await resolveTown(db.sql, TOWN);
+  const added = (await estimateRows()).filter((r) => !known.has(r.id));
+  expect(added.length).toBe(1);
+  expect(added.every((r) => r.stable_key === "TV-100")).toBe(true);
+  await revokePackVersion(db.sql, "zz-one", "1.0.0", "test");
+  await resolveTown(db.sql, TOWN);
+});

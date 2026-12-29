@@ -2,6 +2,7 @@
 // one geometry per (entity, role), plus derived values, estimates and the generic checks.
 // Derive and estimate output are derived data: written as claims of a seeder pack version keyed by
 // a fingerprint of their inputs and code, so a rule fix re-derives everywhere and nothing is edited.
+
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -13,8 +14,10 @@ import {
   type PackManifest,
   projector,
 } from "@opentown/contracts";
+import { cutArea } from "../areas";
 import type { Sql } from "../db";
 import { type EstimateInput, estimate, type PoleInput } from "../estimators";
+import { diffEstimates, estimateId } from "../estimators/diff";
 import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
@@ -35,12 +38,14 @@ export interface ResolveResult {
 }
 
 const CODE_FILES = [
+  "areas.ts",
   "resolve/index.ts",
   "resolve/pick.ts",
   "resolve/join.ts",
   "resolve/grid.ts",
   "resolve/corrections.ts",
   "estimators/index.ts",
+  "estimators/diff.ts",
   "estimators/homes.ts",
   "estimators/entrances.ts",
   "estimators/poles.ts",
@@ -98,7 +103,25 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
-    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name IN ('core-derived', 'core-estimates'))`;
+    WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND p.name IN ('core-derived', 'core-estimates'))
+      AND (p.name <> 'core-estimates' OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
+}
+
+/**
+ * Estimates are written only when they change, so a (entity, key) can hold several estimate claims:
+ * the newest is the one that counts, and a withdrawal (a null value) leaves none.
+ */
+const CURRENT_ESTIMATE_CLAIM = (sql: Sql) => sql`c.value <> 'null'::jsonb AND NOT EXISTS (
+    SELECT 1 FROM claims n WHERE n.entity_id = c.entity_id AND n.key = c.key
+      AND n.pack_version_id = c.pack_version_id
+      AND (n.created_at, n.id) > (c.created_at, c.id))`;
+
+/** What the town's estimates say now, per (entity, key), for the diff. */
+async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string, unknown>> {
+  const rows = await sql<{ entity_id: string; key: string; value: unknown }[]>`
+    SELECT c.entity_id, c.key, c.value FROM claims c
+    WHERE c.pack_version_id = ${versionId} AND ${CURRENT_ESTIMATE_CLAIM(sql)}`;
+  return new Map(rows.map((r) => [estimateId(r.entity_id, r.key), r.value] as const));
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -154,6 +177,26 @@ async function seederVersion(
   await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES (${townId}, ${p!.id}, ${id}, 0)
     ON CONFLICT (town_id, pack_id) DO UPDATE SET active_version_id = EXCLUDED.active_version_id`;
   return { id, fresh: !existing };
+}
+
+/**
+ * The town's estimates live in one pack version that outlasts code and input changes: a run writes
+ * only the differences into it. The fingerprint it last ran with is kept on the version, and a new
+ * town (or a town still on a fingerprint-named version) keeps using the version it has.
+ */
+async function estimatesVersion(
+  sql: Sql,
+  townId: string,
+  fingerprint: string,
+): Promise<{ id: string; fresh: boolean }> {
+  const [current] = await sql<{ id: string; content_sha256: string }[]>`
+    SELECT v.id, v.content_sha256 FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+    JOIN pack_versions v ON v.id = tp.active_version_id
+    WHERE tp.town_id = ${townId} AND p.name = 'core-estimates' AND v.status = 'active'`;
+  if (!current) return seederVersion(sql, townId, "core-estimates", fingerprint);
+  if (current.content_sha256 === fingerprint) return { id: current.id, fresh: false };
+  await sql`UPDATE pack_versions SET manifest_sha256 = ${fingerprint}, content_sha256 = ${fingerprint} WHERE id = ${current.id}`;
+  return { id: current.id, fresh: true };
 }
 
 async function writeClaims(
@@ -362,7 +405,7 @@ export async function resolveTown(
   await sql.begin(async (txRaw) => {
     const tx = txRaw as unknown as Sql;
     const derived = await seederVersion(tx, townId, "core-derived", fp);
-    const estimates = await seederVersion(tx, townId, "core-estimates", fp);
+    const estimates = await estimatesVersion(tx, townId, fp);
     if (derived.fresh || estimates.fresh) {
       const rows = await loadClaims(tx, townId, true);
       // Derived values come from the town's records alone: what someone has seen is laid over them.
@@ -409,12 +452,16 @@ export async function resolveTown(
       if (estimates.fresh) {
         const input = await estimateInput(tx, townId, versions, base, settings);
         const e = estimate(input);
+        // Only what changed since the last run is written; the rest still counts from earlier rows.
+        const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
         await writeClaims(
           tx,
           estimates.id,
-          e.map((c) => ({ ...c, method: "estimated" as const, confidence: "low" as const })),
+          write.map((c) => ({ ...c, method: "estimated" as const, confidence: "low" as const })),
         );
-        log?.(`estimates: ${e.length} values for ${input.buildings.length} buildings`);
+        log?.(
+          `estimates: ${e.length} values for ${input.buildings.length} buildings, ${write.length} written, ${unchanged} unchanged`,
+        );
       }
     }
   });
@@ -570,6 +617,13 @@ async function estimateInput(
         FROM roads r ORDER BY r.geom <-> fp.geom LIMIT 1) AS front
     FROM fp`;
   const homes = await homesInput(sql, townId, layers, base, P);
+  const inside = await publishedBuildings(
+    sql,
+    townId,
+    rows.map((r) => r.id),
+    layers,
+    base,
+  );
   const rings = rows.map((r) =>
     (JSON.parse(r.ring).coordinates as [number, number][]).map(
       ([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
@@ -611,10 +665,56 @@ async function estimateInput(
         road_bearing_deg: road,
         front_bearing_deg: road === null ? null : (snapFront(ring, road) ?? road),
         values: vals,
-        homes: homes(r.id, ring),
+        in_published_area: inside(r.id),
+        homes: inside(r.id) ? homes(r.id, ring) : undefined,
       };
     }),
   };
+}
+
+/**
+ * Whether a building stands inside a published area of the town's active packs, by a point on its
+ * surface (the rule publish uses). Every published area is re-cut here from the same
+ * selector, as publish does, so a stale outline never decides a building; no published area means no building does.
+ */
+async function publishedBuildings(
+  sql: Sql,
+  townId: string,
+  ids: string[],
+  layers: { key: string; entity_kind: string }[],
+  base: Map<string, Map<string, Winner>>,
+): Promise<(id: string) => boolean> {
+  const areas = await sql<{ id: string; slug: string; selector: { layer: string } }[]>`
+    SELECT ca.id, ca.slug, ca.selector FROM coverage_areas ca
+    JOIN town_packs tp ON tp.town_id = ca.town_id AND tp.active_version_id = ca.pack_version_id AND tp.enabled
+    JOIN pack_versions v ON v.id = ca.pack_version_id AND v.status <> 'revoked'
+    WHERE ca.town_id = ${townId} AND ca.published`;
+  if (!areas.length) return () => false;
+  for (const a of areas) {
+    const kind = layers.find((l) => l.key === a.selector.layer)?.entity_kind;
+    if (!kind) continue;
+    const kindIds = await sql<
+      { id: string }[]
+    >`SELECT id FROM entities WHERE town_id = ${townId} AND kind = ${kind}`;
+    const cands = kindIds.map((r) => ({
+      id: r.id,
+      vals: Object.fromEntries([...(base.get(r.id) ?? [])].map(([k, w]) => [k, w.value])),
+    }));
+    await cutArea(sql, a, cands);
+  }
+  const inside = new Set<string>();
+  for (let i = 0; i < ids.length; i += 5000) {
+    const chunk = ids.slice(i, i + 5000);
+    const rows = await sql<{ id: string }[]>`
+      SELECT DISTINCT rg.entity_id AS id FROM resolved_geometry rg
+      JOIN coverage_areas ca ON ca.town_id = ${townId} AND ca.published
+      JOIN town_packs tp ON tp.town_id = ca.town_id AND tp.active_version_id = ca.pack_version_id AND tp.enabled
+      JOIN pack_versions v ON v.id = ca.pack_version_id AND v.status <> 'revoked'
+      WHERE rg.role = 'footprint' AND rg.entity_id IN ${sql(chunk)}
+        AND ST_Within(ST_PointOnSurface(rg.geom), ca.area)`;
+    for (const r of rows) inside.add(r.id);
+  }
+  return (id) => inside.has(id);
 }
 
 /** Each pole's place in local metres and the roads around it, for estimating which way it faces. */

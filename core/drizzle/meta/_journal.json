@@ -22,6 +22,13 @@
       "when": 1798418724366,
       "tag": "0002_claims_no_truncate",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798419724366,
+      "tag": "0003_estimate_cleanup",
+      "breakpoints": true
     }
   ]
 }

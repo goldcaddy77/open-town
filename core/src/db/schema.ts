@@ -325,7 +325,7 @@ export const resolution_pins = pgTable(
     reason: text("reason").notNull(),
     created_at: created(),
   },
-  (t) => [primaryKey({ columns: [t.entity_id, t.key] })],
+  (t) => [primaryKey({ columns: [t.entity_id, t.key] }), index("resolution_pins_claim").on(t.claim_id)],
 );
 
 export const entity_restrictions = pgTable("entity_restrictions", {
@@ -370,7 +370,7 @@ export const resolved = pgTable(
       .notNull()
       .references(() => resolve_runs.id),
   },
-  (t) => [primaryKey({ columns: [t.entity_id, t.key] })],
+  (t) => [primaryKey({ columns: [t.entity_id, t.key] }), index("resolved_claim").on(t.claim_id)],
 );
 
 export const resolved_geometry = pgTable(
