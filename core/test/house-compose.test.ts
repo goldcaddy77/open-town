@@ -1,0 +1,304 @@
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { type HomeFrame, Part } from "@opentown/contracts";
+import { elevationSvg } from "../src/compose/elevation";
+import { checkPlanVersion, composeBuilding, type PlanIn, partHash } from "../src/compose/house";
+import type { PartsClaimIn } from "../src/compose/merge";
+
+let n = 0;
+const claim = (over: Partial<PartsClaimIn> & Pick<PartsClaimIn, "value">): PartsClaimIn => ({
+  id: `c${++n}`,
+  method: "seen",
+  confidence: "high",
+  precedence: 100,
+  as_of: null,
+  source_key: null,
+  origin: "own",
+  ...over,
+});
+const door = {
+  kind: "door",
+  id: "front.d1",
+  side: "front",
+  u: 1,
+  v: 0,
+  w: 1,
+  h: 2.1,
+  type: "panel",
+  sidelights: "left",
+};
+const win = {
+  kind: "window",
+  id: "front.w1",
+  side: "front",
+  u: 3.5,
+  v: 0.9,
+  w: 1.2,
+  h: 1.3,
+  type: "double_hung",
+};
+const sideWin = {
+  kind: "window",
+  id: "left.w1",
+  side: "left",
+  u: 2,
+  v: 0.9,
+  w: 1,
+  h: 1.3,
+  type: "double_hung",
+};
+const plan = (parts: Record<string, unknown> = {}): PlanIn => ({
+  size: { scope: "home", width_m: 6, depth_m: 10 },
+  claims: [
+    claim({ method: "seen", value: { "front.d1": door, "front.w1": win, "left.w1": sideWin, ...parts } }),
+  ],
+});
+const frame = (
+  u0_m: number,
+  exposed: HomeFrame["exposed"] = ["front", "right", "back", "left"],
+): HomeFrame => ({
+  u0_m,
+  width_m: 6,
+  first_floor_m: 0.5,
+  exposed,
+});
+const frames = { a: frame(0), b: frame(6), c: frame(12) };
+const ev = { method: "seen", confidence: "high" } as const;
+const refs = { a: { plan: "p", ...ev }, b: { plan: "p", ...ev }, c: { plan: "p", ...ev } };
+const mirrors = { b: { mirror: true, ...ev } };
+const box = {
+  width_m: 18,
+  depth_m: 10,
+  finishes: { wall: { color: "#cfc6b4" }, trim: { color: "#ffffff" }, roof: { color: "#555555" } },
+};
+const own = [
+  claim({ value: { "c/front.w1": { kind: "window", shutters: true }, "c/left.w1": null } }),
+  claim({
+    value: { "b/finish.wall": { kind: "finish", id: "finish.wall", role: "wall", color: "#8899aa" } },
+  }),
+];
+const compose = (p: PlanIn, o = own) => composeBuilding(o, { p }, refs, mirrors, frames, box);
+const find = (h: ReturnType<typeof compose>, home: string, id: string) =>
+  h.parts.find((x) => x.home === home && x.part.id === id)?.part as Record<string, unknown> | undefined;
+
+test("three copies of one plan compose to the expected parts", () => {
+  const h = compose(plan());
+  // plain copy: plan parts at the home's place in the building frame
+  expect(find(h, "a", "front.w1")).toMatchObject({ u: 3.5, v: 0.9, shutters: false });
+  expect(find(h, "a", "left.w1")).toMatchObject({ side: "left", u: 2 });
+  // mirrored copy: u -> 6 - u - w, sides and sidelights swap, shifted by the home's box
+  expect(find(h, "b", "front.w1")).toMatchObject({ u: 6 + (6 - 3.5 - 1.2) });
+  expect(find(h, "b", "front.d1")).toMatchObject({ u: 6 + (6 - 1 - 1), sidelights: "right" });
+  // ids are not renamed by a mirror; the side is
+  expect(h.parts.find((x) => x.home === "b" && x.part.id === "left.w1")?.part).toMatchObject({
+    side: "right",
+  });
+  // patched and removed copy
+  expect(find(h, "c", "front.w1")).toMatchObject({ shutters: true, u: 12 + 3.5 });
+  expect(find(h, "c", "left.w1")).toBeUndefined();
+  expect(h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")?.p[3]).toBe("plan");
+  expect(h.homes.map((x) => [x.home, x.mirror, x.fit])).toEqual([
+    ["a", false, "good"],
+    ["b", true, "good"],
+    ["c", false, "good"],
+  ]);
+});
+
+test("changing the plan changes all three and flags the copy that had agreed", () => {
+  const hash = partHash(Part.parse(win));
+  const agreed = [claim({ value: { "a/front.w1": { agrees: hash } } }), ...own];
+  const before = compose(plan(), agreed);
+  expect(before.issues.filter((i) => i.code === "plan_changed_after_check")).toEqual([]);
+  expect(before.homes[0]!.checked).toEqual(["front.w1"]);
+  const after = compose(plan({ "front.w1": { ...win, type: "casement" } }), agreed);
+  for (const home of ["a", "b", "c"])
+    expect(find(after, home, "front.w1")).toMatchObject({ type: "casement" });
+  expect(after.issues.filter((i) => i.code === "plan_changed_after_check").map((i) => i.home)).toEqual(["a"]);
+  expect(after.homes[0]!.checked).toEqual([]);
+});
+
+test("an agrees from a claim that is not confirmed does not count", () => {
+  const h = compose(plan(), [
+    claim({ method: "estimated", value: { "a/front.w1": { agrees: partHash(Part.parse(win)) } } }),
+  ]);
+  expect(h.issues.map((i) => i.code)).toContain("agrees_not_confirmed");
+  expect(h.homes[0]!.checked).toEqual([]);
+});
+
+test("a copy keeps its own wall colour, and unstated finishes come from today's values", () => {
+  const h = compose(plan());
+  expect(find(h, "b", "finish.wall")).toMatchObject({ color: "#8899aa" });
+  expect(find(h, "a", "finish.wall")).toMatchObject({ color: "#cfc6b4" });
+  expect(find(h, "a", "finish.trim")).toMatchObject({ color: "#ffffff" });
+  expect(h.parts.find((x) => x.home === "a" && x.part.id === "finish.wall")?.p[0]).toBe("derived");
+});
+
+test("a finish on a plan is refused", () => {
+  const p = plan({ "finish.wall": { kind: "finish", id: "finish.wall", role: "wall", color: "#000000" } });
+  const h = compose(p);
+  expect(h.issues.map((i) => i.code)).toContain("finish_on_plan");
+  expect(find(h, "a", "finish.wall")).toMatchObject({ color: "#cfc6b4" });
+  expect(checkPlanVersion(undefined, p).map((i) => i.code)).toEqual(["finish_on_plan"]);
+});
+
+test("two halves of a two-family with different entries stay different", () => {
+  const f = { a: frame(0, ["front", "back", "left"]), b: frame(6, ["front", "back", "right"]) };
+  const o = [
+    claim({ value: { "a/front.d1": { ...door, u: 0.5 }, "b/front.d1": { ...door, u: 4, type: "slab" } } }),
+  ];
+  const h = composeBuilding(o, {}, {}, {}, f, { ...box, width_m: 12 });
+  expect(find(h, "a", "front.d1")).toMatchObject({ u: 0.5, type: "panel" });
+  expect(find(h, "b", "front.d1")).toMatchObject({ u: 10, type: "slab" });
+  // no reference, no copying
+  expect(h.parts.filter((x) => x.part.kind === "door")).toHaveLength(2);
+  expect(h.homes.every((x) => x.plan === null)).toBe(true);
+});
+
+test("a part on a party wall is an issue and never drawn", () => {
+  const f = { a: frame(0, ["front", "back", "left"]) };
+  const o = [claim({ value: { "a/right.w1": { ...sideWin, id: "right.w1", side: "right" } } })];
+  const h = composeBuilding(o, {}, {}, {}, f, { width_m: 18, depth_m: 10 });
+  expect(h.parts).toEqual([]);
+  expect(h.issues).toEqual([
+    expect.objectContaining({ code: "part_on_party_wall", home: "a", id: "right.w1" }),
+  ]);
+  expect(elevationSvg(h, "right")).not.toContain("right.w1");
+});
+
+test("a claim naming a missing home, a missing plan or a poor fit raises an issue", () => {
+  const f = { a: { ...frame(0), width_m: 7 } };
+  const h = composeBuilding(
+    [claim({ value: { "gone/front.w1": win } })],
+    { p: plan() },
+    { a: { plan: "p", ...ev }, z: { plan: "p", ...ev } },
+    {},
+    f,
+    box,
+  );
+  expect(h.issues.map((i) => i.code).sort()).toEqual(["fit_poor", "unknown_home", "unknown_home"]);
+  expect(h.homes[0]!.fit).toBe("poor");
+  const m = composeBuilding([], {}, { a: { plan: "nope", ...ev } }, {}, f, box);
+  expect(m.issues.map((i) => i.code)).toEqual(["unknown_plan"]);
+});
+
+test("with a reference and no mirror claim, every inherited part counts as a guess", () => {
+  const h = composeBuilding([], { p: plan() }, { a: { plan: "p", ...ev } }, {}, { a: frame(0) }, box);
+  expect(h.parts.find((x) => x.part.id === "front.w1")?.p[0]).toBe("estimated");
+});
+
+test("input order does not change the result", () => {
+  const a = compose(plan());
+  const b = composeBuilding([...own].reverse(), { p: plan() }, refs, mirrors, frames, box);
+  expect(JSON.stringify(b.parts.map((x) => x.part))).toBe(JSON.stringify(a.parts.map((x) => x.part)));
+});
+
+test("a plan version may not drop an id", () => {
+  const prev = plan();
+  const next: PlanIn = { ...prev, claims: [claim({ value: { "front.d1": door, "left.w1": null } })] };
+  expect(checkPlanVersion(prev, next)).toEqual([
+    expect.objectContaining({ code: "plan_id_dropped", id: "front.w1" }),
+  ]);
+  expect(checkPlanVersion(prev, plan())).toEqual([]);
+});
+
+test("SVG snapshots match", () => {
+  const h = compose(plan());
+  for (const side of ["front", "left", "right"] as const) {
+    const file = resolve(import.meta.dir, "golden", `house-${side}.svg`);
+    const svg = elevationSvg(h, side);
+    if (process.env.UPDATE_GOLDEN || !existsSync(file)) writeFileSync(file, svg);
+    expect(svg).toBe(readFileSync(file, "utf8"));
+  }
+});
+
+test("the CLI composes, checks and draws a file", async () => {
+  const { run } = await import("../src/compose/house-cli");
+  const { writeFileSync, mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(resolve(tmpdir(), "house-"));
+  const file = resolve(dir, "b.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      box: { width_m: 6, depth_m: 10 },
+      frames: { a: frame(0) },
+      own: [claim({ value: { "a/front.w1": win } })],
+    }),
+  );
+  expect(JSON.parse(run("compose", [file]).out).parts).toHaveLength(1);
+  expect(run("check", [file]).code).toBe(0);
+  expect(run("elevation", [file, "--side", "front"]).out).toContain('data-part="front.w1"');
+  expect(run("bogus", [file]).code).toBe(1);
+});
+
+test("mirroring without a plan size uses the home's width, and every claim of a part mirrors alike", () => {
+  const f = { a: frame(0), b: frame(6) };
+  const p: PlanIn = {
+    claims: [
+      claim({ method: "recorded", value: { "front.w1": { ...win, u: 1, w: 1 } } }),
+      claim({ method: "seen", id: "z", value: { "front.w1": { kind: "window", w: 1.6 } } }),
+    ],
+  };
+  const h = composeBuilding([], { p }, { b: { plan: "p", ...ev } }, { b: { mirror: true, ...ev } }, f, {
+    ...box,
+    width_m: 12,
+  });
+  // 6 - 1 - 1.6 = 3.4 (mirrored with the merged width), shifted by the home's box
+  expect(find(h, "b", "front.w1")).toMatchObject({ w: 1.6 });
+  expect((find(h, "b", "front.w1") as { u: number }).u).toBeCloseTo(6 + 3.4);
+});
+
+test("a building-scoped plan still scales centres to the copy", () => {
+  const p: PlanIn = {
+    size: { scope: "building", width_m: 10, depth_m: 10 },
+    claims: [claim({ value: { "front.w1": { ...win, u: 8.8, w: 1 } } })],
+  };
+  const f = { a: { ...frame(0), width_m: 9.6 } };
+  const h = composeBuilding([], { p }, { a: { plan: "p", ...ev } }, {}, f, { ...box, width_m: 9.6 });
+  const u = (find(h, "a", "front.w1") as { u: number }).u;
+  expect(u + 1).toBeLessThanOrEqual(9.6);
+});
+
+test("side elevations draw every home's parts over the walls, and whole-building and low parts fit", () => {
+  const h = compose(plan());
+  const svg = elevationSvg(h, "left");
+  const lastWall = svg.lastIndexOf("<rect data-home=");
+  expect(svg.indexOf('data-part="left.w1"')).toBeGreaterThan(lastWall);
+  expect(svg.match(/data-part="left.w1"/g)).toHaveLength(1);
+  const g = composeBuilding(
+    [
+      claim({
+        value: {
+          "a/front.g1": {
+            kind: "garage_door",
+            id: "front.g1",
+            side: "front",
+            u: 1,
+            v: -2.2,
+            w: 2,
+            h: 2.1,
+            panels: 4,
+          },
+          "*/front.n1": { kind: "light", id: "front.n1", side: "front", u: 5, v: 1, w: 0.3, h: 0.3 },
+        },
+      }),
+    ],
+    {},
+    {},
+    {},
+    { a: frame(0) },
+    box,
+  );
+  const s = elevationSvg(g, "front");
+  expect(s).toContain('data-part="front.g1"');
+  expect(s).toContain('data-part="front.n1"');
+  const vb = s.match(/viewBox="0 0 (\S+) (\S+)"/)!;
+  const bottom = Number(
+    s
+      .match(/data-part="front.g1"[^>]* y="(\S+)" width="\S+" height="(\S+)"/)!
+      .slice(1)
+      .reduce((a, b) => a + Number(b), 0),
+  );
+  expect(bottom).toBeLessThanOrEqual(Number(vb[2]));
+});

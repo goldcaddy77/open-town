@@ -3,6 +3,7 @@
 //
 //   opentown db provision                     create the database if missing, enable PostGIS, migrate
 //   opentown sync [--packs DIR]...            install every pack found, ingest what is new, link
+//   opentown house check|compose|elevation FILE   the house composer on a JSON file, no database
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
@@ -97,6 +98,13 @@ async function main(argv: string[]) {
   const [cmd, sub, ...rest] = argv;
   const all = [sub, ...rest].filter((x): x is string => !!x);
   switch (cmd) {
+    case "house": {
+      const { run } = await import("./compose/house-cli");
+      const r = run(sub, rest);
+      process.stdout.write(r.out);
+      if (r.code) process.exit(r.code);
+      return;
+    }
     case "db": {
       if (sub !== "provision") throw new Error("usage: opentown db provision");
       const r = await provision(databaseUrl());
@@ -202,7 +210,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | sync | resolve | flagged | publish | clean-estimates | revoke | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | sync | resolve | flagged | publish | clean-estimates | revoke | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
