@@ -3,7 +3,11 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { FOOT_M } from "../adapters/frame";
+import { MIN_SEGMENT_M, splitCurb, vertexNormals } from "../driveway";
 import { type Built, defineRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
+
+/** Height of a curb where a driveway crosses it, metres. */
+export const DROPPED_CURB_M = 0.02;
 
 interface Strip {
   pos: number[];
@@ -11,7 +15,11 @@ interface Strip {
   owners: number[];
 }
 
-/** A strip between two offsets from a polyline (left positive), at height y, metres. */
+/**
+ * A strip between two offsets from a polyline (left positive), at height y, metres. `only` limits
+ * it to stretches of segments (fractions t0..t1), cut from the same mitered quads as the whole strip,
+ * so a piece stays flush with its neighbours.
+ */
 function strip(
   out: Strip,
   owner: number,
@@ -21,38 +29,41 @@ function strip(
   y: number,
   tile: number,
   ground: (e: number, n: number) => number,
+  only?: readonly { segment: number; t0: number; t1: number }[],
 ) {
   if (line.length < 2) return;
-  const normals: [number, number][] = [];
-  for (let i = 0; i < line.length; i++) {
-    const a = line[Math.max(0, i - 1)]!;
-    const b = line[Math.min(line.length - 1, i + 1)]!;
-    const dx = b[0] - a[0];
-    const dy = b[1] - a[1];
-    const len = Math.hypot(dx, dy) || 1;
-    normals.push([-dy / len, dx / len]);
-  }
+  const normals = vertexNormals(line);
   let along = 0;
   for (let i = 0; i + 1 < line.length; i++) {
     const p = line[i]!;
     const q = line[i + 1]!;
     const seg = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    if (seg < 0.01) continue;
+    if (seg < MIN_SEGMENT_M) continue;
     const np = normals[i]!;
     const nq = normals[i + 1]!;
-    const pts = [
-      [p[0] + np[0] * from, p[1] + np[1] * from, along, from],
-      [q[0] + nq[0] * from, q[1] + nq[1] * from, along + seg, from],
-      [q[0] + nq[0] * to, q[1] + nq[1] * to, along + seg, to],
-      [p[0] + np[0] * to, p[1] + np[1] * to, along, to],
-    ] as const;
-    for (const k of [0, 1, 2, 0, 2, 3]) {
-      const v = pts[k]!;
-      // Three.js: x east, y up, z south.
-      out.pos.push(v[0], y + ground(v[0], v[1]), -v[1]);
-      out.uv.push(v[2] / tile, v[3] / tile);
+    const ranges = only ? only.filter((r) => r.segment === i) : [{ segment: i, t0: 0, t1: 1 }];
+    const at = (t: number, off: number): [number, number] => {
+      const ax = p[0] + np[0] * off;
+      const ay = p[1] + np[1] * off;
+      return [ax + (q[0] + nq[0] * off - ax) * t, ay + (q[1] + nq[1] * off - ay) * t];
+    };
+    // Always wind from the lower offset to the higher, so every strip faces up whichever side it is on.
+    const [lo, hi] = from <= to ? [from, to] : [to, from];
+    for (const { t0, t1 } of ranges) {
+      const pts = [
+        [...at(t0, lo), along + seg * t0, lo],
+        [...at(t1, lo), along + seg * t1, lo],
+        [...at(t1, hi), along + seg * t1, hi],
+        [...at(t0, hi), along + seg * t0, hi],
+      ] as const;
+      for (const k of [0, 1, 2, 0, 2, 3]) {
+        const v = pts[k]!;
+        // Three.js: x east, y up, z south.
+        out.pos.push(v[0], y + ground(v[0], v[1]), -v[1]);
+        out.uv.push(v[2] / tile, v[3] / tile);
+      }
+      out.owners.push(owner, owner);
     }
-    out.owners.push(owner, owner);
     along += seg;
   }
 }
@@ -79,6 +90,8 @@ export const ribbon = defineRecipe({
     const walk: Strip = { pos: [], uv: [], owners: [] };
     const curb: Strip = { pos: [], uv: [], owners: [] };
     const walkways: Walkway[] = [];
+    // Street, curb and walk follow the base ground: a driveway cut's floor is not the street.
+    const base = ctx.baseHeight ?? ctx.groundHeight;
     const defaultWidth = Number(spec.default_width_m ?? 7);
     const curbHeight = Number(spec.curb_height_m ?? 0.12);
     features.forEach((f, i) => {
@@ -89,23 +102,27 @@ export const ribbon = defineRecipe({
       // Overlapping strips at junctions: a per-road lift keeps them from fighting for the same pixels.
       const lift = 0.01 + (i % 4) * 0.003;
       for (const line of linesOf(f, ctx.frame)) {
-        strip(road, i, line, -half, half, lift, 6, ctx.groundHeight);
+        strip(road, i, line, -half, half, lift, 6, base);
         for (const [side, w] of [
           [1, left],
           [-1, right],
         ] as const) {
           if (!w) continue;
-          strip(curb, i, line, side * half, side * (half + 0.15), curbHeight + lift, 1, ctx.groundHeight);
-          strip(
-            walk,
-            i,
-            line,
-            side * (half + 0.15),
-            side * (half + 0.15 + w),
-            curbHeight + lift,
-            1.5,
-            ctx.groundHeight,
-          );
+          // The curb drops (to a 2 cm lip) only where a driveway outline crosses it.
+          const pieces = splitCurb(line, side * (half + 0.075), ctx.driveways ?? []);
+          for (const dropped of [false, true])
+            strip(
+              curb,
+              i,
+              line,
+              side * half,
+              side * (half + 0.15),
+              (dropped ? DROPPED_CURB_M : curbHeight) + lift,
+              1,
+              base,
+              pieces.filter((pc) => pc.dropped === dropped),
+            );
+          strip(walk, i, line, side * (half + 0.15), side * (half + 0.15 + w), curbHeight + lift, 1.5, base);
         }
         if (spec.walkable)
           walkways.push({ id: f.properties._id, name: String(f.properties["road.name"] ?? ""), line });
