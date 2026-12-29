@@ -150,3 +150,102 @@ test("no wire settings gives no spans", () => {
     estimateWires([pole("a", [0, 6]), pole("b", [20, 6])], { ...DEFAULT_WIRES, wires: [] }, geo).size,
   ).toBe(0);
 });
+
+// Service drops: an invented house north of the street, a pole in front of it.
+import { DEFAULT_DROP, type DropBuilding, dropSettings, estimateDrops } from "../src/estimators/wires";
+
+const ring: [number, number][] = [
+  [0, 10],
+  [10, 10],
+  [10, 18],
+  [0, 18],
+  [0, 10],
+];
+const house = (extra: Partial<DropBuilding> = {}): DropBuilding => ({
+  stable_key: "h1",
+  ring,
+  eave_h_m: 6,
+  ...extra,
+});
+
+test("a house gets one drop from the nearest pole, to the street-side corner under the eave", () => {
+  const out = estimateDrops(
+    [pole("a", [-30, 6]), pole("b", [12, 6])],
+    [house()],
+    DEFAULT_WIRES,
+    DEFAULT_DROP,
+    geo,
+  );
+  expect([...out.keys()]).toEqual(["b"]);
+  const s = out.get("b")!["building:h1:service_drop"]!;
+  expect(s.to).toEqual([0.01, 0.01]);
+  expect(s.to_h_m).toBeCloseTo(5.7, 5);
+  expect(s.kind).toBe("service_drop");
+});
+
+test("a service attach fixture is where the drop ends", () => {
+  const out = estimateDrops(
+    [pole("b", [12, 6])],
+    [house({ attach: { at: [10, 14], h_m: 2.5 } })],
+    DEFAULT_WIRES,
+    DEFAULT_DROP,
+    geo,
+  );
+  const s = out.get("b")!["building:h1:service_drop"]!;
+  expect(s.to).toEqual([0.01, 0.014]);
+  expect(s.to_h_m).toBe(2.5);
+});
+
+test("no drop past the reach, none from a lamp post, and the drop setting is read", () => {
+  expect(estimateDrops([pole("b", [12, -60])], [house()], DEFAULT_WIRES, DEFAULT_DROP, geo).size).toBe(0);
+  const lamp = pole("b", [12, 6], { "pole.kind": "Street light" });
+  expect(estimateDrops([lamp], [house()], DEFAULT_WIRES, DEFAULT_DROP, geo).size).toBe(0);
+  expect(dropSettings({ drop: { max_m: 80 } }).max_m).toBe(80);
+  expect(dropSettings(undefined)).toEqual(DEFAULT_DROP);
+});
+
+test("a seen span replaces the guessed one under the same key, and a null removes it", async () => {
+  const { mergeEntries } = await import("../src/resolve/entries");
+  const key = "building:h1:service_drop";
+  const guess = { to: [1, 2], from_h_m: 7, to_h_m: 5, sag_m: 1, kind: "service_drop", n: 1 };
+  const seen = { ...guess, to: [3, 4] };
+  const c = (id: string, method: "estimated" | "seen", value: unknown, confidence: "low" | "high") =>
+    ({
+      id,
+      method,
+      confidence,
+      value,
+      source_key: null,
+      as_of: method === "seen" ? "2026-01-01" : null,
+      pinned: false,
+      precedence: 0,
+    }) as never;
+  const m = mergeEntries([
+    c("1", "estimated", { [key]: guess }, "low"),
+    c("2", "seen", { [key]: seen }, "high"),
+  ])!;
+  expect((m.value as Record<string, unknown>)[key]).toEqual(seen);
+  expect(m.entries[key]!.method).toBe("seen");
+  const gone = mergeEntries([
+    c("1", "estimated", { [key]: guess }, "low"),
+    c("2", "seen", { [key]: null }, "high"),
+  ])!;
+  expect(key in (gone.value as object)).toBe(false);
+  expect(gone.entries[key]!.removed).toBe(true);
+});
+
+test("the pole and corner chosen do not depend on which vertex the ring starts at", () => {
+  const big: [number, number][] = [
+    [0, 10],
+    [10, 10],
+    [10, 26],
+    [0, 26],
+  ];
+  const poles = [pole("a", [-5, 6]), pole("b", [23, 6])];
+  const run = (r: [number, number][]) =>
+    estimateDrops(poles, [house({ ring: r })], DEFAULT_WIRES, DEFAULT_DROP, geo);
+  const front = run(big);
+  const rotated = run([big[2]!, big[3]!, big[0]!, big[1]!]);
+  expect([...front.keys()]).toEqual(["a"]);
+  expect(rotated).toEqual(front);
+});

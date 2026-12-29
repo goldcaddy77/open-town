@@ -12,6 +12,7 @@ import {
   houseStep,
   type PlanSource,
 } from "../compose/estimate-house";
+import { buildingFrame, wallAt } from "../compose/frame";
 import {
   type Door,
   type DoorStyle,
@@ -23,7 +24,7 @@ import {
 } from "./entrances";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 import { poleHeading } from "./poles";
-import { estimateWires, wireSettings } from "./wires";
+import { type DropBuilding, dropSettings, estimateDrops, estimateWires, wireSettings } from "./wires";
 
 export interface EstimateInput {
   settings: Record<string, unknown>;
@@ -164,6 +165,7 @@ export function estimate(input: EstimateInput): Estimate[] {
   const byEra = (s["estimate.palette_by_era"] ?? []) as { until_year: number; palette: Swatch[] }[];
   const out: Estimate[] = [];
   const ctx = houseContext(input);
+  const dropTargets: DropBuilding[] = [];
 
   for (const b of input.buildings) {
     const v = b.values;
@@ -252,6 +254,21 @@ export function estimate(input: EstimateInput): Estimate[] {
     if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
       doors = addEntrances(b, input.frame, s, add, house);
     const front = num(v["frame.front_bearing_deg"]);
+    // A building marked not standing is not published, so nothing hangs from a pole to it.
+    if (
+      detailed &&
+      (v["structure.kind"] ?? "building") === "building" &&
+      v["building.standing"] !== false &&
+      b.ring.length > 2
+    ) {
+      const baseElev = num(v["height.base_elevation_m"]) ?? 0;
+      dropTargets.push({
+        stable_key: b.stable_key,
+        ring: b.ring,
+        eave_h_m: Math.max(1, (num(v["height.eave_elevation_m"]) ?? baseElev + 3) - baseElev),
+        attach: house && front !== null ? serviceAttach(house.house, b.ring, front, foundation) : null,
+      });
+    }
     if (detailed && front !== null) {
       const len = frontEdge(b.ring, front);
       const bays = Math.max(1, Math.round(len / bay));
@@ -281,19 +298,50 @@ export function estimate(input: EstimateInput): Estimate[] {
   }
   if (input.frame && input.poles?.length) {
     const frame = input.frame;
-    const spans = estimateWires(input.poles, wireSettings(s["estimate.wires"]), (p) => {
+    const toGeo = (p: [number, number]): [number, number] => {
       const g = frame.toLonLat(p[0], p[1], 0);
       return [Math.round(g[0]! * 1e8) / 1e8, Math.round(g[1]! * 1e8) / 1e8];
-    });
+    };
+    const ws = wireSettings(s["estimate.wires"]);
+    const spans = estimateWires(input.poles, ws, toGeo);
+    const drops = estimateDrops(input.poles, dropTargets, ws, dropSettings(s["estimate.wires"]), toGeo);
+    const joined = new Set(spans.keys());
+    for (const [id, m] of drops) spans.set(id, { ...(spans.get(id) ?? {}), ...m });
     for (const [entity_id, value] of spans)
       out.push({
         entity_id,
         key: "wire.spans",
         value,
-        note: "pole to the next pole along the same side of the road",
+        note: joined.has(entity_id)
+          ? drops.has(entity_id)
+            ? "pole to the next pole along the same side of the road, and service drops to buildings"
+            : "pole to the next pole along the same side of the road"
+          : "service drops to buildings",
       });
   }
   return out;
+}
+
+/** Where the house description puts its `service attach` fixture: a point on the real wall and a height. */
+function serviceAttach(
+  house: House,
+  ring: [number, number][],
+  front: number,
+  foundation: number,
+): { at: [number, number]; h_m: number } | null {
+  const f = buildingFrame(ring, front);
+  for (const pp of house.parts) {
+    const d = pp.part;
+    if (d.kind !== "fixture" || d.type !== "service_attach") continue;
+    // `v` is measured up from the first floor, which the wire heights (above the ground) do not know.
+    const floor =
+      house.homes.find((h) => h.home === pp.home)?.frame?.first_floor_m ??
+      house.homes[0]?.frame?.first_floor_m ??
+      foundation;
+    const hit = wallAt(f, d.side, d.u + d.w / 2);
+    if (hit) return { at: [hit.p[0], hit.p[1]], h_m: Math.max(0.5, floor + d.v + d.h / 2) };
+  }
+  return null;
 }
 
 type Add = (
