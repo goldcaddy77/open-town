@@ -10,6 +10,7 @@ import {
   estimateWalks,
   type NearRoad,
   type WalkStyle,
+  windowsClearOfDoors,
 } from "./entrances";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 
@@ -171,8 +172,9 @@ export function estimate(input: EstimateInput): Estimate[] {
       });
       if (h) add("homes", h, "records and address points; arrangement and sides estimated", source_id);
     }
+    let doors: Door[] = [];
     if (input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
-      addEntrances(b, input.frame, s, add);
+      doors = addEntrances(b, input.frame, s, add);
     const year = num(v["built.year"]);
     const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
     const swatches = era?.length ? era : palette;
@@ -195,10 +197,17 @@ export function estimate(input: EstimateInput): Estimate[] {
     const front = num(v["frame.front_bearing_deg"]);
     if (front !== null) {
       const len = frontEdge(b.ring, front);
+      const bays = Math.max(1, Math.round(len / bay));
+      // A door never covers part of a window: the window moves aside, or goes.
+      const doorWidth = Math.max(
+        0,
+        Number((s["estimate.door"] as { width_m?: number } | undefined)?.width_m) || DEFAULT_DOOR.width_m,
+      );
+      const w = windowsClearOfDoors(b.ring, front, doors, bays, doorWidth);
       add(
         "openings.front",
-        { windows_per_storey: Math.max(1, Math.round(len / bay)), door: true },
-        "a window per bay, one door",
+        { windows_per_storey: w.at_m.length, windows_at_m: w.at_m, door: true },
+        doors.length ? "a window per bay that is clear of the doors, one door" : "a window per bay, one door",
       );
     }
   }
@@ -229,10 +238,13 @@ function addEntrances(
   frame: Projector,
   s: Record<string, unknown>,
   add: Add,
-) {
+): Door[] {
   const v = b.values;
   const site = b.site!;
-  const homes = (v.homes as { homes?: { span: [number, number] | null }[] } | undefined)?.homes ?? [];
+  const homesValue = v.homes as
+    | { homes?: { span: [number, number] | null }[]; arrangement?: string }
+    | undefined;
+  const homes = homesValue?.homes ?? [];
   const toLocal = (p: [number, number]): [number, number] =>
     frame.toLocal(p[0], p[1], 0).slice(0, 2) as [number, number];
   const toGeo = (p: [number, number]): [number, number] => {
@@ -243,6 +255,7 @@ function addEntrances(
     ring: b.ring,
     front_bearing_deg: num(v["frame.front_bearing_deg"]),
     homes,
+    arrangement: homesValue?.arrangement ?? null,
     others: site.others,
     roads: site.roads,
     lots: site.lots,
@@ -294,7 +307,7 @@ function addEntrances(
         "on the wall facing the street, one per home",
       );
   }
-  if (!doors.length) return;
+  if (!doors.length) return [];
   const style = (s["estimate.door"] ?? {}) as Partial<DoorStyle>;
   add("door.style", { ...DEFAULT_DOOR, ...style }, "a plain wooden door");
   const walkStyle = { ...DEFAULT_WALK, ...((s["estimate.walk"] ?? {}) as Partial<WalkStyle>) };
@@ -311,4 +324,5 @@ function addEntrances(
       "from each door straight to the sidewalk, clear of other buildings",
     );
   }
+  return doors;
 }

@@ -262,7 +262,10 @@ export function applyDerive(
         t.push(l.to);
       }
     const strong = rule.strength === "source";
-    for (const [from, tos] of targets) {
+    for (const [from, linked] of targets) {
+      const tos = [...new Set(linked)];
+      // One record describes one home: with two or more linked, the entity keeps what it has.
+      if (rule.rule === "sole" && tos.length !== 1) continue;
       // A derived copy only fills a gap; a copy as strong as its source competes with what is there.
       if (!strong && base.get(from)?.has(rule.key)) continue;
       let cands = tos

@@ -53,6 +53,8 @@ export interface EntranceInput {
   front_bearing_deg: number | null;
   /** Homes of the building, each with its share of the front when side by side. */
   homes: { span: [number, number] | null }[];
+  /** How the homes sit, when known: homes side by side with no sides known own no door. */
+  arrangement?: string | null;
   /** Footprints of the buildings around; never walked through. */
   others: Pt[][];
   roads: NearRoad[];
@@ -165,6 +167,8 @@ export function estimateDoors(input: EntranceInput): Door[] {
   const spanned = input.homes.some((h) => h.span);
   const k = spanned ? homesN : Math.min(homesN, Math.max(1, Math.floor((hi - lo) / MIN_DOOR_GAP_M)));
   const shared = k < homesN;
+  // Side by side with no sides known (every span null): which door is which home is not known.
+  const unknownSides = input.homes.length > 1 && !spanned && input.arrangement !== "stacked";
   const rise = Math.max(0, input.foundation_m);
   const stepRise = input.step_rise_m ?? 0.18;
   // A floor within a hand's breadth of the ground needs no step.
@@ -176,7 +180,7 @@ export function estimateDoors(input: EntranceInput): Door[] {
     const wall = wallPoint(input.ring, f, u, lo + t * (hi - lo), 1);
     if (!wall) continue;
     doors.push({
-      home: input.homes.length && !shared ? i : null,
+      home: input.homes.length && !shared && !unknownSides ? i : null,
       e: round(wall.p[0]),
       n: round(wall.p[1]),
       bearing_deg: Math.round(wall.bearing * 10) / 10,
@@ -188,6 +192,41 @@ export function estimateDoors(input: EntranceInput): Door[] {
 }
 
 const round = (x: number) => Math.round(x * 100) / 100;
+
+/**
+ * Window centres along the front's run, metres from its start, for a front with `count` evenly
+ * spaced bays: a window is never put where a door is. A window that would overlap a door is moved
+ * within its own bay to the nearest clear spot, and dropped when its bay has none.
+ */
+export function windowsClearOfDoors(
+  ring: Pt[],
+  frontBearingDeg: number,
+  doors: { e: number; n: number }[],
+  count: number,
+  doorWidthM: number,
+  windowWidthM = 0.9,
+): { run_m: number; at_m: number[] } {
+  const b = frontBearingDeg * RAD;
+  const u: Pt = [Math.cos(b), -Math.sin(b)];
+  const proj = ring.map(([e, n]) => e * u[0] + n * u[1]);
+  const lo = Math.min(...proj);
+  const run = Math.max(...proj) - lo;
+  const at = doors.map((d) => d.e * u[0] + d.n * u[1] - lo);
+  const clearance = (doorWidthM + windowWidthM) / 2 + 0.1;
+  const clear = (x: number) => at.every((d) => Math.abs(x - d) >= clearance);
+  const bay = count > 0 ? run / count : 0;
+  const out: number[] = [];
+  for (let i = 0; i < count; i++) {
+    const centre = (i + 0.5) * bay;
+    // How far the window may slide and still sit wholly inside its bay.
+    const room = Math.max(0, bay / 2 - windowWidthM / 2 - 0.1);
+    let best: number | null = null;
+    for (let s = 0; s <= room + 1e-9; s += 0.05)
+      for (const x of s === 0 ? [centre] : [centre - s, centre + s]) if (best === null && clear(x)) best = x;
+    if (best !== null) out.push(round(best));
+  }
+  return { run_m: round(run), at_m: out };
+}
 
 /**
  * Walks from the doors to the sidewalk's edge. A walk is a straight run, shifted along the street

@@ -15,7 +15,7 @@
 // of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site).
 import { writeFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
-import { cardAccounts } from "./card-accounts";
+import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
 import { connect, provision } from "./db";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { flaggedReport } from "./report";
@@ -160,11 +160,12 @@ async function main(argv: string[]) {
       const out = arg(all, "--out");
       const only = arg(all, "--town");
       if (!out || !only) throw new Error("usage: opentown card-accounts --town ID --out FILE");
+      const target = assertOutsideCheckout(out);
       const sql = connect(databaseUrl());
       try {
         for (const t of await towns(sql, only)) {
           const list = await cardAccounts(sql, t);
-          writeFileSync(resolvePath(out), `${JSON.stringify(list)}\n`);
+          writeFileSync(target, `${JSON.stringify(list)}\n`);
           log(`${t}: ${list.features.length} accounts`);
         }
       } finally {

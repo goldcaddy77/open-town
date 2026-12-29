@@ -187,6 +187,12 @@ export function entranceNote(prov: Record<string, readonly unknown[] | undefined
 /** Said when the town's outline was recorded in or before the year the house was built. */
 export const OLD_OUTLINE = "The town's outline may show the house that stood here before.";
 
+/** A colour or material row says the town's own word when the town gave one, not a code or the material we draw. */
+const TOWN_WORD: Record<string, string> = {
+  "wall.color": "wall.color_word",
+  "wall.material": "wall.siding_word",
+};
+
 export function inspectFeature(
   manifest: ReleaseManifest,
   layer: ReleaseLayer,
@@ -200,16 +206,22 @@ export function inspectFeature(
     (u): u is LengthUnit => u in LENGTH_UNITS,
   );
   for (const key of layer.inspect?.rows ?? []) {
-    if (p[key] === undefined) continue;
+    // Something seen, measured or photographed on the house outranks the town's word.
+    const m0 = p._p[key]?.[0];
+    const word =
+      TOWN_WORD[key] && p[TOWN_WORD[key]] !== undefined && (!m0 || m0 === "recorded" || m0 === "estimated")
+        ? TOWN_WORD[key]
+        : key;
+    if (p[word] === undefined) continue;
     const def = manifest.attributes[key];
-    const prov = p._p[key];
+    const prov = p._p[word];
     const method = prov?.[0] ?? "recorded";
     const source = prov?.[2] ? sources.get(prov[2]) : undefined;
     const provenance = provenanceWords(prov, source);
     rows.push({
       key,
       label: def?.label ?? key,
-      value: formatValue(p[key], def?.unit ?? null, lengths),
+      value: formatValue(p[word], def?.unit ?? null, lengths),
       provenance: prov?.[1] === "disputed" ? `${provenance} (sources disagree)` : provenance,
       estimated: method === "estimated",
     });

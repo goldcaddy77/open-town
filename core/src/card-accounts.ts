@@ -1,7 +1,34 @@
 // The accounts to read: one per home in a building inside a published coverage area. Cards are read
 // for published areas only, never for the whole town. Each account becomes a point inside its
 // building, which is how a card finds its building.
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Sql } from "./db";
+
+const CHECKOUT = join(import.meta.dir, "../..");
+
+/**
+ * The list shows which area a deployment publishes, so it never goes inside this public checkout:
+ * the path is resolved (links followed, as far as it exists) and refused when it lands in the checkout.
+ */
+export function assertOutsideCheckout(out: string, checkout: string = CHECKOUT): string {
+  const target = resolve(out);
+  let existing = target;
+  const rest: string[] = [];
+  while (!existsSync(existing) && dirname(existing) !== existing) {
+    rest.unshift(existing.slice(dirname(existing).length + 1));
+    existing = dirname(existing);
+  }
+  const real = join(realpathSync(existing), ...rest);
+  const root = realpathSync(checkout);
+  const rel = relative(root, real);
+  const inside = rel === "" || !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  if (inside)
+    throw new Error(
+      "card-accounts: the account list shows which area is published, so it is never written inside this repository; use a private pack folder outside it",
+    );
+  return target;
+}
 
 export interface AccountList {
   type: "FeatureCollection";

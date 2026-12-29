@@ -16,20 +16,21 @@ import { syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
 const TOWN = "zz-qq-testville";
+// The town's own layout: a list of labels and values, owner first.
 const page = (rows: [string, string][]) =>
-  `<table><tr><td>Owner:</td><td>Zelda Quimby</td></tr>${rows.map(([k, v]) => `<tr><td>${k}:</td><td>${v}</td></tr>`).join("")}</table>`;
+  `<dl class="property-grid"><dt>Owner</dt><dd>Zelda Quimby</dd>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
 const EXT = (color: string, siding: string, storeys: string) =>
   page([
-    ["House Color", color],
-    ["Siding", siding],
-    ["Stories", storeys],
+    ["House color", color],
+    ["Primary exterior siding", siding],
+    ["Story height", storeys],
     ["Roof Cover", "Slate"],
   ]);
-// 7003 has a garage count, 7005 has none on its card, 7007 says zero.
+// 7003 has a garage count, 7005 has none on its card (an empty value), 7007 says zero.
 const CARDS: Record<string, { ext: string; int: string }> = {
-  "7003": { ext: EXT("Blue", "Brick", "2"), int: page([["Basement Garages", "2"]]) },
-  "7005": { ext: EXT("Green", "Stucco", "1"), int: page([]) },
-  "7007": { ext: EXT("Red", "Wood", "3"), int: page([["Basement Garages", "0"]]) },
+  "7003": { ext: EXT("Blue", "Brick", "2A"), int: page([["# Basement garages", "2"]]) },
+  "7005": { ext: EXT("Green", "Stucco", "1T"), int: page([["# Basement garages", ""]]) },
+  "7007": { ext: EXT("Red", "Wood", "3"), int: page([["# Basement garages", "0"]]) },
 };
 
 let db: TestDb;
@@ -93,7 +94,10 @@ test("a card's colour, siding, storeys and garages replace the estimates; none i
   expect(await resolvedOf("7003", "wall.color")).toMatchObject({ value: "#90a7b9", method: "recorded" });
   expect(await resolvedOf("7003", "wall.color_word")).toMatchObject({ value: "Blue", method: "recorded" });
   expect(await resolvedOf("7003", "wall.material")).toMatchObject({ value: "brick", method: "recorded" });
+  // A building with its one card takes the card's storeys and counts; its roof colour is still an estimate.
   expect(await resolvedOf("7003", "stories")).toMatchObject({ value: 2, method: "recorded" });
+  expect(await resolvedOf("7005", "stories")).toMatchObject({ value: 1, method: "recorded" });
+  expect(await resolvedOf("7003", "roof.color")).toMatchObject({ method: "estimated" });
   expect(await resolvedOf("7003", "basement.garages")).toMatchObject({ value: 2, method: "recorded" });
   expect(await resolvedOf("7007", "basement.garages")).toMatchObject({ value: 0, method: "recorded" });
   // No count on the card: no value at all.
@@ -128,11 +132,12 @@ test("tapping a carded house names the card as the source", async () => {
     const info = inspectFeature(m, layer, feature!);
     const color = info.rows.find((x) => x.key === "wall.color")!;
     expect(color.estimated).toBe(false);
-    expect(color.value).toBe("#90A7B9");
+    // The town's own word, not the colour code we draw it with.
+    expect(color.value).toBe("Blue");
     expect(color.provenance).toContain("testville property cards");
-    expect(info.rows.find((x) => x.key === "wall.material")!.provenance).toContain(
-      "testville property cards",
-    );
+    const siding = info.rows.find((x) => x.key === "wall.material")!;
+    expect(siding.value).toBe("Brick");
+    expect(siding.provenance).toContain("testville property cards");
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

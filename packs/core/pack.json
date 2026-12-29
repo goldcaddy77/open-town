@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "kind": "core",
   "title": "Open Town core attributes and defaults",
   "description": "The attribute keys the engine's recipes and the estimators read, and default settings a town pack may override.",
@@ -44,6 +44,8 @@
     { "key": "building.foundation", "type": "string", "label": "Foundation" },
     { "key": "building.living_units", "type": "integer", "label": "Living units" },
     { "key": "basement.garages", "type": "integer", "label": "Basement garages" },
+    { "key": "home.living_units", "type": "integer", "label": "Home living units" },
+    { "key": "home.garages", "type": "integer", "label": "Home basement garages" },
     { "key": "road.name", "type": "string", "label": "Street" },
     { "key": "road.surface_width_m", "type": "number", "unit": "m", "label": "Road width" },
     { "key": "road.row_width_m", "type": "number", "unit": "m", "label": "Right of way" },
