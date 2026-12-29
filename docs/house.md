@@ -1,0 +1,41 @@
+# House description
+
+A house is written down part by part, in a closed vocabulary (`contracts/src/house.ts`). Attribute keys live in `packs/house-keys/`.
+
+## Frames
+
+```
+          back (u runs right to left on this page)
+        +-----------------+
+ left   |                 |  right
+ u: back|   building box  |  u: front
+ to front                  |  to back
+        +-----------------+
+          front (street) u: 0 -> W, left to right as seen from the street
+```
+
+- Sides are `front`, `right`, `back`, `left` as seen from the street facing the house.
+- On every side `u` runs in metres from the left end as seen by someone outside facing that wall.
+- `v` runs up from the first floor level, not the ground. A garage door under the house has a negative `v`.
+- `w` and `h` are metres.
+- A part names a side and `u`, never a footprint edge. The engine finds the wall by casting a ray inward at `u`.
+- The building box is the footprint's bounding rectangle turned to the bearing snapped to the wall that faces the street.
+- `form.frame` gives each home `{ u0_m, width_m, first_floor_m }`. Today's `homes` spans run right to left, so on the front `u0 = W * (1 - span[1])`, and on the back `W - u0 - width`.
+
+## Vocabulary
+
+Part kinds: `side`, `wall`, `window`, `door`, `garage_door`, `steps`, `porch`, `deck`, `bay`, `overhang`, `roof`, `cross_gable`, `dormer`, `gable`, `trim`, `chimney`, `vent`, `light`, `number_plate`, `fixture`, `finish`. Every part has a stable `id`, a slug given once and never renumbered (`front.f2.w3`).
+
+Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`, `roof`, `foundation`, `porch_floor`, `railing`, `garage`). A `finish` entry per home gives each role its colour. A plan never carries a finish. Missing finishes are filled from `wall.*`, `trim.color` and `roof.*`.
+
+## Rules
+
+- `form.parts` is a map of entries: `<home>/<part id>` on a building (`*` for the whole building), `<part id>` on a plan. An entry is a partial part, or `null` for "not there". The merged part must pass the full schema, or it is dropped and listed as an issue.
+- Each home lists its exposed sides. A part on a party wall is dropped and listed as an issue.
+- A plan is an entity (`house-plan`) declared in a pack's `entities`. `plan.ref[<home>]` names it; `plan.mirror[<home>]` is its own claim, since sameness and handedness have different evidence.
+- Mirroring maps `u` to `length - u - w`, swaps left and right sides, and flips turning steps, sidelights and railings. Mirroring twice returns the part.
+- Part centres scale by copy width over plan width; sizes do not. A width more than 5% off is `fit: poor`.
+- Merge order, per part and per field: own confirmed, plan confirmed, own recorded, plan recorded, own guess, plan guess, the estimator. Confirmed is `surveyed, measured, observed_photo, seen`; recorded is `recorded, reported`; guess is `derived, estimated`. A plan's fields are capped at the weaker of the reference's and the mirror's tier.
+- `{ agrees: <hash of the plan part> }` means "looked at on this home, same as the plan". If the plan part changes the new value applies and the home gets `plan_changed_after_check`.
+- `house` is written by `estimate()` after homes, frames, mirrors and guessed parts, and before doors and walks. Each part keeps its own method; nothing is marked estimated that is not.
+- Never copy or mirror one half of a two-family onto the other without evidence.

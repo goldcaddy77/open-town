@@ -74,6 +74,8 @@ export const AttributeDef = z.object({
   contributable: z.boolean().default(false),
   /** Served in published chunks. Non-public keys stay in the database. */
   public: z.boolean().default(true),
+  /** `whole`: the winning claim's value stands alone. `by_entry`: values are maps merged entry by entry. */
+  merge: z.enum(["whole", "by_entry"]).default("whole"),
 });
 export type AttributeDef = z.infer<typeof AttributeDef>;
 
@@ -258,6 +260,14 @@ export const ClaimSpec = z.object({
   source: slug.optional(),
 });
 
+/** A thing with no outline (a house plan) a pack declares so claims can hang on it. */
+export const EntityDecl = z.object({
+  kind: slug,
+  stable_key: z.string().min(1),
+  title: z.string().min(1),
+});
+export type EntityDecl = z.infer<typeof EntityDecl>;
+
 export const PackManifest = z
   .object({
     $schema: z.string().optional(),
@@ -275,6 +285,7 @@ export const PackManifest = z
     licenses: z.array(License).default([]),
     sources: z.array(Source).default([]),
     attributes: z.array(AttributeDef).default([]),
+    entities: z.array(EntityDecl).default([]),
     layers: z.array(LayerSpec).default([]),
     derive: z.array(DeriveRule).default([]),
     town: TownSpec.optional(),
