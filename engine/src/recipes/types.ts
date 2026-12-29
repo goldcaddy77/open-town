@@ -13,6 +13,8 @@ export interface RecipeContext {
   hash(s: string): number;
   /** Lower quality for phones: fewer shadow casters, simpler props. */
   lowPower: boolean;
+  /** Ground height at a local point, metres (east, north); things are placed on it. */
+  groundHeight(e: number, n: number): number;
 }
 
 /** A footprint the walker cannot enter, as a ring in local metres. */

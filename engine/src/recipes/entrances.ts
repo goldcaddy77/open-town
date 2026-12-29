@@ -131,6 +131,7 @@ export function entranceMeshes(
   features: { f: ChunkFeature; owner: number }[],
   frame: Projector,
   lowPower: boolean,
+  groundHeight: (e: number, n: number) => number = () => 0,
 ): { mesh: THREE.Mesh; owners: number[] }[] {
   const local = (g: Pt): Pt => {
     const l = frame.toLocal(g[0], g[1], 0);
@@ -153,7 +154,7 @@ export function entranceMeshes(
       const e = edges(pts, half);
       for (let i = 0; i + 1 < pts.length; i++) {
         if (Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]) < 0.01) continue;
-        const v = (q: Pt): V3 => [q[0], WALK_Y, -q[1]];
+        const v = (q: Pt): V3 => [q[0], groundHeight(q[0], q[1]) + WALK_Y, -q[1]];
         walks.quad(v(e[i]!.l), v(e[i + 1]!.l), v(e[i + 1]!.r), v(e[i]!.r), [0, 1, 0], color, owner);
       }
     }

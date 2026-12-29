@@ -19,7 +19,14 @@ const feature = (props: Record<string, unknown>): ChunkFeature =>
     geometry: { type: "LineString", coordinates: bent.map(([e, n]) => at(e, n)) },
     properties: { _id: "fence-1", ...props },
   }) as unknown as ChunkFeature;
-const ctx = { frame: P, settings: {}, materials: {}, hash: () => 0, lowPower: false } as RecipeContext;
+const ctx = {
+  frame: P,
+  settings: {},
+  materials: {},
+  hash: () => 0,
+  lowPower: false,
+  groundHeight: () => 0,
+} as RecipeContext;
 const build = (props: Record<string, unknown>) => barrier.build([feature(props)], {} as never, ctx);
 
 const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9;
@@ -59,6 +66,33 @@ test("a stone wall is solid with a block at each bend and no instances", () => {
   const mesh = pickables[0]!.mesh;
   expect(mesh.geometry.getAttribute("position").count / 3).toBe((3 + 2) * 12);
   expect(pickables[0]!.owner(0)).toBe(0);
+});
+
+test("barriers stand on the ground height", () => {
+  const raised = { ...ctx, groundHeight: () => 2 } as RecipeContext;
+  const base = barrier.build([feature({ "barrier.kind": "picket" })], {} as never, ctx);
+  const up = barrier.build([feature({ "barrier.kind": "picket" })], {} as never, raised);
+  const ys = (o: THREE.Object3D) => {
+    const out: number[] = [];
+    for (const c of o.children) {
+      if (c instanceof THREE.InstancedMesh) {
+        const m = new THREE.Matrix4();
+        c.getMatrixAt(0, m);
+        out.push(new THREE.Vector3().setFromMatrixPosition(m).y);
+      } else {
+        const pos = (c as THREE.Mesh).geometry.getAttribute("position");
+        out.push(pos.getY(0));
+      }
+    }
+    return out;
+  };
+  const a = ys(base.object);
+  const b = ys(up.object);
+  expect(b.length).toBe(a.length);
+  a.forEach((y, i) => expect(b[i]!).toBeCloseTo(y + 2, 5));
+  const wall = barrier.build([feature({ "barrier.kind": "stone_wall" })], {} as never, raised);
+  const box = new THREE.Box3().setFromObject(wall.object);
+  expect(box.min.y).toBeCloseTo(2, 5);
 });
 
 test("building twice gives the same triangles and matrices", () => {

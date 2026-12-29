@@ -64,7 +64,7 @@ export interface FeatureContext {
     taps(): { x: number; y: number }[];
   };
   query: {
-    /** Ground height at a point, metres. Flat ground in this slice. */
+    /** Ground height at a point, metres. Through the Ground module (flat base lowered by cuts). */
     groundHeight(e: number, n: number): number;
     /** Moves a walker from (e, n) by (de, dn) without passing through any solid, metres. */
     move(e: number, n: number, de: number, dn: number): [number, number];

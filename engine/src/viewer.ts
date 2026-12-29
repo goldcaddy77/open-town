@@ -8,6 +8,7 @@ import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
+import { Ground } from "./ground";
 import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
@@ -118,31 +119,56 @@ export async function createViewer(opts: ViewerOptions) {
   const skyDome = carriedSky(scene) as THREE.Mesh;
   skyDome.scale.setScalar(1.6);
   const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(radius * 2 + 900, radius * 2 + 900),
-    (() => {
-      const g = mats.grass;
-      if (!g) return new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
-      const m = g.mat.clone() as THREE.MeshLambertMaterial;
-      if (m.map) {
-        m.map = m.map.clone();
-        m.map.repeat.set((radius * 2 + 900) / (g.w * 0.3048), (radius * 2 + 900) / (g.h * 0.3048));
-        m.map.needsUpdate = true;
-      }
-      m.vertexColors = false;
-      return m;
-    })(),
+  // The ground is one height function with local cuts; everything stands on it.
+  const groundModel = new Ground();
+  const half = radius + 450;
+  const gm = groundModel.mesh(
+    [cx - half, cn - half],
+    [cx + half, cn + half],
+    groundModel.cuts.length ? 10 : half * 2,
   );
-  ground.rotation.x = -Math.PI / 2;
-  ground.position.set(cx, 0, -cn);
-  ground.receiveShadow = true;
-  scene.add(ground);
+  const groundMat = (() => {
+    const g = mats.grass;
+    if (!g) return new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
+    const m = g.mat.clone() as THREE.MeshLambertMaterial;
+    m.vertexColors = false;
+    return m;
+  })();
+  const groundMeshes: THREE.Mesh[] = [];
+  const addGround = (pos: number[], material: THREE.Material, textured: boolean) => {
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    if (textured) {
+      const w = (mats.grass?.w ?? 1) * 0.3048;
+      const h = (mats.grass?.h ?? 1) * 0.3048;
+      const uv: number[] = [];
+      for (let k = 0; k < pos.length; k += 3) uv.push(pos[k]! / w, -pos[k + 2]! / h);
+      g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+    }
+    g.computeVertexNormals();
+    const mesh = new THREE.Mesh(g, material);
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+    groundMeshes.push(mesh);
+  };
+  addGround(gm.ground, groundMat, true);
+  const concrete = new THREE.MeshLambertMaterial({ color: "#8d8b86", side: THREE.DoubleSide });
+  addGround(gm.floor, concrete, false);
+  addGround(gm.walls, concrete, false);
 
   // Every published layer, drawn by the recipe it names.
   const built: { layer: (typeof manifest.layers)[number]; result: Built }[] = [];
   const solids: Solid[] = [];
   const walkways: Walkway[] = [];
-  const ctxR = { frame, settings: manifest.settings, materials: mats, hash: fnv, lowPower };
+  const ctxR = {
+    frame,
+    settings: manifest.settings,
+    materials: mats,
+    hash: fnv,
+    lowPower,
+    groundHeight: (e: number, n: number) => groundModel.height(e, n),
+  };
   for (const layer of manifest.layers) {
     const features = loaded.layers.get(layer.key) ?? [];
     if (!layer.render || !features.length) continue;
@@ -206,10 +232,22 @@ export async function createViewer(opts: ViewerOptions) {
     clock: { now: () => (det ? 0 : performance.now() / 1000), dt: () => dt },
     input,
     query: {
-      groundHeight: () => 0,
+      groundHeight: (e, n) => groundModel.height(e, n),
       move(e, n, de, dn) {
         const [x, y] = walls.move(toEngine(e), toEngine(n), toEngine(de), toEngine(dn));
-        return [toMetres(x), toMetres(y)];
+        const to: [number, number] = [toMetres(x), toMetres(y)];
+        // Deep retaining walls stop the walker like a building does; slide along an axis if one is free.
+        if (!groundModel.blocks([e, n], to)) return to;
+        // Each slide goes through the building walls too, so it never ends inside a building.
+        const slide = (sde: number, sdn: number): [number, number] => {
+          const [sx, sy] = walls.move(toEngine(e), toEngine(n), toEngine(sde), toEngine(sdn));
+          return [toMetres(sx), toMetres(sy)];
+        };
+        const alongE = slide(de, 0);
+        if (!groundModel.blocks([e, n], alongE)) return alongE;
+        const alongN = slide(0, dn);
+        if (!groundModel.blocks([e, n], alongN)) return alongN;
+        return [e, n];
       },
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       nearestRoadPoint(e, n) {
@@ -227,11 +265,11 @@ export async function createViewer(opts: ViewerOptions) {
       pick(x, y): Hit | null {
         const r = opts.canvas.getBoundingClientRect();
         ray.setFromCamera(new THREE.Vector2((x / r.width) * 2 - 1, -(y / r.height) * 2 + 1), camera);
-        const hits = ray.intersectObjects([...meshes, ground], false);
+        const hits = ray.intersectObjects([...meshes, ...groundMeshes], false);
         const h = hits[0];
         if (!h) return null;
         const p: [number, number, number] = [h.point.x, -h.point.z, h.point.y];
-        if (h.object === ground) return { entityId: "", layer: "", point: p };
+        if (groundMeshes.includes(h.object as THREE.Mesh)) return { entityId: "", layer: "", point: p };
         const pk = pickables.find((q) => q.mesh === h.object);
         // An instanced mesh owns by instance; every other mesh by triangle.
         const at = h.instanceId ?? h.faceIndex;

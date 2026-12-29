@@ -118,14 +118,14 @@ export const tree = defineRecipe({
         Math.max(0.5, p.size.crownBase + (p.size.height - p.size.crownBase) * 0.4),
       );
       return new THREE.Matrix4().compose(
-        new THREE.Vector3(p.at[0], 0, -p.at[1]),
+        new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]), -p.at[1]),
         q,
         new THREE.Vector3(p.size.trunkRadius, h, p.size.trunkRadius),
       );
     });
     const crownM = all.map((p) =>
       new THREE.Matrix4().compose(
-        new THREE.Vector3(p.at[0], p.size.crownBase, -p.at[1]),
+        new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.size.crownBase, -p.at[1]),
         q,
         new THREE.Vector3(p.size.spread, p.size.height - p.size.crownBase, p.size.spread),
       ),

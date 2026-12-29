@@ -106,7 +106,7 @@ export function buildProps(
     const bucket = parts.get(color) ?? { geoms: [], owners: [] };
     parts.set(color, bucket);
     for (const g of kit.kit(h, hw)) {
-      const placed = g.toNonIndexed().rotateY(turn).translate(at[0], 0, -at[1]);
+      const placed = g.toNonIndexed().rotateY(turn).translate(at[0], ctx.groundHeight(at[0], at[1]), -at[1]);
       bucket.geoms.push(placed);
       for (let t = 0; t < placed.attributes.position!.count / 3; t++) bucket.owners.push(i);
     }

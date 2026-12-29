@@ -158,7 +158,9 @@ export const barrier = defineRecipe({
           const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
           const yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
           const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          const place = (g: THREE.BufferGeometry, y: number) => g.rotateY(yaw).translate(mid[0], y, -mid[1]);
+          const gy = ctx.groundHeight(mid[0], mid[1]);
+          const place = (g: THREE.BufferGeometry, y: number) =>
+            g.rotateY(yaw).translate(mid[0], gy + y, -mid[1]);
           if (info.solid) {
             addBox(place(new THREE.BoxGeometry(len, plan.height, info.thick), plan.height / 2));
           } else if (kind === "chain_link") {
@@ -178,7 +180,7 @@ export const barrier = defineRecipe({
             addBox(
               new THREE.BoxGeometry(info.thick, plan.height, info.thick).translate(
                 p[0],
-                plan.height / 2,
+                ctx.groundHeight(p[0], p[1]) + plan.height / 2,
                 -p[1],
               ),
             );
@@ -214,7 +216,7 @@ export const barrier = defineRecipe({
       const im = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial({ color }), all.length);
       all.forEach((p, n) => {
         m4.compose(
-          new THREE.Vector3(p.at[0], p.h / 2, -p.at[1]),
+          new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.h / 2, -p.at[1]),
           q.identity(),
           new THREE.Vector3(p.size, p.h, p.size),
         );
@@ -228,7 +230,7 @@ export const barrier = defineRecipe({
       list.forEach((p, n) => {
         q.setFromAxisAngle(up, p.yaw);
         m4.compose(
-          new THREE.Vector3(p.at[0], p.h * 0.45, -p.at[1]),
+          new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.h * 0.45, -p.at[1]),
           q,
           new THREE.Vector3(PICKET_WIDTH, p.h * 0.9, 0.02),
         );
