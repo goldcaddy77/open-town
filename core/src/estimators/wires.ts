@@ -152,3 +152,103 @@ export function estimateWires(
   }
   return out;
 }
+
+/** The drop from a pole to a building, from the `estimate.wires` setting's `drop` entry. */
+export interface DropSettings {
+  /** The farthest a building's attach point may be from the pole that serves it, metres. */
+  max_m: number;
+  /** How far below the pole top the line leaves, metres. */
+  below_top_m: number;
+  /** Sag at mid-span as a share of the span length. */
+  sag_share: number;
+  /** How far below the eave the line reaches the corner when the house gives no attach fixture, metres. */
+  below_eave_m: number;
+}
+
+export const DEFAULT_DROP: DropSettings = { max_m: 40, below_top_m: 2, sag_share: 0.03, below_eave_m: 0.3 };
+
+export function dropSettings(raw: unknown): DropSettings {
+  const s = (raw && typeof raw === "object" ? (raw as { drop?: unknown }).drop : null) as
+    | Partial<DropSettings>
+    | null
+    | undefined;
+  const pos = (v: unknown, d: number) => (num(v) !== null && (v as number) >= 0 ? (v as number) : d);
+  return {
+    max_m: pos(s?.max_m, DEFAULT_DROP.max_m),
+    below_top_m: pos(s?.below_top_m, DEFAULT_DROP.below_top_m),
+    sag_share: pos(s?.sag_share, DEFAULT_DROP.sag_share),
+    below_eave_m: pos(s?.below_eave_m, DEFAULT_DROP.below_eave_m),
+  };
+}
+
+export interface DropBuilding {
+  stable_key: string;
+  /** Exterior ring in local metres (east, north). */
+  ring: [number, number][];
+  /** Height of the eave above the ground, metres. */
+  eave_h_m: number;
+  /** Where the house description puts its `service attach` fixture, when it has one. */
+  attach?: { at: Pt; h_m: number } | null;
+}
+
+/** The ring corner nearest a point: the street-side corner when the point is a pole on the street. */
+function nearestCorner(ring: [number, number][], to: Pt): Pt | null {
+  let best: Pt | null = null;
+  let bd = Infinity;
+  for (const p of ring) {
+    const d = Math.hypot(p[0] - to[0], p[1] - to[1]);
+    if (d < bd) {
+      bd = d;
+      best = p;
+    }
+  }
+  return best;
+}
+
+/**
+ * One service drop per building, from the nearest utility pole to the house's `service attach` fixture, else
+ * to the corner of the footprint nearest that pole, just under the eave. Entry key
+ * `building:<building key>:service_drop`, so a seen span (or a `null`) under the same key replaces it.
+ */
+export function estimateDrops(
+  poles: WirePole[],
+  buildings: DropBuilding[],
+  settings: WireSettings,
+  drop: DropSettings,
+  toGeo: (p: Pt) => [number, number],
+): Map<string, Record<string, Span>> {
+  const out = new Map<string, Record<string, Span>>();
+  const carriers = poles.filter(carriesWires);
+  if (!carriers.length) return out;
+  for (const b of buildings) {
+    const probe = b.attach?.at ?? b.ring[0];
+    if (!probe) continue;
+    let pole: WirePole | null = null;
+    let pd = Infinity;
+    for (const p of carriers) {
+      const d = Math.hypot(p.at[0] - probe[0], p.at[1] - probe[1]);
+      if (d < pd || (d === pd && pole && p.entity_id < pole.entity_id)) {
+        pd = d;
+        pole = p;
+      }
+    }
+    if (!pole) continue;
+    const end = b.attach ? b.attach.at : nearestCorner(b.ring, pole.at);
+    if (!end) continue;
+    const endH = b.attach ? b.attach.h_m : b.eave_h_m - drop.below_eave_m;
+    const len = Math.hypot(end[0] - pole.at[0], end[1] - pole.at[1]);
+    if (len > drop.max_m || len < 1e-6) continue;
+    const top = num(pole.values["pole.height_m"]) ?? settings.default_pole_height_m;
+    const spans = out.get(pole.entity_id) ?? {};
+    spans[`building:${b.stable_key}:service_drop`] = {
+      to: toGeo(end),
+      from_h_m: r2(Math.max(0.5, top - drop.below_top_m)),
+      to_h_m: r2(Math.max(0.5, endH)),
+      sag_m: r2(len * drop.sag_share),
+      kind: "service_drop",
+      n: 1,
+    };
+    out.set(pole.entity_id, spans);
+  }
+  return out;
+}
