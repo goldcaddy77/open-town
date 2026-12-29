@@ -66,8 +66,7 @@
           "roof.color",
           "basement.garages",
           "wall.material",
-          "wall.color",
-          "openings.front"
+          "wall.color"
         ]
       }
     }

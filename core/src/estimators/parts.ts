@@ -26,6 +26,7 @@ export interface PartsInput {
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const SILL_M = 0.9;
 const WINDOW_H_M = 1.3;
+const MIN_WINDOW_H_M = 0.8;
 const DOOR_CLEAR_M = 0.1;
 /** The least distance between two front doors, as `entrances` keeps it. */
 const MIN_DOOR_GAP_M = 1.8;
@@ -105,18 +106,24 @@ export function describedSides(
         const patches = ranked(l);
         if (patches[0] === null) return [k, null] as const;
         const m = mergePatches(patches as never);
-        return [k, m.part ?? patches[0]] as const;
+        return [k, m.part] as const;
       }),
     );
   };
-  for (const [k, v] of winners(claims)) {
+  const own = winners(claims);
+  for (const [k, v] of own) {
     const i = k.indexOf("/");
     if (i < 0) continue;
     const home = k.slice(0, i);
     for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
   }
   for (const [home, list] of Object.entries(planClaims))
-    for (const v of winners(list).values()) mark(home, v, mirrored[home] === true);
+    for (const [k, v] of winners(list)) {
+      // The home's own claim on a plan entry (removed, or a side marked not described) wins over the plan.
+      const mine = own.get(`${home}/${k}`);
+      if (mine === null || (isMap(mine) && mine.kind === "side" && mine.described === false)) continue;
+      mark(home, v, mirrored[home] === true);
+    }
   return out;
 }
 
@@ -139,8 +146,14 @@ function span(f: HomeFrame, side: Side, W: number, D: number): { u0: number; len
  * side is described.
  */
 export function estimateParts(input: PartsInput): PartsClaimIn[] {
-  const storeys = Math.max(1, Math.round(input.storeys));
-  // Storeys are spaced to fit under the eave, so a 1.5-storey house gets no window above its wall.
+  // Only whole storeys have a wall under the eave: a half storey sits in the roof and gets no window row.
+  let storeys = Math.max(1, Math.floor(input.storeys));
+  // Each storey keeps room for a sill and a window of a sensible height under the eave.
+  if (input.above_floor_m !== undefined && input.above_floor_m > 0)
+    storeys = Math.min(
+      storeys,
+      Math.max(1, Math.floor(input.above_floor_m / (SILL_M + MIN_WINDOW_H_M + 0.2))),
+    );
   const storey_m =
     input.above_floor_m !== undefined && input.above_floor_m > 0
       ? Math.min(input.storey_m, input.above_floor_m / storeys)
@@ -162,7 +175,8 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     const k = Math.min(group.length, Math.max(1, Math.floor(f.width_m / MIN_DOOR_GAP_M)));
     if (rank >= k) continue;
     const w = Math.min(input.door.width_m, f.width_m);
-    const u = Math.max(0, Math.min(f.width_m - w, (f.width_m * (rank + 0.5)) / k - w / 2));
+    // Along the street axis the entrance estimator runs right to left, so the first home takes the right slot.
+    const u = Math.max(0, Math.min(f.width_m - w, (f.width_m * (k - 1 - rank + 0.5)) / k - w / 2));
     doors.set(home, [u, u + w]);
   }
   for (const home of input.ids) {
@@ -208,8 +222,8 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
           const u = ((b + 0.5) * len) / bays - w / 2;
           // A door never covers part of a window.
           if (
-            s === 0 &&
             side === "front" &&
+            s * storey_m + SILL_M < input.door.height_m + DOOR_CLEAR_M &&
             (doorsOf.get(home) ?? []).some((d) => u + w > d[0] - DOOR_CLEAR_M && u < d[1] + DOOR_CLEAR_M)
           )
             continue;

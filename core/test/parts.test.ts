@@ -103,7 +103,9 @@ test("windows stay under the eave on a low-walled house", () => {
 });
 
 test("a plan's described side counts for a mirrored home on the other side", () => {
-  const plan = [{ value: { w: { kind: "window", id: "w", side: "left", u: 1, w: 1 } } }];
+  const plan = [
+    { value: { w: { kind: "window", id: "w", side: "left", u: 1, v: 1, w: 1, h: 1, type: "double_hung" } } },
+  ];
   const flat = describedSides([], ["7"], { "7": plan });
   const flipped = describedSides([], ["7"], { "7": plan }, {}, 0, { "7": true });
   expect([...flat.get("7")!]).toEqual(["left"]);
@@ -116,7 +118,7 @@ test("an entry a stronger claim removed does not describe its side", () => {
     method: "estimated",
     confidence: "low",
     precedence: 0,
-    value: { "7/x": { kind: "window", id: "x", side: "back", u: 1, w: 1 } },
+    value: { "7/x": { kind: "window", id: "x", side: "back", u: 1, v: 1, w: 1, h: 1, type: "double_hung" } },
   };
   const strong = { id: "b", method: "seen", confidence: "high", precedence: 100, value: { "7/x": null } };
   expect([...describedSides([weak, strong] as never, ["7"]).get("7")!]).toEqual([]);
@@ -125,7 +127,11 @@ test("an entry a stronger claim removed does not describe its side", () => {
 test("describedSides reads markers and any part on a side, and places a whole-building part by its u", () => {
   const claims = [
     { value: { "a/back": { kind: "side", id: "back", side: "back" } } },
-    { value: { "*/f.w": { kind: "window", id: "f.w", side: "front", u: 1, w: 1 } } },
+    {
+      value: {
+        "*/f.w": { kind: "window", id: "f.w", side: "front", u: 1, v: 1, w: 1, h: 1, type: "double_hung" },
+      },
+    },
     { value: { "b/x": { kind: "side", id: "x", side: "left", described: false } } },
   ];
   const frames = {
@@ -157,4 +163,44 @@ test("every house of the invented town has estimated parts, and each says so", (
     expect(house.parts.length).toBeGreaterThan(0);
     for (const p of house.parts) expect(p.p[0]).toBe("estimated");
   }
+});
+
+test("a half storey gets no window row of its own, and a low eave keeps windows tall enough", () => {
+  const rows = (o: Partial<Parameters<typeof estimateParts>[0]>) =>
+    new Set(
+      entries(estimateParts(input(o)))
+        .filter((p) => p.kind === "window" && p.side === "back")
+        .map((p) => p.v),
+    );
+  expect(rows({ storeys: 1.5, storey_m: 3 }).size).toBe(1);
+  expect(rows({ storeys: 2.5, storey_m: 3 }).size).toBe(2);
+  // Under a 2.2 m wall a second row would be a slit: one row, with a window at least 0.8 m tall.
+  const low = entries(estimateParts(input({ storeys: 2, above_floor_m: 2.2 }))).filter(
+    (p) => p.kind === "window",
+  );
+  expect(new Set(low.map((p) => p.v)).size).toBe(1);
+  expect(Math.min(...low.map((p) => p.h as number))).toBeGreaterThanOrEqual(0.8);
+});
+
+test("a window row that reaches the door's height keeps clear of the door", () => {
+  const e = entries(estimateParts(input({ storeys: 2, storey_m: 2.0 })));
+  const door = e.find((p) => p.kind === "door")!;
+  const clash = e.filter(
+    (p) =>
+      p.kind === "window" &&
+      p.side === "front" &&
+      (p.v as number) < (door.h as number) &&
+      (p.u as number) + (p.w as number) > (door.u as number) &&
+      (p.u as number) < (door.u as number) + (door.w as number),
+  );
+  expect(clash).toEqual([]);
+});
+
+test("an invalid merged part, or one the home's own claim removes from its plan, describes no side", () => {
+  const bad = [{ value: { "7/x": { kind: "window", id: "x", side: "front" } } }];
+  expect([...describedSides(bad, ["7"]).get("7")!]).toEqual([]);
+  const plan = [{ value: { s: { kind: "side", id: "s", side: "left" } } }];
+  expect([...describedSides([], ["7"], { "7": plan }).get("7")!]).toEqual(["left"]);
+  const removed = [{ value: { "7/s": null } }];
+  expect([...describedSides(removed, ["7"], { "7": plan }).get("7")!]).toEqual([]);
 });
