@@ -16,6 +16,7 @@ test("migrations apply once by content hash", async () => {
     "0001_claims_append_only",
     "0002_claims_no_truncate",
     "0003_estimate_cleanup",
+    "0004_rename_core_street",
   ]);
   const [pg] = await db.sql`SELECT postgis_version() AS v`;
   expect(pg!.v).toBeTruthy();
@@ -87,5 +88,14 @@ test("cleanup deletes only superseded estimate claims and keeps pinned ones", as
       await tx`SELECT set_config('opentown.estimate_cleanup', 'on', true)`;
       await tx`DELETE FROM claims WHERE id = ${other!.id}`;
     }),
+});
+
   ).rejects.toThrow(/append-only/);
+test("a database that synced core-street upgrades to street-keys in place", async () => {
+  const sql = db.sql;
+  await sql`DELETE FROM opentown_migrations WHERE tag = '0004_rename_core_street'`;
+  await sql`INSERT INTO packs (name, kind, title) VALUES ('core-street', 'core', 'Street')`;
+  expect(await migrate(sql)).toEqual(["0004_rename_core_street"]);
+  const rows = await sql`SELECT name FROM packs WHERE name IN ('core-street', 'street-keys')`;
+  expect(rows.map((r) => r.name)).toEqual(["street-keys"]);
 });

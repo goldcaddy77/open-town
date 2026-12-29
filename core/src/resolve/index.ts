@@ -45,6 +45,7 @@ const CODE_FILES = [
   "resolve/join.ts",
   "resolve/grid.ts",
   "resolve/corrections.ts",
+  "resolve/seeders.ts",
   "estimators/index.ts",
   "estimators/diff.ts",
   "estimators/homes.ts",
@@ -600,7 +601,8 @@ async function estimateInput(
   if (!buildingKinds.length && !poleKinds.length) return { buildings: [], settings };
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   const P = projector({ lon: town!.origin_lon, lat: town!.origin_lat, h_m: 0 });
-  const poles = await polesInput(sql, townId, poleKinds, roadKinds, base, P);
+  const roadGrid = await roadsGrid(sql, townId, roadKinds, base, P);
+  const poles = await polesInput(sql, townId, poleKinds, roadGrid, base, P);
   if (!buildingKinds.length) return { buildings: [], poles, settings };
   // Footprints in WGS84 (projected exactly below); `front` is only the fallback when no road is within reach.
   const rows = await sql<{ id: string; stable_key: string; ring: string; front: number | null }[]>`
@@ -642,9 +644,8 @@ async function estimateInput(
   const site = await siteInput(
     sql,
     townId,
-    roadKinds,
+    roadGrid,
     parcelKinds,
-    base,
     P,
     rows.map((r) => r.id),
     rings,
@@ -725,7 +726,7 @@ async function polesInput(
   sql: Sql,
   townId: string,
   poleKinds: string[],
-  roadKinds: string[],
+  roadGrid: RoadGrid,
   base: Map<string, Map<string, Winner>>,
   P: ReturnType<typeof projector>,
 ): Promise<PoleInput[]> {
@@ -752,9 +753,8 @@ async function polesInput(
   const site = await siteInput(
     sql,
     townId,
-    roadKinds,
+    roadGrid,
     [],
-    base,
     P,
     rows.map((r) => r.id),
     squares,
@@ -766,26 +766,13 @@ async function polesInput(
   });
 }
 
-/** How far around a building its doors and walks look for other buildings, lots and roads. */
-const SITE_M = 60;
-
-type Pt = [number, number];
-
-/**
- * For each building (by row): the other footprints, the neighbours' lots and the roads within reach,
- * in local metres, for placing its walk. Lots are the outlines of the parcels buildings stand on
- * (`on_parcel`); a parcel the building is linked to, or stands inside, is its own and not listed.
- * Roads carry the widths that put the sidewalk's edge. Everything is looked up on a grid by box.
- */
-async function siteInput(
+/** The roads of the town in local metres on a grid by box, with the widths that put a sidewalk's edge. */
+async function roadsGrid(
   sql: Sql,
   townId: string,
   roadKinds: string[],
-  parcelKinds: string[],
   base: Map<string, Map<string, Winner>>,
   P: ReturnType<typeof projector>,
-  ids: string[],
-  rings: Pt[][],
 ) {
   const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
   const roads: { road: NearRoad; box: ReturnType<typeof boxOf> }[] = [];
@@ -824,6 +811,32 @@ async function siteInput(
         roadGrid.add(item, item.box);
       }
     }
+  return roadGrid;
+}
+
+type RoadGrid = Awaited<ReturnType<typeof roadsGrid>>;
+
+/** How far around a building its doors and walks look for other buildings, lots and roads. */
+const SITE_M = 60;
+
+type Pt = [number, number];
+
+/**
+ * For each building (by row): the other footprints, the neighbours' lots and the roads within reach,
+ * in local metres, for placing its walk. Lots are the outlines of the parcels buildings stand on
+ * (`on_parcel`); a parcel the building is linked to, or stands inside, is its own and not listed.
+ * Roads carry the widths that put the sidewalk's edge. Everything is looked up on a grid by box.
+ */
+async function siteInput(
+  sql: Sql,
+  townId: string,
+  roadGrid: RoadGrid,
+  parcelKinds: string[],
+  P: ReturnType<typeof projector>,
+  ids: string[],
+  rings: Pt[][],
+) {
+  const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
   // Lots: each parcel's outer rings, and which parcels each building is linked to.
   const lots: { id: string; rings: Pt[][]; box: ReturnType<typeof boxOf> }[] = [];
   const lotGrid = new Grid<(typeof lots)[number]>(100);

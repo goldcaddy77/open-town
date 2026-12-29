@@ -1,6 +1,6 @@
 {
   "name": "street-keys",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Street furniture and tree attributes",
