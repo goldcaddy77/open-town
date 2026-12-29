@@ -185,9 +185,16 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     });
     ctx.log?.(`layer ${layer.key}: ${counts[layer.key]} entities in town of ${kept.length} records`);
   }
+  // Entities the manifest declares (a thing with no outline, such as a house plan) exist before any claim names them.
+  for (const e of manifest.entities)
+    await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
+      VALUES (${townId}, ${e.kind}, ${e.stable_key}, ${versionId})
+      ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
+  if (manifest.entities.length) counts.declared_entities = manifest.entities.length;
   // Corrections and contributions carry claims about entities that already exist.
   if (manifest.claims.length) {
     let n = 0;
+    const unmatched: string[] = [];
     for (const c of manifest.claims) {
       const r =
         await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note, source_id)
@@ -195,11 +202,14 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
           ${c.note ?? null}, ${c.source ? (sourceIds.get(c.source) ?? null) : null}
         FROM entities e WHERE e.town_id = ${townId} AND e.kind = ${c.entity.kind} AND e.stable_key = ${c.entity.stable_key}`;
       n += r.count;
+      if (!r.count) unmatched.push(`${c.entity.kind}/${c.entity.stable_key}`);
     }
+    // A claim that names nothing is a mistake in the pack, not data to skip: the sync fails with its name.
+    if (unmatched.length)
+      throw new Error(
+        `pack ${manifest.name} has ${unmatched.length} claim(s) naming no entity in town ${townId}: ${[...new Set(unmatched)].join(", ")}`,
+      );
     counts.claims = n;
-    // A claim about an entity this town does not have is kept out, and said so.
-    counts.unmatched_claims = manifest.claims.length - n;
-    if (counts.unmatched_claims) ctx.log?.(`${counts.unmatched_claims} claims name no entity in this town`);
   }
   await sql`UPDATE ingest_runs SET finished_at = clock_timestamp(), counts = ${sql.json(counts)}
     WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;

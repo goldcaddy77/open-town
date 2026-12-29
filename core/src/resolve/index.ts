@@ -22,6 +22,7 @@ import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./corrections";
+import { type EntriesWinner, mergeEntries } from "./entries";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
@@ -46,6 +47,7 @@ const CODE_FILES = [
   "resolve/grid.ts",
   "resolve/corrections.ts",
   "resolve/seeders.ts",
+  "resolve/entries.ts",
   "estimators/index.ts",
   "estimators/diff.ts",
   "estimators/homes.ts",
@@ -128,7 +130,17 @@ function withoutRetired(rows: ClaimRow[], review: CorrectionReview): ClaimRow[] 
   return rows.filter((r) => !gone.has(r.id));
 }
 
-function resolveAll(rows: ClaimRow[], pins: Map<string, string>): Map<string, Map<string, Winner>> {
+/** A copy laid over a resolved value: the better-ranked one wins. By-entry keys are rebuilt from raw claims instead. */
+function overlay(own: Winner | undefined, copy: Winner): Winner {
+  if (!own) return copy;
+  return compare(copy, own) < 0 ? copy : own;
+}
+
+function resolveAll(
+  rows: ClaimRow[],
+  pins: Map<string, string>,
+  byEntry: ReadonlySet<string> = new Set(),
+): Map<string, Map<string, Winner | EntriesWinner>> {
   const groups = new Map<string, Candidate[]>();
   for (const r of rows) {
     const g = `${r.entity_id}\u0000${r.key}`;
@@ -136,10 +148,10 @@ function resolveAll(rows: ClaimRow[], pins: Map<string, string>): Map<string, Ma
     if (!list) groups.set(g, (list = []));
     list.push({ ...r, pinned: pins.get(g) === r.id });
   }
-  const out = new Map<string, Map<string, Winner>>();
+  const out = new Map<string, Map<string, Winner | EntriesWinner>>();
   for (const [g, list] of groups) {
     const [entity, key] = g.split("\u0000") as [string, string];
-    const w = pick(list)!;
+    const w = (byEntry.has(key) ? mergeEntries(list) : null) ?? pick(list)!;
     let m = out.get(entity);
     if (!m) out.set(entity, (m = new Map()));
     m.set(key, w);
@@ -391,6 +403,10 @@ export async function resolveTown(
     ),
   );
 
+  const byEntry: ReadonlySet<string> = new Set(
+    (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE merge = 'by_entry'`).map((r) => r.key),
+  );
+
   await resolveGeometry(sql, townId, run!.id);
 
   // Seeders: derived values, then estimates, each only when their fingerprint is new.
@@ -407,6 +423,7 @@ export async function resolveTown(
       const base = resolveAll(
         rows.filter((r) => r.method !== "seen"),
         pins,
+        byEntry,
       );
       const rules = versions.flatMap((v) => v.manifest.derive ?? []);
       const links = await currentLinks(tx, townId);
@@ -427,7 +444,7 @@ export async function resolveTown(
         if (!m) base.set(r.entity_id, (m = new Map()));
         const own = m.get(r.key);
         const seenCopy: Winner = { ...r, disputed: false };
-        if (!own || compare(seenCopy, own) < 0) m.set(r.key, seenCopy);
+        m.set(r.key, overlay(own, seenCopy));
       }
       for (const r of d) {
         let m = base.get(r.entity_id);
@@ -441,8 +458,28 @@ export async function resolveTown(
           disputed: r.confidence === "disputed",
         };
         // The same ranking the final pass applies: a copy replaces what is there only if it outranks it.
-        const own = m.get(r.key);
-        if (!own || compare(copy, own) < 0) m.set(r.key, copy);
+        m.set(r.key, overlay(m.get(r.key), copy));
+      }
+      // By-entry keys merge every raw claim in one pass, as the final pass does, so no entry is
+      // promoted or resurrected by merging already-merged values.
+      if (byEntry.size) {
+        const raw: ClaimRow[] = [
+          ...withoutRetired(rows, review),
+          ...d.map((r, i) => ({
+            ...r,
+            id: `derived-${i}`,
+            as_of: r.as_of ?? null,
+            precedence: 0,
+            source_key: null,
+            source_id: null,
+            pack: SEEDER_DERIVED,
+          })),
+        ].filter((r) => byEntry.has(r.key));
+        for (const [e, em] of resolveAll(raw, pins, byEntry)) {
+          let m = base.get(e);
+          if (!m) base.set(e, (m = new Map()));
+          for (const [k, w] of em) m.set(k, w);
+        }
       }
       if (estimates.fresh) {
         const input = await estimateInput(tx, townId, versions, base, settings);
@@ -464,7 +501,7 @@ export async function resolveTown(
   // Final pass over everything, seeders included.
   const allRows = await loadClaims(sql, townId, false);
   const review = reviewCorrections(allRows);
-  const winners = resolveAll(withoutRetired(allRows, review), pins);
+  const winners = resolveAll(withoutRetired(allRows, review), pins, byEntry);
   let values = 0;
   await sql.begin(async (tx) => {
     await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
@@ -473,11 +510,12 @@ export async function resolveTown(
     values = flat.length;
     for (let i = 0; i < flat.length; i += 5000) {
       const b = flat.slice(i, i + 5000);
-      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, resolve_run_id)
-        SELECT e, k, c, v::jsonb, m, cf, s, ${run!.id}::uuid
+      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, entries, resolve_run_id)
+        SELECT e, k, c, v::jsonb, m, cf, s, en::jsonb, ${run!.id}::uuid
         FROM unnest(${b.map((r) => r.e)}::uuid[], ${b.map((r) => r.k)}::text[], ${b.map((r) => r.w.id)}::uuid[],
           ${b.map((r) => JSON.stringify(r.w.value))}::text[], ${b.map((r) => r.w.method)}::text[],
-          ${b.map((r) => r.w.confidence)}::text[], ${b.map((r) => r.w.source_key)}::text[]) AS t(e, k, c, v, m, cf, s)`;
+          ${b.map((r) => r.w.confidence)}::text[], ${b.map((r) => r.w.source_key)}::text[],
+          ${b.map((r) => ("entries" in r.w ? JSON.stringify(r.w.entries) : null))}::text[]) AS t(e, k, c, v, m, cf, s, en)`;
     }
   });
   const flagged = await currencyCheck(sql, townId);

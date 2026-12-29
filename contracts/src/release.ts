@@ -102,6 +102,8 @@ export const ChunkFeatureProps = z
     _id: z.string(),
     _kind: z.string(),
     _p: z.record(z.string(), Provenance),
+    /** Per entry provenance of a by-entry value: key, then entry key. */
+    _pe: z.record(z.string(), z.record(z.string(), Provenance)).optional(),
     /** Flags from resolve's generic checks, e.g. `{ "currency": "possibly_outdated" }`. */
     _f: z.record(z.string(), z.unknown()).optional(),
   })
