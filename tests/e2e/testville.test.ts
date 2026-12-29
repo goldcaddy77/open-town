@@ -2,7 +2,7 @@
 // a deterministic headless render that matches its golden image, and a second data layer added
 // with nothing but a pack folder.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
@@ -18,11 +18,11 @@ import { inspectFeature } from "../../engine/src/inspect";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
+import { meanDiff, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "tests/fixtures/packs")];
 const EXTRA = join(ROOT, "tests/fixtures/extra-packs");
-const GOLDEN = join(ROOT, "tests/golden/testville-cam1.png");
 const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
 const TOWN = "zz-qq-testville";
 
@@ -33,6 +33,7 @@ let browser: Browser;
 
 beforeAll(async () => {
   db = await freshDatabase("e2e");
+  await steadyIds(db.sql);
   out = mkdtempSync(join(tmpdir(), "opentown-site-"));
   process.env.DATABASE_URL = db.url;
   await buildSite({ out, packs: PACKS });
@@ -45,7 +46,7 @@ afterAll(async () => {
   server?.stop(true);
   await db?.drop();
   if (out) rmSync(out, { recursive: true, force: true });
-});
+}, 60_000);
 
 const base = () => `http://localhost:${server.port}`;
 const read = (p: string) => JSON.parse(readFileSync(join(out, p), "utf8"));
@@ -73,17 +74,6 @@ async function render(): Promise<PNG> {
   return PNG.sync.read(buf);
 }
 
-function meanDiff(a: PNG, b: PNG): number {
-  if (a.width !== b.width || a.height !== b.height) return 255;
-  let sum = 0;
-  for (let i = 0; i < a.data.length; i += 4)
-    sum +=
-      Math.abs(a.data[i]! - b.data[i]!) +
-      Math.abs(a.data[i + 1]! - b.data[i + 1]!) +
-      Math.abs(a.data[i + 2]! - b.data[i + 2]!);
-  return sum / ((a.data.length / 4) * 3);
-}
-
 let first: PNG;
 
 test("an empty database becomes a served site with a valid release", () => {
@@ -104,21 +94,10 @@ test("the built bundle names no town either", () => {
     for (const text of js) expect(text.includes(name)).toBe(false);
 });
 
-test("the headless render is deterministic and matches its golden image", async () => {
+pictureTest("testville-cam1.png", async () => {
   first = await render();
-  const second = await render();
-  expect(meanDiff(first, second)).toBe(0);
-  if (!existsSync(GOLDEN) || process.env.OPENTOWN_UPDATE_GOLDEN === "1")
-    writeFileSync(GOLDEN, PNG.sync.write(first));
-  const golden = PNG.sync.read(readFileSync(GOLDEN));
-  // Software GL differs a little between platforms; a broken scene differs a lot.
-  expect(meanDiff(first, golden)).toBeLessThan(6);
-  // Not a blank frame: buildings and street, not only sky.
-  const colours = new Set<number>();
-  for (let i = 0; i < first.data.length; i += 4 * 97)
-    colours.add((first.data[i]! >> 4) * 256 + (first.data[i + 1]! >> 4) * 16 + (first.data[i + 2]! >> 4));
-  expect(colours.size).toBeGreaterThan(40);
-}, 120_000);
+  return first;
+});
 
 test("walking moves along the street and never enters a house", async () => {
   const page = await open("/testville");
