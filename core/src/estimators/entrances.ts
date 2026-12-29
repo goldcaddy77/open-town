@@ -72,6 +72,8 @@ export interface EntranceInput {
 
 const RAD = Math.PI / 180;
 const MIN_DOOR_GAP_M = 1.8;
+export const MIN_STEP_RISE_M = 0.1;
+export const MAX_STEP_RISE_M = 0.22;
 const closed = (r: Pt[]) =>
   r.length > 1 && r[0]![0] === r.at(-1)![0] && r[0]![1] === r.at(-1)![1] ? r : [...r, r[0]!];
 
@@ -170,7 +172,9 @@ export function estimateDoors(input: EntranceInput): Door[] {
   // Side by side with no sides known (every span null): which door is which home is not known.
   const unknownSides = input.homes.length > 1 && !spanned && input.arrangement !== "stacked";
   const rise = Math.max(0, input.foundation_m);
-  const stepRise = input.step_rise_m ?? 0.18;
+  // A riser outside a walkable range (or not a number) would give no steps or hundreds: clamp it.
+  const asked = Number.isFinite(input.step_rise_m) ? input.step_rise_m! : 0.18;
+  const stepRise = Math.min(MAX_STEP_RISE_M, Math.max(MIN_STEP_RISE_M, asked));
   // A floor within a hand's breadth of the ground needs no step.
   const steps = rise >= 0.1 ? Math.ceil(rise / stepRise - 1e-9) : 0;
   const doors: Door[] = [];
@@ -297,7 +301,8 @@ export function estimateWalks(input: EntranceInput, doors: Door[]): Walk[] {
     let best: { path: Pt[]; share: number; reaches: boolean } | null = null;
     if (near.d <= edge) {
       // The door is already on the sidewalk's side of its edge: the stoop is the whole walk.
-      const ok = clear(start, true);
+      // The stub from the door to the bottom of the stoop keeps its width clear too, not only its end.
+      const ok = valid(door, start) >= 1;
       best = { path: ok ? [door, start] : [door], share: 1, reaches: ok };
     } else {
       for (const shift of [0, 1.5, -1.5, 3, -3, 4.5, -4.5, 6, -6]) {

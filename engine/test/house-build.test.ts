@@ -281,3 +281,92 @@ test("a front window near the corner of a tapered footprint does not land on the
   expect(built.issues.length).toBe(1);
   expect(built.mesh.size).toBe(0);
 });
+
+const partOf = (part: Record<string, unknown>) => ({ part, p, home: "a" });
+const extent = (mesh: { pos: number[] }, axis: 0 | 1 | 2) => {
+  const xs = mesh.pos.filter((_, i) => i % 3 === axis);
+  return [Math.min(...xs), Math.max(...xs)] as const;
+};
+const doorPart = (over: Record<string, unknown> = {}) =>
+  partOf({
+    kind: "door",
+    id: "front.d1",
+    side: "front",
+    u: 2,
+    v: 0,
+    w: 1,
+    h: 2.1,
+    type: "panel",
+    glass: false,
+    sidelights: "none",
+    transom: false,
+    finish: "door",
+    ...over,
+  });
+const build = (parts: unknown[]) =>
+  buildHouse({ ring: RING, bearing_deg: 0, frames, wall_height_m: 5, house: house(parts) })!;
+
+test("a door is built to its size and position, the same twice", () => {
+  const a = build([doorPart()]);
+  const b = build([doorPart()]);
+  expect(a.issues).toEqual([]);
+  // Head, two jambs and the leaf: four rectangles of two triangles.
+  expect(a.mesh.size).toBe(8);
+  // u runs from the street's left (east) end: 2 to 3 m along the front is x = 10 to 9, over a 0.5 m first floor.
+  const [x0, x1] = extent(a.mesh, 0);
+  expect([x0, x1]).toEqual([9, 10].map((x) => expect.closeTo(x, 6)));
+  const [y0, y1] = extent(a.mesh, 1);
+  expect(y0).toBeCloseTo(0.5, 6);
+  expect(y1).toBeCloseTo(2.6, 6);
+  expect(b.mesh.pos).toEqual(a.mesh.pos);
+  expect(b.mesh.col).toEqual(a.mesh.col);
+});
+
+test("sidelights, a transom and glass add their own triangles and stay inside the described width", () => {
+  const built = build([doorPart({ glass: true, sidelights: "both", transom: true })]);
+  expect(built.issues).toEqual([]);
+  // Head, jambs (3); each sidelight and its bar (4); leaf and its glass (2); transom bar and glass (2).
+  expect(built.mesh.size).toBe(11 * 2);
+  const [x0, x1] = extent(built.mesh, 0);
+  expect(x0).toBeCloseTo(9, 6);
+  expect(x1).toBeCloseTo(10, 6);
+  const one = build([doorPart({ sidelights: "left" })]);
+  expect(one.mesh.size).toBe(6 * 2);
+});
+
+test("a garage door under the house has a negative v and a row of glass on request", () => {
+  const garage = (over: Record<string, unknown> = {}) =>
+    partOf({
+      kind: "garage_door",
+      id: "front.g1",
+      side: "front",
+      u: 2,
+      v: -0.5,
+      w: 2.4,
+      h: 2.1,
+      panels: 4,
+      glass_row: false,
+      finish: "garage",
+      ...over,
+    });
+  const plain = build([garage()]);
+  expect(plain.issues).toEqual([]);
+  // Head, two jambs, the slab and three grooves.
+  expect(plain.mesh.size).toBe(7 * 2);
+  expect(extent(plain.mesh, 1)[0]).toBeCloseTo(0, 6);
+  expect(extent(plain.mesh, 1)[1]).toBeCloseTo(2.1 + 0, 6);
+  expect(build([garage({ glass_row: true })]).mesh.size).toBe(8 * 2);
+  expect(build([garage()]).mesh.pos).toEqual(plain.mesh.pos);
+});
+
+test("a door across a corner is refused and listed", () => {
+  // The front wall of the L-shaped footprint jogs at x = 6, which is u = 6.
+  const built = buildHouse({
+    ring: L_RING,
+    bearing_deg: 0,
+    wall_height_m: 5,
+    house: house([doorPart({ id: "front.d1", side: "front", u: 5, w: 1.4 })]),
+  })!;
+  expect(built.mesh.size).toBe(0);
+  expect(built.issues.map((i) => i.code)).toEqual(["door_spans_corner"]);
+});
