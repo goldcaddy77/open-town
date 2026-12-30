@@ -18,13 +18,15 @@ test("a pole outside the area that serves a published building is kept with only
         "building:far:service_drop",
         "pole:in:primary",
         "pole:gone:primary",
-        "pole:edge:primary",
+        "pole:edge2:primary",
       ]),
+      pole("edge2", false, ["building:h1:service_drop", "pole:edge:primary"]),
       pole("gone", false, ["building:far:service_drop"]),
     ],
     new Set(["h1"]),
   );
-  expect(out.get("edge")).toEqual(["building:h1:service_drop", "pole:in:primary", "pole:edge:primary"]);
+  expect(out.get("edge")).toEqual(["building:h1:service_drop", "pole:in:primary", "pole:edge2:primary"]);
+  expect(out.has("gone")).toBe(false);
 });
 
 test("a pole outside the area that serves no published building is left out", () => {
