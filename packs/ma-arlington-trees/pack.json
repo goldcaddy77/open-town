@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-trees",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "layer",
   "title": "Arlington public shade trees",
   "description": "Standing street trees from the town's shade tree layer, drawn by habit and measured size.",
@@ -51,6 +51,7 @@
       },
       "method": "recorded",
       "confidence": "medium",
+      "conflate": { "kind": "tree", "id_stability": "stable", "tree_authority": "census" },
       "render": { "recipe": "tree" },
       "inspect": {
         "title": "{tree.species}",

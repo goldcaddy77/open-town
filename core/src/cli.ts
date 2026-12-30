@@ -82,7 +82,9 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
   const sql = connect(url);
   try {
     const s = await syncPacks(sql, opts.packs, log);
-    log(`sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.links} links`);
+    log(
+      `sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.held.length} held, ${s.links} links`,
+    );
     const out = [];
     for (const t of await towns(sql, opts.town)) {
       const r = await resolveTown(sql, t, log);

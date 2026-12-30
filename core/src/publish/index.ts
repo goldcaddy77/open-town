@@ -112,6 +112,7 @@ interface LayerRow {
   geometry_type: "point" | "line" | "polygon";
   render: ReleaseLayer["render"];
   inspect: ReleaseLayer["inspect"];
+  pack_version_id: string;
 }
 
 interface SourceRow {
@@ -191,9 +192,19 @@ export async function publishTown(
     WHERE tp.town_id = ${townId} AND tp.enabled AND v.status <> 'revoked' ORDER BY tp.precedence DESC, p.name`;
   const versionIds = versions.map((v) => v.id);
   const layers = await sql<LayerRow[]>`
-    SELECT key, title, entity_kind, geometry_type, render, inspect FROM layers
+    SELECT key, title, entity_kind, geometry_type, render, inspect, pack_version_id FROM layers
     WHERE pack_version_id IN ${sql(versionIds)} ORDER BY key`;
-  const drawn = layers.filter((l) => l.render);
+  // One drawn layer set per entity kind: when two packs both render a kind, only the pack with the
+  // highest precedence draws it, so an entity is never published twice.
+  const versionRank = new Map(versionIds.map((id, i) => [id, i]));
+  const winner = new Map<string, LayerRow>();
+  for (const l of layers) {
+    if (!l.render) continue;
+    const cur = winner.get(l.entity_kind);
+    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur.pack_version_id)!)
+      winner.set(l.entity_kind, l);
+  }
+  const drawn = layers.filter((l) => l.render && winner.get(l.entity_kind) === l);
   // Interval claims stay open across a version bump with the source row of the version that wrote
   // them, so licences and credits are read from every standing version of the town's packs.
   const sources =
@@ -313,9 +324,10 @@ export async function publishTown(
             confidence: string;
             source_key: string | null;
             inside: boolean;
+            suppressed: boolean;
           }[]
         >`
-        SELECT e.id, e.stable_key, rg.flags, rg.method, rg.confidence, rg.source_key,
+        SELECT e.id, e.stable_key, e.suppressed_by IS NOT NULL AS suppressed, rg.flags, rg.method, rg.confidence, rg.source_key,
           ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom,
           (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
             ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside
@@ -331,7 +343,7 @@ export async function publishTown(
               AND k LIKE 'building:%'
               AND substring(k from '^building:(.*):[^:]*$') = ANY(${[...areaBuildings]}::text[])))
         ORDER BY e.stable_key`
-      ).filter((r) => !policy.hidden.has(r.id));
+      ).filter((r) => !policy.hidden.has(r.id) && !r.suppressed);
       perLayer[l.key] = rows.length;
       if (!rows.length) continue;
       // A home's street: the line cut to the area, plus the stretch each walk end asks for, in one geometry.

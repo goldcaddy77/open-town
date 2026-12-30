@@ -9,6 +9,7 @@ import {
   type Incoming,
   type IncomingAttr,
   rankCmp,
+  suppressPointOverlaps,
   totals,
 } from "../src/conflation";
 import { minCostAssignment } from "../src/conflation/bipartite";
@@ -758,4 +759,42 @@ test("cannot-link is only recorded for a feature that ended up unmatched", () =>
 test("a base hash agrees with the database's for scalars, and keys are ordered", () => {
   expect(valueHash(2)).not.toBe(valueHash("2"));
   expect(valueHash({ a: 1, b: 2 })).toBe(valueHash({ b: 2, a: 1 }));
+});
+
+test("of trees within 1 m only one is drawn: more facts first, then the lower id, whatever the order", () => {
+  const pts = [
+    { id: "c", x: 0, y: 0, facts: 2 },
+    { id: "a", x: 0.4, y: 0, facts: 2 },
+    { id: "b", x: 0.2, y: 0.1, facts: 5 },
+    { id: "e", x: 10, y: 0, facts: 0 },
+    { id: "d", x: 10, y: 1, facts: 0 },
+  ];
+  const want = [
+    { entity_id: "a", by: "b" },
+    { entity_id: "c", by: "b" },
+    { entity_id: "e", by: "d" },
+  ];
+  expect(suppressPointOverlaps(pts)).toEqual(want);
+  expect(suppressPointOverlaps([...pts].reverse())).toEqual(want);
+  // Exactly 1 m apart still counts as one tree; 1.01 m does not.
+  expect(
+    suppressPointOverlaps([
+      { id: "x", x: 0, y: 0, facts: 1 },
+      { id: "y", x: 1, y: 0, facts: 1 },
+    ]),
+  ).toEqual([{ entity_id: "y", by: "x" }]);
+  expect(
+    suppressPointOverlaps([
+      { id: "x", x: 0, y: 0, facts: 1 },
+      { id: "y", x: 1.01, y: 0, facts: 1 },
+    ]),
+  ).toEqual([]);
+});
+
+test("a record from another source never lands on a hidden duplicate of a spot", () => {
+  // Two entities of one source share a spot; the hidden one is the one nearer to the incoming record.
+  const shown = ent("z-shown", { geom: { type: "point", x: 0, y: 0 } });
+  const hidden = ent("a-hidden", { geom: { type: "point", x: 0.4, y: 0 }, suppressed: true });
+  const r = conflate([tree("scan", "S1", 0.5, 0, { tree_authority: "refiner" })], [hidden, shown]);
+  expect(r.matches.map((m) => m.entity_id)).toEqual(["z-shown"]);
 });

@@ -2,10 +2,14 @@
 // the town's entities, claims, aliases and lineage are read back. Needs a database
 // (OPENTOWN_TEST_DATABASE_URL); the pure rules are covered in conflation.test.ts.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type Chunk, ReleaseManifest } from "@opentown/contracts";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { publishTown } from "../src/publish";
+import { resolveTown } from "../src/resolve";
+import { localStore } from "../src/store";
 import { syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -58,9 +62,11 @@ interface PackDef {
   attrs: { key: string; from: string; type: "number" | "string" }[];
   /** The attributes this pack registers; a key may be registered by one pack only (default: all it maps). */
   defines?: { key: string; from: string; type: "number" | "string" }[];
-  conflate: Record<string, unknown>;
+  /** Absent: the layer is written as it was before matching existed. */
+  conflate?: Record<string, unknown>;
   features: Feature[];
   geometry_as_of?: string;
+  render?: Record<string, unknown>;
 }
 
 function writePack(root: string, p: PackDef) {
@@ -109,6 +115,7 @@ function writePack(root: string, p: PackDef) {
           method: p.method,
           geometry_as_of: p.geometry_as_of,
           conflate: p.conflate,
+          render: p.render,
         },
       ],
     }),
@@ -434,4 +441,203 @@ test("the same packs ingested again in a fresh database give the same lineage an
   } finally {
     await again.drop();
   }
+});
+
+// ---- one real tree is one tree, whichever list it comes from ----
+const stand = (kind: string, ns: string) => ({
+  name: `zz-${kind}-${ns}`,
+  precedence: 50,
+  source: ns,
+  layer: ns,
+  entity_kind: kind,
+  geometry: "point" as const,
+  method: "recorded",
+  render: { recipe: "tree" },
+  attrs: [
+    { key: `${kind}.species`, from: "sp", type: "string" as const },
+    { key: `${kind}.height_m`, from: "h", type: "number" as const },
+  ],
+  conflate: { kind: "tree", id_stability: "stable", accuracy_m: 1, tree_authority: "census" },
+});
+
+/** Every row of the kinds' trees as the database holds them, for a before and after comparison. */
+async function tableRows(kind: string) {
+  const q = (text: string) => db.sql.unsafe(text).then((r) => r.map((x) => x.j));
+  const ofKind = `(SELECT id FROM entities WHERE kind = '${kind}')`;
+  return {
+    entities: await q(`SELECT to_jsonb(x) AS j FROM entities x WHERE kind = '${kind}' ORDER BY id`),
+    aliases: await q(
+      `SELECT to_jsonb(x) AS j FROM entity_aliases x WHERE entity_id IN ${ofKind} ORDER BY id`,
+    ),
+    lineage: await q(
+      `SELECT to_jsonb(x) AS j FROM entity_lineage x WHERE from_entity_id IN ${ofKind} ORDER BY from_entity_id, to_entity_id, kind`,
+    ),
+    outlines: await q(
+      `SELECT to_jsonb(x) - 'geom' AS j FROM geometry_claims x WHERE entity_id IN ${ofKind} ORDER BY id`,
+    ),
+    outline_retractions: await q(
+      `SELECT to_jsonb(x) AS j FROM geometry_claim_retractions x WHERE geometry_claim_id IN
+        (SELECT id FROM geometry_claims WHERE entity_id IN ${ofKind}) ORDER BY geometry_claim_id`,
+    ),
+    claims: await q(`SELECT to_jsonb(x) AS j FROM claims x WHERE entity_id IN ${ofKind} ORDER BY id`),
+    claim_retractions: await q(
+      `SELECT to_jsonb(x) AS j FROM claim_retractions x WHERE claim_id IN
+        (SELECT id FROM claims WHERE entity_id IN ${ofKind}) ORDER BY claim_id`,
+    ),
+  };
+}
+
+test("trees written before intervals are matched, not written again, when the pack turns matching on", async () => {
+  const feats: Feature[] = [
+    { id: "L1", geometry: point(0, -100), props: { sp: "Acer", h: 9 } },
+    { id: "L2", geometry: point(10, -100), props: { sp: "Quercus", h: 12 } },
+    { id: "L3", geometry: point(20, -100), props: { sp: "Ulmus", h: 15 } },
+  ];
+  const pack = (version: string, conflate?: Record<string, unknown>): PackDef => ({
+    ...stand("ltree", "ltrees"),
+    version,
+    conflate,
+    features: feats,
+  });
+  await sync(pack("1.0.0"));
+  // The town as it stood before intervals: no row says when it was asserted.
+  // The rows then carry no interval, no source namespace, no record id and no hashes: only the source
+  // and layer rows say where they came from. The tables refuse updates, so the guards step aside in one transaction.
+  await db.sql.begin(async (tx) => {
+    for (const t of ["claims", "geometry_claims"])
+      await tx.unsafe(`ALTER TABLE ${t} DISABLE TRIGGER ${t}_append_only`);
+    await tx`UPDATE geometry_claims SET asserted_seq = NULL, source_namespace = NULL, external_id = NULL,
+      canonical_geom_hash = NULL WHERE entity_id IN (SELECT id FROM entities WHERE kind = 'ltree')`;
+    await tx`UPDATE claims SET asserted_seq = NULL, source_namespace = NULL, external_id = NULL,
+      value_hash = NULL WHERE entity_id IN (SELECT id FROM entities WHERE kind = 'ltree')`;
+    for (const t of ["claims", "geometry_claims"])
+      await tx.unsafe(`ALTER TABLE ${t} ENABLE TRIGGER ${t}_append_only`);
+  });
+  const before = await db.sql`SELECT id FROM entities WHERE kind = 'ltree' ORDER BY id`;
+  expect(before.length).toBe(3);
+
+  const r = await sync(pack("1.0.1", stand("ltree", "ltrees").conflate));
+  const counts = countsOf(r, "zz-ltree-ltrees");
+  expect(counts.ltrees_net_new).toBe(0);
+  const after = await db.sql`SELECT id FROM entities WHERE kind = 'ltree' ORDER BY id`;
+  expect(after.map((e) => e.id)).toEqual(before.map((e) => e.id));
+  const aliases = await db.sql`SELECT entity_id FROM entity_aliases WHERE detached_at IS NULL
+    AND entity_id IN (SELECT id FROM entities WHERE kind = 'ltree') ORDER BY entity_id`;
+  expect(aliases.map((a) => a.entity_id)).toEqual(before.map((e) => e.id));
+  // Each matched tree wrote its outline again under the new version, so it still stands once that one is active.
+  const [written] = await db.sql`SELECT count(DISTINCT g.entity_id)::int AS n FROM geometry_claims g
+    JOIN entities e ON e.id = g.entity_id AND e.kind = 'ltree' WHERE g.asserted_seq IS NOT NULL`;
+  expect(written!.n).toBe(3);
+  await resolveTown(db.sql, TOWN);
+  const [drawn] = await db.sql`SELECT count(*)::int AS n FROM resolved_geometry rg
+    JOIN entities e ON e.id = rg.entity_id AND e.kind = 'ltree'`;
+  expect(drawn!.n).toBe(3);
+});
+
+test("two sources and two records of one source on one spot publish no two trees within 1 m, and a new version changes no row", async () => {
+  const a = (version: string): PackDef => ({
+    ...stand("dtree", "dsrc"),
+    name: "zz-dtree-a-src",
+    version,
+    precedence: 80,
+    features: [
+      { id: "A1", geometry: point(0, 70), props: { sp: "Acer", h: 9 } },
+      // The same spot, from the same list, with nothing known about it.
+      { id: "A2", geometry: point(0, 70) },
+      { id: "A3", geometry: point(20, 70), props: { sp: "Ulmus", h: 15 } },
+    ],
+  });
+  const b = (version: string): PackDef => ({
+    ...stand("dtree", "dscan"),
+    name: "zz-dtree-b-scan",
+    version,
+    precedence: 40,
+    defines: [],
+    attrs: [],
+    features: [
+      // Within 1 m of the spot above: the same tree, found by a second list.
+      { id: "B1", geometry: point(0.3, 70.2) },
+      { id: "B2", geometry: point(40, 70) },
+    ],
+  });
+  const r = await sync(a("1.0.0"), b("1.0.0"));
+  const trees = await db.sql`SELECT stable_key AS k, suppressed_by IS NOT NULL AS hidden FROM entities
+    WHERE kind = 'dtree' ORDER BY stable_key`;
+  // One entity per record of the town's own list, one for the second list's far tree; its near one is the same tree.
+  expect(trees.map((t) => [t.k, t.hidden])).toEqual([
+    ["A1", false],
+    ["A2", true],
+    ["A3", false],
+    ["B2", false],
+  ]);
+  expect(countsOf(r, "zz-dtree-b-scan").dscan_suppressed_overlap).toBe(1);
+  const pairs = (where: string) =>
+    db.sql
+      .unsafe(
+        `SELECT count(*)::int AS n FROM entities a JOIN entities b ON a.id < b.id AND b.kind = 'dtree'
+        JOIN geometry_claims ga ON ga.entity_id = a.id JOIN geometry_claims gb ON gb.entity_id = b.id
+        WHERE a.kind = 'dtree' AND ST_DWithin(ga.geom::geography, gb.geom::geography, 1) ${where}`,
+      )
+      .then((x) => x[0]!.n as number);
+  expect(await pairs("")).toBe(1);
+  expect(await pairs("AND a.suppressed_by IS NULL AND b.suppressed_by IS NULL")).toBe(0);
+
+  // What the town publishes: the hidden record is left out, and no two drawn trees stand within 1 m.
+  await resolveTown(db.sql, TOWN);
+  const out = mkdtempSync(join(tmpdir(), "opentown-conflate-out-"));
+  made.push(out);
+  await publishTown(db.sql, TOWN, localStore(out));
+  const read = (f: string) => JSON.parse(readFileSync(join(out, f), "utf8"));
+  const manifest = ReleaseManifest.parse(read(`data/${read("data/testville/live.json").manifest.url}`));
+  const drawn = manifest.chunks.flatMap((c) =>
+    ["dsrc", "dscan"].flatMap((key) =>
+      c.layers[key] ? (read(`data/${c.layers[key].url}`) as Chunk).features : [],
+    ),
+  );
+  const ids = new Map(
+    (await db.sql`SELECT id::text AS id, stable_key AS k FROM entities WHERE kind = 'dtree'`).map((e) => [
+      e.id,
+      e.k,
+    ]),
+  );
+  expect(drawn.map((f) => ids.get(f.properties._id as string)).sort()).toEqual(["A1", "A3", "B2"]);
+  const ll2m = (c: number[]) => [
+    (c[0]! - LON0) * M_LAT * Math.cos((LAT0 * Math.PI) / 180),
+    (c[1]! - LAT0) * M_LAT,
+  ];
+  const at = drawn.map((f) => ll2m((f.geometry as { coordinates: number[] }).coordinates));
+  for (let i = 0; i < at.length; i++)
+    for (let j = i + 1; j < at.length; j++)
+      expect(Math.hypot(at[i]![0]! - at[j]![0]!, at[i]![1]! - at[j]![1]!)).toBeGreaterThan(1);
+
+  const rows = await tableRows("dtree");
+  const again = await sync(a("1.0.1"), b("1.0.1"));
+  expect(again.held).toEqual([]);
+  expect(await tableRows("dtree")).toEqual(rows);
+});
+
+test("a pack that would double the trees the town has from its source writes nothing and is named", async () => {
+  const pack = (version: string, n: number): PackDef => ({
+    ...stand("htree", "htrees"),
+    version,
+    features: Array.from({ length: n }, (_, i) => ({
+      id: `H${i + 1}`,
+      geometry: point(10 * i, -150),
+      props: { sp: "Acer", h: 9 },
+    })),
+  });
+  await sync(pack("1.0.0", 3));
+  const rows = await tableRows("htree");
+  expect(rows.entities.length).toBe(3);
+  // The next version keeps the three and adds four the town does not have.
+  const r = await sync(pack("1.0.1", 7));
+  expect(r.ingested.find((i) => i.pack === "zz-htree-htrees")).toBeUndefined();
+  expect(r.held.map((h) => [h.pack, h.layer, h.minted, h.matched])).toEqual([
+    ["zz-htree-htrees", "htrees", 4, 3],
+  ]);
+  expect(await tableRows("htree")).toEqual(rows);
+  // The town stays on the version it had: the held one is not the pack's active version.
+  const [on] = await db.sql`SELECT v.version, v.status FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+    JOIN pack_versions v ON v.id = tp.active_version_id WHERE p.name = 'zz-htree-htrees'`;
+  expect(on).toMatchObject({ version: "1.0.0", status: "active" });
 });

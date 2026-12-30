@@ -1,5 +1,7 @@
 // Sync: install every pack found in the pack directories, then ingest whatever each town has not
 // ingested yet, then link. Idempotent: a second run with nothing changed does nothing.
+
+import { HeldSync } from "./conflation/store";
 import type { Sql } from "./db";
 import { ingestPackForTown, linkTown } from "./ingest";
 import { attachWidePack, installPack } from "./install";
@@ -9,6 +11,8 @@ export interface SyncResult {
   installed: string[];
   ingested: { town: string; pack: string; counts: Record<string, number> }[];
   links: number;
+  /** Packs a town did not take this time: a version that would double what it already has. Nothing of them was written. */
+  held: { town: string; pack: string; layer: string; minted: number; matched: number; message: string }[];
 }
 
 export async function syncPacks(
@@ -19,6 +23,13 @@ export async function syncPacks(
   const packs = installOrder(discoverPacks(roots));
   const byName = new Map<string, LoadedPack>(packs.map((p) => [p.manifest.name, p]));
   const installed: string[] = [];
+  // What each town stood on before this run, so a version that is held can be put back.
+  const standing = new Map(
+    (
+      await sql<{ town_id: string; pack_id: string; active_version_id: string }[]>`
+        SELECT town_id, pack_id, active_version_id FROM town_packs`
+    ).map((r) => [`${r.town_id}\u0000${r.pack_id}`, r.active_version_id]),
+  );
   for (const p of packs) {
     const r = await installPack(sql, p);
     if (r.created) {
@@ -28,6 +39,7 @@ export async function syncPacks(
     if (p.manifest.applies_to) await attachWidePack(sql, r, p.manifest);
   }
   const ingested: SyncResult["ingested"] = [];
+  const held: SyncResult["held"] = [];
   let links = 0;
   const towns = await sql<{ id: string; town_pack: string }[]>`
     SELECT t.id, p.name AS town_pack FROM towns t JOIN pack_versions v ON v.id = t.town_pack_version_id
@@ -49,14 +61,30 @@ export async function syncPacks(
       const p = byName.get(a.name);
       if (!p) continue;
       if (p.manifest.version !== a.version) continue;
-      const counts = await ingestPackForTown({
-        sql,
-        townId: t.id,
-        versionId: a.version_id,
-        manifest: p.manifest,
-        packDir: p.dir,
-        log: (m) => log(`${t.id} ${a.name}: ${m}`),
-      });
+      let counts: Record<string, number>;
+      try {
+        counts = await ingestPackForTown({
+          sql,
+          townId: t.id,
+          versionId: a.version_id,
+          manifest: p.manifest,
+          packDir: p.dir,
+          log: (m) => log(`${t.id} ${a.name}: ${m}`),
+        });
+      } catch (e) {
+        if (!(e instanceof HeldSync)) throw e;
+        held.push({
+          town: t.id,
+          pack: a.name,
+          layer: e.layer,
+          minted: e.minted,
+          matched: e.matched,
+          message: e.message,
+        });
+        log(`${t.id} ${a.name}: ${e.message}`);
+        await restoreHeld(sql, t.id, a.version_id, standing);
+        continue;
+      }
       if (Object.keys(counts).length) ingested.push({ town: t.id, pack: a.name, counts });
     }
     // Fresh rows leave the planner blind; without this the link join on a new database picks a
@@ -66,7 +94,26 @@ export async function syncPacks(
         geometry_claim_retractions, entity_link_retractions`;
     links += await linkTown(sql, t.id);
   }
-  return { installed, ingested, links };
+  return { installed, ingested, links, held };
+}
+
+/**
+ * A held version was installed and made active before it was ingested; ingest wrote nothing, so the town
+ * goes back to the version it stood on. The held version stops being the pack's active one once no town
+ * is left on it, and stays installed, so the next sync does not pick it up again.
+ */
+async function restoreHeld(sql: Sql, townId: string, heldId: string, standing: Map<string, string>) {
+  const [v] = await sql<{ pack_id: string }[]>`SELECT pack_id FROM pack_versions WHERE id = ${heldId}`;
+  const prev = v ? standing.get(`${townId}\u0000${v.pack_id}`) : undefined;
+  if (!v || !prev || prev === heldId) return;
+  await sql.begin(async (tx) => {
+    await tx`UPDATE town_packs SET active_version_id = ${prev} WHERE town_id = ${townId} AND pack_id = ${v.pack_id}
+      AND active_version_id = ${heldId}`;
+    const [still] = await tx`SELECT 1 FROM town_packs WHERE active_version_id = ${heldId} LIMIT 1`;
+    if (still) return;
+    await tx`UPDATE pack_versions SET status = 'installed' WHERE id = ${heldId} AND status = 'active'`;
+    await tx`UPDATE pack_versions SET status = 'active' WHERE id = ${prev} AND status = 'installed'`;
+  });
 }
 
 /** Withdraws a pack version: its claims stop counting, and the pack falls back to its newest earlier version. */
