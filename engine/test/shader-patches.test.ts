@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import * as THREE from "three";
-import { wireMaterial } from "../src/recipes/prop";
 import { chunkDepthMaterial, chunkMaterial } from "../src/render/chunk-mesh";
 import { sharedUniforms, withSeqFilter } from "../src/render/shared";
+import { wireMaterial } from "../src/render/wire";
 
 // These run each onBeforeCompile patch against three's own shader text, not a stand-in. A patch whose
 // target text three moved or renamed would otherwise change nothing and fail silently.
@@ -25,15 +25,19 @@ test("three's lambert shader still has every target the building colour patch re
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
   expect(sh.vertexShader).toContain("vVersion = aVersionIdx;");
   expect(sh.fragmentShader).toContain("uniform highp sampler2D uColor;");
-  expect(sh.fragmentShader).toContain("if (!versionVisible(t)) discard;");
+  expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
+  expect(sh.fragmentShader).not.toContain("discard");
   expect(sh.fragmentShader).not.toContain("#include <map_fragment>");
 });
 
-test("three's depth shader still has the main() the shadow depth patch wraps", () => {
+test("three's depth vertex shader still has the includes the shadow depth patch targets", () => {
   const sh = shaderOf(THREE.ShaderLib.depth);
+  expect(sh.vertexShader).toContain("#include <common>");
+  expect(sh.vertexShader).toContain("#include <begin_vertex>");
   run(chunkDepthMaterial({ time: new THREE.Texture(), seq: { value: 1 }, era: { value: 1 } }), sh);
-  expect(sh.vertexShader).toContain("vVersion = aVersionIdx;");
-  expect(sh.fragmentShader).toContain("if (!versionVisible(versionAt(vVersion))) discard;");
+  expect(sh.vertexShader).toContain("in uint aVersionIdx");
+  expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
+  expect(sh.fragmentShader).not.toContain("discard");
 });
 
 test("the seq filter finds main() in three's lambert fragment shader", () => {

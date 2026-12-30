@@ -17,11 +17,11 @@ import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
 import { type Built, recipes } from "./recipes";
-import { setWireView } from "./recipes/prop";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
+import { setWireView } from "./render/wire";
 import { sunPosition } from "./sun";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */

@@ -3,6 +3,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
+import { pixelSpanM, WIRE_RADIUS_M, wireMaterial } from "../render/wire";
 import { type Built, defineRecipe, num, pointOf, type RecipeContext } from "./types";
 
 /** What a feature says about its hardware; a kit that ignores a field just does not draw it. */
@@ -140,14 +141,8 @@ function text(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: s
 const MATERIAL_COLOR: Record<string, string> = { wood: "#6b5a4a", steel: "#5d6168", concrete: "#9a9a94" };
 
 const WIRE_SEGMENTS = 8;
-export const WIRE_RADIUS_M = 0.03;
 const WIRE_SPACING_M = 0.4;
 export const WIRE_HIDE_M = 150;
-
-/** Metres one canvas pixel spans at `distance`, for a canvas `heightPx` high and a vertical view of `fovDeg`. */
-export function pixelSpanM(distance: number, heightPx: number, fovDeg: number): number {
-  return (2 * distance * Math.tan((fovDeg * Math.PI) / 360)) / heightPx;
-}
 
 /** Thinnest the three-sided tube ever looks: its altitude, 1.5 radii, seen from straight along the sides. */
 export const WIRE_THICKNESS_M = 1.5 * WIRE_RADIUS_M;
@@ -160,51 +155,6 @@ export function wireDrawnWidthM(distance: number, heightPx: number, fovDeg: numb
 /** How much of the wire's colour shows: 1 while it is a pixel or thicker, else the share of a pixel it would cover. */
 export function wireStrength(distance: number, heightPx: number, fovDeg: number): number {
   return WIRE_THICKNESS_M / wireDrawnWidthM(distance, heightPx, fovDeg);
-}
-
-/** Shared by every wire material; the viewer sets it from the canvas and camera. */
-const wireView = {
-  pixelPerM: { value: pixelSpanM(1, 1170, 60) },
-};
-
-/** Tell the wires the canvas height in drawing-buffer pixels and the camera's vertical view in degrees. */
-export function setWireView(heightPx: number, fovDeg: number): void {
-  wireView.pixelPerM.value = pixelSpanM(1, Math.max(1, heightPx), fovDeg);
-}
-
-/** A wire material that thickens each vertex to one pixel and fades its alpha by the share of a pixel it covers (same maths as above). */
-export function wireMaterial(): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ color: "#1d1d1f", transparent: true, depthWrite: false });
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.wirePx = wireView.pixelPerM;
-    sh.vertexShader = sh.vertexShader
-      .replace(
-        "#include <common>",
-        `#include <common>
-attribute vec3 wireEdge;
-uniform float wirePx;
-varying float vWireStrength;`,
-      )
-      .replace(
-        "#include <begin_vertex>",
-        `#include <begin_vertex>
-{
-  float r = ${WIRE_RADIUS_M.toFixed(4)};
-  vec3 centre = position - wireEdge * r;
-  float px = distance(cameraPosition, (modelMatrix * vec4(centre, 1.0)).xyz) * wirePx;
-  float scale = max(1.0, px / (1.5 * r));
-  transformed += wireEdge * r * (scale - 1.0);
-  vWireStrength = 1.0 / scale;
-}`,
-      );
-    sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nvarying float vWireStrength;")
-      .replace(
-        "#include <alphamap_fragment>",
-        "#include <alphamap_fragment>\n  diffuseColor.a *= vWireStrength;",
-      );
-  };
-  return m;
 }
 
 /** Height of a span at fraction t: the chord less a parabola whose lowest point is `sag` below it. */

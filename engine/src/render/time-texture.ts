@@ -103,3 +103,15 @@ bool versionVisible(highp uvec4 t) {
   return uSeq >= t.x && uSeq < t.y && level >= ((t.w >> 8u) & 255u);
 }
 `;
+
+/**
+ * The time test in the vertex shader, shared by the colour and shadow materials: a version outside
+ * [born_seq, died_seq) (or above the era) puts every vertex at one point outside the view, so no triangle is drawn.
+ * Place it after `begin_vertex`; it needs TIME_FILTER_GLSL and the aVersionIdx attribute.
+ */
+export const VERTEX_TIME_TEST = /* glsl */ `
+  if (!versionVisible(versionAt(aVersionIdx))) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+`;
