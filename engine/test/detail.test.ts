@@ -1,6 +1,19 @@
 // Levels of detail and the budget table, counted on the street scene with no browser.
 import { expect, test } from "bun:test";
-import { BUDGET, budgetRows, countScene, HYSTERESIS_M, houseGroups, levelAt, SMALL } from "../src/scene";
+import {
+  BUDGET,
+  budgetRows,
+  countScene,
+  frameRates,
+  geometryMemory,
+  HYSTERESIS_M,
+  houseGroups,
+  levelAt,
+  perfText,
+  SMALL,
+  splitTriangles,
+  textureMemory,
+} from "../src/scene";
 import { loadScene } from "./scenes";
 
 test("levels start at 60 m and 150 m, with ten metres of hysteresis", () => {
@@ -59,23 +72,26 @@ test("budgetRows lists every row of the table, phone and desktop limits, min and
     "tasks over 50 ms",
     "draw calls, phone",
     "triangles, phone",
+    "triangles, shadow pass",
     "triangles per home, L0",
     "triangles per home, L1",
     "triangles per home, L2",
     "geometry memory (MB)",
     "texture memory (MB)",
-    "frame rate (fps)",
+    "first frame shader compile (ms)",
+    "frame rate, middle (fps)",
+    "frame rate, slowest 5% (fps)",
   ]);
   const limit = (rows: ReturnType<typeof budgetRows>, name: string) => rows.find((r) => r.row === name)!;
   expect(limit(budgetRows({}, false), "draw calls, desktop").limit).toBe(250);
   expect(limit(none, "draw calls, phone").limit).toBe(120);
-  const m = budgetRows({ drawCalls: 121, fps: 29, longTasksOver50: 0, detailAllS: 10 }, true);
+  const m = budgetRows({ drawCalls: 121, fpsMiddle: 29, longTasksOver50: 0, detailAllS: 10 }, true);
   expect(limit(m, "draw calls, phone").ok).toBe(false);
-  expect(limit(m, "frame rate (fps)").ok).toBe(false);
-  expect(limit(m, "frame rate (fps)").kind).toBe("min");
+  expect(limit(m, "frame rate, middle (fps)").ok).toBe(false);
+  expect(limit(m, "frame rate, middle (fps)").kind).toBe("min");
   expect(limit(m, "tasks over 50 ms").ok).toBe(true);
   expect(limit(m, "full detail, everything (s)").ok).toBe(true);
-  expect(limit(budgetRows({ fps: 30 }, true), "frame rate (fps)").ok).toBe(true);
+  expect(limit(budgetRows({ fpsMiddle: 30 }, true), "frame rate, middle (fps)").ok).toBe(true);
 });
 
 test("level 1 draws a window, door and garage door as one card each, and drops small parts and rails", () => {
@@ -101,4 +117,117 @@ test("level 1 draws a window, door and garage door as one card each, and drops s
       if (a > 0) expect(b).toBeLessThan(a);
     }
   }
+});
+
+const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1e-5);
+
+test("texture memory counts uploaded bytes, says whether render targets are in, and is null when unreadable", () => {
+  // 1024 x 1024 RGBA with a full mip chain is 4 MB and a third.
+  const image = textureMemory([{ width: 1024, height: 1024, bytesPerPixel: 4, mips: true }])!;
+  near(image.mb, (4 * 4) / 3);
+  expect(image.note).toBe("images only");
+  // A 2048 square depth map and a 390 x 780 buffer at four samples, both targets.
+  const all = textureMemory([
+    { width: 2048, height: 2048, bytesPerPixel: 4, target: true },
+    { width: 390, height: 780, bytesPerPixel: 8, samples: 4, target: true },
+  ])!;
+  near(all.mb, 16 + (390 * 780 * 8 * 4) / 1048576);
+  expect(all.note).toBe("images and render targets");
+  expect(textureMemory([{ width: 64, height: 64, bytesPerPixel: 4, layers: 6 }])!.mb).toBe(
+    (64 * 64 * 4 * 6) / 1048576,
+  );
+  expect(textureMemory([{ width: Number.NaN, height: 8, bytesPerPixel: 4 }])).toBeNull();
+  expect(
+    textureMemory([
+      { width: 8, height: 8, bytesPerPixel: 4 },
+      { width: 0, height: 8, bytesPerPixel: 4 },
+    ]),
+  ).toBeNull();
+  expect(
+    budgetRows({ textureMb: 75, textureNote: "images only" }, true).find(
+      (r) => r.row === "texture memory (MB)",
+    ),
+  ).toMatchObject({
+    value: 75,
+    ok: false,
+    note: "images only",
+  });
+  expect(budgetRows({}, true).find((r) => r.row === "texture memory (MB)")!.value).toBeNull();
+});
+
+test("geometry memory adds every buffer, and is null when one cannot be read", () => {
+  // 1,048,576 float positions of 3 values, and 3 million 32-bit indices.
+  near(
+    geometryMemory([
+      { count: 1_048_576, itemSize: 3, bytesPer: 4 },
+      { count: 3_145_728, itemSize: 1, bytesPer: 4 },
+    ])!,
+    12 + 12,
+  );
+  expect(geometryMemory([])).toBe(0);
+  expect(geometryMemory([{ count: Number.NaN, itemSize: 3, bytesPer: 4 }])).toBeNull();
+});
+
+test("the shadow pass is split out of the triangle count", () => {
+  expect(splitTriangles(379_080, false, null)).toEqual({ picture: 379_080, shadow: null });
+  expect(splitTriangles(474_702, true, 379_080)).toEqual({ picture: 379_080, shadow: 95_622 });
+  expect(splitTriangles(474_702, true, null)).toEqual({ picture: null, shadow: null });
+  expect(splitTriangles(100, true, 120)).toEqual({ picture: 120, shadow: 0 });
+  const rows = budgetRows({ triangles: 379_080, shadowTriangles: 95_622 }, true);
+  expect(rows.find((r) => r.row === "triangles, phone")).toMatchObject({ value: 379_080, ok: false });
+  expect(rows.find((r) => r.row === "triangles, shadow pass")).toMatchObject({
+    value: 95_622,
+    limit: null,
+    ok: null,
+  });
+  expect(budgetRows({}, true).find((r) => r.row === "triangles, shadow pass")!.value).toBeNull();
+});
+
+test("frame rate is the middle frame and the slowest 5% over the last ten seconds", () => {
+  // 100 frames: 95 of 20 ms and 5 of 100 ms, all inside the window.
+  const frames = [
+    ...Array.from({ length: 95 }, (_, i) => ({ at: 1000 + i * 20, ms: 20 })),
+    ...Array.from({ length: 5 }, (_, i) => ({ at: 3000 + i * 100, ms: 100 })),
+  ];
+  const r = frameRates(frames, 4000)!;
+  expect(r.middle).toBe(50);
+  expect(r.slow).toBe(10);
+  // A frame older than ten seconds is left out.
+  const old = frameRates([{ at: 0, ms: 500 }, ...frames], 10_500)!;
+  expect(old.middle).toBe(50);
+  expect(frameRates([{ at: 0, ms: 500 }], 20_000)).toBeNull();
+  expect(frameRates([], 1000)).toBeNull();
+  expect(frameRates([{ at: 5, ms: Number.NaN }], 10)).toBeNull();
+  const row = budgetRows({ fpsMiddle: 50, fpsSlow: 19 }, true).find(
+    (x) => x.row === "frame rate, slowest 5% (fps)",
+  )!;
+  expect(row.ok).toBe(false);
+  expect(row.kind).toBe("min");
+});
+
+test("first frame compile time and triangles per home fill their rows", () => {
+  const rows = budgetRows({ compileMs: 1200, homeTriangles: [11_000, 1_600, 150] }, true);
+  const get = (n: string) => rows.find((r) => r.row === n)!;
+  expect(get("first frame shader compile (ms)")).toMatchObject({ value: 1200, ok: false });
+  expect(get("triangles per home, L0").value).toBe(11_000);
+  expect(get("triangles per home, L1").ok).toBe(false);
+  expect(get("triangles per home, L2").ok).toBe(true);
+  expect(get("geometry memory (MB)").value).toBeNull();
+});
+
+test("the copied text names the device and pixel ratio, and says not measured for a missing value", () => {
+  const text = perfText(
+    budgetRows({ compileMs: 800, triangles: 1000, textureMb: 20.25, textureNote: "images only" }, true),
+    {
+      name: "Test phone",
+      pixelRatio: 3,
+    },
+  );
+  const lines = text.split("\n");
+  expect(lines[0]).toBe("Test phone, pixel ratio 3");
+  expect(lines).toContain("first frame shader compile (ms): 800 of 1000");
+  expect(lines).toContain("texture memory (MB): 20.3 of 24 (images only)");
+  expect(lines).toContain("triangles, shadow pass: not measured");
+  expect(lines).toContain("geometry memory (MB): not measured of 48");
+  expect(lines.length).toBe(1 + budgetRows({}, true).length);
 });

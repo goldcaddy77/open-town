@@ -121,6 +121,14 @@ export class HouseLevels extends THREE.LOD {
     }));
   }
 
+  /** The most triangles any one house has at each level, 0 to 2. */
+  worstHome(): [number, number, number] {
+    const worst: [number, number, number] = [0, 0, 0];
+    for (const h of this.houses)
+      for (const l of [0, 1, 2] as const) worst[l] = Math.max(worst[l], h.built[l].mesh.size);
+    return worst;
+  }
+
   /** The level each house is drawn at now, in input order. */
   drawnLevels(): (Level | null)[] {
     return [...this.current];

@@ -39,6 +39,10 @@ export const BUDGET = {
   geometry_mb: 48,
   texture_mb: 24,
   fps: { floor: 30, target: 50 },
+  /** The slowest 5% of frames: a walk may dip, but not below this. */
+  fps_slow: 20,
+  /** Compiling and linking every shader on the first frame, milliseconds. */
+  compile_ms: 1000,
 } as const;
 
 export interface SceneCounts {
@@ -85,12 +89,23 @@ export interface Measured {
   homeTriangles?: [number, number, number];
   geometryMb?: number;
   textureMb?: number;
-  fps?: number;
+  /** What the texture count holds, shown beside it. */
+  textureNote?: string;
+  /** Triangles the shadow pass drew; the picture's own count is `triangles`. */
+  shadowTriangles?: number;
+  /** Milliseconds compiling and linking shaders on the first frame. */
+  compileMs?: number;
+  /** Frame rate while moving, over the last ten seconds: the middle frame and the slowest 5%. */
+  fpsMiddle?: number;
+  fpsSlow?: number;
 }
 export interface BudgetRow {
   row: string;
   value: number | null;
-  limit: number;
+  /** Null on a row that is only reported, with no budget. */
+  limit: number | null;
+  /** Said beside the value, where it needs a word. */
+  note?: string;
   /** "min" rows (frame rate) must stay at or above the limit, the others at or under. */
   kind: "max" | "min";
   ok: boolean | null;
@@ -99,12 +114,19 @@ export interface BudgetRow {
 /** One row per line of the budget table; null where it was not measured. */
 export function budgetRows(m: Measured, phone: boolean): BudgetRow[] {
   const side = phone ? "phone" : "desktop";
-  const row = (name: string, value: number | undefined, limit: number, kind: "max" | "min" = "max") => ({
+  const row = (
+    name: string,
+    value: number | undefined,
+    limit: number | null,
+    kind: "max" | "min" = "max",
+    note?: string,
+  ): BudgetRow => ({
     row: name,
     value: value ?? null,
     limit,
+    ...(note ? { note } : {}),
     kind,
-    ok: value === undefined ? null : kind === "max" ? value <= limit : value >= limit,
+    ok: value === undefined || limit === null ? null : kind === "max" ? value <= limit : value >= limit,
   });
   return [
     row("transfer, first view (KB)", m.transferFirstKb, BUDGET.transfer_first_mb * 1024),
@@ -115,12 +137,121 @@ export function budgetRows(m: Measured, phone: boolean): BudgetRow[] {
     row("full detail, everything (s)", m.detailAllS, BUDGET.detail_all_s),
     row("tasks over 50 ms", m.longTasksOver50, 0),
     row(`draw calls, ${side}`, m.drawCalls, BUDGET.draw_calls[side]),
-    row(`triangles, ${side}`, m.triangles, BUDGET.triangles[side]),
+    row(`triangles, ${side}`, m.triangles, BUDGET.triangles[side], "max", "picture, without shadows"),
+    row("triangles, shadow pass", m.shadowTriangles, null),
     ...([0, 1, 2] as const).map((l) =>
       row(`triangles per home, L${l}`, m.homeTriangles?.[l], BUDGET.home_triangles[l]),
     ),
     row("geometry memory (MB)", m.geometryMb, BUDGET.geometry_mb),
-    row("texture memory (MB)", m.textureMb, BUDGET.texture_mb),
-    row("frame rate (fps)", m.fps, BUDGET.fps.floor, "min"),
+    row("texture memory (MB)", m.textureMb, BUDGET.texture_mb, "max", m.textureNote),
+    row("first frame shader compile (ms)", m.compileMs, BUDGET.compile_ms),
+    row("frame rate, middle (fps)", m.fpsMiddle, BUDGET.fps.floor, "min"),
+    row("frame rate, slowest 5% (fps)", m.fpsSlow, BUDGET.fps_slow, "min"),
   ];
+}
+
+const MB = 1024 * 1024;
+
+/** One texture or render target as the page uploads it: size, bytes a pixel, and whether it has mip levels. */
+export interface TextureDesc {
+  width: number;
+  height: number;
+  bytesPerPixel: number;
+  mips?: boolean;
+  /** Layers or faces (a cube map has 6). */
+  layers?: number;
+  /** Multisample count of a render buffer. */
+  samples?: number;
+  /** A render target, not an image. */
+  target?: boolean;
+}
+
+/** Bytes of one texture; null when its size could not be read. A full mip chain adds a third. */
+export function textureBytes(t: TextureDesc): number | null {
+  const ok = [t.width, t.height, t.bytesPerPixel].every((n) => Number.isFinite(n) && n > 0);
+  if (!ok) return null;
+  const base = t.width * t.height * t.bytesPerPixel * (t.layers ?? 1) * (t.samples ?? 1);
+  return t.mips ? Math.ceil((base * 4) / 3) : base;
+}
+
+/**
+ * Texture memory in MB, counted from what is uploaded, and whether render targets are in it. Null when any
+ * texture could not be read: a partial count would pass for a whole one.
+ */
+export function textureMemory(items: readonly TextureDesc[]): { mb: number; note: string } | null {
+  let bytes = 0;
+  for (const t of items) {
+    const b = textureBytes(t);
+    if (b === null) return null;
+    bytes += b;
+  }
+  const note = items.some((t) => t.target) ? "images and render targets" : "images only";
+  return { mb: bytes / MB, note };
+}
+
+/** One buffer attribute or index: how many items, values to an item, and bytes to a value. */
+export interface BufferDesc {
+  count: number;
+  itemSize: number;
+  bytesPer: number;
+}
+
+/** Geometry memory in MB from the buffers uploaded; null when any buffer could not be read. */
+export function geometryMemory(buffers: readonly BufferDesc[]): number | null {
+  let bytes = 0;
+  for (const b of buffers) {
+    const n = b.count * b.itemSize * b.bytesPer;
+    if (!Number.isFinite(n) || n < 0) return null;
+    bytes += n;
+  }
+  return bytes / MB;
+}
+
+/** How long the frame-rate window is, milliseconds. */
+export const FPS_WINDOW_MS = 10_000;
+
+/** A frame drawn at `at` after `ms` since the one before; both milliseconds. */
+export interface FrameSample {
+  at: number;
+  ms: number;
+}
+
+/**
+ * Frame rate over the last ten seconds before `now`: the middle frame and the slowest 5% (the rate at the
+ * 95th percentile of frame time). Null with no frames in the window or a frame time that could not be read.
+ */
+export function frameRates(
+  samples: readonly FrameSample[],
+  now: number,
+): { middle: number; slow: number } | null {
+  const ms = samples
+    .filter((s) => s.at > now - FPS_WINDOW_MS && s.at <= now)
+    .map((s) => s.ms)
+    .sort((a, b) => a - b);
+  if (!ms.length || ms.some((x) => !Number.isFinite(x) || x <= 0)) return null;
+  const at = (q: number) => ms[Math.min(ms.length - 1, Math.floor(q * ms.length))]!;
+  return { middle: 1000 / at(0.5), slow: 1000 / at(0.95) };
+}
+
+/**
+ * Splits what the renderer counted in one frame into the picture and the shadow pass. A frame that redrew the
+ * shadow map holds both: the shadow pass is what is over the picture's count from a frame that did not. Null
+ * where that cannot be told yet.
+ */
+export function splitTriangles(
+  total: number,
+  redrewShadow: boolean,
+  picture: number | null,
+): { picture: number | null; shadow: number | null } {
+  if (!redrewShadow) return { picture: total, shadow: null };
+  if (picture === null) return { picture: null, shadow: null };
+  return { picture, shadow: Math.max(0, total - picture) };
+}
+
+/** The text the copy button puts on the clipboard: the device, then every row. */
+export function perfText(rows: readonly BudgetRow[], device: { name: string; pixelRatio: number }): string {
+  const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+  const line = (r: BudgetRow) =>
+    `${r.row}: ${r.value === null ? "not measured" : fmt(r.value)}${r.limit === null ? "" : ` of ${r.limit}`}${r.note ? ` (${r.note})` : ""}`;
+  return [`${device.name}, pixel ratio ${device.pixelRatio}`, ...rows.map(line)].join("\n");
 }

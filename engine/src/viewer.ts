@@ -20,6 +20,7 @@ import { mayRedraw, resolveMoment, SHADOW_BOX_M, shadowBoxCentre, shadowMapSize 
 import { type LoadedArea, loadTown } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
+import { HouseLevels } from "./recipes/house-levels";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { ERA_MAX, precompile } from "./render/eras";
@@ -28,6 +29,15 @@ import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
+import {
+  type BufferDesc,
+  type FrameSample,
+  frameRates,
+  geometryMemory,
+  splitTriangles,
+  type TextureDesc,
+  textureMemory,
+} from "./scene/detail";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { applyPose, createReporter, lazy } from "./view-report";
@@ -65,6 +75,8 @@ export interface ViewerOptions {
   eraLevel?: number;
   /** Fetches the sky picture; the browser loader by default. For proof. */
   skyLoader?: ImageLoader;
+  /** Measure memory, compile time and frame rate for the speed page. Off, nothing is counted. */
+  perf?: boolean;
 }
 
 export interface ViewerStats {
@@ -74,6 +86,21 @@ export interface ViewerStats {
   drawCalls: number;
   fps: number;
   buildMs: number;
+  /** Only with `perf`: what the speed page shows beyond the counts above. */
+  perf?: ViewerPerf;
+}
+
+export interface ViewerPerf {
+  /** Triangles in the picture, and in the shadow pass, where known. */
+  pictureTriangles: number | null;
+  shadowTriangles: number | null;
+  compileMs: number | null;
+  fpsMiddle: number | null;
+  fpsSlow: number | null;
+  textureMb: number | null;
+  textureNote: string | null;
+  geometryMb: number | null;
+  homeTriangles: [number, number, number] | null;
 }
 
 function fnv(s: string): number {
@@ -83,6 +110,94 @@ function fnv(s: string): number {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+/** Bytes a pixel of a texture as three.js uploads it, from its format and type. */
+function pixelBytes(t: THREE.Texture): number {
+  const channels =
+    t.format === THREE.RedFormat || t.format === THREE.DepthFormat ? 1 : t.format === THREE.RGFormat ? 2 : 4;
+  const each = t.type === THREE.FloatType ? 4 : t.type === THREE.HalfFloatType ? 2 : 1;
+  return t.format === THREE.DepthFormat ? 4 : channels * each;
+}
+
+/** Every texture and render target the page holds, as what is uploaded; sizes that cannot be read are NaN. */
+function textureDescs(
+  scene: THREE.Scene,
+  renderer: THREE.WebGLRenderer,
+  light: THREE.DirectionalLight,
+): TextureDesc[] {
+  const seen = new Set<THREE.Texture>();
+  const out: TextureDesc[] = [];
+  const add = (t: unknown) => {
+    if (!(t instanceof THREE.Texture) || seen.has(t) || !t.image) return;
+    seen.add(t);
+    const img = t.image as { width?: number; height?: number; depth?: number };
+    out.push({
+      width: img.width ?? Number.NaN,
+      height: img.height ?? Number.NaN,
+      bytesPerPixel: pixelBytes(t),
+      mips: t.generateMipmaps,
+      layers: t instanceof THREE.CubeTexture ? 6 : (img.depth ?? 1),
+    });
+  };
+  add(scene.background);
+  add(scene.environment);
+  scene.traverse((o) => {
+    const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+    for (const mat of Array.isArray(m) ? m : m ? [m] : []) {
+      for (const v of Object.values(mat)) add(v);
+      const u = (mat as { uniforms?: Record<string, unknown> }).uniforms;
+      if (u) for (const x of Object.values(u)) add((x as { value?: unknown }).value);
+    }
+  });
+  const map = light.shadow.map;
+  if (map)
+    out.push({
+      width: map.width,
+      height: map.height,
+      bytesPerPixel: map.depthTexture ? 4 : 8,
+      target: true,
+    });
+  // The drawing buffer: colour and depth, once for each sample.
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  out.push({
+    width: size.x,
+    height: size.y,
+    bytesPerPixel: 8,
+    samples:
+      renderer.capabilities.isWebGL2 && renderer.getContext().getContextAttributes()?.antialias ? 4 : 1,
+    target: true,
+  });
+  return out;
+}
+
+/** Every vertex and index buffer the scene holds, once each. */
+function bufferDescs(scene: THREE.Scene): BufferDesc[] {
+  const seen = new Set<unknown>();
+  const out: BufferDesc[] = [];
+  const add = (a: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined) => {
+    if (!a) return;
+    const buf = a instanceof THREE.InterleavedBufferAttribute ? a.data : a;
+    if (seen.has(buf)) return;
+    seen.add(buf);
+    const arr = a instanceof THREE.InterleavedBufferAttribute ? a.data.array : a.array;
+    const itemSize = a instanceof THREE.InterleavedBufferAttribute ? a.data.stride : a.itemSize;
+    out.push({ count: a.count, itemSize, bytesPer: arr.BYTES_PER_ELEMENT });
+  };
+  scene.traverse((o) => {
+    const g = (o as THREE.Mesh).geometry as THREE.BufferGeometry | undefined;
+    if (g && !seen.has(g)) {
+      seen.add(g);
+      for (const a of Object.values(g.attributes)) add(a);
+      add(g.index);
+    }
+    const inst = o as THREE.InstancedMesh;
+    if (inst.isInstancedMesh) {
+      add(inst.instanceMatrix);
+      add(inst.instanceColor);
+    }
+  });
+  return out;
 }
 
 /** How far the map camera keeps from a house wall, metres. */
@@ -505,6 +620,44 @@ export async function createViewer(opts: ViewerOptions) {
   let frames = 0;
   let fpsT = performance.now();
 
+  // Speed page counts, taken only with `perf`: with it off nothing below measures or allocates.
+  const perf = opts.perf === true;
+  const homeLevels: HouseLevels[] = [];
+  if (perf)
+    scene.traverse((o) => {
+      if (o instanceof HouseLevels) homeLevels.push(o);
+    });
+  const samples: FrameSample[] = [];
+  let lastDrawMs: number | null = null;
+  let pictureTriangles: number | null = null;
+  let shadowTriangles: number | null = null;
+  let compileMs: number | null = null;
+  const readPerf = (): ViewerPerf => {
+    const rates = frameRates(samples, performance.now());
+    const tex = textureMemory(textureDescs(scene, renderer, light));
+    return {
+      pictureTriangles,
+      shadowTriangles,
+      compileMs,
+      fpsMiddle: rates?.middle ?? null,
+      fpsSlow: rates?.slow ?? null,
+      textureMb: tex?.mb ?? null,
+      textureNote: tex?.note ?? null,
+      geometryMb: geometryMemory(bufferDescs(scene)),
+      homeTriangles: homeLevels.length
+        ? (([0, 1, 2] as const).map((l) => Math.max(...homeLevels.map((h) => h.worstHome()[l]))) as [
+            number,
+            number,
+            number,
+          ])
+        : null,
+    };
+  };
+  const publish = () => {
+    if (perf) stats.perf = readPerf();
+    opts.onStats?.(stats);
+  };
+
   // Along a long street the one area-wide shadow map is too coarse: a walker's shadows follow them instead,
   // a box 80 m across moved in whole texels so the edges do not crawl, redrawn at most four times a second.
   const FOLLOW_HALF = SHADOW_BOX_M / 2;
@@ -549,9 +702,23 @@ export async function createViewer(opts: ViewerOptions) {
   let shadowEra = sharedUniforms.era.value;
   const drawFrame = () => {
     skyDome.position.copy(camera.position);
+    const redrewShadow = renderer.shadowMap.needsUpdate;
     renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
     stats.drawCalls = renderer.info.render.calls;
     stats.triangles = renderer.info.render.triangles;
+    if (perf) {
+      // The renderer counts the shadow pass in; the picture alone is what a frame without one drew.
+      const split = splitTriangles(stats.triangles, redrewShadow, pictureTriangles);
+      if (split.picture !== null) pictureTriangles = split.picture;
+      if (split.shadow !== null) shadowTriangles = split.shadow;
+      if (redrewShadow && split.picture === null) {
+        renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
+        pictureTriangles = renderer.info.render.triangles;
+        shadowTriangles = Math.max(0, stats.triangles - pictureTriangles);
+        stats.drawCalls = renderer.info.render.calls;
+      }
+      stats.triangles = pictureTriangles ?? stats.triangles;
+    }
   };
   // Two ways to move: street level (the mode feature) and a map. Each keeps its own camera.
   let view: "street" | "map" = "street";
@@ -677,12 +844,19 @@ export async function createViewer(opts: ViewerOptions) {
       drawFrame();
       dirty = false;
       frames++;
+      if (perf) {
+        // Frame times count only while moving, and not across a pause where nothing was drawn.
+        if (moving && lastDrawMs !== null && now - lastDrawMs < 1000)
+          samples.push({ at: now, ms: now - lastDrawMs });
+        lastDrawMs = now;
+        while (samples.length && samples[0]!.at < now - 10_000) samples.shift();
+      }
     }
     if (now - fpsT > 1000) {
       stats.fps = (frames * 1000) / (now - fpsT);
       frames = 0;
       fpsT = now;
-      opts.onStats?.(stats);
+      publish();
     }
   };
   // A link made by `report()` opens at exactly its view, in the mode it was made in.
@@ -698,11 +872,13 @@ export async function createViewer(opts: ViewerOptions) {
   pickTiers();
   followShadow();
   // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.
+  const compileFrom = performance.now();
   await precompile(renderer, scene, camera);
   drawFrame();
+  if (perf) compileMs = performance.now() - compileFrom;
   dirty = false;
   stats.buildMs = performance.now() - t0;
-  opts.onStats?.(stats);
+  publish();
 
   // The photographed sky is asked for only now, with the street ready. The painted sky stays until it
   // arrives, and for good when it fails, when the town has no setting, or at night.
