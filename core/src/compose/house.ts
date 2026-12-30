@@ -473,13 +473,27 @@ export function promoteToPlan(
   const promoted = new Set<string>();
   const planClaims: PartsClaimIn[] = [];
   const kept: PartsClaimIn[] = [];
+  // Only entries the home's confirmed claims resolve to a whole part are lifted: a removed entry or a partial
+  // patch with no complete base beneath it stays on the home.
+  const confirmed: PartsClaimIn[] = [];
+  for (const c of sortClaims([...own])) {
+    if (tierOf(c.method) !== 0) continue;
+    const value: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(c.value)) {
+      if (!k.startsWith(prefix) || isAgrees(v)) continue;
+      if (v && typeof v === "object" && (v as { kind?: string }).kind === "finish") continue;
+      value[k.slice(prefix.length)] = v;
+    }
+    if (Object.keys(value).length) confirmed.push({ ...c, value, origin: "plan" });
+  }
+  const whole = new Set(mergeParts(confirmed).parts.map((p) => p.key));
   for (const c of sortClaims([...own])) {
     const rest: Record<string, unknown> = {};
     const lift: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(c.value)) {
       const key = k.startsWith(prefix) ? k.slice(prefix.length) : null;
       const part = v && typeof v === "object" && !isAgrees(v) ? (v as { kind?: string }) : null;
-      if (key && tierOf(c.method) === 0 && part && part.kind !== "finish") {
+      if (key && whole.has(key) && tierOf(c.method) === 0 && part && part.kind !== "finish") {
         lift[key] = v;
         promoted.add(key);
       } else rest[k] = v;

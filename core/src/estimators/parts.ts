@@ -163,11 +163,10 @@ export function describedSides(
                 : q,
             )
           : planned;
-      const top = base[0]?.rung ?? Number.POSITIVE_INFINITY;
-      const held = mine.filter((x) => x.rung <= top).map((x) => x.v);
-      const v = fold([...held, ...base.map((x) => x.v)]);
-      const m = fold(held);
-      if (held[0] === null || (isMap(m) && m.kind === "side" && m.described === false)) continue;
+      // Own rungs are odd and plan rungs even, so the stable sort keeps each origin's order.
+      const all = [...mine, ...base].sort((a, b) => a.rung - b.rung).map((x) => x.v);
+      const v = fold(all);
+      if (all[0] === null || (isMap(v) && v.kind === "side" && v.described === false)) continue;
       mark(home, v);
     }
   return out;

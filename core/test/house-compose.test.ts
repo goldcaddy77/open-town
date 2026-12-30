@@ -7,9 +7,9 @@ import {
   checkPlanVersion,
   composeBuilding,
   needsLooking,
-  planParts,
   type PlanIn,
   partHash,
+  planParts,
   promoteToPlan,
   routeFix,
 } from "../src/compose/house";
@@ -470,4 +470,37 @@ test("a weaker, dated check does not lead a stronger one, and a stronger plan pl
   const part = h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")!;
   expect(part.p[0]).toBe("measured");
   expect(part.p[3]).toBe("own");
+});
+
+test("a stronger plan placement is not carried over a weaker check", () => {
+  const p = plan();
+  const hash = partHash(planParts(p).get("front.w1")!);
+  const strong: PlanIn = {
+    ...p,
+    claims: [
+      claim({ method: "measured", value: { "front.w1": win } }),
+      ...p.claims.map((c) => ({ ...c, precedence: 0 })),
+    ],
+  };
+  const sameHash = partHash(planParts(strong).get("front.w1")!);
+  expect(sameHash).toBe(hash);
+  const check = claim({ method: "seen", value: { "a/front.w1": { agrees: sameHash } } });
+  const h = composeBuilding([check], { p: strong }, refs, mirrors, frames, box);
+  const part = h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")!;
+  expect(part.p[3]).toBe("own");
+  expect(part.p).toHaveLength(4);
+});
+
+test("promoting leaves a removed entry and an incomplete patch on the home", () => {
+  const own2 = [
+    claim({ method: "seen", value: { "a/front.w1": win, "a/front.d1": door, "a/left.w1": sideWin } }),
+    claim({ method: "measured", value: { "a/front.w1": null } }),
+    claim({ method: "seen", value: { "a/left.w1": { kind: "window", shutters: true } } }),
+  ];
+  const r = promoteToPlan("a", own2, { scope: "home", width_m: 6, depth_m: 10 }, ev, "q");
+  const lifted = new Set(r.plan.claims.flatMap((c) => Object.keys(c.value)));
+  expect(lifted.has("front.w1")).toBe(false);
+  expect(lifted.has("front.d1")).toBe(true);
+  const agreed = new Set(r.own.flatMap((c) => Object.keys(c.value)));
+  expect(agreed.has("a/front.w1")).toBe(true);
 });

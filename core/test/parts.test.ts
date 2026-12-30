@@ -272,3 +272,24 @@ test("a weak own guess does not outrank a confirmed plan patch when counting des
   ]);
   expect([...describedSides([sure] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([]);
 });
+
+test("an own recorded removal outranks a plan patch capped at a guess, and holds beneath a confirmed one", () => {
+  const w = { kind: "window", id: "x", side: "back", u: 1, v: 1, w: 1, h: 1, type: "double_hung" };
+  const planClaim = (cap: 0 | 1 | 2) => ({
+    id: "p",
+    method: "seen",
+    confidence: "high",
+    precedence: 0,
+    cap,
+    value: { x: w },
+  });
+  const removal = { id: "o", method: "recorded", confidence: "high", precedence: 0, value: { "7/x": null } };
+  // a plan capped at a guess (rung 6) loses to the own recorded removal (rung 3)
+  expect([...describedSides([removal] as never, ["7"], { "7": [planClaim(2)] as never }).get("7")!]).toEqual(
+    [],
+  );
+  // a confirmed plan patch (rung 2) beats it
+  expect([...describedSides([removal] as never, ["7"], { "7": [planClaim(0)] as never }).get("7")!]).toEqual([
+    "back",
+  ]);
+});
