@@ -210,7 +210,14 @@ export async function publishTown(
   /** Each placed feature; a pole keeps whether it was placed from inside an area, so a later area can complete it. */
   const placed = new Map<
     string,
-    { feature: ChunkFeature; inside: boolean; cid: string; street?: (typeof drawnStreets)[number] }
+    {
+      feature: ChunkFeature;
+      inside: boolean;
+      cid: string;
+      street?: (typeof drawnStreets)[number];
+      /** The areas and zone polygons that cut this line, so a later area re-cuts it once from the whole road. */
+      masks: { areas: string[]; zones: string[] };
+    }
   >();
   /** One entry per building the release draws: its published house value, or undefined. */
   const drawnBuildings: unknown[] = [];
@@ -306,9 +313,8 @@ export async function publishTown(
           JOIN entities e ON e.id::text = zn.id
           JOIN resolved_geometry rg ON rg.entity_id = e.id
           JOIN coverage_areas ca ON ca.id = ${a.id}
-          CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(ST_Union(
-            ST_CollectionExtract(ST_Intersection(rg.geom, ca.area), 2),
-            ST_CollectionExtract(ST_Intersection(rg.geom, zn.z), 2)), 2)))).geom AS g) parts
+          CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(
+            ST_Intersection(rg.geom, ST_Union(ca.area, zn.z)), 2)))).geom AS g) parts
           CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
             ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
           CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.25))
@@ -396,6 +402,11 @@ export async function publishTown(
           if (geom.type !== "LineString" && geom.type !== "MultiLineString")
             geom = { type: "MultiLineString", coordinates: lines };
         }
+        // What cut this road in this area: the area, and the zones asked for by walk ends.
+        const masks = {
+          areas: [a.id as string],
+          zones: zoneGeoms.filter((_, i) => zoneIds[i] === r.id),
+        };
         const props: ChunkFeature["properties"] = { _id: r.id, _kind: l.entity_kind, _p: {} };
         for (const v of byEntity.get(r.id) ?? []) {
           if (!publicKeys.has(v.key) || (!v.entries && v.source_key && forbidden.has(v.source_key))) continue;
@@ -456,14 +467,20 @@ export async function publishTown(
             const add = linesOf(feature.geometry as Parameters<typeof linesOf>[0]).filter(
               (ln) => !seen.has(JSON.stringify(ln)),
             );
+            prev.masks.areas.push(a.id as string);
+            prev.masks.zones.push(...masks.zones);
             if (add.length) {
-              // Stretches of one road from two areas may overlap: merge them into single lines, in the road's direction.
+              // Stretches of one road from two areas may overlap: cut the road once to the union of every
+              // area and zone that reached it (never union already-cut copies), then merge and orient it.
               const [m] = await sql<{ geom: string | null }[]>`
                 SELECT ST_AsGeoJSON(ST_Collect(oriented.g)) AS geom
                 FROM resolved_geometry rg
-                CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(ST_Union(
-                  ST_SetSRID(ST_GeomFromGeoJSON(${JSON.stringify({ type: "MultiLineString", coordinates: have })}), 4326),
-                  ST_SetSRID(ST_GeomFromGeoJSON(${JSON.stringify({ type: "MultiLineString", coordinates: add })}), 4326)), 2)))).geom AS g) parts
+                CROSS JOIN LATERAL (SELECT ST_Union(q.m) AS m FROM (
+                  SELECT ca.area AS m FROM coverage_areas ca WHERE ca.id::text = ANY(${prev.masks.areas}::text[])
+                  UNION ALL
+                  SELECT ST_SetSRID(ST_GeomFromGeoJSON(z), 4326) FROM unnest(${prev.masks.zones}::text[]) AS z) q) mask
+                CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(
+                  ST_Intersection(rg.geom, mask.m), 2)))).geom AS g) parts
                 CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
                   ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
                 CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.25))
@@ -491,7 +508,7 @@ export async function publishTown(
         }
         const cid = chunkOf(geom, P, chunkSize);
         const street = l.render?.recipe === "ribbon" ? { props, geom } : undefined;
-        placed.set(placeKey, { feature, inside: r.inside, cid, street });
+        placed.set(placeKey, { feature, inside: r.inside, cid, street, masks });
         if (l.render?.recipe === "building") {
           drawnBuildings.push(props.house);
           walkEndsOf.set(r.id, walkEnds(props));
