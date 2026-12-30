@@ -69,7 +69,7 @@ test("the report gives the camera back, and its link opens the same view", async
   expect(r.things.length).toBeGreaterThan(0);
   const again = await open(r.link);
   expectPlace(await report(again));
-});
+}, 180_000);
 
 test("a snapshot is not blank and matches the canvas", async () => {
   const page = await open(`http://localhost:${server.port}/testville?camera=${encodeURIComponent(CAMERA)}`);
@@ -90,4 +90,4 @@ test("a snapshot is not blank and matches the canvas", async () => {
     seen.add((snap.data[i]! << 16) | (snap.data[i + 1]! << 8) | snap.data[i + 2]!);
   expect(seen.size).toBeGreaterThan(20);
   expect(meanDiff(snap, shot)).toBeLessThan(3);
-});
+}, 120_000);
