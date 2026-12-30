@@ -114,6 +114,7 @@ if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error("give the full 40-character 
 let checkout = process.env.PASCAL_SRC;
 const scratch = checkout ? undefined : mkdtempSync(join(tmpdir(), "pascal-"));
 if (scratch) {
+  process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
   checkout = scratch;
   git(scratch, "init", "-q");
   git(scratch, "fetch", "-q", "--depth", "1", REPO, commit);
@@ -121,6 +122,7 @@ if (scratch) {
 }
 const source = checkout!;
 if (git(source, "rev-parse", "HEAD") !== commit) throw new Error(`${source} is not at ${commit}`);
+if (git(source, "status", "--porcelain", "packages")) throw new Error(`${source} has changes of its own`);
 const packages = join(source, "packages");
 
 function patternNames(p: Node, out: string[] = []): string[] {
@@ -414,4 +416,3 @@ writeFileSync(join(OUT, "LICENSE"), readFileSync(join(source, "LICENSE")));
 for (const dir of ["core", "nodes", "viewer"])
   writeFileSync(join(OUT, dir, "LICENSE"), readFileSync(join(packages, dir, "LICENSE")));
 writeFileSync(PINNED, `${JSON.stringify({ repo: REPO, commit, entry: ENTRY }, null, 2)}\n`);
-if (scratch) rmSync(scratch, { recursive: true, force: true });

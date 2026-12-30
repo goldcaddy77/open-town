@@ -14,7 +14,7 @@ export const useDrawnTerrain = {
 const NO_NODES = {};
 export const useScene = {
   getState: () => ({ nodes: NO_NODES, collections: NO_NODES }),
-  document: { retainedView: () => ({ nodes: NO_NODES }) },
+  document: { retainedView: () => ({ nodes: NO_NODES }), transient: { shown: () => ({}) } },
 };
 /** Reads a mesh already on the editor's screen; there is no screen. */
 export const createNodeTopSurfaceHeightSampler = () => null;

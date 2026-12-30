@@ -31,10 +31,18 @@ const { pos, out, part, parts } = buildPascal([
   one surface of one node: `{ node, kind, slot, finish }`.
 - `finish` is the name the node's `slots` gave that surface (`"scene:trim"` comes back as `"trim"`), or
   null when nobody named one. Refuse null to catch an unpainted surface.
-- A roof draws its segments as one shell, so their triangles carry the roof's id. Paint a roof with
-  `topMaterialPreset`, `edgeMaterialPreset` and `wallMaterialPreset`, also written `"scene:name"`.
+- A roof draws its plain segments as one shell, so their triangles carry the roof's id. A segment given a
+  finish of its own (such as `fasciaMaterialPreset`) is drawn apart, under its own id. Paint a roof with
+  `topMaterialPreset`, `edgeMaterialPreset`, `wallMaterialPreset` and `heelMaterialPreset`, also written
+  `"scene:name"`. The heel is the strip between the wall and the eaves; left out, it takes the finish of the
+  wall below when Pascal finds one there.
+- A stair draws its segments too, under the stair's id, as slots named
+  `<segment id>:treads` and `<segment id>:body`; paint those with `treads` and `body` on the stair or segment.
 - Trees and hedges are drawn full. Pass `{ plants: "far" }` for the light version.
-- A kind with no part code, an unknown field, a missing parent or a repeated id throws, naming the node.
+- What cannot be drawn as asked throws, naming the node: a kind with no part code, an unknown field, a
+  missing or wrong parent, a repeated id, an opening off the end of its wall, a part with nothing to draw.
+- Shutters go on the wall's `a` face unless the window says `side: "back"`.
+- Pascal does not lift things onto a raised slab: a column on a slab needs the slab's height in its `position`.
 
 To feed a sink that takes one triangle at a time, call `begin` once per entry of `parts`, then `tri`
 once per triangle with its three corners, its `out`, and its part's finish.

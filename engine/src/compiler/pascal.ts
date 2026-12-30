@@ -12,6 +12,7 @@
 // painted comes back as null, so a caller can refuse it. A node's slots are listed in docs/pascal-parts.md.
 import { Euler, Matrix4, Quaternion, Vector3 } from "three";
 import type { z } from "zod";
+import { GLAZED_ROOF_SLOTS } from "../../pascal/core/node-slots/roof";
 import { worldPoses } from "../../pascal/core/procedural-items/world-pose";
 import { BeamNode } from "../../pascal/core/schema/nodes/beam";
 import { BlockNode } from "../../pascal/core/schema/nodes/block";
@@ -30,6 +31,7 @@ import { HedgeNode } from "../../pascal/core/schema/nodes/hedge";
 import { LevelNode } from "../../pascal/core/schema/nodes/level";
 import { RockNode } from "../../pascal/core/schema/nodes/rock";
 import { RoofNode } from "../../pascal/core/schema/nodes/roof";
+import { drawsApartFromRoof } from "../../pascal/core/schema/nodes/roof-glazing";
 import { RoofSegmentNode } from "../../pascal/core/schema/nodes/roof-segment";
 import { SiteNode } from "../../pascal/core/schema/nodes/site";
 import { SkylightNode } from "../../pascal/core/schema/nodes/skylight";
@@ -173,6 +175,53 @@ const HOST_FIELD: Partial<Record<string, string>> = {
   dormer: "dormerId",
 };
 
+/** What a kind has to stand on. Pascal draws a window with no wall in mid-air and leaves the wall solid. */
+const STANDS_ON: Partial<Record<string, readonly string[]>> = {
+  window: ["wall", "dormer", "roof-segment"],
+  door: ["wall", "roof-segment"],
+  "fence-gate": ["fence"],
+  "fence-opening": ["fence"],
+  "roof-segment": ["roof"],
+  "stair-segment": ["stair"],
+  dormer: ["roof-segment"],
+  chimney: ["roof-segment"],
+  cupola: ["roof-segment"],
+  gutter: ["roof-segment"],
+  downspout: ["roof-segment"],
+  skylight: ["roof-segment"],
+  "solar-panel": ["roof-segment"],
+};
+
+function checkHost(raw: PascalNode, kindOf: Map<string, string>): void {
+  const parent = raw.parentId ? kindOf.get(raw.parentId) : undefined;
+  if (raw.parentId && !parent) throw new Error(`${raw.id}: no node ${raw.parentId} to stand on`);
+  const hosts = STANDS_ON[raw.type];
+  if (hosts && !hosts.includes(parent ?? ""))
+    throw new Error(`${raw.id}: a ${raw.type} needs a parentId that is a ${hosts.join(" or a ")}`);
+  if (!hosts) return;
+  for (const field of Object.values(HOST_FIELD)) {
+    const named = (raw as Record<string, unknown>)[field!];
+    if (named && named !== raw.parentId)
+      throw new Error(`${raw.id}: ${field} ${named} is not its parentId ${raw.parentId}`);
+  }
+}
+
+/** The first field inside `raw` that Pascal's schema threw away: a misspelling, below the top level. */
+function dropped(raw: unknown, read: unknown, path = ""): string | null {
+  if (!raw || typeof raw !== "object" || !read || typeof read !== "object") return null;
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    const at = path ? `${path}.${key}` : key;
+    if (!Object.hasOwn(read, key)) {
+      if (path) return at;
+      continue;
+    }
+    const inner = dropped(value, (read as Record<string, unknown>)[key], at);
+    if (inner) return inner;
+  }
+  return null;
+}
+
 /** Check every node, fill Pascal's defaults, and list each child on its parent. */
 function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
   const kindOf = new Map<string, string>();
@@ -184,8 +233,7 @@ function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
   const nodes: Record<string, AnyNode> = {};
   for (const raw of input) {
     const { shape } = SCHEMAS[raw.type];
-    if (raw.parentId && !kindOf.has(raw.parentId))
-      throw new Error(`${raw.id}: no node ${raw.parentId} to stand on`);
+    checkHost(raw, kindOf);
     // `slots` is ours to read on every kind; Pascal's plants have no such field.
     const extra = Object.keys(raw).filter((k) => k !== "slots" && !Object.hasOwn(shape, k));
     if (extra.length) throw new Error(`${raw.id}: a ${raw.type} has no field ${extra.join(", ")}`);
@@ -194,6 +242,17 @@ function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
       host && Object.hasOwn(shape, host) ? { [host]: raw.parentId, ...raw } : raw,
     );
     if (!read.success) throw new Error(`${raw.id}: ${problems(read.error)}`);
+    const lost = dropped(raw, read.data);
+    if (lost) throw new Error(`${raw.id}: a ${raw.type} has no field ${lost}`);
+    if (raw.type === "roof-segment") {
+      const slot = Object.keys(raw.slots ?? {}).find(
+        (k) => !(GLAZED_ROOF_SLOTS as readonly string[]).includes(k),
+      );
+      if (slot)
+        throw new Error(
+          `${raw.id}: slot ${slot} does nothing here; paint its roof, or set the segment's own ...MaterialPreset`,
+        );
+    }
     nodes[raw.id] = read.data as AnyNode;
   }
   for (const node of Object.values(nodes)) {
@@ -202,7 +261,35 @@ function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
     parent.children ??= [];
     if (!parent.children.includes(node.id)) parent.children.push(node.id);
   }
+  for (const node of Object.values(nodes)) checkOnWall(node, nodes);
   return nodes;
+}
+
+/** Pascal draws an opening past the end of its wall in mid-air. */
+function checkOnWall(node: AnyNode, nodes: Record<string, AnyNode>): void {
+  if (node.type !== "window" && node.type !== "door") return;
+  const wall = nodes[node.parentId ?? ""] as WallNode | undefined;
+  if (wall?.type !== "wall" || wall.curveOffset) return;
+  const length = Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]);
+  if (node.position[0] < 0 || node.position[0] > length)
+    throw new Error(
+      `${node.id}: its centre is off the end of ${wall.id}, which is ${length.toFixed(2)} long`,
+    );
+}
+
+/** Nothing to draw is right for a bare opening, and for a roof or stair whose pieces draw themselves or are hidden. */
+function mayBeEmpty(node: AnyNode, nodes: Record<string, AnyNode>): boolean {
+  if (node.type === "fence-opening") return true;
+  if (node.type === "window" || node.type === "door")
+    return (node as WindowNode | DoorNode).openingKind === "opening";
+  if (node.type !== "roof" && node.type !== "stair") return false;
+  const pieces = Object.values(nodes).filter(
+    (n) => n.parentId === node.id && n.type === `${node.type}-segment`,
+  );
+  return (
+    pieces.length > 0 &&
+    pieces.every((n) => n.visible === false || (n.type === "roof-segment" && drawsApartFromRoof(n)))
+  );
 }
 
 function hidden(node: AnyNode, nodes: Record<string, AnyNode>): boolean {
@@ -214,9 +301,9 @@ function hidden(node: AnyNode, nodes: Record<string, AnyNode>): boolean {
 }
 
 const finishName = (ref: string | undefined): string | null =>
-  ref?.startsWith("scene:") ? ref.slice(6) : ref?.startsWith("#") ? ref : null;
+  ref?.startsWith("scene:") ? ref.slice(6) || null : ref?.startsWith("#") ? ref : null;
 
-/** Build every node. Throws on a kind with no part code, a node Pascal's schema refuses, or a missing parent. */
+/** Build every node. Throws, naming the node, on one it cannot draw as asked: nothing is left out quietly. */
 export function buildPascal(
   input: readonly PascalNode[],
   /** How full trees and hedges are drawn; everything else has one version. */
@@ -224,7 +311,11 @@ export function buildPascal(
 ): PascalTriangles {
   const nodes = readNodes(input);
   const painted = new Map(input.map((n) => [n.id, n.slots]));
-  const build = createBuiltinGeometryBuilder(nodes);
+  // Pascal joins a roof's hidden segments into its shell all the same, so they are taken out first.
+  const shown = Object.fromEntries(
+    Object.entries(nodes).filter(([, n]) => n.type !== "roof-segment" || !hidden(n, nodes)),
+  );
+  const build = createBuiltinGeometryBuilder(shown);
   const place = placer(nodes);
   const detail = plants === "near" ? "high" : "low";
   const pos: number[] = [];
@@ -235,6 +326,9 @@ export function buildPascal(
 
   for (const node of Object.values(nodes)) {
     if (!drawn.has(node.type) || hidden(node, nodes)) continue;
+    // A stair draws its own segments, as slots named `<segment id>:body`.
+    if (node.type === "stair-segment") continue;
+    const first = part.length;
     // Pascal's exporter always takes the far version of a plant, so the near one is asked for here.
     const result =
       node.type === "tree"
@@ -252,7 +346,7 @@ export function buildPascal(
               depsVersion: "",
             })
           : build(node);
-    // Pascal joins the segments of a roof into one shell and gives it to the roof.
+    // Pascal joins plain segments of a roof into one shell and gives it to the roof.
     if (!result && node.type === "roof-segment") continue;
     if (!result)
       throw new Error(`${node.id}: Pascal could not build this ${node.type} (is what it stands on there?)`);
@@ -268,7 +362,9 @@ export function buildPascal(
         const finish =
           finishName(s?.materialRef) ??
           finishName(painted.get(node.id)?.[p.materialSlot]) ??
-          finishName(s?.fallbackRef);
+          finishName(s?.fallbackRef) ??
+          // A roof's heel, the strip between wall and eaves, defaults to the finish of the wall below it.
+          finishName(s?.defaultRef);
         id = parts.push({ node: node.id, kind: node.type as PascalKind, slot: p.materialSlot, finish }) - 1;
         ids.set(p.materialSlot, id);
       }
@@ -289,6 +385,8 @@ export function buildPascal(
           const d = corner(mirrored ? i + 1 : i + 2);
           const facing = b.clone().sub(a).cross(d.clone().sub(a));
           const length = facing.length();
+          if (![...a, ...b, ...d].every((n) => Math.abs(n) < 1e6))
+            throw new Error(`${node.id}: a corner of its ${p.materialSlot} is nowhere near the site`);
           if (!(length > 1e-10)) continue; // no area
           pos.push(...a, ...b, ...d);
           out.push(...facing.divideScalar(length));
@@ -296,6 +394,10 @@ export function buildPascal(
         }
       }
     }
+    if (part.length === first && !mayBeEmpty(node, nodes))
+      throw new Error(
+        `${node.id}: this ${node.type} has nothing to draw (no length, no height or no pieces?)`,
+      );
   }
   return { pos: Float32Array.from(pos), out: Float32Array.from(out), part: Uint32Array.from(part), parts };
 }
