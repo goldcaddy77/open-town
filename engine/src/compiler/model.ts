@@ -2,7 +2,7 @@
 // so the page keeps one way to draw a real house. The near version is written: what a walker close by sees, with
 // every part and finish the plan asks for. Pure and deterministic: the same plan and description give the same bytes.
 import type { HouseModelClaim, Method, Pattern } from "@opentown/contracts";
-import { compileHouse, garageDrive, type Palette } from "./compile";
+import { compileHouse, faceAt, garageDrive, type Palette } from "./compile";
 import { assertFinished, FINISHES, type FinishName, type Mesh, triangles } from "./mesh";
 import { tierMesh } from "./pack";
 import { readDescription, readPlan } from "./plan";
@@ -207,7 +207,8 @@ export function compileModel(planRaw: unknown, descRaw: unknown, place: Place): 
     trees: plan.yard.trees.map((t) => [t.x, t.z] as [number, number]),
     marks: plan.numbers.map((n) => {
       const b = plan.blocks.find((x) => x.id === n.block)!;
-      const at = [b.x + n.at * b.w, n.y, b.z + b.d + 0.03 + n.out].map((v) => Math.round(v * 1000) / 1000);
+      const face = Math.max(n.out, faceAt(plan, n.block, n.side, b.w, n.at * b.w, n.y - n.size / 2, n.size));
+      const at = [b.x + n.at * b.w, n.y, b.z + b.d + 0.03 + face].map((v) => Math.round(v * 1000) / 1000);
       return { text: d.numbers[n.id]!, at: at as [number, number, number], size_m: n.size };
     }),
     ...(d.seen_from_z === undefined ? {} : { seen_from_z: d.seen_from_z }),

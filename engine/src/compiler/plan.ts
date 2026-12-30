@@ -65,6 +65,10 @@ const Opening = z
       ctx.addIssue({ code: "custom", message: `${o.id}: only a window has units or shutters` });
     else if (o.shutter_w !== undefined && o.shutters === "none")
       ctx.addIssue({ code: "custom", message: `${o.id}: a shutter's width and no shutters` });
+    if (o.grid && (o.kind === "garage_door" || (o.kind === "door" && o.glass === "none")))
+      ctx.addIssue({ code: "custom", message: `${o.id}: panes and no glass to hold them` });
+    if (o.kind === "window" && o.panels > 0)
+      ctx.addIssue({ code: "custom", message: `${o.id}: a window has no panels` });
     if (o.units > 1 && o.grid && o.grid.cols % o.units)
       ctx.addIssue({
         code: "custom",

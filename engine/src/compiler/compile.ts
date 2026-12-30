@@ -860,7 +860,15 @@ const garageRise = (g: Plan["garages"][number]) =>
 const GARAGE_FACE = 0.18;
 
 /** How far out a wall's face stands at `s` along it and `y` up: a garage's wall that rises stands before the house's. */
-function faceAt(plan: Plan, block: string, side: Side, len: number, s: number, y: number, half: number) {
+export function faceAt(
+  plan: Plan,
+  block: string,
+  side: Side,
+  len: number,
+  s: number,
+  y: number,
+  half: number,
+) {
   const on = plan.garages.some(
     (g) =>
       g.block === block &&

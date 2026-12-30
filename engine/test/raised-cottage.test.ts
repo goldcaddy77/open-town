@@ -163,6 +163,8 @@ test("a detail that would be left out without a word is refused", () => {
     [/garage: it lists its doors/, (p) => (p.garages[0].panels = 6)],
     [/w-left: a shutter's width and no shutters/, (p) => (p.openings[2].shutter_w = 0.3)],
     [/door-back: only a window has units or shutters/, (p) => (p.openings[4].shutters = "panel")],
+    [/door-back: panes and no glass/, (p) => (p.openings[4].grid = { cols: 3, rows: 3 })],
+    [/w-left: a window has no panels/, (p) => (p.openings[2].panels = 4)],
     [/mailbox: only a vent has a paint/, (p) => (p.fixtures[0].paint = "trim")],
     [/porch-front: a flat roof does not rise/, (p) => (p.porches[0].roof = "flat")],
   ];
@@ -214,4 +216,6 @@ test("a gutter stops at a cross gable, and what hangs between raised garage door
   }
   const wall = Math.max(...span(mesh, "garage", "garage_wall.a", 2));
   expect(Math.max(...span(mesh, "lamp", "light.body", 2))).toBeGreaterThan(wall + 0.1);
+  Object.assign(p.numbers[0], { at: 0.7, y: 0.7, out: 0 });
+  expect(compileModel(p, desc(), PLACE).marks[0]!.at[2]).toBeGreaterThan(wall);
 });

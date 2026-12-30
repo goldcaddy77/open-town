@@ -524,10 +524,41 @@ test("a wire to a house with a wall in its yard and a pent roof over its garage 
   ] as [number, number][])
     for (const h of [3.9, 4.5, 5.7]) {
       const end = endOnModel(tris, pole, h)!;
-      expect(end.h_m).toBeGreaterThanOrEqual(2.5);
+      expect(end.h_m).toBeGreaterThanOrEqual(2);
       // The front wall stands at 3.5: the porch reaches 1.65 past it, the yard wall 5.5.
       expect(end.at[1]).toBeLessThan(5.6);
     }
+});
+
+test("a wire to a house with a low eave ends on its front, not over its roof", async () => {
+  const { compileModel } = await import("../../engine/src/compiler/model");
+  const { isBuildingFinish } = await import("../src/publish/model-tris");
+  const { endOnModel } = await import("../src/estimators/wires");
+  const roof = { kind: "gable", ridge: "x", overhang: 0.35 };
+  const low = compileModel(
+    {
+      v: 1,
+      id: "low",
+      blocks: [{ id: "main", x: -6, z: -4, w: 12, d: 8, storeys: 1, base: "wall", roof }],
+    },
+    {
+      v: 1,
+      plan: "low",
+      storey_m: 2.3,
+      floor_m: 0.1,
+      roof_pitch_deg: 25,
+      finish: { wall: "#cccccc", trim: "#ffffff", roof: "#555555", door: "#333333" },
+    },
+    { at: [0, 0], front_bearing_deg: 0, method: "derived" },
+  );
+  const tris = modelOnGround(
+    await modelTriangles(low.glb, (f) => isBuildingFinish(f, low.finishes)),
+    [0, 0],
+    0,
+  );
+  const end = endOnModel(tris, [0, 14], 7)!;
+  expect(end.at[1]).toBeGreaterThan(3.9);
+  expect(end.h_m).toBeLessThan(2.5);
 });
 
 test("a wire to a building lower than a wire hangs still ends on its wall", async () => {

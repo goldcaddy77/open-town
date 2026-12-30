@@ -250,8 +250,8 @@ export function nearestOnTriangle(t: Tri, p: V3): V3 {
   return at(at(a, vb * den, ab), vc * den, ac);
 }
 
-/** A wire ends no lower than this on a house that has a wall that high, metres. */
-const WIRE_LOW_M = 2.5;
+/** A wire ends no lower than this when the model has a wall that high, metres: over a fence, under the lowest eave. */
+const WIRE_LOW_M = 2;
 
 /**
  * The point of a finished model's own wall or eave nearest where the wire would come from: walls (steep
