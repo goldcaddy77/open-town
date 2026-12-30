@@ -147,3 +147,26 @@ test("a tapped house gives the town's words for colour and siding, with the card
   ).rows;
   expect(seen[0]!.value).toBe("#9FB09B");
 });
+
+test("a house drawn from a finished model does not call its door and walk estimated", () => {
+  const manifest = {
+    attribution: [],
+    attributes: {},
+    settings: {},
+    frame: { origin: { lon: 0, lat: 0, h_m: 0 } },
+  } as unknown as ReleaseManifest;
+  const layer = { key: "structures", title: "Buildings", inspect: { title: "House", rows: [] } };
+  const notes = (extra: object) =>
+    inspectFeature(manifest, layer as never, {
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [0, 0] },
+      properties: {
+        _id: "e1",
+        _kind: "building",
+        _p: { "door.positions": ["estimated", "low", null], "front_walk.paths": ["estimated", "low", null] },
+        ...extra,
+      },
+    } as unknown as ChunkFeature).notes;
+  expect(notes({})).toContain("Door and walk are estimated.");
+  expect(notes({ "house.model": { v: 1 } })).not.toContain("Door and walk are estimated.");
+});

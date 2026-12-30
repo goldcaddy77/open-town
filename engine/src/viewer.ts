@@ -70,6 +70,9 @@ export async function createViewer(opts: ViewerOptions) {
       }
     }),
   );
+  // What a tap says of a house rests on whether its model is the thing drawn.
+  for (const f of [...loaded.layers.values()].flat())
+    if (!models.has(f.properties._id)) delete f.properties["house.model"];
   // Building time counts from when the data has arrived, not from the request.
   const t0 = performance.now();
   const { manifest, area } = loaded;
