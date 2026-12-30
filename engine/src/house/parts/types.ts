@@ -2,6 +2,7 @@ import type { FinishRole, Part, PartKind, Side } from "@opentown/contracts";
 import type { BuildingFrame } from "../frame";
 import type { Finish } from "../materials";
 import type { Mesher } from "../mesh";
+import type { RoofModel } from "../roof";
 
 /** A bay a part may sit on: its place on the side and its shape. */
 export interface BayHost {
@@ -22,6 +23,12 @@ export interface PartCtx {
   first_floor_m: number;
   /** Eave height above the building's base, metres. */
   wall_height_m: number;
+  /** The highest point of the roof above the base, metres: nothing but a chimney rises past it. */
+  top_m: number;
+  /** The drawn main roof. */
+  roof: RoofModel;
+  /** The roof part's eave and rake overhang, metres (0 with no roof part). */
+  overhang_m: number;
   /** The home's share of the part's side as `u` from its left end, or null when it holds the whole side. */
   span: [number, number] | null;
   /** Whether a wall point (with its outward normal) lies in this home's share of the front axis. */

@@ -7,7 +7,9 @@ import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geo
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
-import { buildHouse, type HouseBuilt } from "../house/build";
+import { buildHouse, type HouseBuilt, onSide } from "../house/build";
+import { snapBearing } from "../house/frame";
+import { roofOverride } from "../house/roof";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
@@ -96,15 +98,30 @@ export const building = defineRecipe({
       const outbuilding = p["structure.kind"] === "outbuilding";
       for (const ring of ringsOf(f, ctx.frame)) {
         if (ring.length < 4) continue;
+        // A `roof` part on the house overrides the estimated form and ridge; with none the shell is as before.
+        const front = p["frame.front_bearing_deg"];
+        const over =
+          typeof front === "number" && Number.isFinite(front)
+            ? roofOverride(p.house, snapBearing(ring, front))
+            : null;
+        const ringRoof = over ? over.form : roof;
+        const ringRidge = over ? over.ridge_bearing_deg : ridge;
         const model = buildingSolid({
           ring,
           eave_m: (eave ?? top) - base,
           top_m: top - base,
-          roof,
-          ridge_bearing_deg: ridge,
+          roof: ringRoof,
+          ridge_bearing_deg: ringRidge,
         });
         if (!model.vertices.length) continue;
-        const built = houseOf(f, ring, (eave ?? top) - base, ctx.settings["estimate.foundation_m"]);
+        const built = houseOf(
+          f,
+          ring,
+          (eave ?? top) - base,
+          top - base,
+          { form: model.fellBack ? "flat" : ringRoof, ridge_bearing_deg: ringRidge },
+          ctx.settings["estimate.foundation_m"],
+        );
         if (built) houses.push({ built, owner: i });
         const stories = typeof p.stories === "number" ? (p.stories as number) : undefined;
         inputs.push({
@@ -209,6 +226,8 @@ function houseOf(
   f: ChunkFeature,
   ring: [number, number][],
   eave_m: number,
+  top_m: number,
+  roof: { form: RoofForm; ridge_bearing_deg: number | null },
   foundation_m: unknown,
 ): HouseBuilt | null {
   const p = f.properties;
@@ -222,6 +241,8 @@ function houseOf(
     frames: p["form.frame"] as never,
     colors: { wall: p["wall.color"], trim: p["trim.color"], roof: p["roof.color"] },
     wall_height_m: eave_m,
+    top_m,
+    roof,
     spans: (p.homes as { homes?: { span?: [number, number] | null }[] } | undefined)?.homes?.map(
       (h) => h.span,
     ),

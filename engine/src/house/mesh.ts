@@ -33,13 +33,24 @@ export class Mesher {
     }
   }
 
-  /** A triangle whose front faces the way `out` points, whatever order its corners come in. */
+  /** One triangle whose front faces the way `out` points. */
   tri(a: P3, b: P3, c: P3, out: P3, color: [number, number, number]) {
-    this.quad(a, b, c, c, out, color);
-    // `quad` makes two triangles; the second is degenerate (c, c), so drop it.
-    this.tags.pop();
-    this.pos.length -= 9;
-    this.col.length -= 9;
+    const w = (p: P3): P3 => [p[0], p[1], -p[2]];
+    const [A, B, C] = [w(a), w(b), w(c)];
+    const o = w(out);
+    const ab = [B[0] - A[0], B[1] - A[1], B[2] - A[2]];
+    const ac = [C[0] - A[0], C[1] - A[1], C[2] - A[2]];
+    const n = [
+      ab[1]! * ac[2]! - ab[2]! * ac[1]!,
+      ab[2]! * ac[0]! - ab[0]! * ac[2]!,
+      ab[0]! * ac[1]! - ab[1]! * ac[0]!,
+    ];
+    const flip = n[0]! * o[0] + n[1]! * o[1] + n[2]! * o[2] < 0;
+    this.tags.push(this.tag);
+    for (const v of flip ? [A, C, B] : [A, B, C]) {
+      this.pos.push(v[0], v[1], v[2]);
+      this.col.push(color[0], color[1], color[2]);
+    }
   }
 
   /** A rectangle on a wall: `at` is its centre on the wall (east, north), `y0`..`y1` its height. */

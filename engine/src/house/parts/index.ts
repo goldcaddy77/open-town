@@ -1,15 +1,22 @@
 // One line per part kind. A kind with no builder yet is not drawn.
 import type { PartKind } from "@opentown/contracts";
 import { bay } from "./bay";
-import { door } from "./door";
 import { fixture } from "./fixture";
+import { chimney } from "./chimney";
+import { cross_gable } from "./cross_gable";
+import { door } from "./door";
+import { dormer } from "./dormer";
+import { gable } from "./gable";
 import { garage_door } from "./garage-door";
 import { light } from "./light";
 import { number_plate } from "./number-plate";
 import { overhang } from "./overhang";
 import { deck, porch } from "./porch";
+import { roof } from "./roof";
 import { steps } from "./steps";
+import { trim } from "./trim";
 import type { Builder } from "./types";
+import { vent } from "./vent";
 import { wall } from "./wall";
 import { window } from "./window";
 
@@ -26,4 +33,11 @@ export const BUILDERS: { [K in PartKind]?: Builder<K> } = {
   light,
   number_plate,
   fixture,
+  roof,
+  cross_gable,
+  dormer,
+  gable,
+  trim,
+  chimney,
+  vent,
 };
