@@ -1,0 +1,342 @@
+// The four faults of the first real-block trial on one uneven block of the invented town: a pond of 150,000 square
+// metres, a crowned road across the slope, a finished house with a sunken drive, and a bridge. The ground gives way
+// to what is built on it, the water lies level, and drawing calls stay under 120 in every view. Needs a database and
+// a browser (the pull request's check has both).
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
+import { type Browser, chromium, type Page } from "playwright-core";
+import { PNG } from "pngjs";
+import { serve } from "../../scripts/serve";
+import { buildSite } from "../../site/build";
+import { freshDatabase, type TestDb } from "../support/db";
+import { HILL_ORIGIN, writeHillPack } from "../support/hill";
+import { pictureTest, steadyIds } from "../support/picture";
+
+const ROOT = join(import.meta.dir, "../..");
+const HOUSES = join(ROOT, "tests/fixtures/houses");
+const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
+/** A corner of an invented building's outline: the house with the sunken drive stands here, its front facing east. */
+const CORNER: [number, number] = [174.7795638, -41.2906608];
+const EYE_M = 1.6;
+/** The pond's sides in metres from the town's centre: 560 by 285, 159,600 square metres. */
+const POND = { e: [-280, 280], n: [12, 297] } as const;
+const frame = projector(HILL_ORIGIN);
+const lonLat = (e: number, n: number): [number, number] =>
+  frame.toLonLat(e, n, 0).slice(0, 2) as [number, number];
+
+let db: TestDb;
+let out: string;
+let work: string;
+let server: ReturnType<typeof serve>;
+let browser: Browser;
+const views: Record<string, string> = {};
+// Walk mode ignores a start height under render=1, so a view that stands higher is lifted after the page opens:
+// [height above the ground in metres, pitch in degrees, down negative].
+const lifts: Record<string, [number, number]> = { street: [5, -2] };
+
+const cameraAt = (e: number, n: number, yaw: number, pitch = 4) =>
+  JSON.stringify({
+    position: { e, n, u: EYE_M },
+    yaw_deg: yaw,
+    pitch_deg: pitch,
+    roll_deg: 0,
+    vfov_deg: 60,
+  });
+
+const geojson = (features: unknown[]) => JSON.stringify({ type: "FeatureCollection", features });
+
+/** A layer pack on the invented town: the pond, a crowned road across the slope, and a bridge over the pond. */
+function writeBlockPack(dir: string) {
+  mkdirSync(join(dir, "data"), { recursive: true });
+  const [[e0, e1], [n0, n1]] = [POND.e, POND.n];
+  const ring = [lonLat(e0, n0), lonLat(e1, n0), lonLat(e1, n1), lonLat(e0, n1), lonLat(e0, n0)];
+  writeFileSync(
+    join(dir, "data/ponds.geojson"),
+    geojson([
+      {
+        type: "Feature",
+        properties: { pond_no: "P1", name: "The big pond" },
+        geometry: { type: "Polygon", coordinates: [ring] },
+      },
+    ]),
+  );
+  const [bw, bs, be, bn] = [-300, -100, 300, 300];
+  writeFileSync(
+    join(dir, "data/block.geojson"),
+    geojson([
+      {
+        type: "Feature",
+        properties: { block_no: "B1" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [[lonLat(bw, bs), lonLat(be, bs), lonLat(be, bn), lonLat(bw, bn), lonLat(bw, bs)]],
+        },
+      },
+    ]),
+  );
+  const way = (seg: string, pts: [number, number][], more: Record<string, unknown>) => ({
+    type: "Feature",
+    properties: { seg, label: "BLOCK LANE", width: 6.5, walk: 1.8, ...more },
+    geometry: { type: "LineString", coordinates: pts.map(([e, n]) => lonLat(e, n)) },
+  });
+  writeFileSync(
+    join(dir, "data/lanes.geojson"),
+    geojson([
+      // Across the slope, 15 cm higher in the middle. Well south of every house (their fronts face the street
+      // at n 0, about 25 m from them; this lane is 40 m or more from each), so it is never the nearer road.
+      way(
+        "L1",
+        [
+          [-140, -84],
+          [-60, -80],
+          [20, -88],
+          [100, -84],
+        ],
+        { crown: 0.15 },
+      ),
+      // Over the pond, a straight line between its ends.
+      way(
+        "L2",
+        [
+          [150, -60],
+          [150, 100],
+          [150, 260],
+        ],
+        { crown: 0, bridge: true },
+      ),
+    ]),
+  );
+  writeFileSync(
+    join(dir, "pack.json"),
+    JSON.stringify({
+      name: "zz-block",
+      version: "1.0.0",
+      kind: "layer",
+      title: "An uneven block (invented): a pond, a crowned lane and a bridge",
+      applies_to: { towns: "*" },
+      licenses: [
+        {
+          id: "testville-open",
+          name: "Testville Open Data (invented)",
+          redistribution: "allowed",
+          attribution_required: false,
+        },
+      ],
+      sources: [
+        {
+          key: "ponds",
+          connector: "geojson-file",
+          path: "data/ponds.geojson",
+          publisher: "Testville Parks",
+          license: "testville-open",
+          attribution: "Testville Parks",
+        },
+        {
+          key: "block",
+          connector: "geojson-file",
+          path: "data/block.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+        {
+          key: "lanes",
+          connector: "geojson-file",
+          path: "data/lanes.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+      ],
+      attributes: [{ key: "pond.name", type: "string", label: "Pond" }],
+      layers: [
+        {
+          key: "ponds",
+          title: "Ponds",
+          entity_kind: "pond",
+          geometry: "polygon",
+          from: "ponds",
+          id: "pond_no",
+          fields: { "pond.name": { from: "name" } },
+          method: "recorded",
+          render: { recipe: "surface", level: true, color: "#3d6f8f" },
+        },
+        {
+          key: "lanes",
+          title: "Lanes",
+          entity_kind: "road",
+          geometry: "line",
+          from: "lanes",
+          id: "seg",
+          fields: {
+            "road.name": { from: "label" },
+            "road.surface_width_m": { from: "width" },
+            "road.sidewalk_left_m": { from: "walk" },
+            "road.sidewalk_right_m": { from: "walk" },
+            "road.crown_m": { from: "crown", type: "number" },
+            "road.bridge": { from: "bridge", type: "boolean" },
+          },
+          method: "recorded",
+          // No `render`: the town's own streets layer draws every `road` entity once.
+        },
+        {
+          key: "block",
+          title: "Block",
+          entity_kind: "block",
+          geometry: "polygon",
+          from: "block",
+          id: "block_no",
+          fields: {},
+          method: "recorded",
+        },
+      ],
+    }),
+  );
+  // The invented town publishes only what its areas cover: this one covers the pond, the lane and the bridge.
+  const areaPack = join(dir, "../zz-block-area");
+  mkdirSync(areaPack, { recursive: true });
+  writeFileSync(
+    join(areaPack, "pack.json"),
+    JSON.stringify({
+      name: "zz-block-area",
+      version: "1.0.0",
+      kind: "area",
+      title: "The uneven block (invented)",
+      town_id: "zz-qq-testville",
+      areas: [
+        {
+          slug: "block",
+          title: "Uneven block",
+          select: { layer: "block", where: {}, buffer_m: 0 },
+          published: true,
+        },
+      ],
+    }),
+  );
+}
+
+beforeAll(async () => {
+  db = await freshDatabase("uneven_block");
+  await steadyIds(db.sql);
+  out = mkdtempSync(join(tmpdir(), "opentown-block-"));
+  work = mkdtempSync(join(tmpdir(), "opentown-block-pack-"));
+  writeHillPack(join(work, "zz-hill"));
+  writeBlockPack(join(work, "zz-block"));
+  // The finished house with the sunken drive, as in the made-house picture.
+  const houses = join(work, "zz-made");
+  cpSync(join(ROOT, "tests/fixtures/extra-packs/zz-houses"), houses, { recursive: true });
+  const manifest = JSON.parse(readFileSync(join(houses, "pack.json"), "utf8"));
+  const load = (f: string) => JSON.parse(readFileSync(join(HOUSES, f), "utf8"));
+  const claim = (key: string, value: unknown) => ({
+    entity: { kind: "building", stable_key: "TV-115" },
+    key,
+    value,
+    method: "derived",
+  });
+  writeFileSync(
+    join(houses, "pack.json"),
+    JSON.stringify({
+      ...manifest,
+      name: "zz-made",
+      title: "A made house (invented)",
+      entities: [],
+      claims: [
+        claim("house.plan", load("plan-duplex.json")),
+        claim("house.description", {
+          v: 1,
+          at: CORNER,
+          front_bearing_deg: 90,
+          approved: true,
+          // The sunken drive and the garage need no second siding, shutters, stone or paving: each finish pattern
+          // is a mesh of its own, and this house keeps six of the made-house picture's eleven.
+          description: {
+            ...load("desc-duplex.json"),
+            pattern: { wall: "clapboard", roof: "shingle", drive: "asphalt" },
+          },
+        }),
+      ],
+    }),
+  );
+  process.env.DATABASE_URL = db.url;
+  await buildSite({
+    out,
+    packs: [...PACKS, join(work, "zz-hill"), join(work, "zz-block"), join(work, "zz-block-area"), houses],
+  });
+  const [he, hn] = frame.toLocal(CORNER[0], CORNER[1], 0);
+  // The street, looking east up the slope from beside the road, lifted 5 m after load, so the road covers a small
+  // part of the frame and the lane, both rows of houses and the ground that meets them are in view; the house from
+  // its street; the pond and bridge.
+  views.street = cameraAt(-150, -12, 90);
+  views.house = cameraAt(he + 20.7, hn, 270, 3);
+  views.pond = cameraAt(200, -20, 330);
+  server = serve(out, 0);
+  browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+}, 300_000);
+
+afterAll(async () => {
+  await browser?.close();
+  server?.stop(true);
+  await db?.drop();
+  for (const d of [out, work]) if (d) rmSync(d, { recursive: true, force: true });
+}, 60_000);
+
+async function open(view: string, light: "light" | "dark"): Promise<{ page: Page; errors: string[] }> {
+  const page: Page = await browser.newPage({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 1 });
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const q = `render=1&time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(views[view]!)}`;
+  await page.goto(`http://localhost:${server.port}/testville/block?${q}`);
+  await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
+    timeout: 90_000,
+  });
+  const lift = lifts[view];
+  if (lift) await page.evaluate(([u, p]) => window.__opentownLook!(u!, p!), lift);
+  return { page, errors };
+}
+
+async function render(light: "light" | "dark"): Promise<PNG> {
+  const { page, errors } = await open("street", light);
+  expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
+  expect(errors).toEqual([]);
+  const buf = await page.locator("#scene").screenshot();
+  await page.close();
+  return PNG.sync.read(buf);
+}
+
+test("the release carries the pond whole, the crowned lane, the bridge and the finished house", () => {
+  const read = (p: string) => JSON.parse(readFileSync(join(out, "data", p), "utf8"));
+  const live = JSON.parse(readFileSync(join(out, "data/testville/live.json"), "utf8"));
+  const m = ReleaseManifest.parse(read(live.manifest.url));
+  expect(m.ground?.estimated).toBe(false);
+  const features = m.chunks
+    .flatMap((c) => Object.values(c.layers))
+    .flatMap((l) => (read(l.url) as Chunk).features);
+  expect(features.some((f) => f.properties["pond.name"] === "The big pond")).toBe(true);
+  expect(features.some((f) => f.properties["road.crown_m"] === 0.15)).toBe(true);
+  expect(features.some((f) => f.properties["road.bridge"] === true)).toBe(true);
+  expect(features.filter((f) => f.properties["house.model"])).toHaveLength(1);
+  const [[e0, e1], [n0, n1]] = [POND.e, POND.n];
+  expect((e1 - e0) * (n1 - n0)).toBeGreaterThanOrEqual(150_000);
+}, 60_000);
+
+for (const view of ["street", "house", "pond"]) {
+  for (const light of ["light", "dark"] as const)
+    test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
+      const { page, errors } = await open(view, light);
+      const state = (await page.evaluate(() => window.__opentown)) as {
+        error?: string;
+        stats?: { drawCalls: number };
+      };
+      await page.close();
+      expect(state.error).toBeUndefined();
+      expect(errors).toEqual([]);
+      expect(state.stats?.drawCalls).toBeGreaterThan(0);
+      expect(state.stats?.drawCalls).toBeLessThan(120);
+    }, 120_000);
+}
+
+pictureTest("uneven-block-light.png", () => render("light"));
+pictureTest("uneven-block-dark.png", () => render("dark"));

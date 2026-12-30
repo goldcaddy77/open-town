@@ -5,6 +5,7 @@ import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
 import type * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { LoadedModel } from "../house/model";
+import type { Way } from "../way";
 
 export interface RecipeContext {
   frame: Projector;
@@ -19,6 +20,10 @@ export interface RecipeContext {
   groundHeight(e: number, n: number): number;
   /** Base ground height, before driveway cuts, metres. Streets and curbs follow it. */
   baseHeight?(e: number, n: number): number;
+  /** The roads' own heights, by feature id and line (`id#0`): the ground gives way to these. Strips build their own with none. */
+  ways?: ReadonlyMap<string, Way>;
+  /** The height each finished model stands at, by feature id: what fits its walk and drive to the street. */
+  modelStands?: ReadonlyMap<string, number>;
   /** Driveway outlines in local metres: a road's curb drops where one crosses it. */
   driveways?: readonly (readonly (readonly [number, number])[])[];
   /** Finished house models by feature id: each is drawn instead of its building's estimated shape. */

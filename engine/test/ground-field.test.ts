@@ -531,10 +531,10 @@ test("a cut wall that crosses a split triangle's fan edge stays on the ground an
     const [e, y, n] = [walls[k]!, walls[k + 1]!, -walls[k + 2]!];
     const gh = heightAt(m.ground, e, n);
     const fh = heightAt(m.floor, e, n);
-    if (gh !== null && Math.abs(gh - y) < 1e-6) continue;
-    if (fh !== null && Math.abs(fh - y) < 1e-6) continue;
-    // Bottom of the wall: the floor.
-    if (fh !== null) continue;
+    // Top of the wall on the ground, bottom of it on the floor: a vertex on neither floats.
+    const onGround = gh !== null && Math.abs(gh - y) < 1e-6;
+    const onFloor = fh !== null && Math.abs(fh - y) < 1e-6;
+    expect(onGround || onFloor).toBe(true);
   }
   // The wall at e = 3 between n = 0 and n = 3: its top is straight, and ground there matches it.
   for (const n of [0.5, 1, 1.5, 2, 2.5]) {

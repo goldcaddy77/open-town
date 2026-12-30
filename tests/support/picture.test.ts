@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { refreshPictures } from "../../scripts/pictures";
-import { blockDiff, comparePicture, making, meanDiff } from "./picture";
+import { blockDiff, comparePicture, making, meanDiff, worstAreas } from "./picture";
 
 let tmp: string;
 beforeEach(() => {
@@ -153,4 +153,61 @@ test("blocks at the right and bottom edge average what they have", () => {
   const b = new PNG({ width: 10, height: 10 });
   b.data.fill(10);
   expect(blockDiff(a, b)).toBe(10);
+});
+
+test("the largest differing 100 x 100 areas are named, worst first, in the failure", () => {
+  const big = (paint: (x: number, y: number) => number) => {
+    const png = new PNG({ width: 250, height: 120 });
+    for (let y = 0; y < 120; y++)
+      for (let x = 0; x < 250; x++) {
+        const i = (y * 250 + x) * 4;
+        png.data[i] = png.data[i + 1] = png.data[i + 2] = paint(x, y);
+        png.data[i + 3] = 255;
+      }
+    return png;
+  };
+  const base = big(() => 100);
+  // A strong patch in the area at x 100, and a weaker one in the edge area at x 200.
+  const changed = big((x, y) =>
+    x >= 104 && x < 160 && y < 56 ? 200 : x >= 208 && x < 248 && y < 40 ? 150 : 100,
+  );
+  const areas = worstAreas(base, changed, 2);
+  expect(areas.map((a) => [a.x, a.y])).toEqual([
+    [100, 0],
+    [200, 0],
+  ]);
+  expect(areas[0]!.score).toBeCloseTo((56 * 56 * 100) / (100 * 100), 5);
+  expect(areas[1]!.score).toBeCloseTo((40 * 40 * 50) / (50 * 100), 5);
+  const path = join(tmp, "w.png");
+  writeFileSync(path, PNG.sync.write(base));
+  expect(() => comparePicture(path, changed, false)).toThrow("x 100-200, y 0-100: 31.36");
+  expect(
+    worstAreas(
+      base,
+      grey(() => 0),
+    ),
+  ).toEqual([]);
+});
+
+test("a block across two areas is shared by the pixels in each, and printed edges stay in the picture", () => {
+  const make = (paint: (x: number, y: number) => number) => {
+    const png = new PNG({ width: 250, height: 120 });
+    for (let y = 0; y < 120; y++)
+      for (let x = 0; x < 250; x++) {
+        const i = (y * 250 + x) * 4;
+        png.data[i] = png.data[i + 1] = png.data[i + 2] = paint(x, y);
+        png.data[i + 3] = 255;
+      }
+    return png;
+  };
+  const base = make(() => 100);
+  // The block at x 96-104, y 0-8 holds 4 columns of each of the areas at x 0 and x 100.
+  const across = make((x, y) => (x >= 96 && x < 104 && y < 8 ? 200 : 100));
+  const [first, second] = worstAreas(base, across, 2);
+  expect(first!.score).toBeCloseTo((4 * 8 * 100) / (100 * 100), 5);
+  expect(second!.score).toBeCloseTo((4 * 8 * 100) / (100 * 100), 5);
+  const edge = make((x, y) => (x >= 208 && x < 216 && y >= 104 && y < 112 ? 200 : 100));
+  const path = join(tmp, "e.png");
+  writeFileSync(path, PNG.sync.write(base));
+  expect(() => comparePicture(path, edge, false)).toThrow("x 200-250, y 100-120");
 });

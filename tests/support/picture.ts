@@ -45,13 +45,26 @@ const BLOCK = 8;
  */
 export function blockDiff(a: PNG, b: PNG): number {
   if (a.width !== b.width || a.height !== b.height) return 255;
-  const { width, height } = a;
   let sum = 0;
+  eachBlock(a, b, (_x, _y, d) => {
+    sum += d;
+  });
+  return sum / (a.width * a.height * 3);
+}
+
+/** Calls `f` for each 8 x 8 block with its corner, its summed absolute difference over the three channels, and its far corner (exclusive). */
+function eachBlock(
+  a: PNG,
+  b: PNG,
+  f: (x: number, y: number, sum: number, x1: number, y1: number) => void,
+): void {
+  const { width, height } = a;
   for (let by = 0; by < height; by += BLOCK)
     for (let bx = 0; bx < width; bx += BLOCK) {
       const y1 = Math.min(by + BLOCK, height);
       const x1 = Math.min(bx + BLOCK, width);
       const n = (y1 - by) * (x1 - bx);
+      let sum = 0;
       for (let c = 0; c < 3; c++) {
         let d = 0;
         for (let y = by; y < y1; y++)
@@ -61,8 +74,41 @@ export function blockDiff(a: PNG, b: PNG): number {
           }
         sum += Math.abs(d / n) * n;
       }
+      f(bx, by, sum, x1, y1);
     }
-  return sum / (width * height * 3);
+}
+
+/** Side of the areas a failing picture is located by. */
+const AREA = 100;
+
+/**
+ * The `count` 100 x 100 pixel areas (edge areas are smaller) where the pictures differ most, each with its
+ * score: the block-averaged difference per pixel and channel over the area's own pixels. A block that
+ * straddles two areas gives each the share of its pixels that lie in it, so the scores are exact.
+ */
+export function worstAreas(a: PNG, b: PNG, count = 3): { x: number; y: number; score: number }[] {
+  if (a.width !== b.width || a.height !== b.height) return [];
+  const sums = new Map<string, { x: number; y: number; sum: number }>();
+  eachBlock(a, b, (bx, by, d, x1, y1) => {
+    const perPixel = d / ((x1 - bx) * (y1 - by));
+    for (let ay = Math.floor(by / AREA); ay <= Math.floor((y1 - 1) / AREA); ay++)
+      for (let ax = Math.floor(bx / AREA); ax <= Math.floor((x1 - 1) / AREA); ax++) {
+        const w = Math.min(x1, (ax + 1) * AREA) - Math.max(bx, ax * AREA);
+        const h = Math.min(y1, (ay + 1) * AREA) - Math.max(by, ay * AREA);
+        const key = `${ax},${ay}`;
+        const cell = sums.get(key) ?? { x: ax * AREA, y: ay * AREA, sum: 0 };
+        cell.sum += perPixel * w * h;
+        sums.set(key, cell);
+      }
+  });
+  return [...sums.values()]
+    .map(({ x, y, sum }) => {
+      const w = Math.min(AREA, a.width - x);
+      const h = Math.min(AREA, a.height - y);
+      return { x, y, score: sum / (w * h * 3) };
+    })
+    .sort((p, q) => q.score - p.score || p.y - q.y || p.x - q.x)
+    .slice(0, count);
 }
 
 /** True when pictures are being made, not checked. A check on GitHub never makes one. */
@@ -85,10 +131,20 @@ export function comparePicture(path: string, rendered: PNG, make: boolean, toler
     return;
   }
   if (!existsSync(path)) throw new Error(`No committed picture at ${path}. ${HOW}`);
-  const diff = blockDiff(rendered, PNG.sync.read(readFileSync(path)));
+  const committed = PNG.sync.read(readFileSync(path));
+  const diff = blockDiff(rendered, committed);
   console.log(`${basename(path)}: ${diff.toFixed(3)} from the committed picture (limit ${tolerance})`);
-  if (diff >= tolerance)
-    throw new Error(`${path} differs from the render by ${diff.toFixed(2)} (limit ${tolerance}). ${HOW}`);
+  if (diff >= tolerance) {
+    const where = worstAreas(rendered, committed)
+      .map(
+        (r) =>
+          `x ${r.x}-${Math.min(r.x + AREA, rendered.width)}, y ${r.y}-${Math.min(r.y + AREA, rendered.height)}: ${r.score.toFixed(2)}`,
+      )
+      .join("; ");
+    throw new Error(
+      `${path} differs from the render by ${diff.toFixed(2)} (limit ${tolerance}).${where ? ` Largest differences by 100 x 100 pixel area: ${where}.` : ""} ${HOW}`,
+    );
+  }
 }
 
 /** Registers a picture test for `file` in tests/golden. `render` is called twice and must repeat exactly. */

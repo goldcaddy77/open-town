@@ -140,7 +140,7 @@ export const building = defineRecipe({
       const model = ctx.models?.get(p._id);
       if (model) {
         const [e, n] = ctx.frame.toLocal(model.spec.at[0], model.spec.at[1], 0);
-        const ground = stand(e, n);
+        const ground = ctx.modelStands?.get(p._id) ?? stand(e, n);
         models.push({ owner: i, model, ground });
         // The walker still stops at the town's outline of it.
         const drive = modelDrive(model.spec, ctx.frame);

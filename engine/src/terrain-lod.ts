@@ -116,7 +116,20 @@ export function sharedNodes(leaves: readonly Leaf[]): SideNodes[] {
   const byNorth = index((l) => l.min[1] + l.size);
   const byWest = index((l) => l.min[0]);
   const byEast = index((l) => l.min[0] + l.size);
-  const side = (l: Leaf, axis: 0 | 1, across: number[] | undefined): number[] | undefined => {
+  /** The pieces on a line, looking in the neighbouring buckets too: a 1 ULP difference can cross a rounding boundary. */
+  const onLine = (m: Map<number, number[]>, line: number) =>
+    [key(line) - 1, key(line), key(line) + 1].flatMap((k) => m.get(k) ?? []);
+  const side = (
+    l: Leaf,
+    axis: 0 | 1,
+    across: number[] | undefined,
+    line: number,
+    lineOf: (o: Leaf) => number,
+  ) => {
+    across = (across ?? []).filter((j) => Math.abs(lineOf(leaves[j]!) - line) < EPS);
+    return sideNodes(l, axis, across);
+  };
+  const sideNodes = (l: Leaf, axis: 0 | 1, across: number[] | undefined): number[] | undefined => {
     const lo = l.min[axis];
     const hi = lo + l.size;
     const touching = (across ?? [])
@@ -135,10 +148,12 @@ export function sharedNodes(leaves: readonly Leaf[]): SideNodes[] {
   };
   return leaves.map((l) => {
     const out: SideNodes = {};
-    const south = side(l, 0, byNorth.get(key(l.min[1])));
-    const north = side(l, 0, bySouth.get(key(l.min[1] + l.size)));
-    const west = side(l, 1, byEast.get(key(l.min[0])));
-    const east = side(l, 1, byWest.get(key(l.min[0] + l.size)));
+    const top = l.min[1] + l.size;
+    const right = l.min[0] + l.size;
+    const south = side(l, 0, onLine(byNorth, l.min[1]), l.min[1], (o) => o.min[1] + o.size);
+    const north = side(l, 0, onLine(bySouth, top), top, (o) => o.min[1]);
+    const west = side(l, 1, onLine(byEast, l.min[0]), l.min[0], (o) => o.min[0] + o.size);
+    const east = side(l, 1, onLine(byWest, right), right, (o) => o.min[0]);
     if (south) out.s = south;
     if (north) out.n = north;
     if (west) out.w = west;
