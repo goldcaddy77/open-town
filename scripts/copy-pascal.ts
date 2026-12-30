@@ -19,6 +19,9 @@ const PINNED = join(OUT, "PINNED.json");
 const ENTRY: Record<string, string[]> = {
   "nodes/src/geometry.ts": ["createBuiltinGeometryBuilder"],
   "core/src/schema/types.ts": ["AnyNode"],
+  "core/src/procedural-items/world-pose.ts": ["worldPoses"],
+  "nodes/src/tree/plain-geometry.ts": ["buildPlainTreeGeometry", "resolveTreeGeometryDependenciesForNodes"],
+  "nodes/src/hedge/plain-geometry.ts": ["buildPlainHedgeGeometry", "resolveHedgeGeometryDependenciesForNodes"],
 };
 /** Names not copied, by file ("*" is the whole file). engine/pascal/stand-ins.ts supplies them by hand. */
 const STAND_INS: { file: RegExp; names: "*" | string[] }[] = [
@@ -29,9 +32,9 @@ const STAND_INS: { file: RegExp; names: "*" | string[] }[] = [
   { file: /^core\/src\/registry\/types\.ts$/, names: "*" },
   // Pascal's texture library. Its pictures are outside the MIT licence.
   { file: /^core\/src\/material-library\.ts$/, names: ["MATERIAL_CATALOG"] },
-  // Kinds no house front needs: indoor fittings, pipes and ducts, ground cover, attached sheds.
+  // Kinds no house front needs: indoor fittings, pipes and ducts, ground cover, attached sheds, scripted elements.
   {
-    file: /^nodes\/src\/(cabinet|duct-[a-z]+|elevator|hvac-equipment|imported-mesh|lawn|lean-to-extension|lineset|liquid-line|pipe-[a-z]+|planting|procedural-item|shelf)\//,
+    file: /^nodes\/src\/(cabinet|duct-[a-z]+|element(?!\/profile\.)|elevator|hvac-equipment|imported-mesh|lawn|lean-to-extension|lineset|liquid-line|pipe-[a-z]+|planting|procedural-item|shelf)\//,
     names: "*",
   },
 ];
