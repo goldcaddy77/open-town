@@ -142,14 +142,17 @@ export function describedSides(
   };
   const ownPatches = ranked(claims, "own");
   const own = new Map([...ownPatches].map(([k, p]) => [k, fold(p.map((x) => x.v))] as const));
+  const plannedBy = Object.entries(planClaims).map(([home, list]) => [home, ranked(list, "plan")] as const);
+  // An entry a plan also claims is decided below, by rung, with the own patches in the ranking.
+  const handled = new Set(plannedBy.flatMap(([home, m]) => [...m.keys()].map((k) => `${home}/${k}`)));
   for (const [k, v] of own) {
     const i = k.indexOf("/");
-    if (i < 0) continue;
+    if (i < 0 || handled.has(k)) continue;
     const home = k.slice(0, i);
     for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
   }
-  for (const [home, list] of Object.entries(planClaims))
-    for (const [k, planned] of ranked(list, "plan")) {
+  for (const [home, plannedMap] of plannedBy)
+    for (const [k, planned] of plannedMap) {
       // Own and plan patches are ranked by rung, as `mergeParts` ranks them: a weak own guess does not
       // outrank a confirmed plan patch. Only a removed entry, or a side marked not described, that holds
       // its rung takes the plan's part out of the count.

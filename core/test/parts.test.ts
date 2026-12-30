@@ -293,3 +293,12 @@ test("an own recorded removal outranks a plan patch capped at a guess, and holds
     "back",
   ]);
 });
+
+test("a confirmed plan removal outranks a weaker own part under the same key", () => {
+  const w = { kind: "window", id: "x", side: "back", u: 1, v: 1, w: 1, h: 1, type: "double_hung" };
+  const planned = { id: "p", method: "seen", confidence: "high", precedence: 0, cap: 0, value: { x: null } };
+  for (const method of ["recorded", "estimated"]) {
+    const own = { id: "o", method, confidence: "high", precedence: 0, value: { "7/x": w } };
+    expect([...describedSides([own] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([]);
+  }
+});

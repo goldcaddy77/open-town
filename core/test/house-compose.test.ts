@@ -478,8 +478,12 @@ test("a stronger plan placement is not carried over a weaker check", () => {
   const strong: PlanIn = {
     ...p,
     claims: [
-      claim({ method: "measured", value: { "front.w1": win } }),
-      ...p.claims.map((c) => ({ ...c, precedence: 0 })),
+      claim({
+        method: "measured",
+        precedence: 200,
+        value: { "front.w1": { kind: "window", id: "front.w1" } },
+      }),
+      ...p.claims.map((c) => ({ ...c, method: "observed_photo" as const, precedence: 0 })),
     ],
   };
   const sameHash = partHash(planParts(strong).get("front.w1")!);
@@ -487,20 +491,41 @@ test("a stronger plan placement is not carried over a weaker check", () => {
   const check = claim({ method: "seen", value: { "a/front.w1": { agrees: sameHash } } });
   const h = composeBuilding([check], { p: strong }, refs, mirrors, frames, box);
   const part = h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")!;
+  expect(planParts(strong).get("front.w1")).toBeDefined();
   expect(part.p[3]).toBe("own");
   expect(part.p).toHaveLength(4);
 });
 
 test("promoting leaves a removed entry and an incomplete patch on the home", () => {
   const own2 = [
-    claim({ method: "seen", value: { "a/front.w1": win, "a/front.d1": door, "a/left.w1": sideWin } }),
+    claim({ method: "seen", value: { "a/front.w1": win, "a/front.d1": door } }),
     claim({ method: "measured", value: { "a/front.w1": null } }),
     claim({ method: "seen", value: { "a/left.w1": { kind: "window", shutters: true } } }),
   ];
   const r = promoteToPlan("a", own2, { scope: "home", width_m: 6, depth_m: 10 }, ev, "q");
   const lifted = new Set(r.plan.claims.flatMap((c) => Object.keys(c.value)));
   expect(lifted.has("front.w1")).toBe(false);
+  expect(lifted.has("left.w1")).toBe(false);
   expect(lifted.has("front.d1")).toBe(true);
-  const agreed = new Set(r.own.flatMap((c) => Object.keys(c.value)));
-  expect(agreed.has("a/front.w1")).toBe(true);
+  const agreed = r.own.flatMap((c) =>
+    Object.entries(c.value).filter(([, v]) => v && typeof v === "object" && "agrees" in v),
+  );
+  expect(agreed.map(([k]) => k)).toEqual(["a/front.d1"]);
+  const one = { a: frame(0) };
+  const before = composeBuilding(own2, {}, {}, {}, one, box);
+  const after = composeBuilding(r.own, { q: r.plan }, { a: r.ref }, { a: r.mirror }, one, box);
+  expect(after.parts).toEqual(before.parts);
+});
+
+test("promoting keeps a confirmed removal that a stronger confirmed part overrode", () => {
+  const own2 = [
+    claim({ method: "seen", value: { "a/front.w1": null } }),
+    claim({ method: "measured", value: { "a/front.w1": win, "a/front.d1": door } }),
+  ];
+  const r = promoteToPlan("a", own2, { scope: "home", width_m: 6, depth_m: 10 }, ev, "q");
+  const one = { a: frame(0) };
+  const before = composeBuilding(own2, {}, {}, {}, one, box);
+  const after = composeBuilding(r.own, { q: r.plan }, { a: r.ref }, { a: r.mirror }, one, box);
+  expect(before.parts.some((x) => x.part.id === "front.w1")).toBe(true);
+  expect(after.parts).toEqual(before.parts);
 });

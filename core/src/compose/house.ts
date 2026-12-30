@@ -493,7 +493,12 @@ export function promoteToPlan(
     for (const [k, v] of Object.entries(c.value)) {
       const key = k.startsWith(prefix) ? k.slice(prefix.length) : null;
       const part = v && typeof v === "object" && !isAgrees(v) ? (v as { kind?: string }) : null;
-      if (key && whole.has(key) && tierOf(c.method) === 0 && part && part.kind !== "finish") {
+      if (
+        key &&
+        whole.has(key) &&
+        tierOf(c.method) === 0 &&
+        (v === null || (part && part.kind !== "finish"))
+      ) {
         lift[key] = v;
         promoted.add(key);
       } else rest[k] = v;
