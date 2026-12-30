@@ -144,18 +144,32 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
  * Estimates are written only when they change, so a (entity, key) can hold several estimate claims:
  * the newest is the one that counts, and a withdrawal (a null value) leaves none.
  */
-const CURRENT_ESTIMATE_CLAIM = (sql: Sql) => sql`c.value <> 'null'::jsonb AND NOT EXISTS (
+const CURRENT_ESTIMATE_CLAIM = (
+  sql: Sql,
+) => sql`c.value <> 'null'::jsonb AND (c.asserted_seq IS NOT NULL OR NOT EXISTS (
     SELECT 1 FROM claims n WHERE n.entity_id = c.entity_id AND n.key = c.key
       AND n.pack_version_id = c.pack_version_id
-      AND (n.created_at, n.id) > (c.created_at, c.id))`;
+      AND (n.created_at, n.id) > (c.created_at, c.id)))`;
 
-/** What the town's estimates say now, per (entity, key), for the diff. */
-async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string, EstimateState>> {
+/**
+ * What the town's estimates say now, per (entity, key), for the diff: the rows the active version wrote
+ * without an interval, and every estimate interval still open, whichever version holds it (the history
+ * backfill folds a fact that outlasted many versions into the row of the first).
+ */
+async function currentEstimates(
+  sql: Sql,
+  townId: string,
+  versionId: string,
+): Promise<Map<string, EstimateState>> {
   const rows = await sql<
     { entity_id: string; key: string; value: unknown; method: string; confidence: string }[]
   >`
     SELECT c.entity_id, c.key, c.value, c.method, c.confidence FROM claims c
-    WHERE c.pack_version_id = ${versionId} AND ${CURRENT_ESTIMATE_CLAIM(sql)}`;
+    JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
+    JOIN packs p ON p.id = v.pack_id AND p.name = ${SEEDER_ESTIMATES}
+    JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+    WHERE ${CURRENT_ESTIMATE_CLAIM(sql)}
+      AND ((c.asserted_seq IS NULL AND c.pack_version_id = ${versionId}) OR (c.asserted_seq IS NOT NULL AND ${claimOpen(sql, "c")}))`;
   return new Map(
     rows.map(
       (r) =>
@@ -165,6 +179,40 @@ async function currentEstimates(sql: Sql, versionId: string): Promise<Map<string
         ] as const,
     ),
   );
+}
+
+/**
+ * Closes the open estimate intervals the run replaces or withdraws, at the run's one event.
+ * Returns the (entity, key) pairs it closed.
+ */
+async function closeEstimates(
+  sql: Sql,
+  townId: string,
+  versionId: string,
+  changed: { entity_id: string; key: string }[],
+  seq: () => Promise<string>,
+): Promise<Set<string>> {
+  const closed = new Set<string>();
+  if (!changed.length) return closed;
+  for (let i = 0; i < changed.length; i += 5000) {
+    const b = changed.slice(i, i + 5000);
+    const open = await sql<{ id: string; entity_id: string; key: string }[]>`
+      SELECT c.id, c.entity_id, c.key FROM claims c
+      JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
+      JOIN packs p ON p.id = v.pack_id AND p.name = ${SEEDER_ESTIMATES}
+      JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+      JOIN unnest(${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[]) AS t(e, k)
+        ON t.e = c.entity_id AND t.k = c.key
+      WHERE c.asserted_seq IS NOT NULL AND ${claimOpen(sql, "c")}`;
+    if (!open.length) continue;
+    const at = await seq();
+    for (const r of open) closed.add(estimateId(r.entity_id, r.key));
+    await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+      SELECT id, ${at}::bigint, 'estimate changed', ${versionId}::uuid FROM unnest(${open.map((r) => r.id)}::uuid[]) AS t(id)
+      ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+        pack_version_id = EXCLUDED.pack_version_id`;
+  }
+  return closed;
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -754,7 +802,15 @@ export async function resolveTown(
           (c) => defined.has(c.key) && !redactor.claimBlockedAt(c.entity_id, c.key, c.value),
         );
         // Only what changed since the last run is written; the rest still counts from earlier rows.
-        const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
+        const { write, unchanged } = diffEstimates(await currentEstimates(tx, townId, estimates.id), e);
+        // One event for the run: the intervals it closes end at it and the ones it opens start at it.
+        const at = lazyEvent(tx, {
+          townId,
+          kind: "estimator_update",
+          title: "estimates",
+          packVersionId: estimates.id,
+        });
+        const closed = await closeEstimates(tx, townId, estimates.id, write, at);
         // An estimate came from what its entity's other claims say: those are its parents.
         // The homes of a building come from the address points inside it as much as from its own claims.
         const inside = new Map<string, string[]>();
@@ -777,15 +833,25 @@ export async function resolveTown(
             base_hash: sha256Hex(stableStringify(all.map((w) => [w.id, w.value]))),
           };
         };
+        const out = write.map((c) => ({
+          ...c,
+          method: ("method" in c && c.method) || ("estimated" as const),
+          confidence: ("confidence" in c && c.confidence) || ("low" as const),
+          ...(c.value === null ? {} : parents(c.entity_id, c.key)),
+        }));
+        // A changed estimate is a new interval. A withdrawal of an interval is its closing alone; only a
+        // row written before intervals (no seq) is hidden by a null row that follows it.
         await writeClaims(
           tx,
           estimates.id,
-          write.map((c) => ({
-            ...c,
-            method: ("method" in c && c.method) || ("estimated" as const),
-            confidence: ("confidence" in c && c.confidence) || ("low" as const),
-            ...(c.value === null ? {} : parents(c.entity_id, c.key)),
-          })),
+          out.filter((c) => c.value !== null),
+          code.slice(0, 16),
+          at,
+        );
+        await writeClaims(
+          tx,
+          estimates.id,
+          out.filter((c) => c.value === null && !closed.has(estimateId(c.entity_id, c.key))),
           code.slice(0, 16),
         );
         log?.(

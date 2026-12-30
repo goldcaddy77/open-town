@@ -4,6 +4,13 @@
 // consecutive versions that held the same fact into the earliest row, opens it at its version's event,
 // closes it with a retraction at the first version that dropped it, repoints whatever referred to a
 // duplicate, and only then deletes the duplicates. One transaction: all of it or none of it.
+//
+// The estimates (`core-estimates`) go through the same fold, not through their own cleanup: the cleanup
+// only drops versions no release names, while the fold keeps every version's event and closes a fact
+// at the version that dropped it, so each release still reads back what it published. Before the fold
+// the estimates a newer row or a withdrawal replaced are deleted as the cleanup would (the fold sees
+// only what each version stood for), and the writer reads the open interval rows, so a sync that
+// changes nothing writes nothing (see `currentEstimates` in resolve/index.ts).
 import { connect, type Sql } from "./db";
 import {
   allocateSeq,
@@ -14,6 +21,8 @@ import {
   planIntervals,
   type WorldEventKind,
 } from "./db/intervals";
+import { staleEstimates } from "./estimate-cleanup";
+import { isSeederPack, SEEDER_ESTIMATES } from "./resolve/seeders";
 
 export interface BackfillOptions {
   /** Old source key to new: rows carrying the old key as their source namespace get the new one. */
@@ -114,6 +123,11 @@ export async function backfillIntervals(sql: Sql, opts: BackfillOptions = {}): P
       for (const [table, trigger] of GUARDED)
         await tx.unsafe(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
       await tx`SELECT pg_advisory_xact_lock(hashtext('opentown_backfill_intervals'))`;
+      // A pin or resolved row on an estimate a newer row of its version replaced follows the newer row,
+      // so the replaced one can go; left behind it would stand again once the newer row is folded away.
+      for (const t of ["resolved", "resolution_pins"])
+        await tx`UPDATE ${tx(t)} r SET claim_id = s.nid FROM (${replacedEstimates(tx)}) s WHERE r.claim_id = s.oid`;
+      await tx`DELETE FROM claims WHERE id IN (${staleEstimates(tx, true)})`;
       const groups = await legacyGroups(tx);
       const eventSeq = await writeEvents(tx, groups, result);
       for (const g of groups) {
@@ -197,6 +211,15 @@ export async function backfillIntervals(sql: Sql, opts: BackfillOptions = {}): P
   return result;
 }
 
+/** Each legacy estimate a newer, non-null row of its version replaced, with the row that stands for it. */
+const replacedEstimates = (tx: Sql) => tx`
+  SELECT c.id AS oid, n.id AS nid FROM claims c
+  JOIN pack_versions v ON v.id = c.pack_version_id
+  JOIN packs p ON p.id = v.pack_id AND p.name = ${SEEDER_ESTIMATES}
+  CROSS JOIN LATERAL (SELECT x.id, x.value FROM claims x WHERE x.entity_id = c.entity_id AND x.key = c.key
+    AND x.pack_version_id = c.pack_version_id ORDER BY x.created_at DESC, x.id DESC LIMIT 1) n
+  WHERE c.asserted_seq IS NULL AND n.id <> c.id AND n.value <> 'null'::jsonb`;
+
 /** Every (town, pack) that still holds rows from before intervals, with the versions that held them, oldest first. */
 async function legacyGroups(sql: Sql): Promise<Group[]> {
   const rows = await sql<
@@ -208,9 +231,11 @@ async function legacyGroups(sql: Sql): Promise<Group[]> {
       UNION SELECT e.town_id, l.pack_version_id FROM entity_links l JOIN entities e ON e.id = l.from_entity_id WHERE l.asserted_seq IS NULL
     ), pairs AS (
       SELECT DISTINCT h.town_id, v.pack_id FROM held h JOIN pack_versions v ON v.id = h.vid AND v.status <> 'revoked'
-      JOIN packs p ON p.id = v.pack_id WHERE p.name <> 'core-estimates'
+      JOIN packs p ON p.id = v.pack_id
     ), members AS (
       SELECT town_id, vid FROM held
+      UNION SELECT rl.town_id, rp.pack_version_id FROM release_packs rp JOIN releases rl ON rl.id = rp.release_id
+        JOIN pack_versions rv ON rv.id = rp.pack_version_id JOIN pairs x ON x.town_id = rl.town_id AND x.pack_id = rv.pack_id
       UNION SELECT ir.town_id, ir.pack_version_id FROM ingest_runs ir
         JOIN pack_versions rv ON rv.id = ir.pack_version_id JOIN pairs x ON x.town_id = ir.town_id AND x.pack_id = rv.pack_id
       UNION SELECT tp.town_id, tp.active_version_id FROM town_packs tp JOIN pairs x ON x.town_id = tp.town_id AND x.pack_id = tp.pack_id
@@ -233,7 +258,7 @@ async function legacyGroups(sql: Sql): Promise<Group[]> {
     SELECT m.town_id, v.pack_id, p.name AS pack, v.id, v.version, p.kind,
       COALESCE(ir.finished_at, v.installed_at) AS at
     FROM members m JOIN pack_versions v ON v.id = m.vid AND v.status <> 'revoked'
-    JOIN packs p ON p.id = v.pack_id AND p.name <> 'core-estimates'
+    JOIN packs p ON p.id = v.pack_id
     JOIN pairs x ON x.town_id = m.town_id AND x.pack_id = v.pack_id
     LEFT JOIN LATERAL (SELECT max(finished_at) AS finished_at FROM ingest_runs r
       WHERE r.town_id = m.town_id AND r.pack_version_id = v.id) ir ON true
@@ -315,12 +340,11 @@ async function writeEvents(sql: Sql, groups: Group[], result: BackfillResult): P
         town: g.town_id,
         versionId: v.id,
         at: v.at,
-        kind:
-          g.pack === "core-derived"
-            ? "estimator_update"
-            : v.kind === "corrections"
-              ? "correction"
-              : "pack_ingest",
+        kind: isSeederPack(g.pack)
+          ? "estimator_update"
+          : v.kind === "corrections"
+            ? "correction"
+            : "pack_ingest",
         title: `${g.pack} ${v.version}`,
         hint: 0,
         releaseId: null,
@@ -516,6 +540,7 @@ async function backfillClaims(
   remap: Record<string, string>,
   counts: TableCounts,
 ) {
+  const seeder = isSeederPack(g.pack);
   const rows = await sql<
     {
       id: string;
@@ -532,8 +557,8 @@ async function backfillClaims(
   >`
     SELECT c.id, c.pack_version_id AS version, c.entity_id AS entity, c.key, c.method, c.confidence,
       opentown_value_hash(c.value) AS hash, c.asserted_absent AS absent,
-      CASE WHEN ${g.pack} = 'core-derived' THEN 'resolve' ELSE COALESCE(s.key, 'pack:' || ${g.pack}) END AS ns,
-      CASE WHEN ${g.pack} = 'core-derived' THEN 'resolve/' || e.stable_key
+      CASE WHEN ${seeder}::boolean THEN 'resolve' ELSE COALESCE(s.key, 'pack:' || ${g.pack}) END AS ns,
+      CASE WHEN ${seeder}::boolean THEN 'resolve/' || e.stable_key
         WHEN l.key IS NOT NULL THEN l.key || '/' || e.stable_key
         ELSE 'manifest/' || e.kind || '/' || e.stable_key END AS ext
     FROM claims c
@@ -542,7 +567,12 @@ async function backfillClaims(
     LEFT JOIN sources s ON s.id = c.source_id
     LEFT JOIN LATERAL (SELECT min(l.key) AS key FROM layers l WHERE l.pack_version_id = c.pack_version_id
       AND l.entity_kind = e.kind AND l.source_id = c.source_id) l ON true
-    WHERE c.asserted_seq IS NULL ORDER BY c.created_at, c.id`;
+    WHERE c.asserted_seq IS NULL
+      -- An estimate stands for its version only while no newer row of the version replaces or withdraws it.
+      AND (${g.pack}::text <> ${SEEDER_ESTIMATES}::text OR (c.value <> 'null'::jsonb AND NOT EXISTS (
+        SELECT 1 FROM claims n WHERE n.entity_id = c.entity_id AND n.key = c.key
+          AND n.pack_version_id = c.pack_version_id AND (n.created_at, n.id) > (c.created_at, c.id))))
+    ORDER BY c.created_at, c.id`;
   counts.before += rows.length;
   const by = new Map(rows.map((r) => [r.id, { ...r, ns: remapNamespace(r.ns, remap) }] as const));
   const legacy: LegacyRow[] = [...by.values()].map((r) => ({
