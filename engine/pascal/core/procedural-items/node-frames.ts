@@ -58,6 +58,17 @@ import { IDENTITY_FRAME, composeFrames, frame, transformPoint, type Frame } from
  */
 let planOnlyWalk = false
 
+/** Runs a walk in plan-only mode or not, restoring the mode of an enclosing walk after it. */
+export function inPlanMode<T>(planOnly: boolean, walk: () => T): T {
+  const enclosing = planOnlyWalk
+  planOnlyWalk = planOnly
+  try {
+    return walk()
+  } finally {
+    planOnlyWalk = enclosing
+  }
+}
+
 function ownNode(
   nodes: Readonly<Record<string, AnyNode | undefined>>,
   id: string | null | undefined,

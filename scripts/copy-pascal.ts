@@ -19,9 +19,41 @@ const PINNED = join(OUT, "PINNED.json");
 const ENTRY: Record<string, string[]> = {
   "nodes/src/geometry.ts": ["createBuiltinGeometryBuilder"],
   "core/src/schema/types.ts": ["AnyNode"],
+  // The schemas a node is written with, one a kind.
+  "core/src/schema/nodes/beam.ts": ["BeamNode"],
+  "core/src/schema/nodes/block.ts": ["BlockNode"],
+  "core/src/schema/nodes/building.ts": ["BuildingNode"],
+  "core/src/schema/nodes/ceiling.ts": ["CeilingNode"],
+  "core/src/schema/nodes/chimney.ts": ["ChimneyNode"],
+  "core/src/schema/nodes/column.ts": ["ColumnNode"],
+  "core/src/schema/nodes/cupola.ts": ["CupolaNode"],
+  "core/src/schema/nodes/door.ts": ["DoorNode"],
+  "core/src/schema/nodes/dormer.ts": ["DormerNode"],
+  "core/src/schema/nodes/downspout.ts": ["DownspoutNode"],
+  "core/src/schema/nodes/fence.ts": ["FenceNode"],
+  "core/src/schema/nodes/fence-feature.ts": ["FenceGateNode", "FenceOpeningNode"],
+  "core/src/schema/nodes/gutter.ts": ["GutterNode"],
+  "core/src/schema/nodes/hedge.ts": ["HedgeNode"],
+  "core/src/schema/nodes/level.ts": ["LevelNode"],
+  "core/src/schema/nodes/rock.ts": ["RockNode"],
+  "core/src/schema/nodes/roof.ts": ["RoofNode"],
+  "core/src/schema/nodes/roof-segment.ts": ["RoofSegmentNode"],
+  "core/src/schema/nodes/site.ts": ["SiteNode"],
+  "core/src/schema/nodes/skylight.ts": ["SkylightNode"],
+  "core/src/schema/nodes/slab.ts": ["SlabNode"],
+  "core/src/schema/nodes/solar-panel.ts": ["SolarPanelNode"],
+  "core/src/schema/nodes/stair.ts": ["StairNode"],
+  "core/src/schema/nodes/stair-segment.ts": ["StairSegmentNode"],
+  "core/src/schema/nodes/tree.ts": ["TreeNode"],
+  "core/src/schema/nodes/wall.ts": ["WallNode"],
+  "core/src/schema/nodes/window.ts": ["WindowNode"],
+  "core/src/schema/nodes/zone.ts": ["ZoneNode"],
   "core/src/procedural-items/world-pose.ts": ["worldPoses"],
   "nodes/src/tree/plain-geometry.ts": ["buildPlainTreeGeometry", "resolveTreeGeometryDependenciesForNodes"],
-  "nodes/src/hedge/plain-geometry.ts": ["buildPlainHedgeGeometry", "resolveHedgeGeometryDependenciesForNodes"],
+  "nodes/src/hedge/plain-geometry.ts": [
+    "buildPlainHedgeGeometry",
+    "resolveHedgeGeometryDependenciesForNodes",
+  ],
 };
 /** Names not copied, by file ("*" is the whole file). engine/pascal/stand-ins.ts supplies them by hand. */
 const STAND_INS: { file: RegExp; names: "*" | string[] }[] = [
@@ -32,9 +64,9 @@ const STAND_INS: { file: RegExp; names: "*" | string[] }[] = [
   { file: /^core\/src\/registry\/types\.ts$/, names: "*" },
   // Pascal's texture library. Its pictures are outside the MIT licence.
   { file: /^core\/src\/material-library\.ts$/, names: ["MATERIAL_CATALOG"] },
-  // Kinds no house front needs: indoor fittings, pipes and ducts, ground cover, attached sheds, scripted elements.
+  // Kinds no house front needs: indoor fittings, pipes and ducts, ground cover, attached sheds, roof vents, scripted elements.
   {
-    file: /^nodes\/src\/(cabinet|duct-[a-z]+|element(?!\/profile\.)|elevator|hvac-equipment|imported-mesh|lawn|lean-to-extension|lineset|liquid-line|pipe-[a-z]+|planting|procedural-item|shelf)\//,
+    file: /^nodes\/src\/(box-vent|cabinet|duct-[a-z]+|element(?!\/(?:profile|planar)\.)|elevator|eyebrow-vent|hvac-equipment|imported-mesh|lawn|lean-to-extension|lineset|liquid-line|pipe-[a-z]+|planting|procedural-item|ridge-vent|shelf|turbine-vent)\//,
     names: "*",
   },
 ];
@@ -203,10 +235,7 @@ function locate(spec: string, from: string): string | undefined {
   else if (own) {
     const pkg = own[1]!;
     if (!packageExports.has(pkg))
-      packageExports.set(
-        pkg,
-        JSON.parse(readFileSync(join(packages, pkg, "package.json"), "utf8")).exports,
-      );
+      packageExports.set(pkg, JSON.parse(readFileSync(join(packages, pkg, "package.json"), "utf8")).exports);
     const entry = packageExports.get(pkg)![own[2] ? `./${own[2]}` : "."];
     if (!entry) throw new Error(`${from}: ${spec} is not exported`);
     base = join(pkg, entry.import.replace("./dist/", "src/"));
@@ -300,7 +329,9 @@ while (queue.length) {
 
 const standInText = readFileSync(join(OUT, "stand-ins.ts"), "utf8");
 const standInTypes = new Set([...standInText.matchAll(/^export type (\w+)/gm)].map((m) => m[1]!));
-const standInValues = new Set([...standInText.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]!));
+const standInValues = new Set(
+  [...standInText.matchAll(/^export (?:const|function) (\w+)/gm)].map((m) => m[1]!),
+);
 const isTypeTarget = (t: Target) => {
   if ("standIn" in t) return standInTypes.has(t.name);
   if (!("file" in t) || t.name === "*") return false;
@@ -353,7 +384,10 @@ for (const [file, set] of [...kept].sort(([a], [b]) => (a < b ? -1 : 1))) {
     "local" in e && !direct.has(e.local) && [...set].some((s) => s.names.includes(e.local)) ? [e.local] : [],
   );
   if (listed.length) body.push(`export { ${[...new Set(listed)].sort().join(", ")} }`);
-  outputs.set(outPath(file), `${[`// @ts-nocheck\n// Copied from Pascal by scripts/copy-pascal.ts. Do not edit.`, lines.join("\n"), ...body].filter(Boolean).join("\n\n")}\n`);
+  outputs.set(
+    outPath(file),
+    `${[`// @ts-nocheck\n// Copied from Pascal by scripts/copy-pascal.ts. Do not edit.`, lines.join("\n"), ...body].filter(Boolean).join("\n\n")}\n`,
+  );
   written.push(file);
 }
 

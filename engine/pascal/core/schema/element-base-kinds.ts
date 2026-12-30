@@ -234,17 +234,3 @@ export function hasNativeTrait<K extends keyof TraitNodes>(
     nativeRecord(node)
   )
 }
-
-/** Shared by headless edits and geometry. A layer stack grows inward
- * from the declared face of the extrusion. */
-export const ELEMENT_RECIPES: Readonly<Record<string, { layers?: 'top' | 'front' }>> =
-  Object.freeze({
-    'pascal:box': {},
-    'pascal:cut-stock': {},
-    'pascal:equipment-rack': {},
-    'pascal:cable-tray': {},
-    'pascal:extruded-slab': { layers: 'top' },
-    'pascal:extruded-plate': { layers: 'front' },
-    'pascal:framed-opening': {},
-    'pascal:extruded-profile': {},
-  })
