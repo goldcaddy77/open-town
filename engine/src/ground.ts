@@ -140,6 +140,16 @@ function segInside(poly: readonly Pt[], a: Pt, b: Pt): [number, number] | null {
   return lo < hi ? [lo, hi] : null;
 }
 
+/** Extra nodes along each side of a rectangle: east coordinates for `s` and `n`, north for `e` and `w`. */
+export interface SharedSides {
+  s?: readonly number[];
+  e?: readonly number[];
+  n?: readonly number[];
+  w?: readonly number[];
+}
+
+const SIDE_EPS = 1e-9;
+
 export class Ground {
   readonly cuts: Cut[];
   private readonly base: Base;
@@ -172,9 +182,9 @@ export class Ground {
     return h;
   }
 
-  /** Floor height of one cut at a point. */
-  private floorAt(c: Cut, p: Pt): number {
-    return this.base(p[0], p[1]) - this.depth(c, p[0], p[1]);
+  /** Floor height of one cut at a point, given the height of the ground there. */
+  private floorAt(c: Cut, p: Pt, top: (p: Pt) => number): number {
+    return top(p) - this.depth(c, p[0], p[1]);
   }
 
   /**
@@ -249,8 +259,13 @@ export class Ground {
   /**
    * Grid mesh over a rectangle, triangles clipped against every cut, plus cut floors and walls.
    * The drawn walls run all the way to where a floor meets the ground; `walls()` keeps its limit.
+   *
+   * `shared` are the extra nodes on each side that the neighbouring pieces have (`sharedNodes`): every triangle
+   * with an edge on that side is split at them, so both pieces of a seam hold the same vertices, each at the true
+   * base height. A point a cut adds on such a side takes the height on the straight line between the two side
+   * nodes round it, for the ground, the wall tops and the floor alike. With none the mesh is the plain grid.
    */
-  mesh(min: Pt, max: Pt, cell: number): GroundMesh {
+  mesh(min: Pt, max: Pt, cell: number, shared: SharedSides = {}): GroundMesh {
     const ground: number[] = [];
     const floor: number[] = [];
     const walls: number[] = [];
@@ -261,8 +276,65 @@ export class Ground {
       }
     };
     const rect: Pt[] = [min, [max[0], min[1]], max, [min[0], max[1]]];
-    const nx = Math.max(1, Math.ceil((max[0] - min[0]) / cell));
-    const ny = Math.max(1, Math.ceil((max[1] - min[1]) / cell));
+    const nx = Math.max(1, Math.ceil((max[0] - min[0]) / cell - 1e-9));
+    const ny = Math.max(1, Math.ceil((max[1] - min[1]) / cell - 1e-9));
+    // Each side: the coordinate that is fixed on it, its value, and all the nodes along it (own and shared).
+    const sides = (
+      [
+        { extra: shared.s, fixed: 1, line: min[1], from: min[0], to: max[0], parts: nx },
+        { extra: shared.e, fixed: 0, line: max[0], from: min[1], to: max[1], parts: ny },
+        { extra: shared.n, fixed: 1, line: max[1], from: min[0], to: max[0], parts: nx },
+        { extra: shared.w, fixed: 0, line: min[0], from: min[1], to: max[1], parts: ny },
+      ] as const
+    )
+      .filter((sd) => sd.extra)
+      .map((sd) => ({
+        ...sd,
+        along: [
+          ...Array.from({ length: sd.parts + 1 }, (_, k) => sd.from + ((sd.to - sd.from) * k) / sd.parts),
+          ...sd.extra!,
+        ].sort((a, b) => a - b),
+      }));
+    /** The height of the ground at a point: on a side with shared nodes, the straight line between two of them. */
+    const top = (p: Pt): number => {
+      for (const sd of sides) {
+        if (Math.abs(p[sd.fixed] - sd.line) > SIDE_EPS) continue;
+        const t = p[sd.fixed === 0 ? 1 : 0]!;
+        if (t < sd.from - SIDE_EPS || t > sd.to + SIDE_EPS) continue;
+        let k = 0;
+        while (k + 2 < sd.along.length && sd.along[k + 1]! <= t) k++;
+        const [t0, t1] = [sd.along[k]!, sd.along[k + 1]!];
+        if (Math.abs(t - t0) < SIDE_EPS) return this.base(...at(sd, t0));
+        if (Math.abs(t - t1) < SIDE_EPS) return this.base(...at(sd, t1));
+        const f = (t - t0) / (t1 - t0);
+        const [h0, h1] = [this.base(...at(sd, t0)), this.base(...at(sd, t1))];
+        return h0 + (h1 - h0) * f;
+      }
+      return this.base(p[0], p[1]);
+    };
+    const at = (sd: { fixed: number; line: number }, t: number): Pt =>
+      sd.fixed === 0 ? [sd.line, t] : [t, sd.line];
+    /** The interior edges the splits add, from a triangle's apex to a shared node: a wall is split where it crosses them. */
+    const fans: [Pt, Pt][] = [];
+    /** Splits a triangle's edge on a side at the shared nodes, keeping the winding. */
+    const split = (tri: Pt[], sd: (typeof sides)[number]): Pt[][] => {
+      for (let k = 0; k < 3; k++) {
+        const [apex, a, b] = [tri[k]!, tri[(k + 1) % 3]!, tri[(k + 2) % 3]!];
+        if (Math.abs(a[sd.fixed] - sd.line) > SIDE_EPS || Math.abs(b[sd.fixed] - sd.line) > SIDE_EPS)
+          continue;
+        const [ta, tb] = [a[sd.fixed === 0 ? 1 : 0]!, b[sd.fixed === 0 ? 1 : 0]!];
+        const inner = sd
+          .extra!.filter((v) => v > Math.min(ta, tb) + SIDE_EPS && v < Math.max(ta, tb) - SIDE_EPS)
+          .sort((x, y) => (ta < tb ? x - y : y - x));
+        if (!inner.length) return [tri];
+        const chain: Pt[] = [a, ...inner.map((v) => at(sd, v)), b];
+        const out: Pt[][] = [];
+        for (let q = 0; q + 1 < chain.length; q++) out.push([apex, chain[q]!, chain[q + 1]!]);
+        for (let q = 1; q + 1 < chain.length; q++) fans.push([apex, chain[q]!]);
+        return out;
+      }
+      return [tri];
+    };
     const cutBoxes = this.cuts.map((c) => ({
       c,
       lo: [Math.min(...c.polygon.map((p) => p[0])), Math.min(...c.polygon.map((p) => p[1]))] as Pt,
@@ -286,28 +358,77 @@ export class Ground {
             [e0, n1],
           ],
         ];
-        let pieces = tris;
+        // Triangles with an edge on a side that has shared nodes are split at them, before any cut.
+        const grid = sides.reduce((ts, sd) => ts.flatMap((t) => split(t, sd)), tris);
+        let pieces = grid;
         for (const { c, lo, hi } of cutBoxes) {
           if (e1 < lo[0] || e0 > hi[0] || n1 < lo[1] || n0 > hi[1]) continue;
+          // The floor is cut from the same triangles, so floor, ground and walls share every vertex on a cut line.
+          if (!c.lined)
+            for (const t of grid) {
+              const inside = subtractConvex(t, c.polygon).inside;
+              if (inside) emit(floor, inside, (p) => this.floorAt(c, p, top));
+            }
           pieces = pieces.flatMap((t) => subtractConvex(t, c.polygon).outside);
         }
-        for (const t of pieces) emit(ground, t, (p) => this.base(p[0], p[1]));
+        for (const t of pieces) emit(ground, t, top);
       }
     }
-    for (const c of this.cuts) {
-      if (c.lined) continue;
-      const f = clipToRect(ccw(c.polygon), rect);
-      if (f.length >= 3 && polygonArea(f) > 1e-9) emit(floor, f, (p) => this.floorAt(c, p));
-    }
+    // A wall is split where it crosses the grid lines and cell diagonals, so its top follows the ground triangles.
+    const dx = (max[0] - min[0]) / nx || 1;
+    const dn = (max[1] - min[1]) / ny || 1;
     for (const w of this.wallPieces(0, rect)) {
-      const top = (p: Pt) => this.base(p[0], p[1]);
-      const A = [w.a[0], -w.a[1]] as const;
-      const B = [w.b[0], -w.b[1]] as const;
-      const ta = top(w.a);
-      const tb = top(w.b);
-      // Faces into the cut (to the left of a -> b).
-      walls.push(A[0], ta, A[1], B[0], tb - w.depth_b, B[1], A[0], ta - w.depth_a, A[1]);
-      walls.push(A[0], ta, A[1], B[0], tb, B[1], B[0], tb - w.depth_b, B[1]);
+      const u = (p: Pt) => (p[0] - min[0]) / dx;
+      const v = (p: Pt) => (p[1] - min[1]) / dn;
+      const cuts = new Set<number>([0, 1]);
+      const cross1 = (f0: number, f1: number) => {
+        const lo = Math.min(f0, f1);
+        const hi = Math.max(f0, f1);
+        if (Math.abs(f1 - f0) < 1e-12) return;
+        for (let k = Math.floor(lo) + 1; k <= hi; k++) {
+          const t = (k - f0) / (f1 - f0);
+          if (t > 1e-9 && t < 1 - 1e-9) cuts.add(t);
+        }
+      };
+      cross1(u(w.a), u(w.b));
+      cross1(v(w.a), v(w.b));
+      cross1(u(w.a) - v(w.a), u(w.b) - v(w.b));
+      // Where it crosses a fan edge of a split triangle.
+      for (const [f0, f1] of fans) {
+        const r = [w.b[0] - w.a[0], w.b[1] - w.a[1]];
+        const q = [f1[0] - f0[0], f1[1] - f0[1]];
+        const den = r[0]! * q[1]! - r[1]! * q[0]!;
+        if (Math.abs(den) < 1e-12) continue;
+        const d = [f0[0] - w.a[0], f0[1] - w.a[1]];
+        const t = (d[0]! * q[1]! - d[1]! * q[0]!) / den;
+        const s = (d[0]! * r[1]! - d[1]! * r[0]!) / den;
+        if (t > 1e-9 && t < 1 - 1e-9 && s >= -1e-9 && s <= 1 + 1e-9) cuts.add(t);
+      }
+      // A wall that runs along a side is split at the side's shared nodes.
+      for (const sd of sides) {
+        const [fa, fb] = [w.a[sd.fixed] - sd.line, w.b[sd.fixed] - sd.line];
+        if (Math.abs(fa) > SIDE_EPS || Math.abs(fb) > SIDE_EPS) continue;
+        const k = sd.fixed === 0 ? 1 : 0;
+        if (Math.abs(w.b[k]! - w.a[k]!) < 1e-12) continue;
+        for (const x of sd.extra!) {
+          const t = (x - w.a[k]!) / (w.b[k]! - w.a[k]!);
+          if (t > 1e-9 && t < 1 - 1e-9) cuts.add(t);
+        }
+      }
+      const ts = [...cuts].sort((x, y) => x - y);
+      const along = (t: number): Pt => [w.a[0] + (w.b[0] - w.a[0]) * t, w.a[1] + (w.b[1] - w.a[1]) * t];
+      for (let k = 0; k + 1 < ts.length; k++) {
+        const [pa, pb] = [along(ts[k]!), along(ts[k + 1]!)];
+        const A = [pa[0], -pa[1]] as const;
+        const B = [pb[0], -pb[1]] as const;
+        const ta = top(pa);
+        const tb = top(pb);
+        const da = w.depth_a + (w.depth_b - w.depth_a) * ts[k]!;
+        const db = w.depth_a + (w.depth_b - w.depth_a) * ts[k + 1]!;
+        // Faces into the cut (to the left of a -> b).
+        walls.push(A[0], ta, A[1], B[0], tb - db, B[1], A[0], ta - da, A[1]);
+        walls.push(A[0], ta, A[1], B[0], tb, B[1], B[0], tb - db, B[1]);
+      }
     }
     return { ground, floor, walls };
   }

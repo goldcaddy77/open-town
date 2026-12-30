@@ -1,0 +1,159 @@
+// Which pieces of ground to draw from where the walker stands: small square pieces near, big ones far,
+// as a quadtree. Pure; `terrain.ts` turns the pieces into meshes. See docs/ground.md.
+import type { Base, Pt } from "./ground";
+
+export interface Leaf {
+  /** South-west corner, metres. */
+  min: Pt;
+  /** Side, metres. */
+  size: number;
+  /** Cells along a side. */
+  cells: number;
+}
+
+/** The smallest piece: 8 m across, drawn in 2 m cells. */
+export const LEAF_MIN_M = 8;
+/** A piece is split while it is wider than this times its distance from the walker. */
+const SPLIT = 0.75;
+/** Cells along a piece's side where the land is not flat. */
+const CELLS = 4;
+/** A piece within this of a plane over its corners is flat, metres. */
+const FLAT_M = 0.01;
+
+const near = (a: Pt, min: Pt, size: number) =>
+  Math.hypot(
+    Math.max(min[0] - a[0], 0, a[0] - (min[0] + size)),
+    Math.max(min[1] - a[1], 0, a[1] - (min[1] + size)),
+  );
+
+/** Whether the land over a square is a plane (to a centimetre), tested on a 5 by 5 lattice. */
+export function isFlat(base: Base, min: Pt, size: number): boolean {
+  const h = (a: number, b: number) => base(min[0] + (size * a) / 4, min[1] + (size * b) / 4);
+  const [c00, c10, c01, c11] = [h(0, 0), h(4, 0), h(0, 4), h(4, 4)];
+  // One cell is two triangles: a twisted square strays from the plane by a quarter of its twist at the middle.
+  if (Math.abs(c00 + c11 - c10 - c01) > 4 * FLAT_M) return false;
+  for (let a = 0; a <= 4; a++)
+    for (let b = 0; b <= 4; b++) {
+      const plane =
+        c00 * (1 - a / 4) * (1 - b / 4) +
+        c10 * (a / 4) * (1 - b / 4) +
+        c01 * (1 - a / 4) * (b / 4) +
+        c11 * (a / 4) * (b / 4);
+      if (Math.abs(h(a, b) - plane) > FLAT_M) return false;
+    }
+  return true;
+}
+
+/**
+ * The pieces covering `[min, max]` as seen from `at`. `flat` says whether a piece needs no cells (it is a
+ * plane and nothing is cut into it), so flat land costs two triangles a piece.
+ */
+export function selectLeaves(
+  min: Pt,
+  max: Pt,
+  at: Pt,
+  flat: (min: Pt, size: number) => boolean = () => false,
+): Leaf[] {
+  let root = LEAF_MIN_M;
+  while (root < Math.max(max[0] - min[0], max[1] - min[1])) root *= 2;
+  const out: Leaf[] = [];
+  const walk = (m: Pt, size: number) => {
+    if (m[0] >= max[0] || m[1] >= max[1] || m[0] + size <= min[0] || m[1] + size <= min[1]) return;
+    if (size > LEAF_MIN_M && size > SPLIT * Math.max(near(at, m, size), 1)) {
+      const h = size / 2;
+      for (const [a, b] of [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ] as const)
+        walk([m[0] + a * h, m[1] + b * h], h);
+      return;
+    }
+    out.push({ min: m, size, cells: flat(m, size) ? 1 : CELLS });
+  };
+  walk(min, root);
+  return out;
+}
+
+/**
+ * Extra nodes along each side of a piece: the coordinates (east for the south and north sides, north for the
+ * east and west) of the nodes of the pieces across that side which fall strictly between this piece's own.
+ * A side with no neighbour (the town's outer edge) is left out; one whose neighbour has no extra node is `[]`.
+ */
+export interface SideNodes {
+  s?: number[];
+  e?: number[];
+  n?: number[];
+  w?: number[];
+}
+
+const EPS = 1e-6;
+const key = (v: number) => Math.round(v * 1e6);
+
+/** A piece's nodes along one side starting at `from`: multiples of its step. */
+const nodesAlong = (from: number, l: Leaf) =>
+  Array.from({ length: l.cells + 1 }, (_, k) => from + (l.size * k) / l.cells);
+
+/**
+ * For each piece, the extra nodes on each side that the pieces across it have, so both sides of a seam hold
+ * the same vertices. The real step (`size / cells`) decides, so a flat piece with one cell can be the coarse
+ * side, and one big piece can have neighbours of several steps along one side.
+ */
+export function sharedNodes(leaves: readonly Leaf[]): SideNodes[] {
+  // Pieces by the line their south, north, west and east sides lie on.
+  const index = (line: (l: Leaf) => number) => {
+    const m = new Map<number, number[]>();
+    leaves.forEach((l, i) => {
+      const k = key(line(l));
+      const a = m.get(k);
+      if (a) a.push(i);
+      else m.set(k, [i]);
+    });
+    return m;
+  };
+  const bySouth = index((l) => l.min[1]);
+  const byNorth = index((l) => l.min[1] + l.size);
+  const byWest = index((l) => l.min[0]);
+  const byEast = index((l) => l.min[0] + l.size);
+  const side = (l: Leaf, axis: 0 | 1, across: number[] | undefined): number[] | undefined => {
+    const lo = l.min[axis];
+    const hi = lo + l.size;
+    const touching = (across ?? [])
+      .map((j) => leaves[j]!)
+      .filter((o) => o.min[axis] < hi - EPS && o.min[axis] + o.size > lo + EPS);
+    if (!touching.length) return undefined;
+    const own = nodesAlong(lo, l);
+    const extra: number[] = [];
+    for (const o of touching)
+      for (const v of nodesAlong(o.min[axis], o)) {
+        if (v <= lo + EPS || v >= hi - EPS) continue;
+        if (own.some((w) => Math.abs(w - v) < EPS) || extra.some((w) => Math.abs(w - v) < EPS)) continue;
+        extra.push(v);
+      }
+    return extra.sort((a, b) => a - b);
+  };
+  return leaves.map((l) => {
+    const out: SideNodes = {};
+    const south = side(l, 0, byNorth.get(key(l.min[1])));
+    const north = side(l, 0, bySouth.get(key(l.min[1] + l.size)));
+    const west = side(l, 1, byEast.get(key(l.min[0])));
+    const east = side(l, 1, byWest.get(key(l.min[0] + l.size)));
+    if (south) out.s = south;
+    if (north) out.n = north;
+    if (west) out.w = west;
+    if (east) out.e = east;
+    return out;
+  });
+}
+
+/** Triangles one piece draws with no cut in it: every extra node on a side adds one. */
+export const leafTriangles = (l: Leaf, extra?: SideNodes) =>
+  2 * l.cells * l.cells +
+  (extra
+    ? (extra.s?.length ?? 0) + (extra.n?.length ?? 0) + (extra.e?.length ?? 0) + (extra.w?.length ?? 0)
+    : 0);
+
+/** A name for a piece and its extra nodes: the same piece beside a different neighbour is a different mesh. */
+export const leafKey = (l: Leaf, extra: SideNodes) =>
+  `${l.min[0]},${l.min[1]},${l.size},${l.cells}|${(["s", "e", "n", "w"] as const).map((k) => extra[k]?.map((v) => v.toFixed(6)).join(",") ?? "-").join("|")}`;

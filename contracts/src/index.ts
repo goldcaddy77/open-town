@@ -1,5 +1,6 @@
 export * from "./binary";
 export * from "./frame";
+export * from "./ground";
 export * from "./house";
 export * from "./model";
 export * from "./pack";

@@ -8,7 +8,46 @@ import { type Built, defineRecipe, type RecipeContext, ringsOf } from "./types";
 /** Paving sits this far above the ground so it never fights it, metres. */
 export const SURFACE_LIFT_M = 0.02;
 
-/** Flat triangle list [e, h, -n] for one outline. */
+/** Longest triangle side kept on ground that is not a plane, metres. */
+const MAX_SIDE_M = 2.5;
+/** Ground within this of a plane over a triangle's corners counts as flat, metres. */
+const FLAT_M = 0.01;
+
+type P = readonly [number, number];
+
+/** Whether the ground over a triangle is a plane, tested on a lattice of 15 points. */
+function planar(t: readonly [P, P, P], ground: (e: number, n: number) => number): boolean {
+  const h = t.map((v) => ground(v[0], v[1])) as [number, number, number];
+  for (let i = 0; i <= 4; i++)
+    for (let j = 0; i + j <= 4; j++) {
+      const [u, v] = [i / 4, j / 4];
+      const w = 1 - u - v;
+      const e = t[0][0] * w + t[1][0] * u + t[2][0] * v;
+      const n = t[0][1] * w + t[1][1] * u + t[2][1] * v;
+      if (Math.abs(ground(e, n) - (h[0] * w + h[1] * u + h[2] * v)) > FLAT_M) return false;
+    }
+  return true;
+}
+
+/** A triangle, split in four while it is long and the ground under it is not a plane. */
+function split(t: readonly [P, P, P], ground: (e: number, n: number) => number): (readonly [P, P, P])[] {
+  const side = Math.max(
+    Math.hypot(t[1][0] - t[0][0], t[1][1] - t[0][1]),
+    Math.hypot(t[2][0] - t[1][0], t[2][1] - t[1][1]),
+    Math.hypot(t[0][0] - t[2][0], t[0][1] - t[2][1]),
+  );
+  if (side <= MAX_SIDE_M || planar(t, ground)) return [t];
+  const m = (a: P, b: P): P => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const [ab, bc, ca] = [m(t[0], t[1]), m(t[1], t[2]), m(t[2], t[0])];
+  return [
+    [t[0], ab, ca],
+    [ab, t[1], bc],
+    [ca, bc, t[2]],
+    [ab, bc, ca],
+  ].flatMap((x) => split(x as [P, P, P], ground));
+}
+
+/** Flat triangle list [e, h, -n] for one outline; on sloping ground the triangles are cut to follow it. */
 export function surfaceTriangles(
   ring: readonly [number, number][],
   ground: (e: number, n: number) => number,
@@ -16,10 +55,8 @@ export function surfaceTriangles(
   const pos: number[] = [];
   const q = planDriveway(ring, {}).ring;
   for (const t of triangulate(q))
-    for (const k of t) {
-      const v = q[k]!;
-      pos.push(v[0], ground(v[0], v[1]) + SURFACE_LIFT_M, -v[1]);
-    }
+    for (const piece of split([q[t[0]]!, q[t[1]]!, q[t[2]]!], ground))
+      for (const v of piece) pos.push(v[0], ground(v[0], v[1]) + SURFACE_LIFT_M, -v[1]);
   return pos;
 }
 

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { packNodes } from "@opentown/contracts";
 import { loadTown } from "../src/loader";
 
 const BASE = "https://x.test/data/";
@@ -127,5 +128,68 @@ describe("house models", () => {
     expect(waited).toEqual([]);
     expect(r.models.size).toBe(0);
     expect(r.layers.get("buildings")).toHaveLength(1);
+  });
+});
+
+describe("ground", () => {
+  const cell = (v: number) => ({
+    v: 1,
+    id: "0_0",
+    e0: 0,
+    n0: 0,
+    cell_m: 100,
+    cols: 2,
+    rows: 2,
+    unit_m: 0.01,
+    data: packNodes(Int16Array.from([v, v, v, v]), 2, 2),
+  });
+  const withGround = {
+    ...manifest,
+    areas: [{ ...manifest.areas[0]!, chunks: ["0_0", "2_0"] }],
+    chunks: [
+      {
+        ...manifest.chunks[0]!,
+        id: "0_0",
+        ground: { url: "blobs/g1.json", sha256: "0".repeat(64), bytes: 1 },
+      },
+      // A chunk with no features of its own, inside the area's box, there for its ground.
+      {
+        id: "1_0",
+        bounds: [0, 0, 1, 1],
+        layers: {},
+        ground: { url: "blobs/g2.json", sha256: "0".repeat(64), bytes: 1 },
+      },
+    ],
+  };
+  const boxed = {
+    ...withGround,
+    areas: [{ ...manifest.areas[0]!, chunks: ["0_0", "2_0"] }],
+    chunks: [
+      ...withGround.chunks,
+      { id: "5_0", bounds: [0, 0, 1, 1], layers: {}, ground: withGround.chunks[1]!.ground },
+    ],
+  };
+  const served = (m: unknown) =>
+    (async (url: string) => {
+      if (url.endsWith("live.json")) return json(pointer);
+      if (url.endsWith("m.json")) return json(m);
+      if (url.endsWith("g1.json")) return json(cell(500));
+      if (url.endsWith("g2.json")) return json({ ...cell(900), id: "1_0", e0: 100 });
+      return json(chunk);
+    }) as unknown as typeof fetch;
+
+  test("a town with ground loads each chunk's heights, its own and the ground-only ones", async () => {
+    const r = await loadTown(BASE, "t", null, served(withGround), [1], nap);
+    expect(r.ground.map((g) => g.id)).toEqual(["0_0", "1_0"]);
+    expect(r.ground[0]!.h[0]).toBeCloseTo(5, 6);
+  });
+
+  test("an area loads the ground chunks in the box round its chunks, and none outside it", async () => {
+    const r = await loadTown(BASE, "t", null, served(boxed), [1], nap);
+    expect(r.ground.map((g) => g.id)).toEqual(["0_0", "1_0"]);
+  });
+
+  test("a town with no ground loads none", async () => {
+    expect((await loadTown(BASE, "t", null, served(manifest), [1], nap)).ground).toEqual([]);
   });
 });

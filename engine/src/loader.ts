@@ -2,8 +2,11 @@
 import {
   bytesOfBase64,
   type Chunk,
+  ChunkGround,
+  type GroundNodes,
   HouseModel,
   type LivePointer,
+  nodesOf,
   type ReleaseArea,
   type ReleaseManifest,
   ReleaseManifest as Schema,
@@ -16,6 +19,8 @@ export interface LoadedArea {
   layers: Map<string, Chunk["features"]>;
   /** Finished house models by feature id, with their GLB files. */
   models: Map<string, { spec: HouseModel; glb: ArrayBuffer }>;
+  /** The ground's heights, one entry per chunk that has them; empty for a town with no heights. */
+  ground: GroundNodes[];
   bytes: number;
 }
 
@@ -63,6 +68,20 @@ export async function loadTown(
   }
 }
 
+/** Whether a chunk id lies in the box round the given ids (`i_j`); null when an id is not of that form. */
+function groundBox(ids: readonly string[]): ((id: string) => boolean) | null {
+  const at = (id: string) =>
+    /^(-?\d+)_(-?\d+)$/.exec(id)?.slice(1).map(Number) as [number, number] | undefined;
+  const cells = ids.map(at);
+  if (!cells.length || cells.some((c) => !c)) return null;
+  const [is, js] = [cells.map((c) => c![0]), cells.map((c) => c![1])];
+  const [i0, i1, j0, j1] = [Math.min(...is), Math.max(...is), Math.min(...js), Math.max(...js)];
+  return (id) => {
+    const c = at(id);
+    return !!c && c[0] >= i0 && c[0] <= i1 && c[1] >= j0 && c[1] <= j1;
+  };
+}
+
 async function loadOnce(
   dataBase: string,
   townSlug: string,
@@ -99,7 +118,21 @@ async function loadOnce(
         }),
       );
   }
+  const ground: GroundNodes[] = [];
+  const inBox = groundBox(area.chunks);
+  for (const c of manifest.chunks) {
+    // The area's ground is a full rectangle of chunks: the box round its chunks, whatever else stands in them.
+    if (!c.ground || !(inBox ? inBox(c.id) : wanted.has(c.id))) continue;
+    const ref = c.ground;
+    jobs.push(
+      getJson<unknown>(new URL(ref.url, base).href, fetcher, reload).then(({ data, bytes: b }) => {
+        bytes += b;
+        ground.push(nodesOf(ChunkGround.parse(data)));
+      }),
+    );
+  }
   await Promise.all(jobs);
+  ground.sort((a, b) => (a.id < b.id ? -1 : 1));
   const models: LoadedArea["models"] = new Map();
   await Promise.all(
     [...layers.values()].flat().map(async (f) => {
@@ -138,5 +171,5 @@ async function loadOnce(
   );
   // Chunks arrive in any order; sort so the scene is built the same way every time.
   for (const list of layers.values()) list.sort((a, b) => (a.properties._id < b.properties._id ? -1 : 1));
-  return { manifest, area, layers, models, bytes };
+  return { manifest, area, layers, models, ground, bytes };
 }

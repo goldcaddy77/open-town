@@ -25,6 +25,7 @@ import { isStreetThing } from "../estimators/road-place";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { type BasePoint, cutGround, packFolders, readPackGrids } from "./ground";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
@@ -157,6 +158,8 @@ export async function publishTown(
   townId: string,
   store: Store,
   log?: (m: string) => void,
+  /** `packDirs`: the folders the packs are installed from, where a pack's `data/ground` is read. */
+  opts: { packDirs?: string[] } = {},
 ): Promise<PublishResult> {
   const [town] = await sql`SELECT * FROM towns WHERE id = ${townId}`;
   if (!town) throw new Error(`no town ${townId}`);
@@ -628,13 +631,34 @@ export async function publishTown(
   // A part someone confirmed that the composer refused stops the release, naming the building and part.
   const lost = confirmedDrops(drawnBuildings.map((house, i) => ({ building: drawnNames[i]!, house })));
   if (lost.length) throw new Error(confirmedDropsMessage(lost));
+  // The ground: a pack's grid, or with none (and the town asking for it) the building bases.
+  const originH = town.origin_h_m ?? 0;
+  const folders = packFolders(opts.packDirs ?? []);
+  const projections = Object.assign({}, ...[...versions].reverse().map((v) => v.manifest.projections ?? {}));
+  const grids = versions.flatMap((v) =>
+    folders.has(v.name) ? readPackGrids(folders.get(v.name)!, projections) : [],
+  );
+  const bases: BasePoint[] = [];
+  if (!grids.length && settings["publish.ground_from_bases"] === true)
+    for (const byLayer of chunks.values())
+      for (const f of [...byLayer.values()].flat()) {
+        const b = f.properties["height.base_elevation_m"];
+        if (typeof b !== "number" || !Number.isFinite(b)) continue;
+        const [e, n] = P.toLocal(...centroidOf(f.geometry), 0);
+        bases.push({ e, n, h: b - originH });
+      }
+  const ground = cutGround({ chunkSize, ids: [...chunks.keys()], P, originH, grids, bases, fillBox: true });
   const index: ChunkIndex[] = [];
-  for (const [cid, byLayer] of [...chunks].sort(([a], [b]) => a.localeCompare(b))) {
+  for (const cid of [...new Set([...chunks.keys(), ...(ground?.chunks.keys() ?? [])])].sort((a, b) =>
+    a.localeCompare(b),
+  )) {
     const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };
-    for (const [lk, features] of [...byLayer].sort(([a], [b]) => a.localeCompare(b))) {
+    for (const [lk, features] of [...(chunks.get(cid) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
       const chunk: Chunk = { type: "FeatureCollection", layer: lk, features };
       entry.layers[lk] = { ...(await put(chunk)), count: features.length };
     }
+    const g = ground?.chunks.get(cid);
+    if (g) entry.ground = await put(g);
     index.push(entry);
   }
 
@@ -695,6 +719,7 @@ export async function publishTown(
     ),
     areas,
     chunks: index,
+    ground: ground?.summary,
     features: features.map((f) => ({ id: f.feature_id, settings: f.settings })),
     settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !k.startsWith("estimate."))),
     attribution: attributionOf(

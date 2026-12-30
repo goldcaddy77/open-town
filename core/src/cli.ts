@@ -8,7 +8,7 @@
 //   opentown house route FILE --home LABEL --part ID      where a fix to an inherited part goes
 //   opentown house promote FILE --home LABEL --plan ID    a checked home turned into a plan (prints, writes nothing)
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
-//   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
+//   opentown publish [--town ID] [--packs DIR]...   write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown clean-estimates [--dry-run]      delete estimate rows nothing refers to; prints the claims table size before and after
 //   opentown backfill-intervals [--dry-run] [--remap-source OLD=NEW]... [--vacuum-full]
@@ -91,7 +91,7 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
         } else log(`publish ${t}: skipped, no published area`);
         continue;
       }
-      const pub = await publishTown(sql, t, storeFromUrl(opts.store), log);
+      const pub = await publishTown(sql, t, storeFromUrl(opts.store), log, { packDirs: opts.packs });
       log(`publish ${t}: release ${pub.seq}, ${(pub.bytes / 1024).toFixed(0)} KB`);
       out.push({ town: t, ...pub });
     }
@@ -173,7 +173,13 @@ async function main(argv: string[]) {
       const sql = connect(databaseUrl());
       try {
         for (const t of await towns(sql, arg(all, "--town")))
-          console.log(JSON.stringify(await publishTown(sql, t, storeFromUrl(store), log)));
+          console.log(
+            JSON.stringify(
+              await publishTown(sql, t, storeFromUrl(store), log, {
+                packDirs: packDirs(args_(all, "--packs")),
+              }),
+            ),
+          );
       } finally {
         await sql.end();
       }

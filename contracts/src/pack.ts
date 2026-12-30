@@ -2,6 +2,7 @@
 // field mappings and a recipe name; it needs no code as long as an existing connector reads its source
 // and an existing recipe draws it. A new protocol or a new look is code: a connector or a recipe.
 import { z } from "zod";
+import { Projection } from "./ground";
 import { LENGTH_UNIT_NAMES } from "./units";
 import {
   CONFIDENCE,
@@ -330,6 +331,8 @@ export const PackManifest = z
     town: TownSpec.optional(),
     areas: z.array(AreaSpec).default([]),
     settings: z.record(z.string(), z.unknown()).default({}),
+    /** Coordinate systems this pack's ground grids (and its town's) use that code does not know, by `crs` name. */
+    projections: z.record(z.string(), Projection).optional(),
     claims: z.array(ClaimSpec).default([]),
   })
   .superRefine((p, ctx) => {

@@ -15,6 +15,9 @@ interface Strip {
   owners: number[];
 }
 
+/** Longest step of a strip on sloping ground, metres. */
+const STEP_M = 3;
+
 /**
  * A strip between two offsets from a polyline (left positive), at height y, metres. `only` limits
  * it to stretches of segments (fractions t0..t1), cut from the same mitered quads as the whole strip,
@@ -49,20 +52,31 @@ function strip(
     };
     // Always wind from the lower offset to the higher, so every strip faces up whichever side it is on.
     const [lo, hi] = from <= to ? [from, to] : [to, from];
-    for (const { t0, t1 } of ranges) {
-      const pts = [
-        [...at(t0, lo), along + seg * t0, lo],
-        [...at(t1, lo), along + seg * t1, lo],
-        [...at(t1, hi), along + seg * t1, hi],
-        [...at(t0, hi), along + seg * t0, hi],
-      ] as const;
-      for (const k of [0, 1, 2, 0, 2, 3]) {
-        const v = pts[k]!;
-        // Three.js: x east, y up, z south.
-        out.pos.push(v[0], y + ground(v[0], v[1]), -v[1]);
-        out.uv.push(v[2] / tile, v[3] / tile);
+    for (const range of ranges) {
+      // On sloping ground a long quad is cut into steps of a few metres, each meeting the ground at its corners.
+      const probe = [0, 0.5, 1].flatMap((t) =>
+        [lo, hi].map((off) => ground(...at(range.t0 + (range.t1 - range.t0) * t, off))),
+      );
+      const steps = probe.every((h) => Math.abs(h - probe[0]!) < 0.001)
+        ? 1
+        : Math.max(1, Math.ceil((seg * (range.t1 - range.t0)) / STEP_M));
+      for (let k = 0; k < steps; k++) {
+        const t0 = range.t0 + ((range.t1 - range.t0) * k) / steps;
+        const t1 = range.t0 + ((range.t1 - range.t0) * (k + 1)) / steps;
+        const pts = [
+          [...at(t0, lo), along + seg * t0, lo],
+          [...at(t1, lo), along + seg * t1, lo],
+          [...at(t1, hi), along + seg * t1, hi],
+          [...at(t0, hi), along + seg * t0, hi],
+        ] as const;
+        for (const j of [0, 1, 2, 0, 2, 3]) {
+          const v = pts[j]!;
+          // Three.js: x east, y up, z south.
+          out.pos.push(v[0], y + ground(v[0], v[1]), -v[1]);
+          out.uv.push(v[2] / tile, v[3] / tile);
+        }
+        out.owners.push(owner, owner);
       }
-      out.owners.push(owner, owner);
     }
     along += seg;
   }

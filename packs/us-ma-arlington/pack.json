@@ -1,6 +1,6 @@
 {
   "name": "us-ma-arlington",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "kind": "town",
   "title": "Arlington, Massachusetts",
   "licenses": [
@@ -41,6 +41,19 @@
       { "pack": "ma-arlington-poles", "precedence": 60 }
     ],
     "features": ["walk"]
+  },
+  "projections": {
+    "EPSG:26986": {
+      "kind": "lambert_conic",
+      "a": 6378137,
+      "f": 0.0033528106811823,
+      "lat1": 42.68333333333333,
+      "lat2": 41.71666666666667,
+      "lat0": 41,
+      "lon0": -71.5,
+      "fe": 200000,
+      "fn": 750000
+    }
   },
   "settings": {
     "display.length_units": ["m", "ft"],
