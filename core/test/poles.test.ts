@@ -493,3 +493,9 @@ test("a degenerate triangle gives a point, never NaN, and a wire still ends on a
   expect(end).not.toBeNull();
   expect(Number.isFinite(end!.h_m)).toBe(true);
 });
+
+test("a wire never ends on a planting bed, a second leaf colour, a mailbox or a meter", async () => {
+  const { isBuildingFinish } = await import("../src/publish/model-tris");
+  for (const f of ["bed", "leaf2", "metal", "utility"]) expect(isBuildingFinish(f, {})).toBe(false);
+  for (const f of ["wall", "trim", "door2", "garage2", "chimney"]) expect(isBuildingFinish(f, {})).toBe(true);
+});

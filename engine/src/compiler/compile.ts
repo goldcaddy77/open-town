@@ -37,6 +37,12 @@ export function paletteOf(d: Description): Palette {
     walk: f.walk,
     hedge: d.hedge ?? d.trees.leaf,
     drive: f.drive,
+    door2: f.door2 ?? f.door,
+    chimney: f.chimney,
+    bed: f.bed,
+    metal: f.metal,
+    utility: f.utility,
+    leaf2: d.trees.leaf2 ?? d.trees.leaf,
     wall: d.finish.wall,
     trim: d.finish.trim,
     roof: d.finish.roof,
@@ -45,6 +51,7 @@ export function paletteOf(d: Description): Palette {
     porch_floor: d.finish.porch,
     railing: d.finish.trim,
     garage: d.finish.garage ?? d.finish.wall,
+    garage2: d.finish.garage2 ?? d.finish.garage ?? d.finish.wall,
     glass: "#2b3a47",
     fence: d.finish.fence,
     leaf: d.trees.leaf,
@@ -87,6 +94,13 @@ const wallsOf = (b: Block) => {
   return { ground: b.base, upper, gable: b.gable ?? upper };
 };
 
+/** Where the foundation ends and the siding starts, above the ground. */
+const sidingFrom = (d: Description) => {
+  if ((d.siding_from_m ?? 0) > d.floor_m)
+    throw new Error("siding_from_m: siding starts above the first floor");
+  return d.siding_from_m ?? d.floor_m;
+};
+
 /** Walls rise to here (eave level) above the ground. */
 const eaveY = (b: Block, d: Description) => d.floor_m + b.storeys * d.storey_m;
 
@@ -124,7 +138,7 @@ function shadeFn(plan: Plan, d: Description) {
       const onFrontBack = Math.abs(p[2] - b.z) <= M || Math.abs(p[2] - (b.z + b.d)) <= M;
       const onEnds = Math.abs(p[0] - b.x) <= M || Math.abs(p[0] - (b.x + b.w)) <= M;
       const eave =
-        b.roof.kind === "flat" ? onFrontBack || onEnds : b.roof.ridge === "x" ? onFrontBack : onEnds;
+        b.roof.kind !== "gable" ? onFrontBack || onEnds : b.roof.ridge === "x" ? onFrontBack : onEnds;
       if (eave) s *= 1 - 0.25 * (1 - (T - p[1]) / 0.6);
     }
     // In a porch.
@@ -177,11 +191,14 @@ function box(id: string, parentId: string, at: V3, size: V3, finish: FinishName,
  * along x, so a block whose ridge runs along z is turned a quarter and given its own sides swapped.
  */
 function hull(id: string, parentId: string, blk: Block, d: Description): PascalNode {
-  const turned = blk.roof.kind === "gable" && blk.roof.ridge === "z";
+  const turned = blk.roof.kind !== "flat" && blk.roof.ridge === "z";
   const [w, dd] = turned ? [blk.d, blk.w] : [blk.w, blk.d];
   const T = eaveY(blk, d);
   const [hw, hd] = [w / 2, dd / 2];
   const R = T + hd * Math.tan((d.roof_pitch_deg * Math.PI) / 180);
+  // A hip roof's ends slope in to the ridge at the same pitch.
+  const hipIn = blk.roof.kind === "hip" ? Math.min(hd, hw - 0.01) : 0;
+  const end = blk.roof.kind === "hip" ? "roof" : "wall";
   const v: Record<string, [number, number, number]> = {
     bFL: [-hw, 0, hd],
     bFR: [hw, 0, hd],
@@ -191,8 +208,8 @@ function hull(id: string, parentId: string, blk: Block, d: Description): PascalN
     eFR: [hw, T, hd],
     eBR: [hw, T, -hd],
     eBL: [-hw, T, -hd],
-    rL: [-hw, R, 0],
-    rR: [hw, R, 0],
+    rL: [-hw + hipIn, R, 0],
+    rR: [hw - hipIn, R, 0],
   };
   const walls: [string, string[], "wall" | "roof"][] = [
     ["front", ["bFL", "bFR", "eFR", "eFL"], "wall"],
@@ -206,8 +223,8 @@ function hull(id: string, parentId: string, blk: Block, d: Description): PascalN
       : [
           ["slope-front", ["eFL", "eFR", "rR", "rL"], "roof"],
           ["slope-back", ["eBR", "eBL", "rL", "rR"], "roof"],
-          ["gable-right", ["eFR", "eBR", "rR"], "wall"],
-          ["gable-left", ["eBL", "eFL", "rL"], "wall"],
+          ["gable-right", ["eFR", "eBR", "rR"], end],
+          ["gable-left", ["eBL", "eFL", "rL"], end],
         ];
   const faces = [...walls, ...tops];
   const used = new Set(faces.flatMap(([, ring]) => ring));
@@ -274,7 +291,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
         `block_${b}_plinth`,
         ground,
         [blk.x + blk.w / 2, 0, blk.z + blk.d / 2],
-        [blk.w + 0.06, d.floor_m, blk.d + 0.06],
+        [blk.w + 0.06, sidingFrom(d), blk.d + 0.06],
         "foundation",
       ),
       blockRole(blk, "foundation", {}, FAR),
@@ -338,7 +355,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           type: "roof-segment",
           id: id.replace("roof_", "rseg_"),
           parentId: id,
-          roofType: flat ? "flat" : "gable",
+          roofType: blk.roof.kind,
           // Wall centre lines: the roof reaches the outer face by half a wall's thickness, and sits on the eave.
           width: (turned ? blk.d : blk.w) - wallThickness,
           depth: (turned ? blk.w : blk.d) - wallThickness,
@@ -362,6 +379,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
       if (far) return;
       for (const g of plan.cross_gables.filter((x) => x.block === blk.id)) {
         const w = wallOf(blk, g.side);
+        if (blk.roof.kind === "hip") throw new Error(`${g.id}: a cross gable needs a gable roof`);
         const slopes = turned ? ["left", "right"] : ["front", "back"];
         if (flat || !slopes.includes(g.side))
           throw new Error(`${g.id}: the ${g.side} of ${blk.id} is not a sloping side of its roof`);
@@ -394,6 +412,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
       }
     };
     roofNodes(roof, false);
+    roofParts(plan, blk, d, `rseg_${b}`, add);
     roofNodes(`${roof}_far`, true);
     for (const g of plan.cross_gables.filter((x) => x.block === blk.id)) {
       const w = wallOf(blk, g.side);
@@ -473,7 +492,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
         ground,
         [mid[0], storeyBase + lift + y0, mid[2]],
         [o.w, o.h, 0.04],
-        o.kind === "window" ? "glass" : o.kind === "door" ? "door" : "garage",
+        o.kind === "window" ? "glass" : o.kind === "door" ? o.finish : "garage",
         Math.atan2(-t[1], t[0]),
       ),
       { kind: `${o.kind}_far`, source: o.id, until: {}, rest: FAR, from: FAR },
@@ -490,7 +509,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
                 rowRatios: Array.from({ length: o.grid.rows }, () => 1),
               }
             : {}),
-          ...(o.shutters === "none" ? {} : { shutters: o.shutters, shutterWidth: o.w * 0.4 }),
+          ...(o.shutters === "none" ? {} : { shutters: o.shutters, shutterWidth: o.shutter_w ?? o.w * 0.4 }),
           ...(o.casing ? { casingFaceA: true, casingWidth: 0.09 } : {}),
           slots: paint({
             frame: "trim",
@@ -507,6 +526,21 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           rest: NEAR,
         },
       );
+      // The posts between windows that share a frame.
+      for (let i = 1; i < o.units; i++) {
+        const p = at(w, c + (i / o.units - 0.5) * o.w, storeyBase + lift + y0, -wallThickness / 2);
+        add(
+          box(
+            `block_${sanitize(o.id)}_post_${i}`,
+            ground,
+            p,
+            [0.12, o.h, wallThickness + 0.04],
+            "trim",
+            turnAlong(t),
+          ),
+          partOf("window_post", o.id, MIDDLE),
+        );
+      }
     } else {
       add(
         {
@@ -521,9 +555,9 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
                 doorType: "garage-sectional" as const,
                 handle: false,
               }
-            : { segments: doorSegments(o.panels) }),
+            : { segments: doorSegments(o.panels, o.glass, o.grid?.cols) }),
           slots: paint({
-            panel: o.kind === "door" ? "door" : "garage",
+            panel: o.kind === "door" ? o.finish : "garage",
             frame: "trim",
             glass: "glass",
             hardware: "trim",
@@ -545,14 +579,38 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
   trims(plan, d, ground, add);
   for (const f of plan.fixtures) fixture(f, plan, add, ground);
   for (const s of plan.steps) steps(s, plan, ground, nodes, add);
-  for (const g of plan.garages) garage(g, plan, ground, nodes, add);
+  for (const g of plan.garages) garage(g, plan, d, ground, nodes, add);
+  for (const q of plan.pents) pent(q, plan, ground, add);
+  for (const x of plan.wall_windows) wallWindow(x, plan, d, ground, add);
+  for (const x of plan.yard_walls) yardWall(x, ground, add);
   for (const w of plan.walks) walk(w, ground, add);
   yard(plan, ground, add);
   return { nodes, roles };
 }
 
 /** A door leaf: flush, or `panels` raised panels (two rows once there are more than two). */
-function doorSegments(panels: number) {
+function doorSegments(panels: number, glass: "none" | "top" | "half" | "full" = "none", lights = 3) {
+  if (glass === "top")
+    return [
+      { type: "glass" as const, heightRatio: 1, columnRatios: Array.from({ length: lights }, () => 1) },
+      {
+        type: "panel" as const,
+        heightRatio: 3.5,
+        columnRatios: Array.from({ length: Math.min(3, Math.max(1, panels)) }, () => 1),
+        panelDepth: panels ? 0.02 : 0,
+      },
+    ];
+  if (glass === "full") return [{ type: "glass" as const, heightRatio: 1 }];
+  if (glass === "half")
+    return [
+      { type: "glass" as const, heightRatio: 1 },
+      {
+        type: "panel" as const,
+        heightRatio: 1,
+        columnRatios: Array.from({ length: Math.min(2, Math.max(1, panels)) }, () => 1),
+        panelDepth: panels ? 0.02 : 0,
+      },
+    ];
   if (panels === 0) return [{ type: "panel" as const, heightRatio: 1, panelDepth: 0 }];
   const rows = panels <= 2 ? 1 : 2;
   const cols = Math.ceil(panels / rows);
@@ -639,6 +697,90 @@ function prism(
   };
 }
 
+/** The dormers and chimneys of a block, seated on its roof segment. */
+function roofParts(plan: Plan, blk: Block, d: Description, segment: string, add: Add) {
+  const dormers = plan.dormers.filter((x) => x.block === blk.id);
+  const chimneys = plan.chimneys.filter((x) => x.block === blk.id);
+  if (!dormers.length && !chimneys.length) return;
+  const flat = blk.roof.kind === "flat";
+  const turned = !flat && blk.roof.ridge === "z";
+  const slope = flat ? 0 : Math.tan((d.roof_pitch_deg * Math.PI) / 180);
+  const half = (turned ? blk.w : blk.d) / 2;
+  // The segment's own frame is centred on the block, and turned with its ridge.
+  const local = (x: number, z: number): [number, number] => {
+    const [dx, dz] = [x - (blk.x + blk.w / 2), z - (blk.z + blk.d / 2)];
+    return turned ? [-dz, dx] : [dx, dz];
+  };
+  for (const c of chimneys) {
+    const [x, z] = [blk.x + c.x * blk.w, blk.z + c.z * blk.d];
+    const base = eaveY(blk, d) - 0.3;
+    const top = eaveY(blk, d) + half * slope + c.above;
+    add(
+      box(`block_${sanitize(c.id)}_chimney`, "level_ground", [x, base, z], [c.w, top - base, c.d], "chimney"),
+      partOf("chimney", c.id, FAR),
+    );
+  }
+  const wall = wallsOf(blk).gable;
+  for (const x of dormers) {
+    const slopes = turned ? ["left", "right"] : ["front", "back"];
+    if (flat || !(slopes.includes(x.side) || blk.roof.kind === "hip"))
+      throw new Error(`${x.id}: the ${x.side} of ${blk.id} is not a sloping side of its roof`);
+    const w = wallOf(blk, x.side);
+    if (x.at * w.len < x.w / 2 || x.at * w.len > w.len - x.w / 2)
+      throw new Error(`${x.id}: does not fit on the ${x.side} of ${blk.id}'s roof`);
+    // Its box runs back until the slope behind it is as high as its own eave.
+    const depth = Math.min(half - x.back, x.h / slope + 0.3);
+    if (depth < 0.4) throw new Error(`${x.id}: no room for it between the eave and the ridge`);
+    const front = at(w, x.at * w.len, eaveY(blk, d) + x.back * slope, -x.back);
+    const roofH = x.roof === "shed" ? 0.25 : Math.min(x.w / 2, 1.4) * Math.min(slope, 0.8);
+    const id = sanitize(x.id);
+    const [lx, lz] = local(front[0] - w.n[0] * (depth / 2), front[2] - w.n[1] * (depth / 2));
+    const facing = Math.atan2(...local(blk.x + blk.w / 2 + w.n[0], blk.z + blk.d / 2 + w.n[1]));
+    add(
+      {
+        type: "dormer",
+        id: `dormer_${id}`,
+        parentId: segment,
+        roofSegmentId: segment,
+        position: [lx, x.back * slope, lz],
+        rotation: facing,
+        width: x.w,
+        depth,
+        height: x.h,
+        roofType: x.roof,
+        roofHeight: roofH,
+        slots: paint({ wall, gable: wall, interior: wall, top: "roof", side: "trim", edge: "trim" }),
+      },
+      partOf("dormer", x.id),
+    );
+    const each = Math.min(1.1, (x.w - 0.2) / x.windows - 0.12);
+    const high = x.h - 0.3;
+    if (each < 0.3 || high < 0.3) throw new Error(`${x.id}: no room for its windows`);
+    for (let i = 0; i < x.windows; i++) {
+      const s = x.at * w.len + ((i + 0.5) / x.windows - 0.5) * (x.w - 0.2);
+      const y = eaveY(blk, d) + x.back * slope + 0.15;
+      const place = (off: number) => at(w, s, y, -x.back + off);
+      const turn = turnAlong(w.t);
+      add(
+        box(`block_${id}_frame_${i}`, "level_ground", place(0.02), [each + 0.14, high, 0.05], "trim", turn),
+        partOf("dormer_window_frame", x.id),
+      );
+      const g = place(0.05);
+      add(
+        box(
+          `block_${id}_glass_${i}`,
+          "level_ground",
+          [g[0], g[1] + 0.07, g[2]],
+          [each, high - 0.14, 0.03],
+          "glass",
+          turn,
+        ),
+        partOf("dormer_window_glass", x.id),
+      );
+    }
+  }
+}
+
 /** Boards at the corners of a block and under its eave. */
 function trims(plan: Plan, d: Description, ground: string, add: Add) {
   for (const blk of plan.blocks) {
@@ -667,24 +809,49 @@ function trims(plan: Plan, d: Description, ground: string, add: Add) {
         });
       }
     }
+    if (blk.gutter) {
+      if (blk.roof.kind === "flat") throw new Error(`${blk.id}: a flat roof has no eave for a gutter`);
+      const over = blk.roof.overhang;
+      const y = H - over * Math.tan((d.roof_pitch_deg * Math.PI) / 180) - 0.04;
+      const eaves =
+        blk.roof.kind === "hip" ? SIDES : blk.roof.ridge === "x" ? SIDES.slice(0, 2) : SIDES.slice(2);
+      for (const side of eaves) {
+        const w = wallOf(blk, side);
+        add(
+          box(
+            `block_${b}_gutter_${side}`,
+            ground,
+            at(w, w.len / 2, y, over + 0.06),
+            [w.len + over * 2, 0.12, 0.12],
+            "trim",
+            turnAlong(w.t),
+          ),
+          partOf("gutter", blk.id),
+        );
+      }
+    }
   }
 }
 
-/** A lamp or a louvred vent on a wall. */
+const FIXTURES = {
+  light: { depth: 0.14, finish: "light" },
+  vent: { depth: 0.08, finish: null },
+  mailbox: { depth: 0.12, finish: "metal" },
+  meter: { depth: 0.16, finish: "utility" },
+  ac: { depth: 0.75, finish: "utility" },
+} as const;
+const fixtureFinish = (f: Plan["fixtures"][number]): FinishName => FIXTURES[f.kind].finish ?? f.paint;
+
+/** A lamp, a vent, a mailbox or a meter on a wall, or an air conditioner on the ground by it. */
 function fixture(f: Plan["fixtures"][number], plan: Plan, add: Add, ground: string) {
   const blk = plan.blocks.find((x) => x.id === f.block)!;
   const w = wallOf(blk, f.side);
-  const depth = f.kind === "light" ? 0.14 : 0.08;
-  const p = at(w, f.at * w.len, f.y - f.h / 2, depth / 2);
+  const { depth } = FIXTURES[f.kind];
+  if (f.kind === "ac" && Math.abs(f.y - f.h / 2) > 0.3)
+    throw new Error(`${f.id}: an air conditioner stands on the ground, so its y is half its height`);
+  const p = at(w, f.at * w.len, f.y - f.h / 2, depth / 2 + (f.kind === "ac" ? 0.2 : 0));
   add(
-    box(
-      `block_${sanitize(f.id)}`,
-      ground,
-      p,
-      [f.w, f.h, depth],
-      f.kind === "light" ? "light" : "shutter",
-      turnAlong(w.t),
-    ),
+    box(`block_${sanitize(f.id)}`, ground, p, [f.w, f.h, depth], fixtureFinish(f), turnAlong(w.t)),
     partOf(f.kind, f.id, NEAR),
   );
 }
@@ -695,18 +862,59 @@ function steps(s: Plan["steps"][number], plan: Plan, ground: string, _nodes: Pas
   const w = wallOf(blk, s.side);
   const id = sanitize(s.id);
   const run = s.out / s.treads;
-  const turn = turnAlong(w.t);
+  // The flight's own frame: `go` is the way it goes down, and `spot` a point so far along and across it.
+  const sign0 = s.toward === "left" ? -1 : 1;
+  const across = s.toward === "out" ? w.t : ([w.n[0] * -sign0, w.n[1] * -sign0] as const);
+  const go = s.toward === "out" ? w.n : ([w.t[0] * sign0, w.t[1] * sign0] as const);
+  const top0 = at(w, s.at * w.len, 0, s.start);
+  const spot = (side: number, y: number, out: number): V3 => [
+    top0[0] + across[0] * side + go[0] * out,
+    y,
+    top0[2] + across[1] * side + go[1] * out,
+  ];
+  const turn = turnAlong(across);
+  if (s.landing > 0)
+    add(
+      box(
+        `block_${id}_landing`,
+        ground,
+        spot(0, 0, s.landing / 2),
+        [s.w, s.rise, s.landing],
+        "porch_floor",
+        turn,
+      ),
+      partOf("landing", s.id),
+    );
   for (let i = 0; i < s.treads; i++) {
     const top = (s.rise * (s.treads - i)) / s.treads;
-    const p = at(w, s.at * w.len, 0, run * (i + 0.5));
+    const p = spot(0, 0, s.landing + run * (i + 0.5));
     add(
       box(`block_${id}_tread_${i}`, ground, p, [s.w, top, run], "porch_floor", turn),
       partOf("tread", s.id),
     );
   }
   if (!s.railing) return;
+  // Upright bars from the treads to the handrail, evenly spaced, a little in from its outer faces.
+  const bars = s.balusters ? Math.round(s.out / 0.13) : 0;
+  for (let i = 1; i < bars; i++)
+    for (const sign of [-1, 1] as const) {
+      const out = (i / bars) * s.out;
+      const base = (s.rise * (s.treads - Math.min(s.treads - 1, Math.floor(out / run)))) / s.treads;
+      const top = s.rise * (1 - out / s.out) + 0.86;
+      add(
+        box(
+          `block_${id}_bar_${sign < 0 ? "l" : "r"}_${i}`,
+          ground,
+          spot((sign * (s.w + 0.02)) / 2, base - 0.03, s.landing + out),
+          [0.03, Math.max(0.05, top - base + 0.03), 0.03],
+          "railing",
+          turn,
+        ),
+        partOf("baluster", s.id, NEAR),
+      );
+    }
   for (const sign of [-1, 1] as const) {
-    const base = at(w, s.at * w.len + (sign * (s.w + 0.06)) / 2, 0, 0);
+    const base = spot((sign * (s.w + 0.06)) / 2, 0, s.landing);
     const side = sign < 0 ? "l" : "r";
     // The handrail follows the slope of the treads: 0.9 m over their noses.
     add(
@@ -727,12 +935,19 @@ function steps(s: Plan["steps"][number], plan: Plan, ground: string, _nodes: Pas
       partOf("steps_railing", s.id, MIDDLE),
     );
     for (const [k, z, h] of [
-      ["top", 0.03, s.rise + 0.9],
-      ["bottom", s.out - 0.03, 0.9],
+      ["top", s.landing + 0.03, s.rise + 0.9],
+      ["bottom", s.landing + s.out - 0.03, 0.9],
     ] as const) {
-      const p = at(w, s.at * w.len + (sign * (s.w + 0.06)) / 2, 0, z);
+      const p = spot((sign * (s.w + 0.06)) / 2, 0, z);
       add(
         box(`block_${id}_post_${side}_${k}`, ground, p, [0.08, h, 0.08], "railing", turn),
+        partOf("steps_railing", s.id, MIDDLE),
+      );
+    }
+    if (s.landing > 0) {
+      const rail = spot((sign * (s.w + 0.06)) / 2, s.rise + 0.84, s.landing / 2);
+      add(
+        box(`block_${id}_landing_rail_${side}`, ground, rail, [0.06, 0.06, s.landing], "railing", turn),
         partOf("steps_railing", s.id, MIDDLE),
       );
     }
@@ -749,8 +964,9 @@ function walk(k: Plan["walks"][number], ground: string, add: Add) {
       `block_${sanitize(k.id)}`,
       ground,
       [(k.from[0] + k.to[0]) / 2, 0, (k.from[1] + k.to[1]) / 2],
-      [len, 0.04, k.w],
-      "walk",
+      // A bed lies a little lower than paving, so where the two touch the paving's edge shows.
+      [len, k.finish === "bed" ? 0.025 : 0.04, k.w],
+      k.finish,
       Math.atan2(-dz, dx),
     ),
     partOf("walk", k.id),
@@ -760,6 +976,8 @@ function walk(k: Plan["walks"][number], ground: string, add: Add) {
 /** Room each side of a garage door for the wall that frames it, and for the retaining walls to stand beside. */
 const GARAGE_MARGIN = 0.3;
 const RETAINING = 0.25;
+/** How far a garage door's face stands out from the middle of its wall. */
+const DOOR_FACE = 0.02;
 
 /** The ground a garage's drive opens, in the plan's own frame: x from low to high, z from the house to the street. */
 export function garageDrive(g: Plan["garages"][number], plan: Plan) {
@@ -777,9 +995,41 @@ export function garageDrive(g: Plan["garages"][number], plan: Plan) {
  * A garage under the house: a wall below the ground with its door, a drive sloping up from it to the street, and a
  * retaining wall either side that is as tall as the cut and runs out to nothing where the drive meets the ground.
  */
-function garage(g: Plan["garages"][number], plan: Plan, ground: string, nodes: PascalNode[], add: Add) {
+function garage(
+  g: Plan["garages"][number],
+  plan: Plan,
+  d: Description,
+  ground: string,
+  nodes: PascalNode[],
+  add: Add,
+) {
   const blk = plan.blocks.find((x) => x.id === g.block)!;
-  if (g.h > g.drop_m - 0.15) throw new Error(`${g.id}: the door is taller than the cut under the house`);
+  const doors = g.doors.length
+    ? g.doors.map((x) => ({ ...x, s: x.at * g.w }))
+    : [
+        {
+          id: g.id,
+          s: g.w / 2,
+          w: g.w,
+          h: g.h,
+          panels: g.panels,
+          lights: g.lights,
+          finish: "garage" as const,
+        },
+      ];
+  const tall = Math.max(...doors.map((x) => x.h));
+  // A door stands under the ground, or rises above it through the foundation, but never into the first floor.
+  const above = Math.max(0, tall + 0.15 - g.drop_m);
+  if (above > 0 && above > d.floor_m)
+    throw new Error(`${g.id}: the door is taller than the cut under the house and its first floor allow`);
+  const across = [...doors].sort((a, b) => a.s - b.s);
+  for (const [i, x] of across.entries()) {
+    const before = across[i - 1];
+    if (x.s - x.w / 2 < -1e-6 || x.s + x.w / 2 > g.w + 1e-6)
+      throw new Error(`${x.id}: does not fit in the width of ${g.id}`);
+    if (before && before.s + before.w / 2 > x.s - x.w / 2 - 0.05)
+      throw new Error(`${x.id}: stands on ${before.id}`);
+  }
   const w = wallOf(blk, g.side);
   const id = sanitize(g.id);
   const half = g.w / 2 + GARAGE_MARGIN;
@@ -792,15 +1042,16 @@ function garage(g: Plan["garages"][number], plan: Plan, ground: string, nodes: P
     type: "level",
     id: level,
     parentId: `building_${id}`,
-    height: g.drop_m,
+    height: g.drop_m + above,
     baseElevation: -g.drop_m,
   });
-  const inset = wallThickness / 2;
+  // A wall that rises above the ground stands just in front of the foundation, so its doors are not buried in it.
+  const inset = above > 0 ? -0.08 : wallThickness / 2;
   const edge = (s: number): [number, number] => [
     w.o[0] + w.t[0] * s - w.n[0] * inset,
     w.o[1] + w.t[1] * s - w.n[1] * inset,
   ];
-  const finish = blk.base === "wall" ? "block" : blk.base;
+  const finish = g.face ?? (blk.base === "wall" ? "block" : blk.base);
   add(
     {
       type: "wall",
@@ -813,22 +1064,49 @@ function garage(g: Plan["garages"][number], plan: Plan, ground: string, nodes: P
     },
     partOf("garage_wall", g.id, MIDDLE),
   );
-  add(
-    {
-      type: "door",
-      id: `door_${id}`,
-      parentId: `wall_${id}`,
-      position: [half, g.h / 2, 0],
-      width: g.w,
-      height: g.h,
-      doorCategory: "garage",
-      doorType: "garage-sectional",
-      garagePanelCount: g.panels,
-      handle: false,
-      slots: paint({ panel: "garage", frame: "trim", glass: "glass", hardware: "trim", reveal: "trim" }),
-    },
-    partOf("garage_door", g.id, NEAR),
-  );
+  for (const x of doors)
+    add(
+      {
+        type: "door",
+        id: `door_${sanitize(x.id)}`,
+        parentId: `wall_${id}`,
+        position: [GARAGE_MARGIN + x.s, x.h / 2, 0],
+        width: x.w,
+        height: x.h,
+        doorCategory: "garage",
+        doorType: "garage-sectional",
+        garagePanelCount: x.panels,
+        handle: false,
+        slots: paint({ panel: x.finish, frame: "trim", glass: "glass", hardware: "trim", reveal: "trim" }),
+      },
+      partOf("garage_door", x.id, NEAR),
+    );
+  // Panes laid on the face of the top section, which stands DOOR_FACE out from the middle of its wall.
+  for (const x of doors) {
+    const section = x.h / x.panels;
+    const each = (x.w - 0.3) / Math.max(1, x.lights);
+    if (x.lights && (each < 0.2 || section < 0.25)) throw new Error(`${x.id}: no room for its lights`);
+    for (let i = 0; i < x.lights; i++) {
+      const s = c - half + GARAGE_MARGIN + x.s + (i + 0.5 - x.lights / 2) * each;
+      const [w0, h0] = [Math.min(each - 0.1, 0.55), Math.min(section - 0.14, 0.3)];
+      const y = x.h - g.drop_m - section / 2 - h0 / 2;
+      const turned = turnAlong(w.t);
+      const pane = (name: string, off: number, grow: number, finish: FinishName) =>
+        add(
+          box(
+            `block_${sanitize(x.id)}_${name}_${i}`,
+            ground,
+            at(w, s, y - grow, DOOR_FACE - inset + off),
+            [w0 + grow * 2, h0 + grow * 2, 0.012],
+            finish,
+            turned,
+          ),
+          partOf(`garage_${name}`, x.id, NEAR),
+        );
+      pane("light_frame", 0.004, 0.03, "trim");
+      pane("light", 0.012, 0, "glass");
+    }
+  }
   const turn = turnAlong(w.t);
   const L = g.drive_m;
   const D = g.drop_m;
@@ -864,7 +1142,7 @@ function garage(g: Plan["garages"][number], plan: Plan, ground: string, nodes: P
           [0, 0.1],
         ],
         RETAINING,
-        "stone",
+        g.walls,
         turn,
       ),
       partOf("retaining_wall", g.id, MIDDLE),
@@ -893,16 +1171,20 @@ function porch(
     until,
     rest,
   });
+  const deck = q.under === "lattice" ? 0.16 : d.floor_m;
+  if (q.under === "lattice" && d.floor_m < 0.4)
+    throw new Error(`${q.id}: its floor is too low for a lattice under it`);
   add(
     box(
       `block_${id}_floor`,
       ground,
-      [(lx + hx) / 2, 0, (lz + hz) / 2],
-      [hx - lx, d.floor_m, hz - lz],
+      [(lx + hx) / 2, d.floor_m - deck, (lz + hz) / 2],
+      [hx - lx, deck, hz - lz],
       "porch_floor",
     ),
     role("porch_floor", {}, FAR),
   );
+  if (q.under === "lattice") lattice(q, w, d.floor_m - deck, ground, add);
   const postH = postHeight(d);
   const post = 0.14;
   const postOff = q.depth - 0.05;
@@ -935,24 +1217,117 @@ function porch(
   const r1 = at(w, q.to * w.len, 0, q.depth + 0.15);
   const [rx0, rx1] = [Math.min(r0[0], r1[0]), Math.max(r0[0], r1[0])];
   const [rz0, rz1] = [Math.min(r0[2], r1[2]), Math.max(r0[2], r1[2])];
+  const beam = q.roof === "flat" ? "roof" : "trim";
   add(
     box(
       `block_${id}_roof`,
       raised,
       [(rx0 + rx1) / 2, postH, (rz0 + rz1) / 2],
       [rx1 - rx0, 0.18, rz1 - rz0],
-      "roof",
+      beam,
     ),
-    role("porch_roof", {}, FAR),
+    role(q.roof === "flat" ? "porch_roof" : "porch_beam", {}, FAR),
   );
+  const wide = (q.to - q.from) * w.len;
+  const y = postH + 0.18;
+  if (q.roof === "shed")
+    slopeOut(`block_${id}`, raised, at(w, midS * w.len, y), q.depth + 0.15, q.rise, wide, w, (n) =>
+      add(n, role("porch_roof", {}, FAR)),
+    );
+  if (q.roof === "gable") {
+    // A gable facing out: a solid pediment, and a slab of roof lying on each of its slopes.
+    const [reach, half, lip, thick] = [q.depth + 0.15, wide / 2, 0.15, 0.1];
+    const middle = at(w, midS * w.len, y, reach / 2);
+    const turn = turnAlong(w.n);
+    const profile: [number, number][] = [
+      [-half, 0],
+      [half, 0],
+      [0, q.rise],
+    ];
+    add(
+      prism(`block_${id}_pediment`, raised, middle, profile, reach, wallsOf(blk).gable, turn),
+      role("porch_gable", {}, FAR),
+    );
+    const drop = (lip * q.rise) / half;
+    for (const s of [-1, 1] as const)
+      add(
+        prism(
+          `block_${id}_slope_${s < 0 ? "a" : "b"}`,
+          raised,
+          at(w, midS * w.len, y, (reach + lip) / 2),
+          [
+            [0, q.rise],
+            [s * (half + lip), -drop],
+            [s * (half + lip), thick - drop],
+            [0, q.rise + thick],
+          ],
+          reach + lip,
+          "roof",
+          turn,
+        ),
+        role("porch_roof", {}, FAR),
+      );
+    // Boards over the cut edges of the slabs: up the two slopes at the front, and along each eave.
+    const [board, low] = [0.03, 0.06];
+    for (const s of [-1, 1] as const) {
+      const side = s < 0 ? "a" : "b";
+      add(
+        prism(
+          `block_${id}_rake_${side}`,
+          raised,
+          at(w, midS * w.len, y, reach + lip + board / 2),
+          [
+            [0, q.rise - low],
+            [s * (half + lip + board), -drop - low],
+            [s * (half + lip + board), thick - drop],
+            [0, q.rise + thick],
+          ],
+          board,
+          "trim",
+          turn,
+        ),
+        role("porch_rake", {}, MIDDLE),
+      );
+      add(
+        prism(
+          `block_${id}_eave_${side}`,
+          raised,
+          at(w, midS * w.len, y, (reach + lip) / 2),
+          [
+            [s * (half + lip), -drop - low],
+            [s * (half + lip + board), -drop - low],
+            [s * (half + lip + board), thick - drop],
+            [s * (half + lip), thick - drop],
+          ],
+          reach + lip,
+          "trim",
+          turn,
+        ),
+        role("porch_rake", {}, MIDDLE),
+      );
+    }
+  }
+  if (!q.railing) return;
   // The railing runs round the open sides only: the outer edge, with a gap at the steps, and both ends.
   const edge = q.depth - 0.05;
-  const runs: [number, number, number, number][] = [
+  const all: [number, number, number, number][] = [
     [q.from, 0.05, q.from, edge],
     [q.to, 0.05, q.to, edge],
-    [q.from, edge, midS - gapS, edge],
-    [midS + gapS, edge, q.to, edge],
   ];
+  const way = q.entry ?? { edge: "out" as const, at: 0.5, w: gapS * 2 * w.len };
+  if (way.edge === "out") {
+    const mid = q.from + (q.to - q.from) * way.at;
+    const half = way.w / 2 / w.len;
+    all.push([q.from, edge, mid - half, edge], [mid + half, edge, q.to, edge]);
+  } else {
+    all.push([q.from, edge, q.to, edge]);
+    const i = way.edge === "left" ? 0 : 1;
+    const s = way.edge === "left" ? q.from : q.to;
+    const mid = edge * way.at;
+    all.splice(i, 1, [s, 0.05, s, mid - way.w / 2], [s, mid + way.w / 2, s, edge]);
+  }
+  // An opening that reaches a corner leaves no railing on that side of it.
+  const runs = all.filter(([sa, oa, sb, ob]) => (sb - sa) * w.len > 0.12 || ob - oa > 0.12);
   runs.forEach(([sa, oa, sb, ob], i) => {
     const pa = at(w, sa * w.len, 0, oa);
     const pb = at(w, sb * w.len, 0, ob);
@@ -972,6 +1347,226 @@ function porch(
   });
 }
 
+/** A slope down from a wall, `wide` along it: a closed body in trim with a slab of roof lying on it. */
+function slopeOut(
+  id: string,
+  parentId: string,
+  base: V3,
+  depth: number,
+  rise: number,
+  wide: number,
+  w: Wall,
+  add: (n: PascalNode) => void,
+) {
+  const turn = turnAlong(w.t);
+  const lip = 0.08;
+  const body: [number, number][] = [
+    [0, 0],
+    [depth, 0],
+    [0, rise],
+  ];
+  add(prism(`${id}_body`, parentId, base, body, wide, "trim", turn));
+  const low = (-lip * rise) / depth;
+  add(
+    prism(
+      `${id}_slab`,
+      parentId,
+      base,
+      [
+        [0, rise],
+        [depth + lip, low],
+        [depth + lip, low + 0.09],
+        [0, rise + 0.09],
+      ],
+      wide + lip * 2,
+      "roof",
+      turn,
+    ),
+  );
+}
+
+/** A pent roof: a slope out from a wall with nothing under it. */
+function pent(q: Plan["pents"][number], plan: Plan, ground: string, add: Add) {
+  const w = wallOf(plan.blocks.find((x) => x.id === q.block)!, q.side);
+  const base = at(w, ((q.from + q.to) / 2) * w.len, q.y);
+  slopeOut(`block_${sanitize(q.id)}`, ground, base, q.depth, q.rise, (q.to - q.from) * w.len, w, (n) =>
+    add(n, partOf("pent", q.id, MIDDLE)),
+  );
+}
+
+/** Crossed slats in a frame round the open sides under a porch, `h` tall. */
+function lattice(q: Plan["porches"][number], w: Wall, h: number, ground: string, add: Add) {
+  const id = sanitize(q.id);
+  const [a, b] = [q.from * w.len, q.to * w.len];
+  const out = q.depth - 0.06;
+  const sides: [V3, number, number][] = [
+    [at(w, (a + b) / 2, 0, out), b - a, turnAlong(w.t)],
+    [at(w, a + 0.06, 0, out / 2), out, turnAlong(w.n)],
+    [at(w, b - 0.06, 0, out / 2), out, turnAlong(w.n)],
+  ];
+  const slat = 0.045;
+  const role = partOf("lattice", q.id, MIDDLE);
+  sides.forEach(([mid, len, turn], i) => {
+    // The dark behind the slats.
+    add(box(`block_${id}_under_${i}`, ground, mid, [len, h, 0.02], "foundation", turn), role);
+    const put = (name: string, along: number, y: number, size: V3, off = 0.03) => {
+      const [c, s] = [Math.cos(turn), Math.sin(turn)];
+      // Off the panel, on its outer face: away from the porch's middle.
+      const face = i === 0 ? w.n : i === 1 ? [-w.t[0], -w.t[1]] : w.t;
+      add(
+        box(
+          `block_${id}_slat_${i}_${name}`,
+          ground,
+          [mid[0] + c * along + face[0]! * off, y, mid[2] - s * along + face[1]! * off],
+          size,
+          "trim",
+          turn,
+        ),
+        role,
+      );
+    };
+    put("bottom", 0, 0, [len, slat * 2, 0.03]);
+    put("top", 0, h - slat * 2, [len, slat * 2, 0.03]);
+    const n = Math.min(24, Math.max(1, Math.round(len / 0.18)));
+    for (let k = 0; k <= n; k++) put(`v${k}`, (k / n - 0.5) * (len - slat), 0, [slat, h, 0.02]);
+    const rows = Math.min(8, Math.max(1, Math.round(h / 0.18)));
+    for (let k = 1; k < rows; k++) put(`h${k}`, 0, (k / rows) * h, [len, slat, 0.02], 0.045);
+  });
+}
+
+/** A window laid on a wall outside its storeys, refused where the wall or gable behind it ends. */
+function wallWindow(x: Plan["wall_windows"][number], plan: Plan, d: Description, ground: string, add: Add) {
+  const blk = plan.blocks.find((b) => b.id === x.block)!;
+  const w = wallOf(blk, x.side);
+  const c = x.at * w.len;
+  const T = eaveY(blk, d);
+  const ends = blk.roof.ridge === "z" ? ["front", "back"] : ["left", "right"];
+  const slope = Math.tan((d.roof_pitch_deg * Math.PI) / 180);
+  // How high the wall stands over the window's nearer edge: the eave, or the slope of a gable end.
+  const toEdge = Math.min(c - x.w / 2, w.len - c - x.w / 2);
+  const over = T + (blk.roof.kind === "gable" && ends.includes(x.side) ? toEdge * slope : 0);
+  if (toEdge < 0 || x.y + x.h > over)
+    throw new Error(`${x.id}: does not fit on the ${x.side} wall of ${x.block}`);
+  const id = sanitize(x.id);
+  const turn = turnAlong(w.t);
+  // Clear of the foundation, which stands a little in front of the wall.
+  const off = x.y < d.floor_m ? 0.05 : 0.02;
+  add(
+    box(`block_${id}_frame`, ground, at(w, c, x.y, off), [x.w, x.h, 0.05], "trim", turn),
+    partOf("wall_window_frame", x.id, MIDDLE),
+  );
+  const { cols, rows } = x.grid ?? { cols: 1, rows: 1 };
+  const [edge, bar] = [0.07, 0.03];
+  const pw = (x.w - edge * 2 - bar * (cols - 1)) / cols;
+  const ph = (x.h - edge * 2 - bar * (rows - 1)) / rows;
+  if (pw < 0.05 || ph < 0.05) throw new Error(`${x.id}: no room for its panes`);
+  for (let i = 0; i < cols; i++)
+    for (let k = 0; k < rows; k++)
+      add(
+        box(
+          `block_${id}_glass_${i}_${k}`,
+          ground,
+          at(w, c - x.w / 2 + edge + pw / 2 + i * (pw + bar), x.y + edge + k * (ph + bar), off + 0.03),
+          [pw, ph, 0.02],
+          "glass",
+          turn,
+        ),
+        partOf("wall_window_glass", x.id, MIDDLE),
+      );
+}
+
+/** How far a yard wall's stones go on under the ground, so land that falls away from the house shows no gap. */
+const FOOTING = 1;
+/** The height of one course of a yard wall, and the shortest run of wall at one height. */
+const COURSE = 0.2;
+const SHORTEST_RUN = 0.3;
+
+/** A wall in the yard: level, or stepping down by courses from one end to the other. */
+function yardWall(x: Plan["yard_walls"][number], ground: string, add: Add) {
+  const [dx, dz] = [x.to[0] - x.from[0], x.to[1] - x.from[1]];
+  const len = Math.hypot(dx, dz);
+  if (len < 0.1) throw new Error(`${x.id}: a wall needs two points apart`);
+  const end = x.h_end ?? x.h;
+  const courses = Math.max(1, Math.round(Math.abs(end - x.h) / COURSE));
+  // It starts at `h` and ends at `h_end`, so a wall of two heights has two runs at least.
+  const runs = end === x.h ? 1 : Math.max(2, Math.min(courses + 1, Math.floor(len / SHORTEST_RUN)));
+  for (let i = 0; i < runs; i++) {
+    const [a, b] = [(len * i) / runs, (len * (i + 1)) / runs];
+    const top = runs === 1 ? x.h : x.h + ((end - x.h) * i) / (runs - 1);
+    add(
+      prism(
+        `block_${sanitize(x.id)}_run_${i}`,
+        ground,
+        [x.from[0], 0, x.from[1]],
+        [
+          [a, -FOOTING],
+          [b, -FOOTING],
+          [b, top],
+          [a, top],
+        ],
+        x.thick,
+        x.finish,
+        Math.atan2(dx, dz),
+      ),
+      partOf("yard_wall", x.id, MIDDLE),
+    );
+  }
+}
+
+/** A chain-link fence: thin posts, a rail along the top, and wires crossing both ways, set wider than real ones. */
+function chainLink(f: NonNullable<Plan["yard"]["fence"]>, w: Wall, ground: string, add: Add) {
+  const id = sanitize(f.side);
+  const turn = turnAlong(w.t);
+  const spans = Math.max(1, Math.round(w.len / f.post_gap));
+  for (let i = 0; i <= spans; i++)
+    add(
+      box(
+        `block_fence-${id}_post_${i}`,
+        ground,
+        at(w, (i / spans) * w.len, 0, f.setback),
+        [0.06, f.height, 0.06],
+        "fence",
+        turn,
+      ),
+      partOf("fence_post", f.side, FAR),
+    );
+  add(
+    box(
+      `block_fence-${id}_rail`,
+      ground,
+      at(w, w.len / 2, f.height - 0.05, f.setback),
+      [w.len, 0.04, 0.04],
+      "fence",
+      turn,
+    ),
+    partOf("fence_rail", f.side, FAR),
+  );
+  const n = Math.max(1, Math.floor((w.len - f.height) / 0.22));
+  const [h, t] = [f.height - 0.06, 0.012];
+  for (let i = 0; i <= n; i++)
+    for (const lean of [0, 1] as const) {
+      const s = (i / n) * (w.len - f.height);
+      const [low, high] = lean ? [s + h, s] : [s, s + h];
+      add(
+        prism(
+          `block_fence-${id}_wire_${lean}_${i}`,
+          ground,
+          at(w, 0, 0, f.setback),
+          [
+            [low, 0.03],
+            [low + t, 0.03],
+            [high + t, h],
+            [high, h],
+          ],
+          0.008,
+          "fence",
+          Math.atan2(w.t[0], w.t[1]),
+        ),
+        partOf("fence_wire", f.side, NEAR),
+      );
+    }
+}
+
 function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => void) {
   const f = plan.yard.fence;
   if (f) {
@@ -979,21 +1574,25 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
     const w = wallOf(blk, f.side);
     const a = at(w, 0, 0, f.setback);
     const z = at(w, w.len, 0, f.setback);
-    add(
-      {
-        type: "fence",
-        id: `fence_${f.side}`,
-        parentId: ground,
-        start: [a[0], a[2]],
-        end: [z[0], z[2]],
-        height: f.height,
-        style: "picket",
-        postSpacing: f.post_gap,
-        postCap: "none",
-        slots: paint({ posts: "fence", infill: "fence", base: "fence", rail: "fence" }),
-      },
-      { kind: "fence", source: f.side, until: { posts: FAR, rail: MIDDLE }, rest: NEAR },
-    );
+    if (f.style === "chain-link") {
+      if (f.gates.length) throw new Error("the fence: a chain-link fence has no gates yet");
+      chainLink(f, w, ground, add);
+    } else
+      add(
+        {
+          type: "fence",
+          id: `fence_${f.side}`,
+          parentId: ground,
+          start: [a[0], a[2]],
+          end: [z[0], z[2]],
+          height: f.height,
+          style: "picket",
+          postSpacing: f.post_gap,
+          postCap: "none",
+          slots: paint({ posts: "fence", infill: "fence", base: "fence", rail: "fence" }),
+        },
+        { kind: "fence", source: f.side, until: { posts: FAR, rail: MIDDLE }, rest: NEAR },
+      );
     const length = Math.hypot(z[0] - a[0], z[2] - a[2]);
     f.gates.forEach((gate, i) => {
       add(
@@ -1025,6 +1624,28 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
     );
   }
   for (const s of plan.yard.shrubs) {
+    // Too small to clip into a hedge: two crossed wedges, a tuft of leaves.
+    if (s.size < TUFT) {
+      for (const k of [0, 1])
+        add(
+          prism(
+            `block_${sanitize(s.id)}_tuft_${k}`,
+            ground,
+            [s.x, 0, s.z],
+            [
+              [-s.size / 2, 0],
+              [s.size / 2, 0],
+              [s.size * 0.3, s.size * 0.6],
+              [-s.size * 0.3, s.size * 0.6],
+            ],
+            s.size * 0.45,
+            "hedge",
+            (k * Math.PI) / 2 + 0.4,
+          ),
+          partOf("shrub", s.id, MIDDLE),
+        );
+      continue;
+    }
     add(
       {
         type: "hedge",
@@ -1052,7 +1673,7 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
         heightM: t.height,
         spreadM: t.height * 0.56,
         seed: [...t.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) | 0, 7),
-        slots: paint({ bark: "trunk", foliage: "leaf" }),
+        slots: paint({ bark: "trunk", foliage: t.finish }),
       },
       { kind: "tree", source: t.id, until: {}, rest: MIDDLE },
     );
@@ -1066,9 +1687,12 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
         from: FAR,
       });
     standIn("trunk", [0.28, t.height * 0.45, 0.28], 0, "trunk");
-    standIn("crown", [t.height * 0.45, t.height * 0.55, t.height * 0.45], t.height * 0.4, "leaf");
+    standIn("crown", [t.height * 0.45, t.height * 0.55, t.height * 0.45], t.height * 0.4, t.finish);
   }
 }
+
+/** Shrubs smaller than this are drawn as tufts. */
+const TUFT = 0.5;
 
 /** A finish name Pascal handed back, as one of ours; null stays null so the build can refuse it. */
 function finishOf(name: string | null): FinishName | null {
@@ -1099,6 +1723,7 @@ export function assertDrawn(plan: Plan, d: Description, mesh: Mesh): void {
     need(b.id, "roof", "its roof");
     if (b.corner_trim) need(b.id, "corner_trim.body", "its corner trim");
     if (b.eave_trim) need(b.id, "eave_trim.body", "its eave trim");
+    if (b.gutter) need(b.id, "gutter.body", "its gutters");
     const f = wallsOf(b);
     want(f.ground, `the ground storey of ${b.id}`);
     if (b.storeys > 1) want(f.upper, `the upper storeys of ${b.id}`);
@@ -1112,33 +1737,75 @@ export function assertDrawn(plan: Plan, d: Description, mesh: Mesh): void {
         need(o.id, "window.shutters", `its ${o.shutters} shutters`);
         want("shutter", `the shutters of ${o.id}`);
       }
+      if (o.units > 1) need(o.id, "window_post.body", "the posts between its windows");
       if (o.grid && o.grid.cols * o.grid.rows > 1) need(o.id, "window.frame", "its panes");
     } else need(o.id, `${o.kind}.panel`, "its leaf");
+    if (o.kind === "door") {
+      want(o.finish, o.id);
+      if (o.glass !== "none") need(o.id, "door.glass", "its glass");
+    }
     if (o.casing) need(o.id, `${o.kind === "window" ? "window" : o.kind}.casing-a`, "its casing");
   }
+  for (const x of plan.dormers) {
+    need(x.id, "dormer_window_frame.body", "its window");
+    need(x.id, "dormer_window_glass.body", "its glass");
+    if (![...drawn.keys()].some((k) => k.startsWith(`${x.id}|dormer.`))) missing.push(`${x.id}: its box`);
+  }
+  for (const c of plan.chimneys) want("chimney", c.id);
+  for (const n of plan.numbers) if (!d.numbers[n.id]) missing.push(`${n.id}: no text for this house number`);
+  for (const k of Object.keys(d.numbers))
+    if (!plan.numbers.some((n) => n.id === k)) missing.push(`${k}: a house number the plan does not place`);
   for (const g of plan.cross_gables) need(g.id, "cross_gable.top", "its roof");
   for (const f of plan.fixtures) {
     need(f.id, `${f.kind}.body`, `its ${f.kind}`);
-    want(f.kind === "light" ? "light" : "shutter", f.id);
+    want(fixtureFinish(f), f.id);
   }
   for (const s of plan.steps) {
     need(s.id, "tread.body", "its treads");
+    if (s.landing > 0) need(s.id, "landing.body", "its landing");
     if (s.railing) need(s.id, "steps_railing.body", "its railing");
+    if (s.balusters) need(s.id, "baluster.body", "its balusters");
   }
   for (const g of plan.garages) {
-    for (const k of ["garage_wall.a", "garage_door.panel", "drive.body", "retaining_wall.body"])
+    for (const k of ["garage_wall.a", "drive.body", "retaining_wall.body"])
       need(g.id, k, k.split(".")[0]!.replace("_", " "));
+    for (const x of g.doors.length ? g.doors : [{ id: g.id, lights: g.lights, finish: "garage" }]) {
+      need(x.id, "garage_door.panel", "garage door");
+      if (x.lights) need(x.id, "garage_light.body", "the lights in its door");
+      want(x.finish, x.id);
+    }
+    if (g.face) want(g.face, `the wall round the doors of ${g.id}`);
     want("drive", `the drive of ${g.id}`);
-    want("stone", `the retaining walls of ${g.id}`);
+    want(g.walls, `the retaining walls of ${g.id}`);
+  }
+  for (const q of plan.pents) need(q.id, "pent.body", "its roof");
+  for (const x of plan.wall_windows) {
+    need(x.id, "wall_window_frame.body", "its frame");
+    need(x.id, "wall_window_glass.body", "its glass");
+  }
+  for (const x of plan.yard_walls) {
+    need(x.id, "yard_wall.body", "its wall");
+    want(x.finish, x.id);
   }
   for (const k of plan.walks) {
     need(k.id, "walk.body", "its paving");
-    want("walk", k.id);
+    want(k.finish, k.id);
   }
-  for (const q of plan.porches) need(q.id, "porch_floor.body", "its floor");
+  for (const q of plan.porches) {
+    need(q.id, "porch_floor.body", "its floor");
+    need(q.id, "porch_roof.body", "its roof");
+    if (q.roof === "gable") {
+      need(q.id, "porch_gable.body", "its gable");
+      need(q.id, "porch_rake.body", "the boards on its gable");
+    }
+    if (q.under === "lattice") need(q.id, "lattice.body", "its lattice");
+  }
   const fence = plan.yard.fence;
   if (fence) {
-    need(fence.side, "fence.posts", "its fence");
+    if (fence.style === "chain-link") {
+      need(fence.side, "fence_post.body", "its posts");
+      need(fence.side, "fence_wire.body", "its wire");
+    } else need(fence.side, "fence.posts", "its fence");
     for (const i of fence.gates.keys()) need(`${fence.side}.gate${i}`, "gate.posts", "its gate");
   }
   for (const h of plan.yard.hedges) {
@@ -1146,10 +1813,13 @@ export function assertDrawn(plan: Plan, d: Description, mesh: Mesh): void {
     want("hedge", h.id);
   }
   for (const s of plan.yard.shrubs) {
-    need(s.id, "shrub.foliage", "its foliage");
+    need(s.id, "shrub", "its foliage");
     want("hedge", s.id);
   }
-  for (const t of plan.yard.trees) need(t.id, "tree.foliage", "its foliage");
+  for (const t of plan.yard.trees) {
+    need(t.id, "tree.foliage", "its foliage");
+    want(t.finish, t.id);
+  }
   const painted = new Set<number>();
   for (const f of mesh.finish) painted.add(f);
   for (const [finish, why] of usedFinishes)

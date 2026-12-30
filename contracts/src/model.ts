@@ -13,6 +13,7 @@ export const PATTERNS = [
   "louver",
   "fieldstone",
   "block",
+  "brick",
   "paver",
   "asphalt",
   "glass",

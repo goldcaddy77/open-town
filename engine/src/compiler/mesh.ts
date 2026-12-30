@@ -23,6 +23,13 @@ export const FINISHES = [
   "walk",
   "hedge",
   "drive",
+  "door2",
+  "chimney",
+  "garage2",
+  "bed",
+  "metal",
+  "utility",
+  "leaf2",
 ] as const;
 export type FinishName = (typeof FINISHES)[number];
 

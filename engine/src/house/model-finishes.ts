@@ -140,6 +140,16 @@ const LOOKS: Partial<Record<Pattern, Look>> = {
       specks(c, s, rnd, 2500, 80, 255, 3, 0.2);
     },
   },
+  brick: {
+    px: 512,
+    size_m: 0.9,
+    bump: 1.2,
+    rough: 0.92,
+    draw: (c, h, s, rnd) => {
+      courses(12, 4, 0, 40, 0.45)(c, h, s, rnd);
+      specks(c, s, rnd, 4000, 90, 255, 2, 0.18);
+    },
+  },
   paver: { px: 256, size_m: 0.8, bump: 1.4, rough: 0.95, draw: courses(8, 4, 0, 30, 0.4) },
   asphalt: {
     px: 256,

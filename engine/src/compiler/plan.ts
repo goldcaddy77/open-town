@@ -34,7 +34,7 @@ const Opening = z
     h: pos,
     /** Height of the bottom edge above the storey floor. */
     sill: m.min(0).default(0),
-    /** A window's panes: columns and rows of lights (a door ignores it). */
+    /** A window's panes: columns and rows of lights. A door with `top` glass takes its columns (three when not given). */
     grid: z
       .object({ cols: z.number().int().min(1).max(6), rows: z.number().int().min(1).max(6) })
       .strict()
@@ -43,14 +43,37 @@ const Opening = z
     casing: z.boolean().default(false),
     /** Shutters either side of a window. */
     shutters: z.enum(["none", "louvered", "panel", "board-batten"]).default("none"),
+    /** How wide one shutter is, metres. Not given: 0.4 of the window's width. */
+    shutter_w: pos.max(1.5).optional(),
+    /** Windows side by side in one frame with a post between them (2: a twin). `w` and `grid` are of them all. */
+    units: z.number().int().min(1).max(4).default(1),
     /** Raised panels in a door's leaf (0: a flush leaf). */
     panels: z.number().int().min(0).max(6).default(0),
+    /** A door's paint: two homes in one building may have doors of different colours. */
+    finish: z.enum(["door", "door2"]).default("door"),
+    /** Glass in a door's leaf: a row of small lights at the top, the upper half, or all of it (a storm door). */
+    glass: z.enum(["none", "top", "half", "full"]).default("none"),
   })
-  .strict();
+  .strict()
+  .superRefine((o, ctx) => {
+    if (o.kind !== "door" && (o.finish !== "door" || o.glass !== "none"))
+      ctx.addIssue({
+        code: "custom",
+        message: `${o.id}: only a door has a second paint or glass in its leaf`,
+      });
+    if (o.kind !== "window" && (o.units > 1 || o.shutter_w !== undefined))
+      ctx.addIssue({ code: "custom", message: `${o.id}: only a window has units or shutters` });
+    if (o.units > 1 && o.grid && o.grid.cols % o.units)
+      ctx.addIssue({
+        code: "custom",
+        message: `${o.id}: ${o.grid.cols} columns of panes do not share out over ${o.units} windows`,
+      });
+  });
 
 const Block = z
   .object({
     id,
+    /** Its left back corner on the ground, not its middle: it runs from `x` to `x + w` and from `z` to `z + d`. */
     x: m,
     z: m,
     w: pos,
@@ -58,7 +81,7 @@ const Block = z
     storeys: z.number().int().min(1).max(3),
     roof: z
       .object({
-        kind: z.enum(["gable", "flat"]),
+        kind: z.enum(["gable", "hip", "flat"]),
         /** The axis a gable's ridge runs along. */
         ridge: z.enum(["x", "z"]).default("x"),
         overhang: m.min(0).max(1.5).default(0.4),
@@ -72,6 +95,8 @@ const Block = z
     /** Boards up the four corners of the block, and a board round it under the eave. */
     corner_trim: z.boolean().default(false),
     eave_trim: z.boolean().default(false),
+    /** A gutter along each eave, in the trim colour. */
+    gutter: z.boolean().default(false),
   })
   .strict();
 
@@ -88,17 +113,68 @@ const CrossGable = z
   })
   .strict();
 
-/** A small fixture on a wall: a lamp, or a louvred vent. `y` is the height of its centre above the ground. */
+/**
+ * A dormer on a sloping side of a block's roof: a small box `w` wide whose front stands `back` metres in from the
+ * eave, with one window. `h` is its front wall above the slope.
+ */
+const Dormer = z
+  .object({
+    id,
+    block: id,
+    side: z.enum(SIDES),
+    at: frac,
+    w: pos.min(0.8).max(12),
+    h: pos.min(0.6).max(2.5).default(1.3),
+    back: m.min(0).max(4).default(0.6),
+    roof: z.enum(["gable", "shed", "hip"]).default("gable"),
+    /** How many windows stand side by side in its front. */
+    windows: z.number().int().min(1).max(6).default(1),
+  })
+  .strict();
+
+/** A chimney through a block's roof: its centre as fractions of the block's width and depth, `above` the ridge. */
+const Chimney = z
+  .object({
+    id,
+    block: id,
+    x: frac,
+    z: frac,
+    w: pos.max(3).default(0.7),
+    d: pos.max(3).default(0.7),
+    above: pos.max(3).default(0.7),
+  })
+  .strict();
+
+/** Where a house number stands on the front. A description gives its text, so houses on a plan differ. */
+const NumberMark = z
+  .object({
+    id,
+    block: id,
+    side: z.literal("front"),
+    at: frac,
+    y: pos,
+    size: pos.max(1).default(0.17),
+    /** Metres out from the wall: a porch's depth, for a number on its post. */
+    out: m.min(0).max(6).default(0),
+  })
+  .strict();
+
+/**
+ * A small fixture on a wall: a lamp, a louvred vent, a mailbox, a utility meter, or an air conditioner standing on
+ * the ground against it. `y` is the height of its centre above the ground.
+ */
 const Fixture = z
   .object({
     id,
-    kind: z.enum(["light", "vent"]),
+    kind: z.enum(["light", "vent", "mailbox", "meter", "ac"]),
     block: id,
     side: z.enum(SIDES),
     at: frac,
     y: pos,
     w: pos.default(0.2),
     h: pos.default(0.3),
+    /** A vent's paint. */
+    paint: z.enum(["shutter", "trim"]).default("shutter"),
   })
   .strict();
 
@@ -114,15 +190,85 @@ const Steps = z
     treads: z.number().int().min(1).max(12),
     out: pos,
     railing: z.boolean().default(false),
+    /** Thin upright bars under the handrail. */
+    balusters: z.boolean().default(false),
+    /** A level platform at the door, metres out from the wall, before the treads go down. */
+    landing: m.min(0).max(4).default(0),
+    /** How far out from the wall the flight begins: a porch's depth, for steps down from the porch's edge. */
+    start: m.min(0).max(6).default(0),
+    /**
+     * Which way the treads go down: out from the wall, or along it to the left or right as seen from outside. A
+     * flight along the wall begins at `at`, and its middle stands `start` metres out from the wall.
+     */
+    toward: z.enum(["out", "left", "right"]).default("out"),
   })
   .strict();
 
-/** A path laid flat on the ground between two points (x, z), `w` wide. */
-const Walk = z.object({ id, from: z.tuple([m, m]), to: z.tuple([m, m]), w: pos }).strict();
+/** A small roof out from a wall over a door or a garage: `y` is its low edge above the ground, `rise` its slope. */
+const Pent = z
+  .object({
+    id,
+    block: id,
+    side: z.enum(SIDES),
+    from: frac,
+    to: frac,
+    y: pos,
+    depth: pos.max(3).default(0.8),
+    rise: pos.max(2).default(0.4),
+  })
+  .strict();
+
+/**
+ * A window outside the storeys: in a gable end (an attic) or low in the wall (a basement). `y` is its bottom edge
+ * above the ground. It is laid on the wall, with a board round it.
+ */
+const WallWindow = z
+  .object({
+    id,
+    block: id,
+    side: z.enum(SIDES),
+    at: frac,
+    y: m.min(0),
+    w: pos,
+    h: pos,
+    grid: z
+      .object({ cols: z.number().int().min(1).max(6), rows: z.number().int().min(1).max(6) })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+/**
+ * A wall standing in the yard between two points (x, z): `h` tall where it starts and `h_end` where it ends, stepping
+ * down (or up) by courses in between.
+ */
+const YardWall = z
+  .object({
+    id,
+    from: z.tuple([m, m]),
+    to: z.tuple([m, m]),
+    h: pos.max(3),
+    h_end: pos.max(3).optional(),
+    thick: pos.max(1).default(0.25),
+    finish: z.enum(["stone", "block"]).default("stone"),
+  })
+  .strict();
+
+/** A path laid flat on the ground between two points (x, z), `w` wide; or a planting bed of bare earth or mulch. */
+const Walk = z
+  .object({
+    id,
+    from: z.tuple([m, m]),
+    to: z.tuple([m, m]),
+    w: pos,
+    finish: z.enum(["walk", "bed"]).default("walk"),
+  })
+  .strict();
 
 /**
  * A garage under the house: the ground in front of a wall drops by `drop_m` over `drive_m` of drive, with a wall
- * to each side, and the door sits in the wall at the low end. The page opens its ground over `x` and `z`.
+ * to each side, and the door sits in the wall at the low end. A door may rise above the ground as far as the first
+ * floor (`floor_m`). The page opens its ground over `x` and `z`.
  */
 const Garage = z
   .object({
@@ -138,6 +284,30 @@ const Garage = z
     /** Paving that runs on, level, from the end of the drive to the street. */
     apron_m: m.min(0).max(20).default(0),
     panels: z.number().int().min(1).max(8).default(4),
+    /** Small panes in a row across the top section of the door. */
+    lights: z.number().int().min(0).max(8).default(0),
+    /** What the walls beside the drive are made of. */
+    walls: z.enum(["stone", "block"]).default("stone"),
+    /** What the wall round the doors is made of. Not given: the house's base, or block. `foundation` is smooth. */
+    face: z.enum(["wall", "wall2", "stone", "block", "foundation"]).optional(),
+    /** Several doors on one drive, each placed across the garage's width `w` from the left. None: one door, `w` by `h`. */
+    doors: z
+      .array(
+        z
+          .object({
+            id,
+            at: frac,
+            w: pos,
+            h: pos,
+            panels: z.number().int().min(1).max(8).default(4),
+            lights: z.number().int().min(0).max(8).default(0),
+            /** Two homes may have garage doors of different colours. */
+            finish: z.enum(["garage", "garage2"]).default("garage"),
+          })
+          .strict(),
+      )
+      .max(4)
+      .default([]),
   })
   .strict();
 
@@ -150,6 +320,17 @@ const Porch = z
     to: frac,
     depth: pos,
     posts: z.number().int().min(2).max(12).default(3),
+    railing: z.boolean().default(true),
+    /** Its roof: flat, a gable facing out, or a slope down from the wall. `rise` is how far a sloped one climbs. */
+    roof: z.enum(["flat", "gable", "shed"]).default("flat"),
+    rise: pos.max(3).default(0.7),
+    /** What closes the space under its floor: nothing seen (solid), or a lattice. */
+    under: z.enum(["solid", "lattice"]).default("solid"),
+    /** Where its railing opens for the steps. Not given: the middle of its outer edge. */
+    entry: z
+      .object({ edge: z.enum(["out", "left", "right"]).default("out"), at: frac.default(0.5), w: pos.max(4) })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -160,6 +341,7 @@ const Yard = z
         side: z.enum(SIDES),
         setback: pos,
         height: pos.default(1.1),
+        style: z.enum(["picket", "chain-link"]).default("picket"),
         post_gap: pos.default(2),
         /** Gates in the fence: where (a fraction along it), how wide, and whether it stands open. */
         gates: z
@@ -168,7 +350,20 @@ const Yard = z
       })
       .strict()
       .optional(),
-    trees: z.array(z.object({ id, x: m, z: m, height: pos }).strict()).default([]),
+    trees: z
+      .array(
+        z
+          .object({
+            id,
+            x: m,
+            z: m,
+            height: pos,
+            /** Its leaves: the first leaf colour or the second. */
+            finish: z.enum(["leaf", "leaf2"]).default("leaf"),
+          })
+          .strict(),
+      )
+      .default([]),
     /** A clipped hedge along a path of (x, z) points. */
     hedges: z
       .array(
@@ -185,7 +380,7 @@ const Yard = z
           .strict(),
       )
       .default([]),
-    /** A round shrub, `size` across. */
+    /** A round shrub, `size` across; under half a metre, a low loose tuft. */
     shrubs: z.array(z.object({ id, x: m, z: m, size: pos.max(3) }).strict()).default([]),
   })
   .strict();
@@ -198,10 +393,16 @@ export const Plan = z
     openings: z.array(Opening).default([]),
     porches: z.array(Porch).default([]),
     cross_gables: z.array(CrossGable).default([]),
+    dormers: z.array(Dormer).default([]),
+    chimneys: z.array(Chimney).default([]),
+    numbers: z.array(NumberMark).default([]),
     fixtures: z.array(Fixture).default([]),
     steps: z.array(Steps).default([]),
     walks: z.array(Walk).default([]),
     garages: z.array(Garage).default([]),
+    pents: z.array(Pent).default([]),
+    wall_windows: z.array(WallWindow).default([]),
+    yard_walls: z.array(YardWall).default([]),
     yard: Yard.default({ trees: [], hedges: [], shrubs: [] }),
   })
   .strict()
@@ -213,10 +414,17 @@ export const Plan = z
       ...p.openings,
       ...p.porches,
       ...p.cross_gables,
+      ...p.dormers,
+      ...p.chimneys,
+      ...p.numbers,
       ...p.fixtures,
       ...p.steps,
       ...p.walks,
       ...p.garages,
+      ...p.garages.flatMap((g) => g.doors),
+      ...p.pents,
+      ...p.wall_windows,
+      ...p.yard_walls,
       ...p.yard.trees,
       ...p.yard.hedges,
       ...p.yard.shrubs,
@@ -229,9 +437,14 @@ export const Plan = z
       ...p.openings,
       ...p.porches,
       ...p.cross_gables,
+      ...p.dormers,
+      ...p.chimneys,
+      ...p.numbers,
       ...p.fixtures,
       ...p.steps,
       ...p.garages,
+      ...p.pents,
+      ...p.wall_windows,
     ]) {
       if (!blocks.has(it.block)) ctx.addIssue({ code: "custom", message: `${it.id}: no block ${it.block}` });
     }
@@ -245,7 +458,7 @@ export const Plan = z
       if (b && b.roof.kind !== "gable")
         ctx.addIssue({ code: "custom", message: `${g.id}: block ${g.block} has no gable roof` });
     }
-    for (const q of p.porches)
+    for (const q of [...p.porches, ...p.pents])
       if (q.to <= q.from) ctx.addIssue({ code: "custom", message: `${q.id}: to <= from` });
   });
 export type Plan = z.infer<typeof Plan>;
@@ -267,6 +480,10 @@ const PAINTED = [
   "garage",
   "walk",
   "drive",
+  "door2",
+  "chimney",
+  "garage2",
+  "bed",
 ] as const;
 
 export const Description = z
@@ -274,7 +491,10 @@ export const Description = z
     v: z.literal(1),
     plan: id,
     storey_m: pos.min(2.2).max(4).default(2.8),
-    floor_m: m.min(0).max(0.5).default(0.2),
+    /** The first floor above the ground. A house raised over a garage or a high foundation stands well up. */
+    floor_m: m.min(0).max(2.5).default(0.2),
+    /** Where the siding starts above the ground, when it runs down past the first floor. Not given: at `floor_m`. */
+    siding_from_m: m.min(0).max(2.5).optional(),
     roof_pitch_deg: m.min(5).max(60).default(30),
     finish: z
       .object({
@@ -294,12 +514,27 @@ export const Description = z
         light: Hex.default("#fff1c4"),
         walk: Hex.default("#b9b6ae"),
         drive: Hex.default("#6b6b6b"),
+        /** The second door paint; the first when not given. */
+        door2: Hex.optional(),
+        chimney: Hex.default("#8a4b3c"),
+        /** The second garage door paint; the first when not given. */
+        garage2: Hex.optional(),
+        bed: Hex.default("#4b3b30"),
+        /** Mailboxes. */
+        metal: Hex.default("#26272a"),
+        /** Meters and air conditioners. */
+        utility: Hex.default("#a3a6a6"),
       })
       .strict(),
     /** What each finish looks like close up, by the patterns finished models draw. A finish not listed is plain. */
     pattern: z.partialRecord(z.enum(PAINTED), z.enum(PATTERNS)).default({}),
     trees: z
-      .object({ leaf: Hex.default("#4f7a3c"), trunk: Hex.default("#5a4632") })
+      .object({
+        leaf: Hex.default("#4f7a3c"),
+        trunk: Hex.default("#5a4632"),
+        /** The second leaf colour; the first when not given. */
+        leaf2: Hex.optional(),
+      })
       .strict()
       .default({
         leaf: "#4f7a3c",
@@ -307,6 +542,12 @@ export const Description = z
       }),
     /** The hedge and shrub leaf colour; the tree leaf colour when not given. */
     hedge: Hex.optional(),
+    /** The text of each house number the plan places, by its id. */
+    numbers: z.record(id, z.string().min(1).max(6)).default({}),
+    /** Finishes nobody saw: a tap on one says estimated, whatever the rest of the house is known by. */
+    estimated: z.array(z.string().min(1)).default([]),
+    /** Surfaces behind this z (metres, the plan's frame) were in no photo: a tap calls them estimated. */
+    seen_from_z: m.optional(),
   })
   .strict();
 export type Description = z.infer<typeof Description>;

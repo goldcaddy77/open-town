@@ -46,8 +46,21 @@ interface Doc {
   }[];
 }
 
-/** Finishes that are the yard, not the building: a wire never ends on them. */
-const YARD_FINISHES = new Set(["fence", "leaf", "trunk", "hedge", "drive", "walk", "railing", "porch_floor"]);
+/** Finishes that are the yard or a fixture on the wall, not the building: a wire never ends on them. */
+const YARD_FINISHES = new Set([
+  "fence",
+  "leaf",
+  "leaf2",
+  "trunk",
+  "hedge",
+  "drive",
+  "walk",
+  "bed",
+  "railing",
+  "porch_floor",
+  "metal",
+  "utility",
+]);
 const YARD_PATTERNS = new Set(["leaf", "asphalt", "paver"]);
 
 /** Whether a finish of a model is part of the building itself (its walls, roof, eaves), not its yard. */

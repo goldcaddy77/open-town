@@ -7,8 +7,11 @@ import { packHouse } from "../engine/src/compiler/pack";
 
 const HOUSES = join(import.meta.dir, "../tests/fixtures/houses");
 
-/** Houses seen as a finished model on the invented town (tests/e2e/made-house.test.ts), not packed here. */
-const AS_MODEL = ["duplex"];
+/**
+ * Houses made as a finished model, which has only the near version, and not packed here: a duplex on the invented town
+ * (tests/e2e/made-house.test.ts), and two whose far version is over the limit tier files have.
+ */
+const AS_MODEL = ["duplex", "gable-front", "raised-cottage"];
 
 export function houseNames(): string[] {
   return readdirSync(HOUSES)
