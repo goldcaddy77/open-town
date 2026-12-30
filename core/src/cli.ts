@@ -3,7 +3,10 @@
 //
 //   opentown db provision                     create the database if missing, enable PostGIS, migrate
 //   opentown sync [--packs DIR]...            install every pack found, ingest what is new, link
+//   opentown house export --town ID --home LABEL [--out FILE]   one home's building as a house file
 //   opentown house check|compose|elevation|review FILE   the house composer on a JSON file, no database
+//   opentown house route FILE --home LABEL --part ID      where a fix to an inherited part goes
+//   opentown house promote FILE --home LABEL --plan ID    a checked home turned into a plan (prints, writes nothing)
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
@@ -103,6 +106,24 @@ async function main(argv: string[]) {
   const all = [sub, ...rest].filter((x): x is string => !!x);
   switch (cmd) {
     case "house": {
+      if (sub === "export") {
+        const town = arg(rest, "--town");
+        const home = arg(rest, "--home");
+        const out = arg(rest, "--out");
+        if (!town || !home)
+          throw new Error("usage: opentown house export --town ID --home LABEL [--out FILE]");
+        const { exportHouse } = await import("./house-export");
+        const sql = connect(databaseUrl());
+        try {
+          const [t] = await towns(sql, town);
+          const text = `${JSON.stringify(await exportHouse(sql, t!, home), null, 2)}\n`;
+          if (out) writeFileSync(resolvePath(out), text);
+          else process.stdout.write(text);
+        } finally {
+          await sql.end();
+        }
+        return;
+      }
       const { run } = await import("./compose/house-cli");
       const r = run(sub, rest);
       process.stdout.write(r.out);

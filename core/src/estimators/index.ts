@@ -8,6 +8,7 @@ import {
   finishesFrom,
   type HomesValue,
   type HouseClaimRow,
+  type HouseStepInput,
   homeIds,
   houseStep,
   type PlanSource,
@@ -319,12 +320,12 @@ type Add = (
   how?: { method: Method; confidence: Confidence },
 ) => void;
 
-interface HouseContext {
+export interface HouseContext {
   byEntity: Map<string, HouseClaimRow[]>;
   plans: Record<string, { claims: HouseClaimRow[]; size?: PlanSource["size"] }>;
 }
 
-function houseContext(input: EstimateInput): HouseContext {
+export function houseContext(input: EstimateInput): HouseContext {
   const byEntity = new Map<string, HouseClaimRow[]>();
   for (const c of input.house_claims ?? []) {
     let l = byEntity.get(c.entity_id);
@@ -348,6 +349,60 @@ interface HouseRun {
 /** The one home of a building whose records name none. */
 const MAIN_HOME: HomesValue = { arrangement: "single", homes: [{ number: "main", unit: null, span: null }] };
 
+/** The house step's input for one building from its resolved values; null when it has no front or no homes. */
+export function houseStepInput(
+  b: EstimateInput["buildings"][number],
+  ctx: HouseContext,
+  v: Record<string, unknown>,
+  mine: ReadonlySet<string>,
+  foundation: number,
+  guess: { storey_m: number; bay_m: number; door: { width_m: number; height_m: number } },
+): { input: HouseStepInput; ids: string[]; implicit: boolean } | null {
+  const front = num(v["frame.front_bearing_deg"]);
+  const recorded = v.homes as HomesValue | undefined;
+  const claims = ctx.byEntity.get(b.entity_id) ?? [];
+  const implicit = !recorded?.homes?.length;
+  // A building whose records name no home still has one: the estimator describes it too.
+  const homes = implicit ? MAIN_HOME : recorded;
+  if (front === null || !homes) return null;
+  // The colours this run guessed (`mine`) join the recorded ones; a recorded colour is never replaced.
+  const finishVals: Record<string, unknown> = b.finish_values
+    ? { ...b.finish_values, ...Object.fromEntries([...mine].map((k) => [k, v[k]])) }
+    : v;
+  const eave = num(v["height.eave_elevation_m"]);
+  const eaveAbove = eave === null ? null : eave - (num(v["height.base_elevation_m"]) ?? 0) - foundation;
+  return {
+    ids: homeIds(homes.homes),
+    implicit,
+    input: {
+      ring: b.ring,
+      front_bearing_deg: front,
+      homes,
+      claims,
+      plans: ctx.plans,
+      foundation_m: foundation,
+      guess: {
+        ...guess,
+        storeys: num(v.stories) ?? 1,
+        ...(eaveAbove !== null ? { above_floor_m: eaveAbove } : {}),
+      },
+      finishes: finishesFrom(finishVals, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
+    },
+  };
+}
+
+/** The settings the house step guesses from: storey height, window bay, door size and foundation height. */
+export function houseGuess(s: Record<string, unknown>) {
+  return {
+    foundation: num(s["estimate.foundation_m"]) ?? 0.6,
+    guess: {
+      storey_m: num(s["estimate.storey_height_m"]) ?? 3,
+      bay_m: num(s["estimate.window_bay_m"]) ?? 2.6,
+      door: doorStyle(s),
+    },
+  };
+}
+
 /**
  * Home boxes, mirrors, then `composeBuilding`, each its own output with its own method. Every side no other
  * source describes gets estimated windows and a door; a `house` value another source gives (a person saw it
@@ -362,38 +417,14 @@ function composeHouse(
   out: Estimate[],
   guess: { storey_m: number; bay_m: number; door: { width_m: number; height_m: number } },
 ): HouseRun | null {
-  const front = num(v["frame.front_bearing_deg"]);
-  const recorded = v.homes as HomesValue | undefined;
-  const claims = ctx.byEntity.get(b.entity_id) ?? [];
-  const implicit = !recorded?.homes?.length;
-  // A building whose records name no home still has one: the estimator describes it too.
-  const homes = implicit ? MAIN_HOME : recorded;
-  if (front === null || !homes) return null;
-  const ids = homeIds(homes.homes);
+  const prepared = houseStepInput(b, ctx, v, mine, foundation, guess);
+  if (!prepared) return null;
+  const { ids, implicit } = prepared;
   if (v.house !== undefined) {
     const given = House.safeParse(v.house);
     return given.success ? { house: given.data, ids, implicit } : null;
   }
-  // The colours this run guessed (`mine`) join the recorded ones; a recorded colour is never replaced.
-  const finishVals: Record<string, unknown> = b.finish_values
-    ? { ...b.finish_values, ...Object.fromEntries([...mine].map((k) => [k, v[k]])) }
-    : v;
-  const eave = num(v["height.eave_elevation_m"]);
-  const eaveAbove = eave === null ? null : eave - (num(v["height.base_elevation_m"]) ?? 0) - foundation;
-  const r = houseStep({
-    ring: b.ring,
-    front_bearing_deg: front,
-    homes,
-    claims,
-    plans: ctx.plans,
-    foundation_m: foundation,
-    guess: {
-      ...guess,
-      storeys: num(v.stories) ?? 1,
-      ...(eaveAbove !== null ? { above_floor_m: eaveAbove } : {}),
-    },
-    finishes: finishesFrom(finishVals, (k) => (mine.has(k) ? "estimated" : (b.methods?.[k] ?? "derived"))),
-  });
+  const r = houseStep(prepared.input);
   const push = (key: string, value: unknown, note: string) =>
     out.push({ entity_id: b.entity_id, key, value, note });
   if (Object.keys(r.frameEstimates).length)

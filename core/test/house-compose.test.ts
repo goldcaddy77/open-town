@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { type HomeFrame, Part } from "@opentown/contracts";
+import { type HomeFrame, HouseFile, Part } from "@opentown/contracts";
 import { elevationSvg } from "../src/compose/elevation";
 import {
   checkPlanVersion,
@@ -489,9 +489,19 @@ test("a stronger plan placement is not carried over a weaker check", () => {
   const sameHash = partHash(planParts(strong).get("front.w1")!);
   expect(sameHash).toBe(hash);
   const check = claim({ method: "seen", value: { "a/front.w1": { agrees: sameHash } } });
-  const h = composeBuilding([check], { p: strong }, refs, mirrors, frames, box);
-  const part = h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")!;
+  // Home a has a mirror claim of its own, so its plan claims are not capped at a guess (tier 2): without
+  // the check the part is the plan's, its placement known from a photo; with it the check leads and no weaker placement is kept beside it.
+  const withMirror = { ...mirrors, a: { mirror: false, ...ev } };
+  const at = (own: PartsClaimIn[]) =>
+    composeBuilding(own, { p: strong }, refs, withMirror, frames, box).parts.find(
+      (x) => x.home === "a" && x.part.id === "front.w1",
+    )!;
+  const without = at([]);
+  expect(without.p.slice(0, 4)).toEqual(["measured", "high", null, "plan"]);
+  expect(without.p[4]).toBe("observed_photo");
+  const part = at([check]);
   expect(planParts(strong).get("front.w1")).toBeDefined();
+  expect(part.p[0]).toBe("seen");
   expect(part.p[3]).toBe("own");
   expect(part.p).toHaveLength(4);
 });
@@ -528,4 +538,90 @@ test("promoting keeps a confirmed removal that a stronger confirmed part overrod
   const after = composeBuilding(r.own, { q: r.plan }, { a: r.ref }, { a: r.mirror }, one, box);
   expect(before.parts.some((x) => x.part.id === "front.w1")).toBe(true);
   expect(after.parts).toEqual(before.parts);
+});
+
+// ---- the command line: route and promote on a file ----
+
+const writeFile = (name: string, v: unknown) => {
+  const path = `${process.env.TMPDIR ?? "/tmp"}/house-${name}-${process.pid}.json`;
+  writeFileSync(path, JSON.stringify(v));
+  return path;
+};
+const shared = { box, frames, plans: { p: plan() }, refs, mirrors };
+
+test("route: the plan when no other copy has checked, the exception with its pair when one has", () => {
+  const p = plan();
+  const open = writeFile("route-open", { ...shared, own: [] });
+  const r = run("route", [open, "--home", "a", "--part", "front.w1"]);
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toEqual({ to: "plan" });
+  const checked = writeFile("route-checked", { ...shared, own: [agreeOn("b", "front.w1", p)] });
+  const e = run("route", [checked, "--home", "a", "--part", "front.w1"]);
+  expect(e.code).toBe(0);
+  expect(JSON.parse(e.out)).toEqual({ to: "exception", home: "a", part: "front.w1", pairs: [["a", "b"]] });
+  expect(JSON.parse(e.out)).toEqual(
+    routeFix("a", "front.w1", p, [agreeOn("b", "front.w1", p)], refs, "p") as never,
+  );
+});
+
+test("route and promote refuse an unknown home, part or plan, and say which", () => {
+  const file = writeFile("refuse", { ...shared, own: [claim({ value: { "a/front.w1": win } })] });
+  const bad = (sub: string, rest: string[]) => run(sub, [file, ...rest]);
+  const noHome = bad("route", ["--home", "zz", "--part", "front.w1"]);
+  expect([noHome.code, noHome.out]).toEqual([1, "no home zz in the file\n"]);
+  const noPart = bad("route", ["--home", "a", "--part", "front.zz"]);
+  expect([noPart.code, noPart.out]).toEqual([1, "no part front.zz in plan p\n"]);
+  const gone = writeFile("refuse-plan", { ...shared, plans: {}, own: [] });
+  const noPlan = run("route", [gone, "--home", "a", "--part", "front.w1"]);
+  expect(noPlan.code).toBe(1);
+  expect(noPlan.out).toContain("no plan p in the file");
+  const promoteHome = bad("promote", ["--home", "zz", "--plan", "q"]);
+  expect([promoteHome.code, promoteHome.out]).toEqual([1, "no home zz in the file\n"]);
+  const promotePlan = bad("promote", ["--home", "a", "--plan", "p"]);
+  expect([promotePlan.code, promotePlan.out]).toEqual([1, "plan p is already in the file\n"]);
+});
+
+test("promote prints what promoteToPlan returns, refuses what is missing, and composes to the same parts once applied", () => {
+  const own1 = [claim({ method: "seen", value: { "a/front.w1": win, "a/front.d1": door } })];
+  const lone = { box, frames: { a: frame(0) }, own: own1, plans: {}, refs: {}, mirrors: {} };
+  const file = writeFile("promote", lone);
+  const missing = run("promote", [file, "--home", "a", "--plan", "q"]);
+  expect(missing.code).toBe(1);
+  expect(missing.out).toContain("missing --method");
+  expect(missing.out).toContain("missing --width");
+  const args = ["--home", "a", "--plan", "q", "--method", "seen", "--confidence", "high"];
+  expect(run("promote", [file, ...args, "--scope", "home", "--width", "6"]).out).toContain("missing --depth");
+  const r = run("promote", [file, ...args, "--scope", "home", "--width", "6", "--depth", "10"]);
+  expect(r.code).toBe(0);
+  const got = JSON.parse(r.out);
+  const parsed = HouseFile.parse(lone);
+  expect(got).toEqual(
+    JSON.parse(
+      JSON.stringify(
+        promoteToPlan(
+          "a",
+          parsed.own as never,
+          { scope: "home", width_m: 6, depth_m: 10 },
+          { method: "seen", confidence: "high", source_key: null },
+          "q",
+        ),
+      ),
+    ),
+  );
+  // Applied to the file, the home composes to the same parts, now from the plan with its own checks.
+  const applied = writeFile("promote-applied", {
+    ...lone,
+    own: got.own,
+    plans: { q: got.plan },
+    refs: { a: got.ref },
+    mirrors: { a: got.mirror },
+  });
+  const before = JSON.parse(run("compose", [file]).out);
+  const after = JSON.parse(run("compose", [applied]).out);
+  const ids = (h: typeof before) =>
+    h.parts
+      .map((x: { part: unknown }) => x.part)
+      .sort((a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1));
+  expect(ids(after)).toEqual(ids(before));
+  expect(run("check", [applied]).code).toBe(0);
 });

@@ -184,7 +184,22 @@ export interface HouseStepOutput {
   house: House | null;
 }
 
-export function houseStep(input: HouseStepInput): HouseStepOutput {
+/** Everything `composeBuilding` is given for one building, as the house step works it out from the claims. */
+export interface HouseParts {
+  ids: string[];
+  frameEstimates: Record<string, HomeFrame>;
+  mirrorEstimates: Record<string, boolean>;
+  own: PartsClaimIn[];
+  plans: Record<string, PlanIn>;
+  refs: Record<string, PlanRef>;
+  mirrors: Record<string, MirrorClaim>;
+  frames: Record<string, HomeFrame>;
+  box: Box;
+  issues: House["issues"];
+}
+
+/** The claims in, as `composeBuilding` takes them: frames, references, mirrors, plans and own entries. */
+export function houseParts(input: HouseStepInput): HouseParts {
   const ids = homeIds(input.homes.homes);
   const f = buildingFrame(input.ring, input.front_bearing_deg);
   const issues: House["issues"] = [];
@@ -264,11 +279,18 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
       })
     : [];
   const own = [...ownClaims, ...(input.guessed ?? []), ...estimated];
-  const house = composeBuilding(own, plans, refs, mirrors, frames, {
+  const box: Box = {
     width_m: f.W,
     depth_m: f.D,
     ...(input.finishes ? { finishes: input.finishes } : {}),
-  });
+  };
+  return { ids, frameEstimates, mirrorEstimates, own, plans, refs, mirrors, frames, box, issues };
+}
+
+export function houseStep(input: HouseStepInput): HouseStepOutput {
+  const { ids, frameEstimates, mirrorEstimates, own, plans, refs, mirrors, frames, box, issues } =
+    houseParts(input);
+  const house = composeBuilding(own, plans, refs, mirrors, frames, box);
   house.issues.push(...issues);
   house.issues.sort(issueOrder);
   return {
