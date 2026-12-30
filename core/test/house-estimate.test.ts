@@ -505,3 +505,45 @@ test("a side described only by entries with no id or kind in them is not guessed
   );
   expect(sides.get("7")?.has("front")).toBe(true);
 });
+
+// Front stretches of 0.67 m only: a 1 m door fits nowhere on the front wall.
+const narrowFront: Pt[] = [
+  [-1.005, 8],
+  [-0.335, 8],
+  [-0.335, 9],
+  [0.335, 9],
+  [0.335, 8],
+  [1.005, 8],
+  [1.005, 18],
+  [-1.005, 18],
+  [-1.005, 8],
+];
+const doorsOut = (homes: unknown) => {
+  const e = byKey(
+    estimate({
+      settings: {},
+      frame,
+      house_claims: [],
+      plans: [],
+      buildings: [
+        {
+          entity_id: "b1",
+          stable_key: "k1",
+          ring: narrowFront,
+          front_bearing_deg: 180,
+          site: { others: [], roads: [street] },
+          values: { "structure.kind": "building", ...(homes ? { homes } : {}) },
+        },
+      ],
+    }),
+  );
+  return e["door.positions"]?.value as unknown[] | undefined;
+};
+
+test("a building with no homes record whose door fits nowhere gets no steps", () => {
+  expect(doorsOut(undefined)).toBeUndefined();
+});
+
+test("a single home whose door fits nowhere gets no steps", () => {
+  expect(doorsOut(single)).toBeUndefined();
+});

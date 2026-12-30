@@ -180,6 +180,8 @@ export interface HouseStepOutput {
   /** Frames and mirrors the estimator writes: only the homes nothing else describes. */
   frameEstimates: Record<string, HomeFrame>;
   mirrorEstimates: Record<string, boolean>;
+  /** Homes whose estimated front door fits nowhere on the wall: they get no door and no steps. */
+  doorless: string[];
   /** Null when no part but a filled-in finish describes any home (the building keeps today's look). */
   house: House | null;
 }
@@ -196,6 +198,7 @@ export interface HouseParts {
   frames: Record<string, HomeFrame>;
   box: Box;
   issues: House["issues"];
+  doorless: Set<string>;
 }
 
 /** The claims in, as `composeBuilding` takes them: frames, references, mirrors, plans and own entries. */
@@ -267,8 +270,10 @@ export function houseParts(input: HouseStepInput): HouseParts {
     f.W,
     Object.fromEntries(Object.entries(mirrors).map(([home, m]) => [home, m.mirror])),
   );
+  const doorless = new Set<string>();
   const estimated = input.guess
     ? estimateParts({
+        doorless,
         ids,
         frames,
         width_m: f.W,
@@ -284,11 +289,11 @@ export function houseParts(input: HouseStepInput): HouseParts {
     depth_m: f.D,
     ...(input.finishes ? { finishes: input.finishes } : {}),
   };
-  return { ids, frameEstimates, mirrorEstimates, own, plans, refs, mirrors, frames, box, issues };
+  return { ids, frameEstimates, mirrorEstimates, own, plans, refs, mirrors, frames, box, issues, doorless };
 }
 
 export function houseStep(input: HouseStepInput): HouseStepOutput {
-  const { ids, frameEstimates, mirrorEstimates, own, plans, refs, mirrors, frames, box, issues } =
+  const { ids, frameEstimates, mirrorEstimates, own, plans, refs, mirrors, frames, box, issues, doorless } =
     houseParts(input);
   const house = composeBuilding(own, plans, refs, mirrors, frames, box);
   house.issues.push(...issues);
@@ -297,6 +302,7 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
     ids,
     frameEstimates,
     mirrorEstimates,
+    doorless: [...doorless],
     house: house.parts.some((p) => p.part.kind !== "finish") ? house : null,
   };
 }
