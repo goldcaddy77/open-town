@@ -12,7 +12,7 @@ import { PNG } from "pngjs";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
-import { HILL_ORIGIN, writeHillPack } from "../support/hill";
+import { HILL_ORIGIN, hardHillAt, writeHillPack } from "../support/hill";
 import { pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -35,7 +35,7 @@ let browser: Browser;
 const views: Record<string, string> = {};
 // Walk mode ignores a start height under render=1, so a view that stands higher is lifted after the page opens:
 // [height above the ground in metres, pitch in degrees, down negative].
-const lifts: Record<string, [number, number]> = { street: [5, -2] };
+const lifts: Record<string, [number, number]> = { street: [5, -2], bank: [4, -8] };
 
 const cameraAt = (e: number, n: number, yaw: number, pitch = 4) =>
   JSON.stringify({
@@ -96,6 +96,16 @@ function writeBlockPack(dir: string) {
           [100, -84],
         ],
         { crown: 0.15 },
+      ),
+      // Across the end of the crowned lane: it runs into this one, where the bank beside it has faded.
+      way(
+        "L3",
+        [
+          [100, -130],
+          [100, -84],
+          [100, -50],
+        ],
+        { crown: 0.06 },
       ),
       // Over the pond, a straight line between its ends.
       way(
@@ -223,7 +233,7 @@ beforeAll(async () => {
   await steadyIds(db.sql);
   out = mkdtempSync(join(tmpdir(), "opentown-block-"));
   work = mkdtempSync(join(tmpdir(), "opentown-block-pack-"));
-  writeHillPack(join(work, "zz-hill"));
+  writeHillPack(join(work, "zz-hill"), hardHillAt);
   writeBlockPack(join(work, "zz-block"));
   // The finished house with the sunken drive, as in the made-house picture.
   const houses = join(work, "zz-made");
@@ -272,6 +282,11 @@ beforeAll(async () => {
   views.street = cameraAt(-150, -12, 90);
   views.house = cameraAt(he + 20.7, hn, 270, 3);
   views.pond = cameraAt(200, -20, 330);
+  // The pond from its south shore, the lane on its bank from the low land south of it looking at where it meets the
+  // cross lane, and the finished house's drive where it drops the curb, close.
+  views.shore = cameraAt(0, 8, 0, -6);
+  views.bank = cameraAt(-40, -125, 73, -8);
+  views.drop = cameraAt(he + 22, hn + 6, 245, -8);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -297,8 +312,8 @@ async function open(view: string, light: "light" | "dark"): Promise<{ page: Page
   return { page, errors };
 }
 
-async function render(light: "light" | "dark"): Promise<PNG> {
-  const { page, errors } = await open("street", light);
+async function render(light: "light" | "dark", view = "street"): Promise<PNG> {
+  const { page, errors } = await open(view, light);
   expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
   expect(errors).toEqual([]);
   const buf = await page.locator("#scene").screenshot();
@@ -322,7 +337,7 @@ test("the release carries the pond whole, the crowned lane, the bridge and the f
   expect((e1 - e0) * (n1 - n0)).toBeGreaterThanOrEqual(150_000);
 }, 60_000);
 
-for (const view of ["street", "house", "pond"]) {
+for (const view of ["street", "house", "pond", "shore", "bank", "drop"]) {
   for (const light of ["light", "dark"] as const)
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
       const { page, errors } = await open(view, light);
@@ -340,3 +355,11 @@ for (const view of ["street", "house", "pond"]) {
 
 pictureTest("uneven-block-light.png", () => render("light"));
 pictureTest("uneven-block-dark.png", () => render("dark"));
+// The street on real ground: the pond from its shore, the lane on its bank, and a curb with a drop.
+for (const [name, view] of [
+  ["pond-from-shore", "shore"],
+  ["road-on-bank", "bank"],
+  ["curb-drop", "drop"],
+] as const)
+  for (const light of ["light", "dark"] as const)
+    pictureTest(`${name}-${light}.png`, () => render(light, view));
