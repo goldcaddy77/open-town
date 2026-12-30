@@ -13,7 +13,7 @@ import {
   toMetres,
   type Where,
 } from "@opentown/contracts";
-import { conflateStaged, type StagedRecord } from "./conflation/store";
+import { conflateStaged, markOverlaps, type StagedRecord } from "./conflation/store";
 import { connectors, type FetchResult, type SourceRecord } from "./connectors";
 import type { Sql } from "./db";
 import {
@@ -439,6 +439,9 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
           AND x.source_namespace = ${job.namespace} AND x.method = c.m AND x.confidence = ${layer.confidence}
           AND NOT x.asserted_absent AND ${claimOpen(sql, "x")})`;
   const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;
+  // Trees of one town never both stand and show within 1 m of each other, whichever list they came from.
+  if (layer.conflate?.kind === "tree")
+    job.counts[`${layer.key}_suppressed_overlap`] = await markOverlaps(tx, job.townId, layer.entity_kind);
   return n!.n as number;
 }
 

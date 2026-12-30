@@ -621,6 +621,44 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   }
 }
 
+/** A standing tree (or other point) as the overlap rule sees it: metres in the working projection. */
+export interface PointFact {
+  id: string;
+  x: number;
+  y: number;
+  /** How many distinct facts the town holds about it. */
+  facts: number;
+}
+
+/**
+ * No two drawn points stand within the exclusion distance of each other. Points are taken best first
+ * (more facts, then the lower id); one that has a drawn point that close is suppressed by it, so of a
+ * pair on one spot the one with more facts stays. Pure: the same points in any order give the same marks.
+ */
+export function suppressPointOverlaps(
+  points: PointFact[],
+  exclusion_m: number = TREE_EXCLUSION_M,
+): { entity_id: string; by: string }[] {
+  const ranked = points
+    .map((p) => ({ ...p, pt: snapPoint(p) }))
+    .sort((a, b) => b.facts - a.facts || cmpStr(a.id, b.id));
+  const index = new GridIndex();
+  const drawn = new Map<string, Pt>();
+  const out: { entity_id: string; by: string }[] = [];
+  for (const p of ranked) {
+    const near = index
+      .query(boxOf([p.pt]), cm(exclusion_m))
+      .filter((id) => distCm(p.pt, drawn.get(id)!) <= cm(exclusion_m))
+      .sort(cmpStr);
+    if (near.length) out.push({ entity_id: p.id, by: near[0]! });
+    else {
+      drawn.set(p.id, p.pt);
+      index.insert(p.id, boxOf([p.pt]));
+    }
+  }
+  return out.sort((a, b) => cmpStr(a.entity_id, b.entity_id));
+}
+
 // ------------------------------------------------------------------- lines
 
 function matchLines(st: State, feats: CInc[], out: Decision[]): void {

@@ -58,7 +58,8 @@ interface PackDef {
   attrs: { key: string; from: string; type: "number" | "string" }[];
   /** The attributes this pack registers; a key may be registered by one pack only (default: all it maps). */
   defines?: { key: string; from: string; type: "number" | "string" }[];
-  conflate: Record<string, unknown>;
+  /** Absent: the layer is written as it was before matching existed. */
+  conflate?: Record<string, unknown>;
   features: Feature[];
   geometry_as_of?: string;
 }
@@ -434,4 +435,150 @@ test("the same packs ingested again in a fresh database give the same lineage an
   } finally {
     await again.drop();
   }
+});
+
+// ---- one real tree is one tree, whichever list it comes from ----
+const stand = (kind: string, ns: string) => ({
+  name: `zz-${kind}-${ns}`,
+  precedence: 50,
+  source: ns,
+  layer: ns,
+  entity_kind: kind,
+  geometry: "point" as const,
+  method: "recorded",
+  attrs: [
+    { key: `${kind}.species`, from: "sp", type: "string" as const },
+    { key: `${kind}.height_m`, from: "h", type: "number" as const },
+  ],
+  conflate: { kind: "tree", id_stability: "stable", accuracy_m: 1, tree_authority: "census" },
+});
+
+/** Every row of the kinds' trees as the database holds them, for a before and after comparison. */
+async function tableRows(kind: string) {
+  const q = (text: string) => db.sql.unsafe(text).then((r) => r.map((x) => x.j));
+  const ofKind = `(SELECT id FROM entities WHERE kind = '${kind}')`;
+  return {
+    entities: await q(`SELECT to_jsonb(x) AS j FROM entities x WHERE kind = '${kind}' ORDER BY id`),
+    aliases: await q(
+      `SELECT to_jsonb(x) AS j FROM entity_aliases x WHERE entity_id IN ${ofKind} ORDER BY id`,
+    ),
+    lineage: await q(
+      `SELECT to_jsonb(x) AS j FROM entity_lineage x WHERE from_entity_id IN ${ofKind} ORDER BY from_entity_id, to_entity_id, kind`,
+    ),
+    outlines: await q(
+      `SELECT to_jsonb(x) - 'geom' AS j FROM geometry_claims x WHERE entity_id IN ${ofKind} ORDER BY id`,
+    ),
+    outline_retractions: await q(
+      `SELECT to_jsonb(x) AS j FROM geometry_claim_retractions x WHERE geometry_claim_id IN
+        (SELECT id FROM geometry_claims WHERE entity_id IN ${ofKind}) ORDER BY geometry_claim_id`,
+    ),
+    claims: await q(`SELECT to_jsonb(x) AS j FROM claims x WHERE entity_id IN ${ofKind} ORDER BY id`),
+    claim_retractions: await q(
+      `SELECT to_jsonb(x) AS j FROM claim_retractions x WHERE claim_id IN
+        (SELECT id FROM claims WHERE entity_id IN ${ofKind}) ORDER BY claim_id`,
+    ),
+  };
+}
+
+test("trees written before intervals are matched, not written again, when the pack turns matching on", async () => {
+  const feats: Feature[] = [
+    { id: "L1", geometry: point(0, 600), props: { sp: "Acer", h: 9 } },
+    { id: "L2", geometry: point(10, 600), props: { sp: "Quercus", h: 12 } },
+    { id: "L3", geometry: point(20, 600), props: { sp: "Ulmus", h: 15 } },
+  ];
+  const pack = (version: string, conflate?: Record<string, unknown>): PackDef => ({
+    ...stand("ltree", "ltrees"),
+    version,
+    conflate,
+    features: feats,
+  });
+  await sync(pack("1.0.0"));
+  // The town as it stood before intervals: no row says when it was asserted.
+  await db.sql`UPDATE geometry_claims SET asserted_seq = NULL WHERE entity_id IN (SELECT id FROM entities WHERE kind = 'ltree')`;
+  await db.sql`UPDATE claims SET asserted_seq = NULL WHERE entity_id IN (SELECT id FROM entities WHERE kind = 'ltree')`;
+  const before = await db.sql`SELECT id FROM entities WHERE kind = 'ltree' ORDER BY id`;
+  expect(before.length).toBe(3);
+
+  const r = await sync(pack("1.0.1", stand("ltree", "ltrees").conflate));
+  const counts = countsOf(r, "zz-ltree-ltrees");
+  expect(counts.ltrees_net_new).toBe(0);
+  const after = await db.sql`SELECT id FROM entities WHERE kind = 'ltree' ORDER BY id`;
+  expect(after.map((e) => e.id)).toEqual(before.map((e) => e.id));
+  const aliases = await db.sql`SELECT entity_id FROM entity_aliases WHERE detached_at IS NULL
+    AND entity_id IN (SELECT id FROM entities WHERE kind = 'ltree') ORDER BY entity_id`;
+  expect(aliases.map((a) => a.entity_id)).toEqual(before.map((e) => e.id));
+});
+
+test("two sources and two records of one source on one spot publish no two trees within 1 m, and a new version changes no row", async () => {
+  const a = (version: string): PackDef => ({
+    ...stand("dtree", "dsrc"),
+    version,
+    precedence: 80,
+    features: [
+      { id: "A1", geometry: point(0, 700), props: { sp: "Acer", h: 9 } },
+      // The same spot, from the same list, with nothing known about it.
+      { id: "A2", geometry: point(0, 700) },
+      { id: "A3", geometry: point(20, 700), props: { sp: "Ulmus", h: 15 } },
+    ],
+  });
+  const b = (version: string): PackDef => ({
+    ...stand("dtree", "dscan"),
+    version,
+    precedence: 40,
+    defines: [],
+    attrs: [],
+    features: [
+      // Within 1 m of the spot above: the same tree, found by a second list.
+      { id: "B1", geometry: point(0.3, 700.2) },
+      { id: "B2", geometry: point(40, 700) },
+    ],
+  });
+  const r = await sync(a("1.0.0"), b("1.0.0"));
+  const trees = await db.sql`SELECT stable_key AS k, suppressed_by IS NOT NULL AS hidden FROM entities
+    WHERE kind = 'dtree' ORDER BY stable_key`;
+  // One entity per record of the town's own list, one for the second list's far tree; its near one is the same tree.
+  expect(trees.map((t) => [t.k, t.hidden])).toEqual([
+    ["A1", false],
+    ["A2", true],
+    ["A3", false],
+    ["B2", false],
+  ]);
+  expect(countsOf(r, "zz-dtree-dscan").dscan_suppressed_overlap).toBe(1);
+  const pairs = (where: string) =>
+    db.sql
+      .unsafe(
+        `SELECT count(*)::int AS n FROM entities a JOIN entities b ON a.id < b.id AND b.kind = 'dtree'
+        JOIN geometry_claims ga ON ga.entity_id = a.id JOIN geometry_claims gb ON gb.entity_id = b.id
+        WHERE a.kind = 'dtree' AND ST_DWithin(ga.geom::geography, gb.geom::geography, 1) ${where}`,
+      )
+      .then((x) => x[0]!.n as number);
+  expect(await pairs("")).toBe(1);
+  expect(await pairs("AND a.suppressed_by IS NULL AND b.suppressed_by IS NULL")).toBe(0);
+
+  const rows = await tableRows("dtree");
+  const again = await sync(a("1.0.1"), b("1.0.1"));
+  expect(again.held).toEqual([]);
+  expect(await tableRows("dtree")).toEqual(rows);
+});
+
+test("a pack that would double the trees the town has from its source writes nothing and is named", async () => {
+  const pack = (version: string, n: number): PackDef => ({
+    ...stand("htree", "htrees"),
+    version,
+    features: Array.from({ length: n }, (_, i) => ({
+      id: `H${i + 1}`,
+      geometry: point(10 * i, 800),
+      props: { sp: "Acer", h: 9 },
+    })),
+  });
+  await sync(pack("1.0.0", 3));
+  const rows = await tableRows("htree");
+  expect(rows.entities.length).toBe(3);
+  // The next version keeps the three and adds four the town does not have.
+  const r = await sync(pack("1.0.1", 7));
+  expect(r.ingested.find((i) => i.pack === "zz-htree-htrees")).toBeUndefined();
+  expect(r.held.map((h) => [h.pack, h.layer, h.minted, h.matched])).toEqual([
+    ["zz-htree-htrees", "htrees", 4, 3],
+  ]);
+  expect(await tableRows("htree")).toEqual(rows);
 });

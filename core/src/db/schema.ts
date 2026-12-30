@@ -236,6 +236,8 @@ export const entities = pgTable(
     /** When this incarnation began to stand, and when it stopped (open-ended while it stands). */
     valid_from_window: daterange("valid_from_window"),
     valid_to_window: daterange("valid_to_window"),
+    /** Set when another entity of the same kind stands within the overlap rule of this one: it stays, but is not drawn. */
+    suppressed_by: uuid("suppressed_by"),
   },
   (t) => [unique().on(t.town_id, t.kind, t.stable_key)],
 );

@@ -14,7 +14,7 @@ import type {
   PartGroup,
 } from "./types";
 
-export { canonicalize, teardown } from "./algorithm";
+export { canonicalize, type PointFact, suppressPointOverlaps, TREE_EXCLUSION_M, teardown } from "./algorithm";
 export { minCostAssignment } from "./bipartite";
 export { judgeFeature, judgeField, rankCmp } from "./dedupe";
 export { geomHash, overlap, snapRing } from "./geom";

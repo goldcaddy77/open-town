@@ -5,7 +5,7 @@ import type { ConflateSpec } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { claimCounts, geometryCounts } from "../db/intervals";
 import { pick } from "../resolve/pick";
-import { conflate, type Geom, totals } from "./index";
+import { conflate, type Geom, suppressPointOverlaps, totals } from "./index";
 import type {
   Alias,
   ConflationResult,
@@ -55,6 +55,23 @@ export interface ConflatePlan {
   counts: Record<string, number>;
 }
 
+/**
+ * A sync that would put more new things into the town than it matches, for a source the town already
+ * has, is held: nothing it did is kept, and the caller names it in the report.
+ */
+export class HeldSync extends Error {
+  constructor(
+    readonly layer: string,
+    readonly minted: number,
+    readonly matched: number,
+  ) {
+    super(
+      `layer ${layer}: held back, it would add ${minted} new entities and match only ${matched} of what the town already has from this source`,
+    );
+    this.name = "HeldSync";
+  }
+}
+
 const cmpStr = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /** The shape of a record in the town's working projection, in metres, centimetre precision. */
@@ -101,6 +118,24 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
   const today = t!.today;
   const precedence = t!.prec ?? 10;
   const asOf = job.asOf ?? job.claimsAsOf ?? today;
+
+  // What the town showed before this version came in. A row from before intervals counts only while
+  // its own version is the active one, and this version already is: so the pack's previous version is
+  // read as standing too, or every tree it wrote would look absent and be written again.
+  const [prev] = await sql<{ id: string }[]>`
+    SELECT v.id FROM pack_versions v
+    WHERE v.pack_id = ${job.packId}::uuid AND v.id <> ${job.versionId}::uuid AND v.status <> 'revoked'
+      AND v.installed_at <= (SELECT installed_at FROM pack_versions WHERE id = ${job.versionId}::uuid)
+    ORDER BY v.installed_at DESC, v.id LIMIT 1`;
+  const prevId = prev?.id ?? null;
+  const geomSeen = (g: string, tp: string) =>
+    prevId
+      ? sql`(${geometryCounts(sql, g, tp)} OR (${sql(g)}.asserted_seq IS NULL AND ${sql(g)}.pack_version_id = ${prevId}::uuid))`
+      : geometryCounts(sql, g, tp);
+  const claimSeen = (c: string, tp: string) =>
+    prevId
+      ? sql`(${claimCounts(sql, c, tp)} OR (${sql(c)}.asserted_seq IS NULL AND ${sql(c)}.pack_version_id = ${prevId}::uuid))`
+      : claimCounts(sql, c, tp);
 
   // The staged records, in metres.
   const staged = await sql<{ k: string; h: string; json: string }[]>`
@@ -184,11 +219,11 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       FROM geometry_claims x
       JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
       JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
-        AND (e.valid_to_window IS NOT NULL OR ${geometryCounts(sql, "x", "tp")})
+        AND (e.valid_to_window IS NOT NULL OR ${geomSeen("x", "tp")})
       JOIN towns t ON t.id = e.town_id
       WHERE x.entity_id = e.id
       -- A closed incarnation keeps its last outline even once a successor retracted it, so aliases and lineage still reach it.
-      ORDER BY (${geometryCounts(sql, "x", "tp")}) DESC, tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) g ON true
+      ORDER BY (${geomSeen("x", "tp")}) DESC, tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) g ON true
     LEFT JOIN LATERAL (
       SELECT x.source_namespace AS ns, x.pack_version_id::text AS pvid, tp.precedence AS prec,
         x.external_id AS ext, xv.manifest AS manifest
@@ -198,6 +233,22 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       ORDER BY x.asserted_seq ASC NULLS FIRST, x.id LIMIT 1) o ON true
     WHERE e.town_id = ${job.townId} AND e.kind = ${job.entityKind}
     ORDER BY e.id`;
+  // Entities an earlier version of this pack wrote before intervals existed, that the reading above still
+  // cannot see: matching would call them absent and write every one again, so stop before anything is written.
+  const [blind] = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM entities e
+    WHERE e.town_id = ${job.townId} AND e.kind = ${job.entityKind} AND e.valid_to_window IS NULL
+      AND EXISTS (SELECT 1 FROM geometry_claims x JOIN pack_versions xv ON xv.id = x.pack_version_id
+        WHERE x.entity_id = e.id AND x.asserted_seq IS NULL AND xv.pack_id = ${job.packId}::uuid
+          AND xv.id <> ${job.versionId}::uuid AND xv.status <> 'revoked')
+      AND NOT EXISTS (SELECT 1 FROM geometry_claims x
+        JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
+        JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
+        WHERE x.entity_id = e.id AND ${geomSeen("x", "tp")})`;
+  if (blind!.n)
+    throw new Error(
+      `layer ${job.prefix.replace(/\/$/, "")}: ${blind!.n} ${job.entityKind} entities written before intervals cannot be seen by the matcher; run \`opentown backfill-intervals\` first. Nothing was written.`,
+    );
   const keys = new Set(rows.map((r) => r.stable_key));
   const existing: ExistingEntity[] = [];
   // The layer that first drew an entity says its class and accuracy, and which attributes carry its matching fields.
@@ -250,7 +301,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${job.townId} AND e.kind = ${job.entityKind}
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
-    JOIN town_packs tp ON tp.town_id = ${job.townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${claimCounts(sql, "c", "tp")}
+    JOIN town_packs tp ON tp.town_id = ${job.townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${claimSeen("c", "tp")}
     WHERE NOT c.asserted_absent AND c.value <> 'null'::jsonb
     ORDER BY c.id`;
   // Matching fields (road, curb side, position along it, size, coverage) come from the standing values of the
@@ -356,6 +407,23 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     pack_version: a.pv ?? undefined,
     detached: a.detached,
   }));
+  // An entity this source drew before aliases were kept is known by the id its first outline carries:
+  // that stands in for the alias, so two records on one spot each find their own entity, and the
+  // alias is written once the match is made.
+  const aliasKnown = new Set(aliasRows.map((a) => `${a.source_namespace}\u0000${a.external_id}`));
+  const inherited: Alias[] = [];
+  for (const r of rows) {
+    if (r.ns !== job.namespace || !r.ext?.startsWith(job.prefix) || !byId.has(r.id)) continue;
+    if (aliasKnown.has(`${r.ns}\u0000${r.ext}`)) continue;
+    aliasKnown.add(`${r.ns}\u0000${r.ext}`);
+    inherited.push({
+      source_namespace: r.ns,
+      external_id: r.ext,
+      entity_id: r.id,
+      pack_version: r.pvid ?? undefined,
+    });
+  }
+  aliases.push(...inherited);
   const lineage = await sql<{ from: string; to: string; kind: Lineage["kind"] }[]>`
     SELECT l.from_entity_id AS "from", l.to_entity_id AS "to", l.kind
     FROM entity_lineage l JOIN entities e ON e.id = l.from_entity_id
@@ -365,6 +433,16 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     SELECT COALESCE(max(born_seq), 0)::text AS top FROM entities WHERE town_id = ${job.townId}`;
 
   const result = conflate(incoming, existing, aliases, lineage, { born_seq_floor: Number(topRow?.top ?? 0) });
+
+  // A source the town already has, and a run that would add more new things than it matches: a version
+  // that doubles the list. Held before anything is written; replacements of a closed entity are not new.
+  const heirs = new Set(result.lineage.map((l) => l.to));
+  const matchedHere = result.matches.filter((m) => m.source_namespace === job.namespace).length;
+  const mintedHere = result.minted.filter(
+    (m) => m.source_namespace === job.namespace && !heirs.has(m.entity_id),
+  ).length;
+  if (mintedHere > matchedHere && rows.some((r) => r.ns === job.namespace))
+    throw new HeldSync(job.prefix.replace(/\/$/, ""), mintedHere, matchedHere);
 
   // New incarnations first, so everything after can name them.
   const real = new Map<string, string>();
@@ -396,6 +474,15 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       SELECT ${id(a.entity_id)}::uuid, ${a.source_namespace}, ${a.external_id}, ${job.versionId}::uuid, ${a.id_stability}
       WHERE NOT EXISTS (SELECT 1 FROM entity_aliases x WHERE x.entity_id = ${id(a.entity_id)}::uuid
         AND x.source_namespace = ${a.source_namespace} AND x.external_id = ${a.external_id} AND x.detached_at IS NULL)`;
+  const matchedTo = new Set(
+    result.matches.map((m) => `${m.source_namespace}\u0000${m.external_id}\u0000${m.entity_id}`),
+  );
+  for (const a of inherited)
+    if (matchedTo.has(`${a.source_namespace}\u0000${a.external_id}\u0000${a.entity_id}`))
+      await sql`INSERT INTO entity_aliases (entity_id, source_namespace, external_id, pack_version_id, id_stability)
+        SELECT ${a.entity_id}::uuid, ${a.source_namespace}, ${a.external_id}, ${job.versionId}::uuid, ${job.spec.id_stability}
+        WHERE NOT EXISTS (SELECT 1 FROM entity_aliases x WHERE x.entity_id = ${a.entity_id}::uuid
+          AND x.source_namespace = ${a.source_namespace} AND x.external_id = ${a.external_id} AND x.detached_at IS NULL)`;
   for (const l of result.lineage)
     await sql`INSERT INTO entity_lineage (from_entity_id, to_entity_id, kind)
       VALUES (${id(l.from)}::uuid, ${id(l.to)}::uuid, ${l.kind}) ON CONFLICT DO NOTHING`;
@@ -435,4 +522,41 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       [`${p}_quarantined`]: tot.quarantined_packs.length,
     },
   };
+}
+
+/**
+ * Two trees of one town never stand within 1 m of each other and are both drawn: of each pair, the one
+ * with more facts (then the lower id) stays, and the other keeps its row but is marked as suppressed by
+ * it. Read from what the database holds now, so the same town gives the same marks on every run.
+ * Returns how many are suppressed.
+ */
+export async function markOverlaps(sql: Sql, townId: string, entityKind: string): Promise<number> {
+  const rows = await sql<{ id: string; x: number; y: number; facts: number }[]>`
+    SELECT e.id, ST_X(p.pt) AS x, ST_Y(p.pt) AS y,
+      (SELECT count(DISTINCT c.key)::int FROM claims c
+        JOIN pack_versions cv ON cv.id = c.pack_version_id AND cv.status <> 'revoked'
+        JOIN town_packs ctp ON ctp.town_id = e.town_id AND ctp.pack_id = cv.pack_id AND ctp.enabled
+          AND ${claimCounts(sql, "c", "ctp")}
+        WHERE c.entity_id = e.id AND NOT c.asserted_absent AND c.value <> 'null'::jsonb) AS facts
+    FROM entities e
+    JOIN LATERAL (
+      SELECT ST_Transform(ST_Centroid(x.geom), t.working_srid) AS pt
+      FROM geometry_claims x
+      JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
+      JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
+        AND ${geometryCounts(sql, "x", "tp")}
+      JOIN towns t ON t.id = e.town_id
+      WHERE x.entity_id = e.id
+      ORDER BY tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) p ON true
+    WHERE e.town_id = ${townId} AND e.kind = ${entityKind} AND e.valid_to_window IS NULL
+    ORDER BY e.id`;
+  const marks = suppressPointOverlaps(rows);
+  const ids = marks.map((m) => m.entity_id);
+  const by = marks.map((m) => m.by);
+  await sql`UPDATE entities e SET suppressed_by = d.by
+    FROM unnest(${ids}::uuid[], ${by}::uuid[]) AS d(id, by)
+    WHERE e.id = d.id AND e.suppressed_by IS DISTINCT FROM d.by`;
+  await sql`UPDATE entities SET suppressed_by = NULL
+    WHERE town_id = ${townId} AND kind = ${entityKind} AND suppressed_by IS NOT NULL AND NOT (id = ANY(${ids}::uuid[]))`;
+  return marks.length;
 }

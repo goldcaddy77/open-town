@@ -313,9 +313,10 @@ export async function publishTown(
             confidence: string;
             source_key: string | null;
             inside: boolean;
+            suppressed: boolean;
           }[]
         >`
-        SELECT e.id, e.stable_key, rg.flags, rg.method, rg.confidence, rg.source_key,
+        SELECT e.id, e.stable_key, e.suppressed_by IS NOT NULL AS suppressed, rg.flags, rg.method, rg.confidence, rg.source_key,
           ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom,
           (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
             ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside
@@ -331,7 +332,7 @@ export async function publishTown(
               AND k LIKE 'building:%'
               AND substring(k from '^building:(.*):[^:]*$') = ANY(${[...areaBuildings]}::text[])))
         ORDER BY e.stable_key`
-      ).filter((r) => !policy.hidden.has(r.id));
+      ).filter((r) => !policy.hidden.has(r.id) && !r.suppressed);
       perLayer[l.key] = rows.length;
       if (!rows.length) continue;
       // A home's street: the line cut to the area, plus the stretch each walk end asks for, in one geometry.
