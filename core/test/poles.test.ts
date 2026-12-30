@@ -152,7 +152,13 @@ test("no wire settings gives no spans", () => {
 });
 
 // Service drops: an invented house north of the street, a pole in front of it.
-import { DEFAULT_DROP, type DropBuilding, dropSettings, estimateDrops } from "../src/estimators/wires";
+import {
+  DEFAULT_DROP,
+  type DropBuilding,
+  dropSettings,
+  estimateDrops,
+  planDrops,
+} from "../src/estimators/wires";
 
 const ring: [number, number][] = [
   [0, 10],
@@ -204,6 +210,35 @@ test("no drop past the reach, none from a lamp post, and the drop setting is rea
   expect(dropSettings(undefined)).toEqual(DEFAULT_DROP);
 });
 
+test("a house far from a utility pole still gets one estimated wire, from that pole, up to the second limit", () => {
+  // The street-side corner of the house is (10, 10): the lamp is near, the utility pole 44 m away.
+  const lamp = pole("lamp", [12, -4], { "pole.kind": "Street light" });
+  const utility = pole("util", [10, 10 - 44]);
+  const { spans, too_far } = planDrops([lamp, utility], [house()], DEFAULT_WIRES, DEFAULT_DROP, geo);
+  expect([...spans.keys()]).toEqual(["util"]);
+  expect(Object.keys(spans.get("util")!)).toEqual(["building:h1:service_drop"]);
+  expect(too_far).toEqual([]);
+  // Past the second limit: none, and counted.
+  const far = planDrops([lamp, pole("util", [10, 10 - 61])], [house()], DEFAULT_WIRES, DEFAULT_DROP, geo);
+  expect(far.spans.size).toBe(0);
+  expect(far.too_far).toEqual(["h1"]);
+});
+
+test("a house with a pole inside max_m keeps exactly the wire it had", () => {
+  const poles = [pole("a", [-30, 6]), pole("b", [12, 6])];
+  const near = planDrops(poles, [house()], DEFAULT_WIRES, DEFAULT_DROP, geo);
+  const old = planDrops(
+    poles,
+    [house()],
+    DEFAULT_WIRES,
+    { ...DEFAULT_DROP, far_max_m: DEFAULT_DROP.max_m },
+    geo,
+  );
+  expect(near.spans).toEqual(old.spans);
+  expect(near.too_far).toEqual([]);
+  expect([...near.spans.keys()]).toEqual(["b"]);
+});
+
 test("a seen span replaces the guessed one under the same key, and a null removes it", async () => {
   const { mergeEntries } = await import("../src/resolve/entries");
   const key = "building:h1:service_drop";
@@ -252,7 +287,7 @@ test("the pole and corner chosen do not depend on which vertex the ring starts a
 
 import { glbOf } from "../../tests/support/glb";
 // A finished model: the wire ends on a triangle of it, and a house with no point gets no wire and is listed.
-import { endOnModel, nearestOnTriangle, planDrops, type Tri } from "../src/estimators/wires";
+import { endOnModel, nearestOnTriangle, type Tri } from "../src/estimators/wires";
 import { modelOnGround, modelTriangles } from "../src/publish/model-tris";
 
 // A south wall of the invented house, standing at north = 12 (the footprint's own corner is at 10): the model is drawn elsewhere.

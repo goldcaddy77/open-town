@@ -157,6 +157,8 @@ export function estimateWires(
 export interface DropSettings {
   /** The farthest a building's attach point may be from the pole that serves it, metres. */
   max_m: number;
+  /** The larger limit for a building with no wire-carrying pole inside `max_m`: its nearest one serves it up to here, metres. */
+  far_max_m: number;
   /** How far below the pole top the line leaves, metres. */
   below_top_m: number;
   /** Sag at mid-span as a share of the span length. */
@@ -165,7 +167,13 @@ export interface DropSettings {
   below_eave_m: number;
 }
 
-export const DEFAULT_DROP: DropSettings = { max_m: 40, below_top_m: 2, sag_share: 0.03, below_eave_m: 0.3 };
+export const DEFAULT_DROP: DropSettings = {
+  max_m: 40,
+  far_max_m: 60,
+  below_top_m: 2,
+  sag_share: 0.03,
+  below_eave_m: 0.3,
+};
 
 export function dropSettings(raw: unknown): DropSettings {
   const s = (raw && typeof raw === "object" ? (raw as { drop?: unknown }).drop : null) as
@@ -175,6 +183,7 @@ export function dropSettings(raw: unknown): DropSettings {
   const pos = (v: unknown, d: number) => (num(v) !== null && (v as number) >= 0 ? (v as number) : d);
   return {
     max_m: pos(s?.max_m, DEFAULT_DROP.max_m),
+    far_max_m: Math.max(pos(s?.max_m, DEFAULT_DROP.max_m), pos(s?.far_max_m, DEFAULT_DROP.far_max_m)),
     below_top_m: pos(s?.below_top_m, DEFAULT_DROP.below_top_m),
     sag_share: pos(s?.sag_share, DEFAULT_DROP.sag_share),
     below_eave_m: pos(s?.below_eave_m, DEFAULT_DROP.below_eave_m),
@@ -294,13 +303,16 @@ export interface Drops {
   spans: Map<string, Record<string, Span>>;
   /** Buildings with a pole to serve them but no point within reach of what is drawn: no wire is drawn, they are listed. */
   unwired: string[];
+  /** Buildings whose nearest wire-carrying pole is past `far_max_m`: no wire is drawn, they are listed. */
+  too_far: string[];
 }
 
 /**
  * One service drop per building, from the nearest utility pole. It ends on what is drawn: a point on the finished
  * model's own wall or eave when the building has one, else the house's `service attach` fixture, else the corner
  * of the footprint nearest that pole, just under the eave. A house whose finished model gives no point within
- * `END_REACH_M` of a drawn triangle gets no wire and is listed. Entry key `building:<building key>:service_drop`,
+ * `END_REACH_M` of a drawn triangle gets no wire and is listed. A building whose nearest such pole is past `max_m`
+ * is still served up to `far_max_m`; past that it gets none and is listed in `too_far`. Entry key `building:<building key>:service_drop`,
  * so a seen span (or a `null`) under the same key replaces it.
  */
 export function planDrops(
@@ -312,8 +324,9 @@ export function planDrops(
 ): Drops {
   const spans = new Map<string, Record<string, Span>>();
   const unwired: string[] = [];
+  const too_far: string[] = [];
   const carriers = poles.filter(carriesWires);
-  if (!carriers.length) return { spans, unwired };
+  if (!carriers.length) return { spans, unwired, too_far };
   for (const b of buildings) {
     // Each pole with the end it would serve; the shortest drop wins, whatever vertex the ring starts at.
     let pole: WirePole | null = null;
@@ -348,7 +361,12 @@ export function planDrops(
       continue;
     }
     const len = Math.hypot(end[0] - pole.at[0], end[1] - pole.at[1]);
-    if (len > drop.max_m || len < 1e-6) continue;
+    // The nearest carrier serves the building: inside `max_m` as ever, else up to the larger limit.
+    if (len > Math.max(drop.max_m, drop.far_max_m)) {
+      too_far.push(b.stable_key);
+      continue;
+    }
+    if (len < 1e-6) continue;
     const top = num(pole.values["pole.height_m"]) ?? settings.default_pole_height_m;
     const own = spans.get(pole.entity_id) ?? {};
     own[`building:${b.stable_key}:service_drop`] = {
@@ -361,7 +379,7 @@ export function planDrops(
     };
     spans.set(pole.entity_id, own);
   }
-  return { spans, unwired: unwired.sort() };
+  return { spans, unwired: unwired.sort(), too_far: too_far.sort() };
 }
 
 export function estimateDrops(

@@ -36,7 +36,7 @@ import {
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
-import { endDropsOnModels } from "./drops";
+import { endDropsOnModels, housesWithoutDrop } from "./drops";
 import { type BasePoint, cutGround, packFolders, readPackGrids } from "./ground";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
@@ -257,6 +257,8 @@ export async function publishTown(
   /** Trees, poles and hydrants moved off the pavement, and those left out of the release (by layer and stable key). */
   const moved = new Set<string>();
   const leftOut = new Set<string>();
+  // Buildings whose service drop a person removed: never counted as too far from a pole.
+  const removedDrops = new Set<string>();
   // A building's key by its entity id, to find the wires that serve it.
   const buildingKeyOf = new Map<string, string>();
   /** One entry per building the release draws: its published house value, or undefined. */
@@ -338,7 +340,7 @@ export async function publishTown(
           ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END
           OR e.id::text = ANY(${zoneIds}::text[])
           OR (${isPole} AND EXISTS (
-            SELECT 1 FROM resolved w, jsonb_object_keys(w.value) k
+            SELECT 1 FROM resolved w, jsonb_object_keys(w.value || COALESCE(w.entries, '{}'::jsonb)) k
             WHERE w.entity_id = e.id AND w.key = 'wire.spans' AND jsonb_typeof(w.value) = 'object'
               AND k LIKE 'building:%'
               AND substring(k from '^building:(.*):[^:]*$') = ANY(${[...areaBuildings]}::text[])))
@@ -398,6 +400,12 @@ export async function publishTown(
       // and then only the spans to published things.
       let poleSpans: Map<string, Set<string>> | null = null;
       if (isPole) {
+        for (const v of vals)
+          if (v.key === "wire.spans" && v.entries)
+            for (const [k, e] of Object.entries(v.entries)) {
+              const b = /^building:(.*):service_drop$/.exec(k)?.[1];
+              if (b !== undefined && (e as { removed?: boolean }).removed) removedDrops.add(b);
+            }
         // A pole whose geometry may not be redistributed is never published, so it is never a candidate.
         // A pole left out of the road's pavement is never a candidate: no wire or drop is strung to it.
         const cands = rows
@@ -682,11 +690,18 @@ export async function publishTown(
       }
     }
   // A wire to a house with a finished model ends on that model; a house with no point to end on gets none.
-  const unwired = endDropsOnModels(
-    [...chunks.values()].flatMap((byLayer) => [...byLayer.values()].flat()),
-    modelTris,
-    P,
-  );
+  const allFeatures = [...chunks.values()].flatMap((byLayer) => [...byLayer.values()].flat());
+  const unwired = endDropsOnModels(allFeatures, modelTris, P);
+  // Every published house is held to the limit when the release draws poles at all; without poles none is.
+  const hasPoles = drawn.some((l) => l.render?.recipe === "pole");
+  const tooFar = hasPoles
+    ? housesWithoutDrop(
+        allFeatures,
+        [...drawnNames.filter((_, i) => drawnBuildings[i] !== undefined), ...modelTris.keys()],
+        unwired,
+        removedDrops,
+      )
+    : [];
   // A part someone confirmed that the composer refused stops the release, naming the building and part.
   const lost = confirmedDrops(drawnBuildings.map((house, i) => ({ building: drawnNames[i]!, house })));
   if (lost.length) throw new Error(confirmedDropsMessage(lost));
@@ -798,6 +813,7 @@ export async function publishTown(
           placed: { moved: moved.size, left_out_keys: [...leftOut].sort() },
         },
         unwired,
+        tooFar,
       ),
     },
   });
