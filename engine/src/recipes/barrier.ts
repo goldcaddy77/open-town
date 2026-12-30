@@ -129,6 +129,37 @@ function readString(f: ChunkFeature, spec: RenderSpec, specKey: string, fallback
   return f.properties[key];
 }
 
+/** Longest bay on ground that is not a straight slope, metres. */
+const BAY_M = 2;
+/** A run stays one box while the ground along it strays no more than this from its chord, metres. */
+const CHORD_M = 0.01;
+
+/** A run, cut into shorter bays where the ground bends away from the straight line between its ends. */
+function bays(
+  a: [number, number],
+  b: [number, number],
+  ground: (e: number, n: number) => number,
+): { a: [number, number]; b: [number, number] }[] {
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  const steps = Math.ceil(len / 0.5);
+  const [ga, gb] = [ground(a[0], a[1]), ground(b[0], b[1])];
+  let bent = false;
+  for (let k = 1; k < steps && !bent; k++) {
+    const t = k / steps;
+    bent =
+      Math.abs(ground(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) - (ga + (gb - ga) * t)) > CHORD_M;
+  }
+  const parts = bent ? Math.max(2, Math.ceil(len / BAY_M)) : 1;
+  const at = (k: number): [number, number] => [
+    a[0] + ((b[0] - a[0]) * k) / parts,
+    a[1] + ((b[1] - a[1]) * k) / parts,
+  ];
+  return Array.from({ length: parts }, (_, k) => ({
+    a: k === 0 ? a : at(k),
+    b: k + 1 === parts ? b : at(k + 1),
+  }));
+}
+
 export const barrier = defineRecipe({
   name: "barrier",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
@@ -155,13 +186,20 @@ export const barrier = defineRecipe({
           bucket.parts.push(ng);
           for (let t = 0; t < ng.attributes.position!.count / 3; t++) bucket.owners.push(i);
         };
-        for (const { a, b } of plan.runs) {
+        for (const { a, b } of plan.runs.flatMap((r) => bays(r.a, r.b, ctx.groundHeight))) {
           const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
           const yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
           const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          const gy = ctx.groundHeight(mid[0], mid[1]);
-          const place = (g: THREE.BufferGeometry, y: number) =>
-            g.rotateY(yaw).translate(mid[0], gy + y, -mid[1]);
+          // A run follows the slope: level on flat land, tilted to meet the ground at both of its ends.
+          const [ga, gb] = [ctx.groundHeight(a[0], a[1]), ctx.groundHeight(b[0], b[1])];
+          const gy = (ga + gb) / 2;
+          // Sheared, not tilted: the ends stay upright and as long as the run, flush with their posts.
+          const rise = (gb - ga) / (len || 1);
+          const place = (g: THREE.BufferGeometry, y: number) => {
+            const v = g.attributes.position as THREE.BufferAttribute;
+            for (let k = 0; k < v.count; k++) v.setY(k, v.getY(k) + v.getX(k) * rise);
+            return g.rotateY(yaw).translate(mid[0], gy + y, -mid[1]);
+          };
           if (info.solid) {
             addBox(place(new THREE.BoxGeometry(len, plan.height, info.thick), plan.height / 2));
           } else if (kind === "chain_link") {

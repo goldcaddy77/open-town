@@ -66,8 +66,8 @@ test("it builds the same size, position and triangle count twice", () => {
   expect(b).toEqual(a);
   // Door: head, two jambs, slab and three grooves (7); foundation: two sides and the strip over the door (3).
   expect(scene.house.mesh.size).toBe((7 + 3) * 2);
-  // Ground grid with the cut clipped out, the cut floor, and three retaining walls (two sides and the house end).
-  expect([a.ground.length / 9, a.floor.length / 9, a.walls.length / 9]).toEqual([116, 2, 6]);
+  // Ground grid with the cut clipped out, the cut floor and three retaining walls (two sides and the house end), each cut along the grid.
+  expect([a.ground.length / 9, a.floor.length / 9, a.walls.length / 9]).toEqual([116, 12, 24]);
   const xs = scene.house.mesh.pos.filter((_, i) => i % 3 === 0);
   expect(Math.min(...xs)).toBeCloseTo(6.0, 6);
   expect(Math.max(...xs)).toBeCloseTo(9.6, 6);

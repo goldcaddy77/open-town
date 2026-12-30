@@ -7,9 +7,10 @@ import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geo
 import { FACADE_KINDS } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
+import { type Pt as GroundPt, insidePolygon } from "../ground";
 import { buildHouse, type HouseBuilt } from "../house/build";
 import { Mesher } from "../house/mesh";
-import { buildModels, type PlacedModel } from "../house/model";
+import { buildModels, modelDrive, type PlacedModel } from "../house/model";
 import { houseShell } from "../house/shell";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import { layerIndex, ROOF_LAYER } from "../render/atlas";
@@ -22,6 +23,7 @@ import { surfaceMaterial } from "../surface";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
+import { footing } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
 
@@ -74,6 +76,18 @@ function doorsOf(
   return out;
 }
 
+/** Whether a point is inside a polygon or within `tol` metres of it. */
+function nearPolygon(poly: readonly GroundPt[], e: number, n: number, tol: number): boolean {
+  if (insidePolygon(poly, e, n)) return true;
+  return poly.some((a, i) => {
+    const b = poly[(i + 1) % poly.length]!;
+    const [dx, dn] = [b[0] - a[0], b[1] - a[1]];
+    const len2 = dx * dx + dn * dn;
+    const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((e - a[0]) * dx + (n - a[1]) * dn) / len2));
+    return Math.hypot(e - (a[0] + dx * t), n - (a[1] + dn * t)) <= tol;
+  });
+}
+
 export const building = defineRecipe({
   name: "building",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
@@ -83,14 +97,34 @@ export const building = defineRecipe({
     const solids: Solid[] = [];
     const houses: LevelledHouse[] = [];
     const models: PlacedModel[] = [];
+    // Each building stands at the ground under its front door; a foundation reaches down to the ground round it.
+    const stand = ctx.baseHeight ?? ctx.groundHeight;
+    const skirts: number[] = [];
+    /** The feature each foundation triangle belongs to, so a tap on it opens its building. */
+    const skirtOwners: number[] = [];
+    const addSkirt = (tris: number[], owner: number) => {
+      skirts.push(...tris);
+      for (let k = 0; k < tris.length; k += 9) skirtOwners.push(owner);
+    };
+    // The floor height of each building's first footprint, where its doors and steps are set.
+    const floors = new Map<number, number>();
+    const lifts: number[] = [];
     features.forEach((f, i) => {
       const p = f.properties;
       const model = ctx.models?.get(p._id);
       if (model) {
         const [e, n] = ctx.frame.toLocal(model.spec.at[0], model.spec.at[1], 0);
-        models.push({ owner: i, model, ground: (ctx.baseHeight ?? ctx.groundHeight)(e, n) });
+        const ground = stand(e, n);
+        models.push({ owner: i, model, ground });
         // The walker still stops at the town's outline of it.
-        for (const ring of ringsOf(f, ctx.frame)) if (ring.length >= 4) solids.push({ id: p._id, ring });
+        const drive = modelDrive(model.spec, ctx.frame);
+        for (const ring of ringsOf(f, ctx.frame))
+          if (ring.length >= 4) {
+            solids.push({ id: p._id, ring });
+            // No foundation closes the garage opening where the drive meets the house.
+            const open = drive && ((e: number, n: number) => nearPolygon(drive.cut.polygon, e, n, 0.5));
+            addSkirt(footing(ring, undefined, stand, ground, open || undefined).skirt, i);
+          }
         return;
       }
       const base = num(f, spec, "base", "height.base_elevation_m") ?? 0;
@@ -114,6 +148,9 @@ export const building = defineRecipe({
           front_bearing_deg: p["frame.front_bearing_deg"],
         });
         if (!model.vertices.length) continue;
+        const fp = footing(ring, p["frame.front_bearing_deg"], stand);
+        if (!floors.has(i)) floors.set(i, fp.y);
+        addSkirt(fp.skirt, i);
         const eaveM = (eave ?? top) - base;
         const foundation = ctx.settings["estimate.foundation_m"];
         const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0);
@@ -124,6 +161,7 @@ export const building = defineRecipe({
           const all = [built, near, far] as LevelledHouse["built"];
           houses.push({
             owner: i,
+            lift: fp.y,
             built: all,
             parts: all.map((b) => pickedParts(b)) as LevelledHouse["parts"],
           });
@@ -140,6 +178,7 @@ export const building = defineRecipe({
           forceBlank: built ? () => true : undefined,
         });
         owners.push(i);
+        lifts.push(fp.y);
         const kind = FACADE_KINDS.includes(p["wall.material"] as string)
           ? (p["wall.material"] as string)
           : "wood";
@@ -188,7 +227,7 @@ export const building = defineRecipe({
         const k = t * TRIANGLE_FLOATS;
         for (let j = 0; j < 3; j++) {
           const o = k + j * 6;
-          tris.position.set([v[o]!, v[o + 1]!, v[o + 2]!], n * 9 + j * 3);
+          tris.position.set([v[o]!, v[o + 1]! + toEngine(lifts[row]!), v[o + 2]!], n * 9 + j * 3);
           tris.uv.set([v[o + 3]!, v[o + 4]!], n * 6 + j * 2);
           // The carried builder bakes a fixed shade into walls; roofs take the sun's light alone.
           tris.shade[n * 3 + j] = surface === ROOF ? 1 : v[o + 5]!;
@@ -238,9 +277,25 @@ export const building = defineRecipe({
       .filter(
         ({ f }) => f.properties["structure.kind"] !== "outbuilding" && !ctx.models?.has(f.properties._id),
       );
-    for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower, ctx.groundHeight)) {
+    for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower, ctx.groundHeight, (owner) =>
+      floors.get(owner),
+    )) {
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+    }
+    if (skirts.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(skirts, 3));
+      g.computeVertexNormals();
+      const foundation = new THREE.Mesh(
+        g,
+        new THREE.MeshLambertMaterial({ color: "#8d8a84", side: THREE.DoubleSide }),
+      );
+      foundation.name = "foundation";
+      foundation.receiveShadow = true;
+      foundation.castShadow = !ctx.lowPower;
+      root.add(foundation);
+      pickables.push({ mesh: foundation, owner: (face) => skirtOwners[face] ?? -1 });
     }
     if (houses.length) {
       const levels = new HouseLevels(houses, surfaceMaterial(ctx.lowPower), ctx.lowPower);
@@ -248,7 +303,7 @@ export const building = defineRecipe({
       pickables.push(...levels.pickables());
     }
     if (models.length) {
-      const drawn = buildModels(models, ctx.frame);
+      const drawn = buildModels(models, ctx.frame, undefined, stand);
       root.add(drawn.object);
       pickables.push(...drawn.pickables);
     }

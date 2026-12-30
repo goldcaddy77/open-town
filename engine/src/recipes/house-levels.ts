@@ -14,6 +14,8 @@ export const MOVE_M = 2;
 
 export interface LevelledHouse {
   owner: number;
+  /** Height of the house's floor above the town's origin height, metres. */
+  lift?: number;
   /** The house built at each level, 0 to 2. */
   built: [HouseBuilt, HouseBuilt, HouseBuilt];
   parts: [PickedPart[], PickedPart[], PickedPart[]];
@@ -61,7 +63,8 @@ export class HouseLevels extends THREE.LOD {
       const m = h.built[level].mesh;
       start.push(owners.length);
       for (const t of m.tags) parts.push(t >= 0 ? (h.parts[level][t] ?? null) : null);
-      for (const x of m.pos) pos.push(x);
+      const lift = h.lift ?? 0;
+      for (let k = 0; k < m.pos.length; k++) pos.push(k % 3 === 1 ? m.pos[k]! + lift : m.pos[k]!);
       for (const x of m.col) col.push(x);
       for (let t = 0; t < m.size; t++) owners.push(h.owner);
       end.push(owners.length);

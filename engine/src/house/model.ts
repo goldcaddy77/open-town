@@ -126,13 +126,31 @@ export function modelDoubles(models: Iterable<LoadedModel>, frame: Projector) {
 }
 
 /** The level paving from the end of a model's drive to the street. */
-function apronMesh(spec: HouseModel): ModelMesh[] {
+/** Longest stretch of the apron drawn flat, metres: the paving follows the ground in steps this long. */
+const APRON_STEP_M = 3;
+
+/** `rise(x, z)` is the ground's height over the model's base at a point in the model's frame, 0 on level land. */
+function apronMesh(spec: HouseModel, rise: (x: number, z: number) => number): ModelMesh[] {
   if (!spec.drive?.apron_m) return [];
   const { x, z, apron_m, finish } = spec.drive;
-  const [y, z0, z1] = [APRON_LIFT_M, z[1] - 0.05, z[1] + apron_m];
-  const pos = new Float32Array([x[0], y, z1, x[1], y, z1, x[1], y, z0, x[0], y, z0]);
-  const nor = new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]);
-  return [{ finish, pos, nor, index: [0, 1, 2, 0, 2, 3] }];
+  const [z0, z1] = [z[1] - 0.05, z[1] + apron_m];
+  const rows = Math.max(1, Math.ceil((z1 - z0) / APRON_STEP_M));
+  const pos: number[] = [];
+  const nor: number[] = [];
+  const index: number[] = [];
+  // Rows from the street end (z1) back to the drive's end (z0), two corners each.
+  for (let r = 0; r <= rows; r++) {
+    const zz = z1 - ((z1 - z0) * r) / rows;
+    for (const xx of [x[0], x[1]]) {
+      pos.push(xx, APRON_LIFT_M + rise(xx, zz), zz);
+      nor.push(0, 1, 0);
+    }
+    if (r > 0) {
+      const a = (r - 1) * 2;
+      index.push(a, a + 1, a + 3, a, a + 3, a + 2);
+    }
+  }
+  return [{ finish, pos: new Float32Array(pos), nor: new Float32Array(nor), index }];
 }
 
 /** Texture coordinates in metres: along a wall and up it, or flat on level ground. */
@@ -168,6 +186,8 @@ export function buildModels(
   placed: PlacedModel[],
   frame: Projector,
   material: (p: Pattern) => THREE.Material = patternMaterial,
+  /** The ground's height at a point of the town, for paving laid on it; level land with none. */
+  groundAt?: (e: number, n: number) => number,
 ): { object: THREE.Group; pickables: ModelPickable[] } {
   interface Batch {
     pos: number[];
@@ -188,7 +208,13 @@ export function buildModels(
     const world = new THREE.Matrix4()
       .makeRotationY(Math.PI - (spec.front_bearing_deg * Math.PI) / 180)
       .setPosition(e, ground, -n);
-    for (const m of [...model.meshes, ...apronMesh(spec)]) {
+    const probe = new THREE.Vector3();
+    const rise = (px: number, pz: number) => {
+      if (!groundAt) return 0;
+      probe.set(px, 0, pz).applyMatrix4(world);
+      return groundAt(probe.x, -probe.z) - ground;
+    };
+    for (const m of [...model.meshes, ...apronMesh(spec, rise)]) {
       const f = spec.finishes[m.finish]!;
       let b = batches.get(f.pattern);
       if (!b) {

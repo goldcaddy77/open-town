@@ -5,7 +5,7 @@ import type * as THREE from "three";
 import { planDriveway, splitCurb, triangulate } from "../src/driveway";
 import { Ground, type Pt } from "../src/ground";
 import { DROPPED_CURB_M, ribbon } from "../src/recipes/ribbon";
-import { surface } from "../src/recipes/surface";
+import { SURFACE_LIFT_M, surface, surfaceTriangles } from "../src/recipes/surface";
 import type { RecipeContext } from "../src/recipes/types";
 
 const P = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
@@ -263,4 +263,29 @@ test("curbs on both sides, dropped or not, face up", () => {
     // The y component of the triangle normal is positive when it faces up.
     expect(u[2]! * v[0]! - u[0]! * v[2]!).toBeGreaterThan(0);
   }
+});
+
+test("paving on a bank follows the ground at every vertex and midpoint", () => {
+  // Level at the street, up a 2 m bank to half a metre.
+  const bank = (_e: number, n: number) => 0.25 * Math.min(Math.max(n - 2, 0), 2);
+  const ring: [number, number][] = [
+    [-1.5, 0],
+    [1.5, 0],
+    [1.5, 15],
+    [-1.5, 15],
+  ];
+  const pos = surfaceTriangles(ring, bank);
+  expect(pos.length / 9).toBeGreaterThan(2);
+  for (let k = 0; k < pos.length; k += 9) {
+    const v = [0, 3, 6].map((o) => [pos[k + o]!, pos[k + o + 1]!, -pos[k + o + 2]!] as const);
+    const mid = [
+      [v[0]!, v[1]!],
+      [v[1]!, v[2]!],
+      [v[2]!, v[0]!],
+    ].map(([p, q]) => [(p![0] + q![0]) / 2, (p![1] + q![1]) / 2, (p![2] + q![2]) / 2] as const);
+    for (const [e, h, n] of [...v, ...mid])
+      expect(Math.abs(h - SURFACE_LIFT_M - bank(e, n))).toBeLessThan(0.05);
+  }
+  // Flat ground still gives the corner-to-corner pair.
+  expect(surfaceTriangles(ring, () => 0).length / 9).toBe(2);
 });

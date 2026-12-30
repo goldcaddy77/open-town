@@ -12,6 +12,7 @@ import type { HouseLod } from "./compiler/read";
 import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
+import { heightfield } from "./heightfield";
 import { forgetUndrawn, type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
 import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
@@ -25,6 +26,7 @@ import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared
 import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
 import { sunPosition } from "./sun";
+import { Terrain } from "./terrain";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
 const SHADOW_RADIUS = 1.5;
@@ -199,15 +201,24 @@ export async function createViewer(opts: ViewerOptions) {
         ),
       ),
     );
+  // A town with ground heights stands on them; one with none is flat, as it always was.
+  const field = loaded.ground.length ? heightfield(loaded.ground, manifest.chunk_size_m) : null;
   const groundModel = new Ground({
+    ...(field ? { base: field } : {}),
     cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
   });
+  // The light looks at the ground under the middle of the area, not at the datum.
+  const rise = groundModel.baseHeight(cx, cn);
+  light.target.position.y = rise;
+  light.position.y += rise;
   const half = radius + 450;
-  const gm = groundModel.mesh(
-    [cx - half, cn - half],
-    [cx + half, cn + half],
-    groundModel.cuts.length ? 10 : half * 2,
-  );
+  const gm = field
+    ? null
+    : groundModel.mesh(
+        [cx - half, cn - half],
+        [cx + half, cn + half],
+        groundModel.cuts.length ? 10 : half * 2,
+      );
   const groundMat = (() => {
     const g = mats.grass;
     if (!g) return new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
@@ -233,10 +244,24 @@ export async function createViewer(opts: ViewerOptions) {
     scene.add(mesh);
     groundMeshes.push(mesh);
   };
-  addGround(gm.ground, groundMat, true);
   const concrete = new THREE.MeshLambertMaterial({ color: "#8d8b86", side: THREE.DoubleSide });
-  addGround(gm.floor, concrete, false);
-  addGround(gm.walls, concrete, false);
+  const terrain = field
+    ? new Terrain(
+        scene,
+        groundModel,
+        [cx - half, cn - half],
+        [cx + half, cn + half],
+        groundMat,
+        concrete,
+        (e, n) => [e / ((mats.grass?.w ?? 1) * 0.3048), n / ((mats.grass?.h ?? 1) * 0.3048)],
+        groundMeshes,
+      )
+    : null;
+  if (gm) {
+    addGround(gm.ground, groundMat, true);
+    addGround(gm.floor, concrete, false);
+    addGround(gm.walls, concrete, false);
+  }
 
   // Every published layer, drawn by the recipe it names.
   const built: { layer: (typeof manifest.layers)[number]; result: Built }[] = [];
@@ -470,11 +495,19 @@ export async function createViewer(opts: ViewerOptions) {
     const snap = (v: number) => Math.round(v / texel) * texel;
     const tx = snap(camera.position.x);
     const tz = snap(camera.position.z);
-    if (followed && tx === light.target.position.x && tz === light.target.position.z) return;
+    // The light's centre rides the ground under the walker, so a hill never carries the frustum off them.
+    const ty = Math.round(groundModel.height(camera.position.x, -camera.position.z));
+    if (
+      followed &&
+      tx === light.target.position.x &&
+      tz === light.target.position.z &&
+      ty === light.target.position.y
+    )
+      return;
     followed = true;
     const off = light.position.clone().sub(light.target.position).normalize().multiplyScalar(dist);
-    light.target.position.set(tx, 0, tz);
-    light.position.set(tx + off.x, off.y, tz + off.z);
+    light.target.position.set(tx, ty, tz);
+    light.position.set(tx + off.x, ty + off.y, tz + off.z);
     light.target.updateMatrixWorld();
     Object.assign(sc, { left: -FOLLOW_HALF, right: FOLLOW_HALF, top: FOLLOW_HALF, bottom: -FOLLOW_HALF });
     sc.updateProjectionMatrix();
@@ -505,6 +538,7 @@ export async function createViewer(opts: ViewerOptions) {
         renderer.shadowMap.needsUpdate = true;
       }
     }
+    if (terrain?.update(camera.position.x, -camera.position.z)) dirty = true;
     if (eraMoving(now)) {
       stepEra(now);
       dirty = true;
@@ -530,6 +564,7 @@ export async function createViewer(opts: ViewerOptions) {
     }
   };
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
+  terrain?.update(camera.position.x, -camera.position.z, true);
   pickTiers();
   followShadow();
   // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.

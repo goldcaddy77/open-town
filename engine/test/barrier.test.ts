@@ -175,3 +175,16 @@ test("a closed line has one post and one corner at the closing vertex", () => {
 test("an inherited object key is not a finish", () => {
   expect(finishColor("toString", "picket")).toBe("#f2f0ea");
 });
+
+test("over a crest a run is cut into bays that stay on the ground; on a straight slope it is one box", () => {
+  const crest = { ...ctx, groundHeight: (e: number) => 1.2 - 0.02 * (e - 5) ** 2 } as RecipeContext;
+  const slope = { ...ctx, groundHeight: (e: number) => 0.1 * e } as RecipeContext;
+  const rails = (c: RecipeContext) => {
+    const o = barrier.build([feature({ "barrier.kind": "stone_wall" })], {} as never, c).object;
+    const mesh = o.children.find((x): x is THREE.Mesh => x instanceof THREE.Mesh)!;
+    return mesh.geometry.getAttribute("position").count / 3;
+  };
+  // Three runs and two bend blocks: 12 triangles a box.
+  expect(rails(slope)).toBe((3 + 2) * 12);
+  expect(rails(crest)).toBeGreaterThan((3 + 2) * 12);
+});

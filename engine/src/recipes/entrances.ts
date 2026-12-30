@@ -11,6 +11,8 @@ import { withSeqFilter } from "../render/shared";
 const RAD = Math.PI / 180;
 const TREAD_M = 0.28;
 const WALK_Y = 0.04;
+/** Longest stretch of a walk drawn flat, metres. */
+const WALK_STEP_M = 2.5;
 
 interface DoorValue {
   position: [number, number];
@@ -134,6 +136,8 @@ export function entranceMeshes(
   frame: Projector,
   lowPower: boolean,
   groundHeight: (e: number, n: number) => number = () => 0,
+  /** The floor height of a feature's building, where its doors and steps are set; the ground at each door with none. */
+  floorOf: (owner: number) => number | undefined = () => undefined,
 ): { mesh: THREE.Mesh; owners: number[] }[] {
   const local = (g: Pt): Pt => {
     const l = frame.toLocal(g[0], g[1], 0);
@@ -157,7 +161,22 @@ export function entranceMeshes(
       for (let i = 0; i + 1 < pts.length; i++) {
         if (Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]) < 0.01) continue;
         const v = (q: Pt): V3 => [q[0], groundHeight(q[0], q[1]) + WALK_Y, -q[1]];
-        walks.quad(v(e[i]!.l), v(e[i + 1]!.l), v(e[i + 1]!.r), v(e[i]!.r), [0, 1, 0], color, owner);
+        // The paving follows the ground in steps of a few metres, like a road.
+        const len = Math.hypot(pts[i + 1]![0] - pts[i]![0], pts[i + 1]![1] - pts[i]![1]);
+        const parts = Math.max(1, Math.ceil(len / WALK_STEP_M));
+        const lerp = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        for (let k = 0; k < parts; k++) {
+          const [t0, t1] = [k / parts, (k + 1) / parts];
+          walks.quad(
+            v(lerp(e[i]!.l, e[i + 1]!.l, t0)),
+            v(lerp(e[i]!.l, e[i + 1]!.l, t1)),
+            v(lerp(e[i]!.r, e[i + 1]!.r, t1)),
+            v(lerp(e[i]!.r, e[i + 1]!.r, t0)),
+            [0, 1, 0],
+            color,
+            owner,
+          );
+        }
       }
     }
     // A described house draws its own doors; the walk and steps below still start at its door positions.
@@ -174,14 +193,35 @@ export function entranceMeshes(
       const rise = d.rise_m ?? 0;
       const out = (m: number): Pt => [e + Math.sin(b) * m, n + Math.cos(b) * m];
       const door = out(0.04);
-      if (!described) solids.box(door[0], door[1], rise, rise + height, width, 0.08, b, doorColor, owner);
+      // The door and its steps stand on the ground at the door: the stair reaches down to the ground at each tread.
+      const g = floorOf(owner) ?? groundHeight(e, n);
+      if (!described)
+        solids.box(door[0], door[1], g + rise, g + rise + height, width, 0.08, b, doorColor, owner);
       // Each step is its own slice of the stair, so no two share a face. A house that describes its own
       // steps, porch or deck draws them itself, so the guessed ones are not drawn over them.
       if (ownSteps) continue;
       for (let j = 1; j <= steps; j++) {
-        const top = (rise * (steps - j + 1)) / steps;
+        const top = g + (rise * (steps - j + 1)) / steps;
         const c = out(TREAD_M * (j - 0.5));
-        solids.box(c[0], c[1], 0, top, width + 0.6, TREAD_M, b, stepColor, owner);
+        // The tread is wide: it stands on the lowest ground under any of its four corners.
+        const hw = (width + 0.6) / 2;
+        const hd = TREAD_M / 2;
+        let gc = Infinity;
+        for (const sa of [-1, 1])
+          for (const sb of [-1, 1]) {
+            const along = sa * hd;
+            const across = sb * hw;
+            gc = Math.min(
+              gc,
+              groundHeight(
+                c[0] + Math.sin(b) * along + Math.cos(b) * across,
+                c[1] + Math.cos(b) * along - Math.sin(b) * across,
+              ),
+            );
+          }
+        // Where the ground is already as high as the tread, there is no step to draw.
+        if (gc >= top) continue;
+        solids.box(c[0], c[1], gc, top, width + 0.6, TREAD_M, b, stepColor, owner);
       }
     }
   }

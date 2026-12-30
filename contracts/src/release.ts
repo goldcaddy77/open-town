@@ -1,6 +1,7 @@
 // What a browser loads: one release manifest per town release, and per chunk one GeoJSON
 // FeatureCollection per layer. Geometry is WGS84; the client projects it into the town frame.
 import { z } from "zod";
+import { GroundSummary } from "./ground";
 import { CameraSpec, InspectSpec, RenderSpec } from "./pack";
 import { CONFIDENCE, GEOMETRY_TYPES, METHODS } from "./vocab";
 
@@ -37,6 +38,8 @@ export const ChunkIndex = z.object({
   /** [west, south, east, north] in WGS84. */
   bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
   layers: z.record(z.string(), BlobRef.extend({ count: z.number().int() })),
+  /** The chunk's ground heights (a `ChunkGround` file), when the release has ground. */
+  ground: BlobRef.optional(),
 });
 export type ChunkIndex = z.infer<typeof ChunkIndex>;
 
@@ -110,6 +113,8 @@ export const ReleaseManifest = z.object({
   settings: z.record(z.string(), z.unknown()),
   attribution: z.array(Attribution),
   packs: z.array(z.object({ name: z.string(), version: z.string(), precedence: z.number() })),
+  /** The ground: absent when the town has no heights, so it draws flat. */
+  ground: GroundSummary.optional(),
   /** The quality report: how much of what the release draws is described house by house. */
   quality: z.object({ house: HouseQuality, street: StreetQuality.optional() }).optional(),
 });
