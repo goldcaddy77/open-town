@@ -200,6 +200,13 @@ export function wireNote(
   return est ? "Some wires are estimated, some seen in a photo." : "Wires seen in a photo.";
 }
 
+/** Said when a road is drawn where its street's land puts the pavement. */
+export const ROAD_ESTIMATED =
+  "Drawn where the street's land puts the pavement: an estimate, not where the line was recorded.";
+/** Said when a road is drawn on a recorded pavement outline or edges. */
+export const ROAD_DERIVED = "Drawn on the recorded pavement, not on the line the street was recorded by.";
+/** Said when a tree, pole or hydrant was moved off the pavement. */
+export const MOVED_OFF_ROAD = "Moved off the pavement: an estimate, not where it was recorded.";
 /** Said when the town's outline was recorded in or before the year the house was built. */
 export const OLD_OUTLINE = "The town's outline may show the house that stood here before.";
 
@@ -253,6 +260,11 @@ export function inspectFeature(
     notes.push(`${label}: ${provenanceWords(prov, prov?.[2] ? sources.get(prov[2]) : undefined)}.`);
   }
   if (p._f?.currency === "possibly_outdated") notes.push(OLD_OUTLINE);
+  if (p._f?.road_place) {
+    const src = (p._f.road_place as { source?: unknown }).source;
+    notes.push(src === "land" ? ROAD_ESTIMATED : ROAD_DERIVED);
+  }
+  if (p._f?.moved_from) notes.push(MOVED_OFF_ROAD);
   if (p._f?.detail_cap) notes.push("Shown at public-record detail only, at the owner's request.");
   const geom = p._p._geometry;
   if (geom) {

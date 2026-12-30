@@ -21,6 +21,7 @@ import {
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import type { Sql } from "../db";
 import { claimOpen, geometryOpen } from "../db/intervals";
+import { isStreetThing } from "../estimators/road-place";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
@@ -28,8 +29,10 @@ import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
 import {
+  apronAfterShift,
   linesOf,
   type PublishedStreet,
+  type RoadPair,
   STREET_SEARCH_M,
   STREET_STRETCH_M,
   streetQuality,
@@ -221,6 +224,9 @@ export async function publishTown(
       masks: { areas: string[]; zones: string[] };
     }
   >();
+  /** Trees, poles and hydrants moved off the pavement, and those left out of the release (by layer and stable key). */
+  const moved = new Set<string>();
+  const leftOut = new Set<string>();
   /** One entry per building the release draws: its published house value, or undefined. */
   const drawnBuildings: unknown[] = [];
   const drawnNames: string[] = [];
@@ -360,8 +366,10 @@ export async function publishTown(
       let poleSpans: Map<string, Set<string>> | null = null;
       if (isPole) {
         // A pole whose geometry may not be redistributed is never published, so it is never a candidate.
+        // A pole left out of the road's pavement is never a candidate: no wire or drop is strung to it.
         const cands = rows
           .filter((r) => !(r.source_key && forbidden.has(r.source_key)))
+          .filter((r) => !(r.flags as Record<string, unknown> | null)?.left_out)
           .map((r) => {
             const v = (byEntity.get(r.id) ?? []).find((x) => x.key === "wire.spans");
             const ok =
@@ -387,6 +395,13 @@ export async function publishTown(
         perLayer[l.key] = poleSpans.size;
       }
       for (const r of rows) {
+        // A tree, pole or hydrant that stood too far into the pavement to move is left out, and listed.
+        // A source that may not be redistributed leaks nothing, and a thing outside the area is not counted.
+        const rflags = (r.flags ?? {}) as Record<string, unknown>;
+        if (rflags.left_out && !(r.source_key && forbidden.has(r.source_key))) {
+          if (!isPole || r.inside) leftOut.add(`${l.key}:${r.stable_key}`);
+          continue;
+        }
         if (poleSpans && !poleSpans.has(r.id)) continue;
         // A house someone has seen is gone: the town's outline stays in the database, not on the map.
         if ((byEntity.get(r.id) ?? []).some((v) => v.key === "building.standing" && v.value === false))
@@ -449,6 +464,10 @@ export async function publishTown(
         }
         if (capped.has(r.id)) flags.detail_cap = true;
         if (Object.keys(flags).length) props._f = flags;
+        if (flags.moved_from) moved.add(`${l.key}\u0000${r.id}`);
+        // The recorded line of a placed road is kept in the database for the finished houses' aprons; the tap says only that it is an estimate.
+        if (flags.road_place)
+          flags.road_place = { source: (flags.road_place as { source?: unknown }).source };
         const feature: ChunkFeature = {
           type: "Feature",
           geometry: { ...geom, coordinates: roundCoords(geom.coordinates) },
@@ -553,6 +572,24 @@ export async function publishTown(
     bytes += text.length;
     return { url: `blobs/${h}.json`, sha256: h, bytes: text.length };
   };
+  // The roads drawn off their recorded line, whole, in local metres: the finished houses' aprons follow them.
+  const toLocalLines = (g: { type: string; coordinates?: unknown } | number[][][]) =>
+    (Array.isArray(g) ? g : linesOf(g as Parameters<typeof linesOf>[0])).map((l) =>
+      l.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
+    );
+  // Every road with its recorded and drawn lines (the same where it did not move): a house's apron follows its own street only.
+  const roadKinds = [
+    ...new Set(drawn.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
+  ];
+  const roadPairs: RoadPair[] = (
+    await sql<{ drawn: string; recorded: number[][][] | null }[]>`
+      SELECT ST_AsGeoJSON(rg.geom) AS drawn, rg.flags -> 'road_place' -> 'recorded' AS recorded
+      FROM resolved_geometry rg JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
+      WHERE e.kind IN ${sql(roadKinds.length ? roadKinds : [""])}`
+  ).map((x) => {
+    const drawn = toLocalLines(JSON.parse(x.drawn));
+    return { drawn, recorded: x.recorded ? toLocalLines(x.recorded) : drawn };
+  });
   // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
   for (const byLayer of chunks.values())
     for (const f of [...byLayer.values()].flat()) {
@@ -564,6 +601,25 @@ export async function publishTown(
         const away = metresToOutline(rest.at, f.geometry, P);
         if (!(away <= MODEL_REACH_M))
           throw new Error(`it stands ${Math.round(away)} m from the building's outline`);
+        // The apron paves on to the street: when the street was drawn elsewhere than recorded, it follows.
+        if (rest.drive?.apron_m && roadPairs.length) {
+          // The drive's street end, in local metres, by the model's own frame (x along the front, z out of it).
+          const [e, n] = P.toLocal(rest.at[0], rest.at[1], 0);
+          const b = (rest.front_bearing_deg * Math.PI) / 180;
+          const mid = (rest.drive.x[0] + rest.drive.x[1]) / 2;
+          const out = (z: number): [number, number] => [
+            e! - mid * Math.cos(b) + z * Math.sin(b),
+            n! + mid * Math.sin(b) + z * Math.cos(b),
+          ];
+          const apron = apronAfterShift(
+            rest.drive.apron_m,
+            out(rest.drive.z[1] + rest.drive.apron_m),
+            roadPairs,
+            20,
+            out(rest.drive.z[1]),
+          );
+          rest.drive = { ...rest.drive, apron_m: apron };
+        }
         f.properties["house.model"] = { ...rest, mesh: await put({ glb }) };
       } catch (e) {
         throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);
@@ -595,11 +651,24 @@ export async function publishTown(
     .flat()
     .map(([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number]);
   const defaultSurface = Number(settings["estimate.road_surface_m"]) || 7;
+  // Where the trees, poles and hydrants of the release stand, to count any on a pavement.
+  const thingLayers = new Set(drawn.filter((l) => isStreetThing(l.render)).map((l) => l.key));
+  const thingPoints: [number, number][] = [];
+  for (const [key, p] of placed) {
+    if (!thingLayers.has(key.split("\u0000")[0]!)) continue;
+    // A tree seen removed is published but not drawn: it stands on nothing.
+    if (p.feature.properties["tree.standing"] === false) continue;
+    const g = p.feature.geometry as { type: string; coordinates: number[] };
+    if (g.type === "Point")
+      thingPoints.push(P.toLocal(g.coordinates[0]!, g.coordinates[1]!, 0).slice(0, 2) as [number, number]);
+  }
   const streets: PublishedStreet[] = drawnStreets.map(({ props, geom }) => ({
     lines: linesOf(geom).map((l) =>
       l.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
     ),
     reach_m: streetReach(props, defaultSurface),
+    surface_m:
+      typeof props["road.surface_width_m"] === "number" ? props["road.surface_width_m"] : defaultSurface,
   }));
   const manifest = ReleaseManifest.parse({
     schema: RELEASE_SCHEMA,
@@ -633,7 +702,13 @@ export async function publishTown(
       forbidden,
     ),
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
-    quality: { house: houseQuality(drawnBuildings), street: streetQuality(allEnds, streets) },
+    quality: {
+      house: houseQuality(drawnBuildings),
+      street: streetQuality(allEnds, streets, {
+        points: thingPoints,
+        placed: { moved: moved.size, left_out_keys: [...leftOut].sort() },
+      }),
+    },
   });
   const ref = await put(manifest);
   await sql.begin(async (tx) => {

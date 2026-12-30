@@ -83,7 +83,7 @@ test("a home whose street lies past the area's edge gets a stretch of it, and it
       expect(dist(local(end))).toBeLessThanOrEqual(reach);
     }
   expect(walks).toBeGreaterThan(0);
-  expect(m.quality?.street).toEqual({ walks, without_street: 0 });
+  expect(m.quality?.street).toMatchObject({ walks, without_street: 0, on_pavement: 0, left_out: 0 });
 });
 
 test("no building, tree or pole outside the area is in the release", async () => {

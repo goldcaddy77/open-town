@@ -1,6 +1,14 @@
 // The street in front of a published home: walk ends, reach, and the count of walks with no street.
 import { expect, test } from "bun:test";
-import { linesOf, streetQuality, streetReach, walkEnds, walksWithoutStreet } from "../src/publish/street";
+import {
+  apronAfterShift,
+  linesOf,
+  streetQuality,
+  streetReach,
+  thingsOnPavement,
+  walkEnds,
+  walksWithoutStreet,
+} from "../src/publish/street";
 
 const road = {
   lines: [
@@ -63,9 +71,9 @@ test("a walk with no published street within reach is counted", () => {
       ],
       [road],
     ),
-  ).toEqual({ walks: 2, without_street: 1 });
-  expect(streetQuality([[0, 5]], [])).toEqual({ walks: 1, without_street: 1 });
-  expect(streetQuality([], [road])).toEqual({ walks: 0, without_street: 0 });
+  ).toMatchObject({ walks: 2, without_street: 1 });
+  expect(streetQuality([[0, 5]], [])).toMatchObject({ walks: 1, without_street: 1 });
+  expect(streetQuality([], [road])).toMatchObject({ walks: 0, without_street: 0 });
 });
 
 test("a road cut short before a walk's end does not serve it", () => {
@@ -98,4 +106,133 @@ test("lines come out of a line, several lines or a collection", () => {
       ],
     }),
   ).toEqual([a]);
+});
+
+test("the quality counts what stands on the pavement, what was moved and what was left out", () => {
+  const paved = { ...road, surface_m: 7.8 };
+  // One tree on the pavement, one beside the curb.
+  expect(
+    thingsOnPavement(
+      [
+        [0, 2],
+        [0, 4.3],
+      ],
+      [paved],
+    ),
+  ).toBe(1);
+  const q = streetQuality([], [paved], {
+    points: [
+      [0, 4.3],
+      [10, -4.3],
+    ],
+    placed: { moved: 3, left_out_keys: ["a", "b"] },
+  });
+  expect(q).toEqual({
+    walks: 0,
+    without_street: 0,
+    on_pavement: 0,
+    moved: 3,
+    left_out: 2,
+    left_out_keys: ["a", "b"],
+  });
+});
+
+test("an apron follows the road: longer when the road moves away, shorter when it comes nearer", () => {
+  const recorded: [number, number][][] = [
+    [
+      [-50, 10],
+      [50, 10],
+    ],
+  ];
+  const away: [number, number][][] = [
+    [
+      [-50, 11.5],
+      [50, 11.5],
+    ],
+  ];
+  const near: [number, number][][] = [
+    [
+      [-50, 8.5],
+      [50, 8.5],
+    ],
+  ];
+  expect(apronAfterShift(3, [0, 0], [{ recorded, drawn: away }])).toBe(4.5);
+  expect(apronAfterShift(3, [0, 0], [{ recorded, drawn: near }])).toBe(1.5);
+  expect(apronAfterShift(1, [0, 0], [{ recorded, drawn: near }])).toBe(0);
+  expect(apronAfterShift(3, [0, 0], [])).toBe(3);
+  // A road moved elsewhere in town says nothing of a house on an unmoved road.
+  const far: [number, number][][] = [
+    [
+      [-50, 200],
+      [50, 200],
+    ],
+  ];
+  const farMoved: [number, number][][] = [
+    [
+      [-50, 202],
+      [50, 202],
+    ],
+  ];
+  expect(
+    apronAfterShift(
+      2,
+      [0, 0],
+      [
+        { recorded, drawn: recorded },
+        { recorded: far, drawn: farMoved },
+      ],
+    ),
+  ).toBe(2);
+});
+
+test("an apron follows the street at the drive's end, not the one nearest the house's origin", () => {
+  const front: [number, number][][] = [
+    [
+      [-50, 14],
+      [50, 14],
+    ],
+  ];
+  const frontMoved: [number, number][][] = [
+    [
+      [-50, 16],
+      [50, 16],
+    ],
+  ];
+  const side: [number, number][][] = [
+    [
+      [11, -50],
+      [11, 50],
+    ],
+  ];
+  const roads = [
+    { recorded: front, drawn: frontMoved },
+    { recorded: side, drawn: side },
+  ];
+  // The drive ends at the front street (y = 14), though the side street is nearer the origin.
+  expect(apronAfterShift(2, [0, 14], roads, 20, [0, 12])).toBe(4);
+  // A deep set-back: the apron ends near the road though the origin is out of reach.
+  expect(
+    apronAfterShift(
+      3.1,
+      [0, 18.1],
+      [
+        {
+          recorded: [
+            [
+              [-50, 22],
+              [50, 22],
+            ],
+          ],
+          drawn: [
+            [
+              [-50, 22],
+              [50, 22],
+            ],
+          ],
+        },
+      ],
+      20,
+      [0, 15],
+    ),
+  ).toBe(3.1);
 });

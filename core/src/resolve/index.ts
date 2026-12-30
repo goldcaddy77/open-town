@@ -32,6 +32,7 @@ import { diffEstimates, type EstimateState, estimateId } from "../estimators/dif
 import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
+import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
 import {
   type CorrectionReview,
   type ReviewClaim,
@@ -71,6 +72,7 @@ const CODE_FILES = [
   "estimators/diff.ts",
   "estimators/homes.ts",
   "estimators/entrances.ts",
+  "estimators/road-place.ts",
   "estimators/parts.ts",
   "estimators/poles.ts",
   "estimators/wires.ts",
@@ -641,6 +643,7 @@ export async function resolveTown(
   );
 
   await resolveGeometry(sql, townId, run!.id);
+  await placeOnRoads(sql, townId, versions, settings, pins, byEntry, log);
 
   // Seeders: derived values, then estimates, each only when their fingerprint is new.
   const fp = createHash("sha256").update(code).update(inputs).digest("hex");
@@ -871,6 +874,174 @@ export async function cardPhotoCheck(sql: Sql, townId: string, log?: (m: string)
   return rows.length;
 }
 
+/** Entity kinds of the things that stand beside a road: trees, poles and hydrants. */
+function streetThingKinds(versions: { manifest: PackManifest }[]): string[] {
+  const layers = versions.flatMap((v) => v.manifest.layers ?? []);
+  return [...new Set(layers.filter((l) => isStreetThing(l.render)).map((l) => l.entity_kind))];
+}
+
+/**
+ * Where each road's pavement is drawn, and what stands on it. Runs on the geometry just resolved: the
+ * recorded line stays in its claim, and the resolved geometry of a road that was placed carries the
+ * drawn line (method `estimated`, or `derived` from a recorded pavement), with `flags.road_place` saying
+ * where it came from and the recorded line. A tree, pole or hydrant on the drawn pavement moves beside
+ * the curb (`flags.moved_from` keeps the recorded point, method `estimated`) or, too far in, is flagged
+ * `left_out` and not published. Everything downstream (walks, wires, the release) reads the drawn place.
+ * Entity kinds of recorded pavements come from the town settings `street.pavement_outline_kinds` and
+ * `street.pavement_edge_kinds`.
+ */
+async function placeOnRoads(
+  sql: Sql,
+  townId: string,
+  versions: { manifest: PackManifest }[],
+  settings: Record<string, unknown>,
+  pins: Map<string, string>,
+  byEntry: ReadonlySet<string>,
+  log?: (m: string) => void,
+) {
+  const roadKinds = roadKindsOf(versions);
+  if (!roadKinds.length) return;
+  const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
+  if (!town || town.origin_lon === null) return;
+  const P = projector({ lon: town.origin_lon, lat: town.origin_lat, h_m: 0 });
+  const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
+  const kindsSetting = (k: string) =>
+    Array.isArray(settings[k])
+      ? (settings[k] as unknown[]).filter((x): x is string => typeof x === "string")
+      : [];
+  const layers = versions.flatMap((v) => v.manifest.layers ?? []);
+  const parcelKinds = [
+    ...new Set(
+      layers
+        .filter((l) => l.render?.recipe === "building")
+        .flatMap((l) => l.links.filter((k) => k.rel === "on_parcel").map((k) => k.to_kind)),
+    ),
+  ];
+  const ringsOf = async (kinds: string[]): Promise<Pt[][]> => {
+    if (!kinds.length) return [];
+    const out: Pt[][] = [];
+    for (const r of await sql<{ geom: string }[]>`
+      SELECT ST_AsGeoJSON(ST_Multi(rg.geom)) AS geom FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(kinds)}`) {
+      const g = JSON.parse(r.geom) as { type: string; coordinates: number[][][][] };
+      // Every ring of a polygon: the holes of a connected pavement hold its inner curbs.
+      if (g.type === "MultiPolygon")
+        for (const poly of g.coordinates) for (const ring of poly) out.push(local(ring));
+    }
+    return out;
+  };
+  const linesOfKinds = async (kinds: string[]): Promise<Pt[][]> => {
+    if (!kinds.length) return [];
+    const out: Pt[][] = [];
+    for (const r of await sql<{ geom: string }[]>`
+      SELECT ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom FROM resolved_geometry rg
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(kinds)}`) {
+      const g = r.geom
+        ? (JSON.parse(r.geom) as { type: string; coordinates: number[][] | number[][][] })
+        : null;
+      if (g?.type === "LineString") out.push(local(g.coordinates as number[][]));
+      if (g?.type === "MultiLineString") for (const l of g.coordinates as number[][][]) out.push(local(l));
+    }
+    return out;
+  };
+  const defaultWidth = Number(settings["estimate.road_surface_m"]) || 7;
+  // The width the final pass resolves: seen values count, retired corrections do not.
+  const widthRows = await loadClaims(sql, townId, true);
+  const base = resolveAll(
+    withoutRetired(widthRows, reviewCorrections(widthRows, reviewOptions(pins))),
+    pins,
+    byEntry,
+  );
+  const roadRows = await sql<{ id: string; role: string; geom: string }[]>`
+    SELECT rg.entity_id AS id, rg.role, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom
+    FROM resolved_geometry rg
+    JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(roadKinds)}
+    ORDER BY e.stable_key`;
+  const roads: (TownRoad & { role: string })[] = [];
+  for (const r of roadRows) {
+    const g = r.geom
+      ? (JSON.parse(r.geom) as { type: string; coordinates: number[][] | number[][][] })
+      : null;
+    const lines =
+      g?.type === "LineString"
+        ? [local(g.coordinates as number[][])]
+        : g?.type === "MultiLineString"
+          ? (g.coordinates as number[][][]).map(local)
+          : [];
+    const w = base.get(r.id)?.get("road.surface_width_m")?.value;
+    if (lines.length)
+      roads.push({
+        id: r.id,
+        role: r.role,
+        lines,
+        width_m: typeof w === "number" && Number.isFinite(w) && w > 0 ? w : defaultWidth,
+      });
+  }
+  const thingKinds = streetThingKinds(versions);
+  const thingRows = thingKinds.length
+    ? await sql<{ id: string; role: string; geom: string }[]>`
+        SELECT rg.entity_id AS id, rg.role, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
+        FROM resolved_geometry rg
+        JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(thingKinds)}
+        WHERE rg.role = 'point' ORDER BY e.stable_key`
+    : [];
+  const things = thingRows
+    .filter((r) => base.get(r.id)?.get("tree.standing")?.value !== false)
+    .map((r) => {
+      const c = (JSON.parse(r.geom) as { coordinates: number[] }).coordinates;
+      return {
+        id: r.id,
+        at: P.toLocal(c[0]!, c[1]!, 0).slice(0, 2) as Pt,
+        lonlat: [c[0]!, c[1]!] as [number, number],
+      };
+    });
+  const out = placeTown({
+    roads,
+    lots: await ringsOf(parcelKinds),
+    outlines: await ringsOf(kindsSetting("street.pavement_outline_kinds")),
+    edges: await linesOfKinds(kindsSetting("street.pavement_edge_kinds")),
+    things,
+  });
+  const lonlat = (l: Pt[]) => l.map(([e, n]) => P.toLonLat(e, n, 0).slice(0, 2));
+  await sql.begin(async (tx) => {
+    for (const r of roads) {
+      const p = out.roads.get(r.id);
+      if (!p) continue;
+      const geom = JSON.stringify({ type: "MultiLineString", coordinates: p.lines.map(lonlat) });
+      const recorded = JSON.stringify({
+        source: p.source,
+        shift_m: Math.round(p.shift_m * 100) / 100,
+        recorded: r.lines.map(lonlat),
+      });
+      // A pavement a pack recorded makes the drawn line derived from it; the property lines make it an estimate.
+      const method = p.source === "land" ? "estimated" : "derived";
+      await tx`UPDATE resolved_geometry SET geom = ST_SetSRID(ST_GeomFromGeoJSON(${geom}), 4326),
+        method = ${method}, confidence = ${p.source === "land" ? "low" : "medium"},
+        flags = COALESCE(flags, '{}'::jsonb) || jsonb_build_object('road_place', ${recorded}::jsonb)
+        WHERE entity_id = ${r.id} AND role = ${r.role}`;
+    }
+    for (const t of things) {
+      const c = out.things.get(t.id);
+      if (!c) continue;
+      if (c.status === "moved") {
+        const [lon, lat] = P.toLonLat(c.to[0], c.to[1], 0);
+        const was = JSON.stringify({ moved_from: t.lonlat, by_m: Math.round(c.by_m * 100) / 100 });
+        await tx`UPDATE resolved_geometry SET geom = ST_SetSRID(ST_MakePoint(${lon!}, ${lat!}), 4326),
+          method = 'estimated', confidence = 'low',
+          flags = COALESCE(flags, '{}'::jsonb) || ${was}::jsonb
+          WHERE entity_id = ${t.id} AND role = 'point'`;
+      } else
+        await tx`UPDATE resolved_geometry SET
+          flags = COALESCE(flags, '{}'::jsonb) || jsonb_build_object('left_out', true)
+          WHERE entity_id = ${t.id} AND role = 'point'`;
+    }
+  });
+  const moved = [...out.things.values()].filter((c) => c.status === "moved").length;
+  log?.(
+    `roads: ${out.roads.size} drawn off their line; things on the pavement: ${moved} moved, ${out.things.size - moved} left out`,
+  );
+}
+
 /** Entity kinds drawn as roads. */
 function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
   const layers = versions.flatMap((v) => v.manifest.layers ?? []);
@@ -1086,7 +1257,7 @@ async function polesInput(
     SELECT DISTINCT ON (rg.entity_id) rg.entity_id AS id, e.stable_key, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
     FROM resolved_geometry rg
     JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(poleKinds)}
-    WHERE rg.role = 'point'
+    WHERE rg.role = 'point' AND NOT COALESCE((rg.flags ->> 'left_out')::boolean, false)
     ORDER BY rg.entity_id`;
   if (!rows.length) return [];
   const at = rows.map((r) => {
