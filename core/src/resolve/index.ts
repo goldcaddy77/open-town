@@ -33,6 +33,8 @@ import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
+import { ADDRESS_KEY } from "../privacy/normalize";
+import { loadRedactor } from "../privacy/redactions";
 import {
   type CorrectionReview,
   type ReviewClaim,
@@ -626,6 +628,8 @@ export async function resolveTown(
     .update(JSON.stringify(settings))
     // Links feed derived values and homes: a sync that linked after an earlier resolve re-derives.
     .update(await linksFingerprint(sql, townId))
+    // A retraction or an erasure changes what the seeders derive from, with no pack version to say so.
+    .update(await withdrawalsFingerprint(sql, townId))
     .digest("hex");
   const [run] = await sql<
     { id: string }[]
@@ -665,7 +669,11 @@ export async function resolveTown(
       const links = await currentLinks(tx, townId);
       const corners = cornerBuildings(rules, kinds, links, base);
       const facing = await facingStreets(tx, townId, roadKindsOf(versions), base, corners);
-      const d = applyDerive(rules, kinds, links, base, facing);
+      // A value the town has erased is never derived or estimated again.
+      const redactor = await loadRedactor(tx, townId);
+      const d = applyDerive(rules, kinds, links, base, facing).filter(
+        (r) => !redactor.claimBlockedAt(r.entity_id, r.key, r.value),
+      );
       // Reconciling is a no-op when nothing changed, and yields the real id of every derived claim.
       const w = await writeDerived(tx, townId, derived.id, d, code.slice(0, 16));
       if (derived.fresh) log?.(`derived: ${w.written} written, ${w.retracted} retracted`);
@@ -742,17 +750,31 @@ export async function resolveTown(
         const defined = new Set(
           (await tx<{ key: string }[]>`SELECT key FROM attribute_defs`).map((r) => r.key),
         );
-        const e = estimate(input).filter((c) => defined.has(c.key));
+        const e = estimate(input).filter(
+          (c) => defined.has(c.key) && !redactor.claimBlockedAt(c.entity_id, c.key, c.value),
+        );
         // Only what changed since the last run is written; the rest still counts from earlier rows.
         const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
         // An estimate came from what its entity's other claims say: those are its parents.
+        // The homes of a building come from the address points inside it as much as from its own claims.
+        const inside = new Map<string, string[]>();
+        if (write.some((c) => c.key === "homes"))
+          for (const l of await currentLinks(tx, townId))
+            if (l.rel === "contains") inside.set(l.from, [...(inside.get(l.from) ?? []), l.to]);
         const parents = (entity: string, key: string) => {
           const won = [...(base.get(entity) ?? [])]
             .filter(([k, w]) => k !== key && w.id)
             .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          const points =
+            key === "homes"
+              ? (inside.get(entity) ?? []).flatMap((p) =>
+                  [...(base.get(p) ?? [])].filter(([k, w]) => ADDRESS_KEY.test(k) && w.id).map(([, w]) => w),
+                )
+              : [];
+          const all = [...won.map(([, w]) => w), ...points];
           return {
-            parents: won.map(([, w]) => w.id),
-            base_hash: sha256Hex(stableStringify(won.map(([, w]) => [w.id, w.value]))),
+            parents: [...new Set(all.map((w) => w.id))],
+            base_hash: sha256Hex(stableStringify(all.map((w) => [w.id, w.value]))),
           };
         };
         await writeClaims(
@@ -1429,6 +1451,8 @@ async function homesInput(
   const hidden = new Set(
     (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE NOT public`).map((r) => r.key),
   );
+  // An address point the town has erased never reaches a homes value, however its label was written.
+  const redactor = await loadRedactor(sql, townId);
   const pointKinds = [
     ...new Set(
       layers.flatMap((l) => l.links.filter((k) => k.contains && k.to_kind !== "card").map((k) => k.to_kind)),
@@ -1454,13 +1478,11 @@ async function homesInput(
   const address = (id: string): AddressPoint | null => {
     const at = points.get(id);
     if (!at) return null;
-    return {
-      number_label:
-        str(val(id, "address.number_label")) ?? numOr(val(id, "address.number"))?.toString() ?? null,
-      number: numOr(val(id, "address.number")),
-      street: str(val(id, "address.street")),
-      ...at,
-    };
+    const number_label =
+      str(val(id, "address.number_label")) ?? numOr(val(id, "address.number"))?.toString() ?? null;
+    const street = str(val(id, "address.street"));
+    if (redactor.addressPointBlocked(str(val(id, "address.label")), number_label, street)) return null;
+    return { number_label, number: numOr(val(id, "address.number")), street, ...at };
   };
   // A coarse grid over the address points, for the neighbour search.
   const cell = NEIGHBOUR_M;
@@ -1533,6 +1555,20 @@ async function currentLinks(sql: Sql, townId: string) {
 }
 
 /** A digest of the town's active links, so a resolve after new links re-derives. */
+/** What retractions and erasures stand now. Empty when there are none, so a town without any keeps its fingerprint. */
+async function withdrawalsFingerprint(sql: Sql, townId: string): Promise<string> {
+  const [r] = await sql<{ h: string | null; g: string | null }[]>`
+    SELECT (SELECT md5(string_agg(x.claim_id::text || ':' || x.retracted_seq::text, ',' ORDER BY x.claim_id))
+        FROM claim_retractions x JOIN claims c ON c.id = x.claim_id
+        JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+        LEFT JOIN pack_versions xv ON xv.id = x.pack_version_id
+        LEFT JOIN packs xp ON xp.id = xv.pack_id
+        WHERE xp.name IS NULL OR xp.name NOT IN (${SEEDER_DERIVED}, ${SEEDER_ESTIMATES})) AS h,
+      (SELECT md5(string_agg(d.value_hmac || d.scope_rule || d.erased_at::text, ',' ORDER BY d.value_hmac, d.scope_rule))
+        FROM claim_redactions d WHERE d.town_id = ${townId}) AS g`;
+  return r?.h || r?.g ? `${r.h ?? ""}|${r.g ?? ""}` : "";
+}
+
 async function linksFingerprint(sql: Sql, townId: string): Promise<string> {
   const [r] = await sql<{ h: string | null }[]>`
     SELECT md5(string_agg(l.from_entity_id::text || l.to_entity_id::text || l.rel, ',' ORDER BY l.from_entity_id, l.to_entity_id, l.rel)) AS h

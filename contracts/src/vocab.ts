@@ -60,7 +60,8 @@ export type Redistribution = (typeof REDISTRIBUTION)[number];
 export const RELEASE_STATUS = ["built", "live", "superseded", "rolled_back"] as const;
 export type ReleaseStatus = (typeof RELEASE_STATUS)[number];
 
-export const RESTRICTION_KINDS = ["detail_cap", "no_evidence"] as const;
+/** `hidden`: published nowhere. `detail_cap`: public-record massing only. When several apply, hidden wins. */
+export const RESTRICTION_KINDS = ["hidden", "detail_cap", "no_evidence"] as const;
 export type RestrictionKind = (typeof RESTRICTION_KINDS)[number];
 
 /** Render recipes the engine ships. A layer names one; a new look is a new recipe (code, reviewed). */

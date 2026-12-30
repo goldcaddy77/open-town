@@ -15,18 +15,25 @@
 //                                             collapse duplicate claim, outline and link rows into intervals and
 //                                             backfill the world events; back the database up first
 //   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
+//   opentown retract --town ID --claim ID... --reason R   close claims at a new world event; the past keeps them
+//   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)
+//                  --reason R [--out FILE]   delete a fact and all derived from it for good; keeps only a keyed
+//                                            hash; writes {"hashes": [...]}, the blobs to purge, to FILE or stdout
 //   opentown card-accounts --town ID --out FILE   the property-card accounts of the published areas
 //   opentown build-site --out DIR             all of the above into DIR, plus the site shell
 //
 // Environment: DATABASE_URL (required), OPENTOWN_PACK_DIRS (extra pack directories, separated by
 // ":"), ARTIFACT_STORE_URL (file:///path or s3://bucket/prefix), OPENTOWN_CACHE_DIR (optional cache
-// of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site).
+// of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site),
+// OPENTOWN_REDACTION_KEY (the HMAC secret for erasures; needed once a town has any),
+// OPENTOWN_HIGH_WATER_SEQ (a floor for new world event numbers, for a database restored from a backup).
 import { writeFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { parseRemaps, runBackfill } from "./backfill";
 import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
 import { connect, provision } from "./db";
 import { cleanEstimates } from "./estimate-cleanup";
+import { type EraseTarget, eraseTarget, purgeManifest, retractClaims } from "./privacy";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
@@ -217,6 +224,63 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "retract": {
+      const only = arg(all, "--town");
+      const reason = arg(all, "--reason");
+      const claimIds = args_(all, "--claim");
+      if (!only || !reason || !claimIds.length)
+        throw new Error("usage: opentown retract --town ID --claim ID... --reason TEXT");
+      const sql = connect(databaseUrl());
+      try {
+        const [t] = await towns(sql, only);
+        console.log(JSON.stringify(await retractClaims(sql, { townId: t!, claimIds, reason })));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "erase": {
+      const only = arg(all, "--town");
+      const reason = arg(all, "--reason");
+      const out = arg(all, "--out");
+      const claim = arg(all, "--claim");
+      const claimKey = arg(all, "--claim-key");
+      const value = arg(all, "--value");
+      const address = arg(all, "--address");
+      const alias = arg(all, "--alias");
+      let target: EraseTarget | undefined;
+      if ([claim, claimKey, address, alias].filter((x) => x !== undefined).length > 1)
+        throw new Error("give one target: --claim, --claim-key with --value, --address or --alias");
+      if (claim) target = { kind: "claim", claimId: claim };
+      else if (claimKey && value !== undefined)
+        target = { kind: "claim_key", key: claimKey, value: JSON.parse(value) };
+      else if (address) target = { kind: "address", address };
+      else if (alias && alias.indexOf(":") > 0 && alias.indexOf(":") < alias.length - 1)
+        target = {
+          kind: "alias",
+          namespace: alias.slice(0, alias.indexOf(":")),
+          externalId: alias.slice(alias.indexOf(":") + 1),
+        };
+      if (!only || !reason || !target)
+        throw new Error(
+          "usage: opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID) --reason TEXT [--out FILE]",
+        );
+      const sql = connect(databaseUrl());
+      try {
+        const [t] = await towns(sql, only);
+        const r = await eraseTarget(sql, { townId: t!, target, reason });
+        log(
+          `erased ${r.claims} claims, ${r.geometryClaims} outlines, ${r.links} links; ${r.hashes.length} published blobs to purge`,
+        );
+        log("resolve and publish next, then purge the listed blobs from the live site");
+        const text = purgeManifest(r.hashes);
+        if (out) writeFileSync(resolvePath(out), text);
+        else process.stdout.write(text);
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
     case "card-accounts": {
       const out = arg(all, "--out");
       const only = arg(all, "--town");
@@ -252,7 +316,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | sync | resolve | flagged | publish | clean-estimates | backfill-intervals | revoke | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | sync | resolve | flagged | publish | clean-estimates | backfill-intervals | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

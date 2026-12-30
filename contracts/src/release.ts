@@ -122,7 +122,13 @@ export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 
 /** `live.json`: the one mutable file per town, pointing at its live release manifest. */
 export const LivePointer = z.union([
-  z.object({ town: z.string(), seq: z.number().int(), manifest: BlobRef }),
+  z.object({
+    town: z.string(),
+    seq: z.number().int(),
+    manifest: BlobRef,
+    /** The highest world event number this release published. */
+    high_water_seq: z.number().int().optional(),
+  }),
   /** The town has no published area any more: nothing is served for it. */
   z.object({ town: z.string(), withdrawn: z.literal(true) }),
 ]);

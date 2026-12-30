@@ -20,8 +20,18 @@ import {
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import type { Sql } from "../db";
-import { claimOpen, geometryOpen } from "../db/intervals";
+import { claimOpen, envHighWaterSeq, geometryOpen } from "../db/intervals";
 import { isStreetThing } from "../estimators/road-place";
+import {
+  type ArtifactKind,
+  applyPrivacyFirewall,
+  type EmittedBlob,
+  loadPrivacyPolicy,
+  loadRedactor,
+  MASSING,
+  recordArtifactEntities,
+  runCanaryScan,
+} from "../privacy";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
@@ -100,9 +110,6 @@ interface LayerRow {
   render: ReleaseLayer["render"];
   inspect: ReleaseLayer["inspect"];
 }
-
-/** Keys an entity under a detail cap keeps: its public-record massing, nothing estimated or contributed. */
-const MASSING = /^height\./;
 
 interface SourceRow {
   key: string;
@@ -207,6 +214,12 @@ export async function publishTown(
     SELECT key, label, value_type, unit, public FROM attribute_defs`;
   // The plan and description claims are read here too: makeHouse takes them out before anything is written.
   const publicKeys = new Set(attrs.filter((a) => a.public).map((a) => a.key));
+  // What may not be published: read once, applied while choosing and again to every file before it is written.
+  // A town with redactions needs the redaction key here, and stops with a clear message without it.
+  const policy = await loadPrivacyPolicy(sql, townId);
+  const redactor = await loadRedactor(sql, townId, {
+    namespaces: [...new Set(sources.map((s) => s.key as string))],
+  });
 
   const areaRows = await sql`SELECT * FROM coverage_areas WHERE town_id = ${townId} AND published
     AND pack_version_id IN ${sql(versionIds)} ORDER BY is_default DESC, slug`;
@@ -284,18 +297,19 @@ export async function publishTown(
       }
       // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
       // so a walk ends where the published area ends.
-      const rows = await sql<
-        {
-          id: string;
-          stable_key: string;
-          geom: string;
-          flags: unknown;
-          method: string;
-          confidence: string;
-          source_key: string | null;
-          inside: boolean;
-        }[]
-      >`
+      const rows = (
+        await sql<
+          {
+            id: string;
+            stable_key: string;
+            geom: string;
+            flags: unknown;
+            method: string;
+            confidence: string;
+            source_key: string | null;
+            inside: boolean;
+          }[]
+        >`
         SELECT e.id, e.stable_key, rg.flags, rg.method, rg.confidence, rg.source_key,
           ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom,
           (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
@@ -311,7 +325,8 @@ export async function publishTown(
             WHERE w.entity_id = e.id AND w.key = 'wire.spans' AND jsonb_typeof(w.value) = 'object'
               AND k LIKE 'building:%'
               AND substring(k from '^building:(.*):[^:]*$') = ANY(${[...areaBuildings]}::text[])))
-        ORDER BY e.stable_key`;
+        ORDER BY e.stable_key`
+      ).filter((r) => !policy.hidden.has(r.id));
       perLayer[l.key] = rows.length;
       if (!rows.length) continue;
       // A home's street: the line cut to the area, plus the stretch each walk end asks for, in one geometry.
@@ -345,7 +360,7 @@ export async function publishTown(
         seen_on: string | null;
         entries: Record<string, EntryProvenance> | null;
       }[] = [];
-      const capped = new Set<string>();
+      const capped = policy.capped;
       // Chunked: a town can hold more wired poles than one statement can bind.
       for (let i = 0; i < ids.length; i += 5000) {
         const part = ids.slice(i, i + 5000);
@@ -355,8 +370,6 @@ export async function publishTown(
               CASE WHEN r.method = 'seen' THEN to_char(c.as_of, 'YYYY-MM-DD') END AS seen_on
             FROM resolved r JOIN claims c ON c.id = r.claim_id WHERE r.entity_id IN ${sql(part)} ORDER BY r.key`),
         );
-        for (const r of await sql`SELECT entity_id FROM entity_restrictions WHERE active AND kind = 'detail_cap' AND entity_id IN ${sql(part)}`)
-          capped.add(r.entity_id as string);
       }
       const byEntity = new Map<string, (typeof vals)[number][]>();
       for (const v of vals) {
@@ -568,11 +581,17 @@ export async function publishTown(
   if (!areas.some((a) => a.default)) areas[0]!.default = true;
 
   let bytes = 0;
-  const put = async (obj: unknown) => {
-    const text = JSON.stringify(obj);
+  // Nothing is written until every file has passed the canary scan: each goes through the firewall here
+  // and waits in memory.
+  const emitted = new Map<string, EmittedBlob>();
+  const put = async (obj: unknown, kind: ArtifactKind = "live", entityIds?: string[]) => {
+    const text = JSON.stringify(applyPrivacyFirewall(policy, obj));
     const h = sha256(text);
-    await store.put(`data/blobs/${h}.json`, text, "application/json");
-    bytes += text.length;
+    const seen = emitted.get(h);
+    if (!seen) {
+      emitted.set(h, { kind, hash: h, text, ...(entityIds?.length ? { entityIds: [...entityIds] } : {}) });
+      bytes += text.length;
+    } else if (entityIds?.length) seen.entityIds = [...new Set([...(seen.entityIds ?? []), ...entityIds])];
     return { url: `blobs/${h}.json`, sha256: h, bytes: text.length };
   };
   // The roads drawn off their recorded line, whole, in local metres: the finished houses' aprons follow them.
@@ -623,7 +642,10 @@ export async function publishTown(
           );
           rest.drive = { ...rest.drive, apron_m: apron };
         }
-        f.properties["house.model"] = { ...rest, mesh: await put({ glb }) };
+        f.properties["house.model"] = {
+          ...rest,
+          mesh: await put({ glb }, "mesh", [f.properties._id as string]),
+        };
       } catch (e) {
         throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);
       }
@@ -654,8 +676,8 @@ export async function publishTown(
   )) {
     const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };
     for (const [lk, features] of [...(chunks.get(cid) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
-      const chunk: Chunk = { type: "FeatureCollection", layer: lk, features };
-      entry.layers[lk] = { ...(await put(chunk)), count: features.length };
+      const chunk = applyPrivacyFirewall(policy, { type: "FeatureCollection", layer: lk, features } as Chunk);
+      entry.layers[lk] = { ...(await put(chunk, "live")), count: chunk.features.length };
     }
     const g = ground?.chunks.get(cid);
     if (g) entry.ground = await put(g);
@@ -735,18 +757,29 @@ export async function publishTown(
       }),
     },
   });
-  const ref = await put(manifest);
+  const ref = await put(manifest, "manifest");
+  // The highest world event number this release carries: the floor every later allocation stays above,
+  // taken also from OPENTOWN_HIGH_WATER_SEQ when the database was restored from an older backup.
+  const [{ hw }] = (await sql`SELECT GREATEST(
+      (SELECT max(seq) FROM world_events WHERE town_id = ${townId}),
+      (SELECT max(high_water_seq) FROM releases),
+      ${envHighWaterSeq()}::bigint, 0)::text AS hw`) as unknown as [{ hw: string }];
+  // Last gate before anything is written or flipped: no hidden entity and no erased value in any file.
+  const blobs = [...emitted.values()];
+  runCanaryScan(blobs, { hiddenIds: policy.hidden, redactor });
+  for (const b of blobs) await store.put(`data/blobs/${b.hash}.json`, b.text, "application/json");
   await sql.begin(async (tx) => {
     await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
-    await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status)
-      VALUES (${releaseId}, ${townId}, ${seq}, ${run.id}, ${RELEASE_SCHEMA}, ${ref.sha256}, ${ref.url}, 'live')`;
+    await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status, high_water_seq)
+      VALUES (${releaseId}, ${townId}, ${seq}, ${run.id}, ${RELEASE_SCHEMA}, ${ref.sha256}, ${ref.url}, 'live', ${hw}::bigint)`;
+    await recordArtifactEntities(tx as unknown as Sql, townId, blobs, hw);
     for (const v of versions)
       await tx`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${releaseId}, ${v.id}, ${v.precedence})`;
     await tx`UPDATE towns SET live_release_id = ${releaseId}, status = 'published' WHERE id = ${townId}`;
   });
   await store.put(
     `data/${town.slug}/live.json`,
-    JSON.stringify({ town: town.slug, seq, manifest: ref }),
+    JSON.stringify({ town: town.slug, seq, manifest: ref, high_water_seq: Number(hw) }),
     "application/json",
   );
   return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes };

@@ -149,9 +149,23 @@ export const WORLD_EVENT_KINDS = [
 ] as const;
 export type WorldEventKind = (typeof WORLD_EVENT_KINDS)[number];
 
-/** The next seq, above `floor` (a town's high-water mark) when one is given. Never goes backwards. */
+/**
+ * The next seq, above `floor` (a town's high-water mark) when one is given, above the highest number
+ * any release published (the database function reads it), and above OPENTOWN_HIGH_WATER_SEQ when set,
+ * so a database restored from a backup never reissues a number the live site already carries.
+ */
+/** OPENTOWN_HIGH_WATER_SEQ as a whole number, or null when unset or empty. */
+export function envHighWaterSeq(): string | null {
+  const env = process.env.OPENTOWN_HIGH_WATER_SEQ?.trim() || null;
+  if (env && !/^\d+$/.test(env)) throw new Error("OPENTOWN_HIGH_WATER_SEQ must be a whole number");
+  return env;
+}
+
 export async function allocateSeq(sql: Sql, floor?: Seq | null): Promise<Seq> {
-  const [r] = await sql<{ s: string }[]>`SELECT opentown_alloc_seq(${floor ?? null}::bigint)::text AS s`;
+  const env = envHighWaterSeq();
+  const [r] = await sql<
+    { s: string }[]
+  >`SELECT opentown_alloc_seq(GREATEST(${floor ?? null}::bigint, ${env ?? null}::bigint))::text AS s`;
   return r!.s;
 }
 
