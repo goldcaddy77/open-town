@@ -143,7 +143,11 @@ function textureDescs(
     if (!(t instanceof THREE.Texture) || seen.has(t)) return;
     seen.add(t);
     const raw =
-      t instanceof THREE.CubeTexture ? (Array.isArray(t.image) ? (t.image as unknown[])[0] : undefined) : t.image;
+      t instanceof THREE.CubeTexture
+        ? Array.isArray(t.image)
+          ? (t.image as unknown[])[0]
+          : undefined
+        : t.image;
     const img = (raw ?? {}) as { width?: number; height?: number; depth?: number };
     out.push({
       width: img.width ?? Number.NaN,
@@ -886,7 +890,8 @@ export async function createViewer(opts: ViewerOptions) {
       if (perf) {
         // Frame times count only while moving, and not across a pause where nothing was drawn.
         // A sample needs the tick before to have been drawn while moving too, so a stop or a start never counts.
-        if (moving && wasMoving && lastDrawMs !== null && !drewTwice) samples.push({ at: now, ms: now - lastDrawMs });
+        if (moving && wasMoving && lastDrawMs !== null && !drewTwice)
+          samples.push({ at: now, ms: now - lastDrawMs });
         lastDrawMs = now;
         while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
       }
