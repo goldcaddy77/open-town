@@ -10,6 +10,7 @@ import type { PickedPart } from "../feature";
 import { buildHouse, type HouseBuilt } from "../house/build";
 import { snapBearing } from "../house/frame";
 import { Mesher } from "../house/mesh";
+import { buildModels, type PlacedModel } from "../house/model";
 import { roofOverride } from "../house/roof";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import type { Level } from "../scene/geometry";
@@ -89,8 +90,17 @@ export const building = defineRecipe({
     const owners: number[] = [];
     const solids: Solid[] = [];
     const houses: LevelledHouse[] = [];
+    const models: PlacedModel[] = [];
     features.forEach((f, i) => {
       const p = f.properties;
+      const model = ctx.models?.get(p._id);
+      if (model) {
+        const [e, n] = ctx.frame.toLocal(model.spec.at[0], model.spec.at[1], 0);
+        models.push({ owner: i, model, ground: (ctx.baseHeight ?? ctx.groundHeight)(e, n) });
+        // The walker still stops at the town's outline of it.
+        for (const ring of ringsOf(f, ctx.frame)) if (ring.length >= 4) solids.push({ id: p._id, ring });
+        return;
+      }
       const base = num(f, spec, "base", "height.base_elevation_m") ?? 0;
       const top = num(f, spec, "top", "height.top_elevation_m");
       const eave = num(f, spec, "eave", "height.eave_elevation_m");
@@ -212,7 +222,9 @@ export const building = defineRecipe({
     root.add(group);
     const homes = features
       .map((f, owner) => ({ f, owner }))
-      .filter(({ f }) => f.properties["structure.kind"] !== "outbuilding");
+      .filter(
+        ({ f }) => f.properties["structure.kind"] !== "outbuilding" && !ctx.models?.has(f.properties._id),
+      );
     for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower, ctx.groundHeight)) {
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
@@ -221,6 +233,11 @@ export const building = defineRecipe({
       const levels = new HouseLevels(houses, houseMaterial(), ctx.lowPower);
       root.add(levels);
       pickables.push(...levels.pickables());
+    }
+    if (models.length) {
+      const drawn = buildModels(models, ctx.frame);
+      root.add(drawn.object);
+      pickables.push(...drawn.pickables);
     }
     return { object: root, pickables, features, solids };
   },

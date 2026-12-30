@@ -11,6 +11,7 @@ import type { HouseLod } from "./compiler/read";
 import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
+import { type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
 import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
@@ -59,6 +60,16 @@ function fnv(s: string): number {
 
 export async function createViewer(opts: ViewerOptions) {
   const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
+  const models = new Map<string, LoadedModel>();
+  await Promise.all(
+    [...loaded.models].map(async ([id, { spec, glb }]) => {
+      try {
+        models.set(id, await readModel(spec, glb));
+      } catch (e) {
+        console.warn("a house model could not be read, so its building keeps its estimated shape", e);
+      }
+    }),
+  );
   // Building time counts from when the data has arrived, not from the request.
   const t0 = performance.now();
   const { manifest, area } = loaded;
@@ -151,6 +162,15 @@ export async function createViewer(opts: ViewerOptions) {
   const roadLines = manifest.layers
     .filter((l) => l.render?.recipe === "ribbon")
     .flatMap((l) => (loaded.layers.get(l.key) ?? []).flatMap((f) => linesOf(f, frame)));
+  const modelDrives = [...models.values()].flatMap((m) => modelDrive(m.spec, frame) ?? []);
+  // A model brings its own drive and trees: the town's copy of one is not drawn a second time.
+  const doubled = modelDoubles(models.values(), frame);
+  if (models.size)
+    for (const l of manifest.layers)
+      loaded.layers.set(
+        l.key,
+        (loaded.layers.get(l.key) ?? []).filter((f) => !doubled(l.entity_kind, f)),
+      );
   const drivewayPlans = manifest.layers
     .filter((l) => l.entity_kind === "driveway")
     .flatMap((l) => loaded.layers.get(l.key) ?? [])
@@ -163,7 +183,9 @@ export async function createViewer(opts: ViewerOptions) {
         ),
       ),
     );
-  const groundModel = new Ground({ cuts: drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])) });
+  const groundModel = new Ground({
+    cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
+  });
   const half = radius + 450;
   const gm = groundModel.mesh(
     [cx - half, cn - half],
@@ -212,7 +234,8 @@ export async function createViewer(opts: ViewerOptions) {
     lowPower,
     groundHeight: (e: number, n: number) => groundModel.height(e, n),
     baseHeight: (e: number, n: number) => groundModel.baseHeight(e, n),
-    driveways: drivewayPlans.map((p) => p.ring),
+    driveways: [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)],
+    models,
   };
   for (const layer of manifest.layers) {
     const features = loaded.layers.get(layer.key) ?? [];

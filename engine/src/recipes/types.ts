@@ -4,6 +4,7 @@
 import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
 import type * as THREE from "three";
 import type { PickedPart } from "../feature";
+import type { LoadedModel } from "../house/model";
 
 export interface RecipeContext {
   frame: Projector;
@@ -20,6 +21,8 @@ export interface RecipeContext {
   baseHeight?(e: number, n: number): number;
   /** Driveway outlines in local metres: a road's curb drops where one crosses it. */
   driveways?: readonly (readonly (readonly [number, number])[])[];
+  /** Finished house models by feature id: each is drawn instead of its building's estimated shape. */
+  models?: ReadonlyMap<string, LoadedModel>;
 }
 
 /** A footprint the walker cannot enter, as a ring in local metres. */

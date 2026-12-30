@@ -1,6 +1,8 @@
 // Loads a town's live release: the pointer, the manifest, then the chunks of one area.
 import {
+  bytesOfBase64,
   type Chunk,
+  HouseModel,
   type LivePointer,
   type ReleaseArea,
   type ReleaseManifest,
@@ -12,6 +14,8 @@ export interface LoadedArea {
   area: ReleaseArea;
   /** Features by layer key, across the area's chunks. */
   layers: Map<string, Chunk["features"]>;
+  /** Finished house models by feature id, with their GLB files. */
+  models: Map<string, { spec: HouseModel; glb: ArrayBuffer }>;
   bytes: number;
 }
 
@@ -45,7 +49,7 @@ export async function loadTown(
   for (let attempt = 0; ; attempt++) {
     try {
       // Each retry starts again from live.json, so a pointer that moved in between is followed.
-      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0);
+      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, attempt >= waits.length);
     } catch (e) {
       if (e instanceof Withdrawn || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
@@ -59,6 +63,7 @@ async function loadOnce(
   areaSlug: string | null | undefined,
   fetcher: typeof fetch,
   reload: boolean,
+  last: boolean,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
@@ -87,7 +92,24 @@ async function loadOnce(
       );
   }
   await Promise.all(jobs);
+  const models: LoadedArea["models"] = new Map();
+  await Promise.all(
+    [...layers.values()].flat().map(async (f) => {
+      const raw = f.properties["house.model"];
+      if (!raw) return;
+      try {
+        const spec = HouseModel.parse(raw);
+        const file = await getJson<{ glb: string }>(new URL(spec.mesh.url, base).href, fetcher, reload);
+        bytes += file.bytes;
+        models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
+      } catch (e) {
+        // Tried again with the town; at the last try the building keeps its estimated shape.
+        if (!last) throw e;
+        console.warn("a house model did not load", e);
+      }
+    }),
+  );
   // Chunks arrive in any order; sort so the scene is built the same way every time.
   for (const list of layers.values()) list.sort((a, b) => (a.properties._id < b.properties._id ? -1 : 1));
-  return { manifest, area, layers, bytes };
+  return { manifest, area, layers, models, bytes };
 }

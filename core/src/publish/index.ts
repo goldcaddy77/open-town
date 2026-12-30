@@ -13,6 +13,7 @@ import {
   type ReleaseArea,
   type ReleaseLayer,
   ReleaseManifest,
+  readModelClaim,
   type Where,
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
@@ -402,6 +403,17 @@ export async function publishTown(
     bytes += text.length;
     return { url: `blobs/${h}.json`, sha256: h, bytes: text.length };
   };
+  // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
+  for (const byLayer of chunks.values())
+    for (const f of [...byLayer.values()].flat()) {
+      if (!f.properties["house.model"]) continue;
+      try {
+        const { glb, ...rest } = readModelClaim(f.properties["house.model"]);
+        f.properties["house.model"] = { ...rest, mesh: await put({ glb }) };
+      } catch (e) {
+        throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);
+      }
+    }
   const index: ChunkIndex[] = [];
   for (const [cid, byLayer] of [...chunks].sort(([a], [b]) => a.localeCompare(b))) {
     const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };

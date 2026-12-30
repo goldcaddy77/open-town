@@ -73,3 +73,33 @@ describe("loadTown retries", () => {
     expect(calls.length).toBe(1);
   });
 });
+
+describe("house models", () => {
+  const spec = {
+    v: 1,
+    at: [0, 0],
+    front_bearing_deg: 0,
+    finishes: {},
+    mesh: { url: "blobs/model.json", sha256: "0".repeat(64), bytes: 1 },
+  };
+  const withModel = { features: [{ properties: { _id: "b1", "house.model": spec } }] };
+  /** The town loads; the model's file answers `missing` times with nothing. */
+  const town = (missing: number) =>
+    (async (url: string) => {
+      if (url.endsWith("live.json")) return json(pointer);
+      if (url.endsWith("m.json")) return json(manifest);
+      if (url.endsWith("c1.json")) return json(withModel);
+      return missing-- > 0 ? new Response("", { status: 404 }) : json({ glb: btoa("mesh") });
+    }) as unknown as typeof fetch;
+
+  test("a model's file comes with the town, tried again like any other file", async () => {
+    const r = await loadTown(BASE, "t", null, town(1), [1, 1], nap);
+    expect(new TextDecoder().decode(r.models.get("b1")!.glb)).toBe("mesh");
+  });
+
+  test("a model that never loads costs the town nothing but the model", async () => {
+    const r = await loadTown(BASE, "t", null, town(99), [1, 1], nap);
+    expect(r.models.size).toBe(0);
+    expect(r.layers.get("buildings")).toHaveLength(1);
+  });
+});
