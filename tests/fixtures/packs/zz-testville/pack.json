@@ -48,6 +48,7 @@
         { "rel": "contains", "to_kind": "address", "contains": true },
         { "rel": "has_record", "to_kind": "home", "match": "parcel.loc_id" },
         { "rel": "contains", "to_kind": "card", "contains": true },
+        { "rel": "contains", "to_kind": "roof_scan", "contains": true },
         { "rel": "on_parcel", "to_kind": "parcel", "match": "parcel.loc_id" }
       ],
       "render": { "recipe": "building" },
