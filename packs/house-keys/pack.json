@@ -1,6 +1,6 @@
 {
   "name": "house-keys",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "House description keys",
@@ -12,6 +12,8 @@
     { "key": "plan.mirror", "type": "json", "merge": "by_entry", "public": false, "label": "Plan is mirrored", "description": "Per home: whether it is the mirror image of its plan." },
     { "key": "plan.size", "type": "json", "public": false, "label": "House plan size", "description": "Scope (home or building), width and depth in metres." },
     { "key": "house", "type": "json", "label": "House", "description": "The composed description: homes, parts with provenance, issues." },
-    { "key": "house.model", "type": "json", "label": "House model", "description": "A finished mesh that stands in for the building's estimated shape (contracts/src/model.ts, docs/house-models.md)." }
+    { "key": "house.model", "type": "json", "label": "House model", "description": "A finished mesh that stands in for the building's estimated shape (contracts/src/model.ts, docs/house-models.md)." },
+    { "key": "house.plan", "type": "json", "label": "House plan", "description": "The shape a house is made from (engine/src/compiler/plan.ts). Used at publish; never in the release (docs/house-compiler.md)." },
+    { "key": "house.description", "type": "json", "label": "House description", "description": "One house on a house plan, where it stands, and whether it is approved to replace a finished file (contracts/src/house.ts HouseMade). Used at publish; never in the release." }
   ]
 }

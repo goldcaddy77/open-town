@@ -1,0 +1,39 @@
+{
+ "v": 1,
+ "plan": "duplex",
+ "storey_m": 2.8,
+ "floor_m": 0.25,
+ "roof_pitch_deg": 30,
+ "finish": {
+  "wall": "#d8d0bd",
+  "wall2": "#8f7f68",
+  "trim": "#f5f2ea",
+  "roof": "#4b4e53",
+  "door": "#7a2e2a",
+  "shutter": "#2f4a3a",
+  "foundation": "#8c8a86",
+  "porch": "#7b6a58",
+  "fence": "#f4f2ec",
+  "stone": "#8c8a86",
+  "block": "#a3a39e",
+  "light": "#fff1c4",
+  "walk": "#b9b6ae",
+  "drive": "#6b6b6b"
+ },
+ "pattern": {
+  "wall": "clapboard",
+  "wall2": "shake",
+  "roof": "shingle",
+  "shutter": "louver",
+  "foundation": "fieldstone",
+  "stone": "fieldstone",
+  "block": "block",
+  "walk": "paver",
+  "drive": "asphalt"
+ },
+ "trees": {
+  "leaf": "#4f7a3c",
+  "trunk": "#5a4632"
+ },
+ "hedge": "#3f6a35"
+}

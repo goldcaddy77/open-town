@@ -7,7 +7,14 @@
 import { createBoxBlockTopology } from "../../pascal/core/schema/nodes/block";
 import { cutAtHeights, FINISHES, type FinishName, type Mesh, MeshBuilder, type V3 } from "./mesh";
 import { buildPascal, type PascalNode } from "./pascal";
-import { type Description, type Plan, readDescription, readPlan, type CompilerSide as Side } from "./plan";
+import {
+  type Description,
+  type Plan,
+  readDescription,
+  readPlan,
+  SIDES,
+  type CompilerSide as Side,
+} from "./plan";
 
 type Block = Plan["blocks"][number];
 
@@ -20,7 +27,16 @@ const FARTHEST = 3;
 export type Palette = Record<FinishName, string>;
 
 export function paletteOf(d: Description): Palette {
+  const f = d.finish;
   return {
+    wall2: f.wall2 ?? f.wall,
+    stone: f.stone,
+    block: f.block,
+    shutter: f.shutter ?? f.trim,
+    light: f.light,
+    walk: f.walk,
+    hedge: d.hedge ?? d.trees.leaf,
+    drive: f.drive,
     wall: d.finish.wall,
     trim: d.finish.trim,
     roof: d.finish.roof,
@@ -64,6 +80,12 @@ const at = (w: Wall, s: number, y: number, off = 0): V3 => [
   y,
   w.o[1] + w.t[1] * s + w.n[1] * off,
 ];
+
+/** What the ground storey, the upper storeys and the gable ends of a block are finished in. */
+const wallsOf = (b: Block) => {
+  const upper = b.upper ?? b.base;
+  return { ground: b.base, upper, gable: b.gable ?? upper };
+};
 
 /** Walls rise to here (eave level) above the ground. */
 const eaveY = (b: Block, d: Description) => d.floor_m + b.storeys * d.storey_m;
@@ -257,6 +279,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
       ),
       blockRole(blk, "foundation", {}, FAR),
     );
+    const finishes = wallsOf(blk);
 
     // Each wall runs round the footprint with its outer face on the edge, and meets its neighbours at the corners.
     const inset = wallThickness / 2;
@@ -269,6 +292,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
       ];
       for (let k = 0; k < blk.storeys; k++) {
         const id = `wall_${b}_${side}_${k}`;
+        const f = k === 0 ? finishes.ground : finishes.upper;
         add(
           {
             type: "wall",
@@ -277,7 +301,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
             start: from(inset),
             end: from(w.len - inset),
             thickness: wallThickness,
-            slots: paint({ a: "wall", b: "wall", edge: "wall" }),
+            slots: paint({ a: f, b: f, edge: f }),
           },
           blockRole(blk, "wall", { a: MIDDLE, edge: MIDDLE }),
         );
@@ -304,8 +328,8 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           position: [blk.x + blk.w / 2, 0, blk.z + blk.d / 2],
           topMaterialPreset: "scene:roof",
           edgeMaterialPreset: "scene:trim",
-          wallMaterialPreset: "scene:wall",
-          heelMaterialPreset: "scene:wall",
+          wallMaterialPreset: `scene:${finishes.gable}`,
+          heelMaterialPreset: `scene:${finishes.gable}`,
         },
         role,
       );
@@ -328,14 +352,71 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           fascia: !flat && !far,
           fasciaMaterialPreset: "scene:trim",
           // Gable ends are siding, not trim.
-          gableLeftMaterialPreset: "scene:wall",
-          gableRightMaterialPreset: "scene:wall",
+          gableLeftMaterialPreset: `scene:${finishes.gable}`,
+          gableRightMaterialPreset: `scene:${finishes.gable}`,
         },
         role,
       );
+      // A smaller gable cutting across this roof: a second segment on the same roof, turned a quarter. The far
+      // version of it is a wedge (below), because a second cut roof costs far more than a far house may have.
+      if (far) return;
+      for (const g of plan.cross_gables.filter((x) => x.block === blk.id)) {
+        const w = wallOf(blk, g.side);
+        const slopes = turned ? ["left", "right"] : ["front", "back"];
+        if (flat || !slopes.includes(g.side))
+          throw new Error(`${g.id}: the ${g.side} of ${blk.id} is not a sloping side of its roof`);
+        const reach = g.reach * (turned ? blk.w : blk.d);
+        if (reach <= wallThickness) throw new Error(`${g.id}: reaches no further than a wall is thick`);
+        const centre = at(w, g.at * w.len, 0, -reach / 2);
+        add(
+          {
+            type: "roof-segment",
+            id: `rseg_${b}_${sanitize(g.id)}`,
+            parentId: id,
+            roofType: "gable",
+            position: [centre[0] - (blk.x + blk.w / 2), 0, centre[2] - (blk.z + blk.d / 2)],
+            // The gable-end wall stands flush with the outer face: its outer face is half (width + wall) from the centre.
+            width: reach - wallThickness,
+            depth: g.w,
+            wallThickness,
+            wallHeight: 0,
+            rotation: (turned ? 0 : Math.PI / 2) + (g.side === "front" || g.side === "left" ? 0 : Math.PI),
+            pitch: d.roof_pitch_deg,
+            overhang,
+            gableOverhang: overhang,
+            fascia: true,
+            fasciaMaterialPreset: "scene:trim",
+            gableLeftMaterialPreset: `scene:${finishes.gable}`,
+            gableRightMaterialPreset: `scene:${finishes.gable}`,
+          },
+          { kind: "cross_gable", source: g.id, until: {}, rest: MIDDLE },
+        );
+      }
     };
     roofNodes(roof, false);
     roofNodes(`${roof}_far`, true);
+    for (const g of plan.cross_gables.filter((x) => x.block === blk.id)) {
+      const w = wallOf(blk, g.side);
+      const reach = g.reach * (turned ? blk.w : blk.d);
+      const rise = (g.w / 2) * Math.tan((d.roof_pitch_deg * Math.PI) / 180);
+      add(
+        prism(
+          `block_${b}_${sanitize(g.id)}_far`,
+          ground,
+          at(w, g.at * w.len, eaveY(blk, d), -reach / 2),
+          [
+            [-g.w / 2, 0],
+            [g.w / 2, 0],
+            [0, rise],
+          ],
+          reach,
+          "roof",
+          // The wedge's length runs along x: turned to lie along the wall's outward direction.
+          turnAlong(w.n),
+        ),
+        { kind: "cross_gable_far", source: g.id, until: {}, rest: FAR, from: FAR },
+      );
+    }
     // The far version has no holes cut in its walls: a plain shell, with each opening laid on it as a thin box.
     add(
       box(
@@ -343,7 +424,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
         ground,
         [blk.x + blk.w / 2, 0, blk.z + blk.d / 2],
         [blk.w, eaveY(blk, d), blk.d],
-        "wall",
+        finishes.ground,
       ),
       {
         kind: "wall_far",
@@ -403,9 +484,28 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           type: "window",
           id: `window_${sanitize(o.id)}`,
           ...common,
-          slots: paint({ frame: "trim", glass: "glass", sill: "trim", shutters: "trim" }),
+          ...(o.grid
+            ? {
+                columnRatios: Array.from({ length: o.grid.cols }, () => 1),
+                rowRatios: Array.from({ length: o.grid.rows }, () => 1),
+              }
+            : {}),
+          ...(o.shutters === "none" ? {} : { shutters: o.shutters, shutterWidth: o.w * 0.4 }),
+          ...(o.casing ? { casingFaceA: true, casingWidth: 0.09 } : {}),
+          slots: paint({
+            frame: "trim",
+            glass: "glass",
+            sill: "trim",
+            shutters: "shutter",
+            "casing-a": "trim",
+          }),
         },
-        { kind: "window", source: o.id, until: { glass: MIDDLE, frame: MIDDLE }, rest: NEAR },
+        {
+          kind: "window",
+          source: o.id,
+          until: { glass: MIDDLE, frame: MIDDLE, "casing-a": MIDDLE },
+          rest: NEAR,
+        },
       );
     } else {
       add(
@@ -413,22 +513,28 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           type: "door",
           id: `door_${sanitize(o.id)}`,
           ...common,
+          ...(o.casing ? { casingFaceA: true, casingWidth: 0.09 } : {}),
           ...(o.kind === "garage_door"
-            ? { doorCategory: "garage" as const, doorType: "garage-sectional" as const, handle: false }
-            : // A flush leaf: raised panels would cost the far version more than it can spare.
-              { segments: [{ type: "panel" as const, heightRatio: 1, panelDepth: 0 }] }),
+            ? {
+                garagePanelCount: o.panels || 4,
+                doorCategory: "garage" as const,
+                doorType: "garage-sectional" as const,
+                handle: false,
+              }
+            : { segments: doorSegments(o.panels) }),
           slots: paint({
             panel: o.kind === "door" ? "door" : "garage",
             frame: "trim",
             glass: "glass",
             hardware: "trim",
             reveal: "trim",
+            "casing-a": "trim",
           }),
         },
         {
           kind: o.kind,
           source: o.id,
-          until: { panel: MIDDLE, glass: MIDDLE, frame: MIDDLE, reveal: MIDDLE },
+          until: { panel: MIDDLE, glass: MIDDLE, frame: MIDDLE, reveal: MIDDLE, "casing-a": MIDDLE },
           rest: NEAR,
         },
       );
@@ -436,8 +542,334 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
   }
 
   for (const q of plan.porches) porch(q, plan, d, raised, ground, add);
+  trims(plan, d, ground, add);
+  for (const f of plan.fixtures) fixture(f, plan, add, ground);
+  for (const s of plan.steps) steps(s, plan, ground, nodes, add);
+  for (const g of plan.garages) garage(g, plan, ground, nodes, add);
+  for (const w of plan.walks) walk(w, ground, add);
   yard(plan, ground, add);
   return { nodes, roles };
+}
+
+/** A door leaf: flush, or `panels` raised panels (two rows once there are more than two). */
+function doorSegments(panels: number) {
+  if (panels === 0) return [{ type: "panel" as const, heightRatio: 1, panelDepth: 0 }];
+  const rows = panels <= 2 ? 1 : 2;
+  const cols = Math.ceil(panels / rows);
+  return Array.from({ length: rows }, () => ({
+    type: "panel" as const,
+    heightRatio: 1 / rows,
+    columnRatios: Array.from({ length: cols }, () => 1),
+    panelDepth: 0.02,
+  }));
+}
+
+/** The turn about y that lays a box's x along the wall's direction `t`. */
+const turnAlong = (t: readonly [number, number]) => Math.atan2(-t[1], t[0]);
+
+type Add = (n: PascalNode, role: Role) => void;
+const partOf = (kind: string, source: string, rest = MIDDLE): Role => ({ kind, source, until: {}, rest });
+
+/**
+ * A solid whose side view is `profile` ((z, y) pairs, z out of the wall, y up) and that is `w` wide along x. A
+ * wedge, a sloped slab or a retaining wall is one of these. Convex profiles only: each face is turned to face away
+ * from the middle of the solid.
+ */
+function prism(
+  id: string,
+  parentId: string,
+  at: V3,
+  profile: readonly [number, number][],
+  w: number,
+  finish: FinishName,
+  rotation = 0,
+): PascalNode {
+  const n = profile.length;
+  const pt = (i: number, s: -1 | 1): [number, number, number] => [
+    (s * w) / 2,
+    profile[i]![1],
+    profile[i]![0],
+  ];
+  const names = (s: "a" | "b") => profile.map((_, i) => `${s}${i}`);
+  const rings: string[][] = [names("a"), names("b").reverse()];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    rings.push([`a${i}`, `a${j}`, `b${j}`, `b${i}`]);
+  }
+  const position = new Map<string, [number, number, number]>();
+  for (let i = 0; i < n; i++) {
+    position.set(`a${i}`, pt(i, -1));
+    position.set(`b${i}`, pt(i, 1));
+  }
+  const all = [...position.values()];
+  const mid = [0, 1, 2].map((k) => all.reduce((s, p) => s + p[k]!, 0) / all.length);
+  const faces = rings.map((ring, k) => {
+    const p = ring.map((v) => position.get(v)!);
+    // Newell's normal of the ring, then turned to face away from the middle of the solid.
+    const nor = [0, 0, 0];
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i]!;
+      const b = p[(i + 1) % p.length]!;
+      nor[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+      nor[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+      nor[2]! += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const c = [0, 1, 2].map((q) => p.reduce((s, v) => s + v[q]!, 0) / p.length);
+    const out = nor[0]! * (c[0]! - mid[0]!) + nor[1]! * (c[1]! - mid[1]!) + nor[2]! * (c[2]! - mid[2]!);
+    return { id: `f${k}`, vertexIds: out < 0 ? [...ring].reverse() : ring, materialSlot: "body" };
+  });
+  const edges = new Map<string, [string, string]>();
+  for (const f of faces)
+    f.vertexIds.forEach((a, i) => {
+      const b = f.vertexIds[(i + 1) % f.vertexIds.length]!;
+      edges.set([a, b].sort().join("|"), [a, b]);
+    });
+  return {
+    type: "block",
+    id,
+    parentId,
+    position: [at[0], at[1], at[2]],
+    rotation,
+    topology: {
+      vertices: [...position].map(([k, p]) => ({ id: k, position: p })),
+      edges: [...edges].map(([k, vertexIds]) => ({ id: k, vertexIds })),
+      faces,
+    },
+    slots: paint({ body: finish }),
+  };
+}
+
+/** Boards at the corners of a block and under its eave. */
+function trims(plan: Plan, d: Description, ground: string, add: Add) {
+  for (const blk of plan.blocks) {
+    const b = sanitize(blk.id);
+    const H = eaveY(blk, d);
+    if (blk.corner_trim) {
+      const o = 0.04;
+      const corners: [number, number][] = [
+        [blk.x + o, blk.z + o],
+        [blk.x + blk.w - o, blk.z + o],
+        [blk.x + o, blk.z + blk.d - o],
+        [blk.x + blk.w - o, blk.z + blk.d - o],
+      ];
+      for (const [i, [x, z]] of corners.entries())
+        add(
+          box(`block_${b}_corner_${i}`, ground, [x, 0, z], [0.12, H, 0.12], "trim"),
+          partOf("corner_trim", blk.id),
+        );
+    }
+    if (blk.eave_trim) {
+      for (const side of SIDES) {
+        const w = wallOf(blk, side);
+        const mid = at(w, w.len / 2, H - 0.2, 0.03);
+        add(box(`block_${b}_eave_${side}`, ground, mid, [w.len + 0.12, 0.2, 0.06], "trim", turnAlong(w.t)), {
+          ...partOf("eave_trim", blk.id),
+        });
+      }
+    }
+  }
+}
+
+/** A lamp or a louvred vent on a wall. */
+function fixture(f: Plan["fixtures"][number], plan: Plan, add: Add, ground: string) {
+  const blk = plan.blocks.find((x) => x.id === f.block)!;
+  const w = wallOf(blk, f.side);
+  const depth = f.kind === "light" ? 0.14 : 0.08;
+  const p = at(w, f.at * w.len, f.y - f.h / 2, depth / 2);
+  add(
+    box(
+      `block_${sanitize(f.id)}`,
+      ground,
+      p,
+      [f.w, f.h, depth],
+      f.kind === "light" ? "light" : "shutter",
+      turnAlong(w.t),
+    ),
+    partOf(f.kind, f.id, NEAR),
+  );
+}
+
+/** Steps up to a door: a solid block a tread, and a handrail with posts down each side. */
+function steps(s: Plan["steps"][number], plan: Plan, ground: string, _nodes: PascalNode[], add: Add) {
+  const blk = plan.blocks.find((x) => x.id === s.block)!;
+  const w = wallOf(blk, s.side);
+  const id = sanitize(s.id);
+  const run = s.out / s.treads;
+  const turn = turnAlong(w.t);
+  for (let i = 0; i < s.treads; i++) {
+    const top = (s.rise * (s.treads - i)) / s.treads;
+    const p = at(w, s.at * w.len, 0, run * (i + 0.5));
+    add(
+      box(`block_${id}_tread_${i}`, ground, p, [s.w, top, run], "porch_floor", turn),
+      partOf("tread", s.id),
+    );
+  }
+  if (!s.railing) return;
+  for (const sign of [-1, 1] as const) {
+    const base = at(w, s.at * w.len + (sign * (s.w + 0.06)) / 2, 0, 0);
+    const side = sign < 0 ? "l" : "r";
+    // The handrail follows the slope of the treads: 0.9 m over their noses.
+    add(
+      prism(
+        `block_${id}_rail_${side}`,
+        ground,
+        base,
+        [
+          [0, s.rise + 0.9],
+          [s.out, 0.9],
+          [s.out, 0.84],
+          [0, s.rise + 0.84],
+        ],
+        0.06,
+        "railing",
+        turn,
+      ),
+      partOf("steps_railing", s.id, MIDDLE),
+    );
+    for (const [k, z, h] of [
+      ["top", 0.03, s.rise + 0.9],
+      ["bottom", s.out - 0.03, 0.9],
+    ] as const) {
+      const p = at(w, s.at * w.len + (sign * (s.w + 0.06)) / 2, 0, z);
+      add(
+        box(`block_${id}_post_${side}_${k}`, ground, p, [0.08, h, 0.08], "railing", turn),
+        partOf("steps_railing", s.id, MIDDLE),
+      );
+    }
+  }
+}
+
+/** A path laid on the ground. */
+function walk(k: Plan["walks"][number], ground: string, add: Add) {
+  const [dx, dz] = [k.to[0] - k.from[0], k.to[1] - k.from[1]];
+  const len = Math.hypot(dx, dz);
+  if (len < 0.1) throw new Error(`${k.id}: a walk needs two points apart`);
+  add(
+    box(
+      `block_${sanitize(k.id)}`,
+      ground,
+      [(k.from[0] + k.to[0]) / 2, 0, (k.from[1] + k.to[1]) / 2],
+      [len, 0.04, k.w],
+      "walk",
+      Math.atan2(-dz, dx),
+    ),
+    partOf("walk", k.id),
+  );
+}
+
+/** Room each side of a garage door for the wall that frames it, and for the retaining walls to stand beside. */
+const GARAGE_MARGIN = 0.3;
+const RETAINING = 0.25;
+
+/** The ground a garage's drive opens, in the plan's own frame: x from low to high, z from the house to the street. */
+export function garageDrive(g: Plan["garages"][number], plan: Plan) {
+  const blk = plan.blocks.find((x) => x.id === g.block)!;
+  const w = wallOf(blk, g.side);
+  const half = g.w / 2 + GARAGE_MARGIN;
+  const c = blk.x + g.at * w.len;
+  return {
+    x: [c - half, c + half] as [number, number],
+    z: [blk.z + blk.d, blk.z + blk.d + g.drive_m] as [number, number],
+  };
+}
+
+/**
+ * A garage under the house: a wall below the ground with its door, a drive sloping up from it to the street, and a
+ * retaining wall either side that is as tall as the cut and runs out to nothing where the drive meets the ground.
+ */
+function garage(g: Plan["garages"][number], plan: Plan, ground: string, nodes: PascalNode[], add: Add) {
+  const blk = plan.blocks.find((x) => x.id === g.block)!;
+  if (g.h > g.drop_m - 0.15) throw new Error(`${g.id}: the door is taller than the cut under the house`);
+  const w = wallOf(blk, g.side);
+  const id = sanitize(g.id);
+  const half = g.w / 2 + GARAGE_MARGIN;
+  const c = g.at * w.len;
+  if (c - half < 0 || c + half > w.len)
+    throw new Error(`${g.id}: does not fit on the front wall of ${g.block}`);
+  const level = `level_${id}`;
+  nodes.push({ type: "building", id: `building_${id}` });
+  nodes.push({
+    type: "level",
+    id: level,
+    parentId: `building_${id}`,
+    height: g.drop_m,
+    baseElevation: -g.drop_m,
+  });
+  const inset = wallThickness / 2;
+  const edge = (s: number): [number, number] => [
+    w.o[0] + w.t[0] * s - w.n[0] * inset,
+    w.o[1] + w.t[1] * s - w.n[1] * inset,
+  ];
+  const finish = blk.base === "wall" ? "block" : blk.base;
+  add(
+    {
+      type: "wall",
+      id: `wall_${id}`,
+      parentId: level,
+      start: edge(c - half),
+      end: edge(c + half),
+      thickness: wallThickness,
+      slots: paint({ a: finish, b: finish, edge: finish }),
+    },
+    partOf("garage_wall", g.id, MIDDLE),
+  );
+  add(
+    {
+      type: "door",
+      id: `door_${id}`,
+      parentId: `wall_${id}`,
+      position: [half, g.h / 2, 0],
+      width: g.w,
+      height: g.h,
+      doorCategory: "garage",
+      doorType: "garage-sectional",
+      garagePanelCount: g.panels,
+      handle: false,
+      slots: paint({ panel: "garage", frame: "trim", glass: "glass", hardware: "trim", reveal: "trim" }),
+    },
+    partOf("garage_door", g.id, NEAR),
+  );
+  const turn = turnAlong(w.t);
+  const L = g.drive_m;
+  const D = g.drop_m;
+  const mid = at(w, c, 0, 0);
+  add(
+    prism(
+      `block_${id}_drive`,
+      ground,
+      mid,
+      [
+        [0, -D],
+        [L, 0],
+        [L, -0.2],
+        [0, -D - 0.2],
+      ],
+      half * 2,
+      "drive",
+      turn,
+    ),
+    partOf("drive", g.id, MIDDLE),
+  );
+  for (const sign of [-1, 1] as const) {
+    const p = at(w, c + sign * (half + RETAINING / 2), 0, 0);
+    add(
+      prism(
+        `block_${id}_retaining_${sign < 0 ? "l" : "r"}`,
+        ground,
+        p,
+        [
+          [0, -D - 0.2],
+          [L, -0.2],
+          [L, 0.1],
+          [0, 0.1],
+        ],
+        RETAINING,
+        "stone",
+        turn,
+      ),
+      partOf("retaining_wall", g.id, MIDDLE),
+    );
+  }
 }
 
 function porch(
@@ -562,6 +994,52 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
       },
       { kind: "fence", source: f.side, until: { posts: FAR, rail: MIDDLE }, rest: NEAR },
     );
+    const length = Math.hypot(z[0] - a[0], z[2] - a[2]);
+    f.gates.forEach((gate, i) => {
+      add(
+        {
+          type: "fence-gate",
+          id: `fence-gate_${f.side}_${i}`,
+          parentId: `fence_${f.side}`,
+          center: gate.at * length,
+          width: gate.w,
+          ...(gate.open ? { openAngle: 90 } : {}),
+          slots: paint({ posts: "fence", infill: "fence", base: "fence", rail: "fence" }),
+        },
+        { kind: "gate", source: `${f.side}.gate${i}`, until: { posts: MIDDLE, rail: MIDDLE }, rest: NEAR },
+      );
+    });
+  }
+  for (const h of plan.yard.hedges) {
+    add(
+      {
+        type: "hedge",
+        id: `hedge_${sanitize(h.id)}`,
+        parentId: ground,
+        path: h.path.map(([x, y]) => [x, y] as [number, number]),
+        height: h.height,
+        width: h.width,
+        slots: paint({ foliage: "hedge" }),
+      },
+      { kind: "hedge", source: h.id, until: {}, rest: MIDDLE },
+    );
+  }
+  for (const s of plan.yard.shrubs) {
+    add(
+      {
+        type: "hedge",
+        id: `hedge_${sanitize(s.id)}`,
+        parentId: ground,
+        path: [
+          [s.x - s.size / 2, s.z],
+          [s.x + s.size / 2, s.z],
+        ],
+        height: s.size * 0.8,
+        width: s.size * 0.7,
+        slots: paint({ foliage: "hedge" }),
+      },
+      { kind: "shrub", source: s.id, until: {}, rest: MIDDLE },
+    );
   }
   for (const t of plan.yard.trees) {
     const id = sanitize(t.id);
@@ -597,6 +1075,90 @@ function finishOf(name: string | null): FinishName | null {
   if (name === null) return null;
   if (!(FINISHES as readonly string[]).includes(name)) throw new Error(`no finish called ${name}`);
   return name as FinishName;
+}
+
+/**
+ * Throws, naming what is missing, when the plan asks for something the mesh does not hold: a part with no
+ * triangle, or a finish nothing is painted in. A plan is never read with something silently left out.
+ */
+export function assertDrawn(plan: Plan, d: Description, mesh: Mesh): void {
+  const drawn = new Map<string, number>();
+  for (let t = 0; t < mesh.part.length; t++) {
+    const p = mesh.parts[mesh.part[t]!]!;
+    for (const key of [`${p.source}|${p.kind}`, `${p.source}|${p.kind.split(".")[0]}`])
+      drawn.set(key, (drawn.get(key) ?? 0) + 1);
+  }
+  const missing: string[] = [];
+  const need = (source: string, kind: string, what: string) => {
+    if (!drawn.get(`${source}|${kind}`)) missing.push(`${source}: ${what} (${kind})`);
+  };
+  const usedFinishes = new Map<string, string>();
+  const want = (finish: string, why: string) => usedFinishes.has(finish) || usedFinishes.set(finish, why);
+  for (const b of plan.blocks) {
+    need(b.id, "wall.a", "its walls");
+    need(b.id, "roof", "its roof");
+    if (b.corner_trim) need(b.id, "corner_trim.body", "its corner trim");
+    if (b.eave_trim) need(b.id, "eave_trim.body", "its eave trim");
+    const f = wallsOf(b);
+    want(f.ground, `the ground storey of ${b.id}`);
+    if (b.storeys > 1) want(f.upper, `the upper storeys of ${b.id}`);
+    if (b.roof.kind === "gable") want(f.gable, `the gable ends of ${b.id}`);
+  }
+  for (const o of plan.openings) {
+    if (o.kind === "window") {
+      need(o.id, "window.frame", "its frame");
+      need(o.id, "window.glass", "its glass");
+      if (o.shutters !== "none") {
+        need(o.id, "window.shutters", `its ${o.shutters} shutters`);
+        want("shutter", `the shutters of ${o.id}`);
+      }
+      if (o.grid && o.grid.cols * o.grid.rows > 1) need(o.id, "window.frame", "its panes");
+    } else need(o.id, `${o.kind}.panel`, "its leaf");
+    if (o.casing) need(o.id, `${o.kind === "window" ? "window" : o.kind}.casing-a`, "its casing");
+  }
+  for (const g of plan.cross_gables) need(g.id, "cross_gable.top", "its roof");
+  for (const f of plan.fixtures) {
+    need(f.id, `${f.kind}.body`, `its ${f.kind}`);
+    want(f.kind === "light" ? "light" : "shutter", f.id);
+  }
+  for (const s of plan.steps) {
+    need(s.id, "tread.body", "its treads");
+    if (s.railing) need(s.id, "steps_railing.body", "its railing");
+  }
+  for (const g of plan.garages) {
+    for (const k of ["garage_wall.a", "garage_door.panel", "drive.body", "retaining_wall.body"])
+      need(g.id, k, k.split(".")[0]!.replace("_", " "));
+    want("drive", `the drive of ${g.id}`);
+    want("stone", `the retaining walls of ${g.id}`);
+  }
+  for (const k of plan.walks) {
+    need(k.id, "walk.body", "its paving");
+    want("walk", k.id);
+  }
+  for (const q of plan.porches) need(q.id, "porch_floor.body", "its floor");
+  const fence = plan.yard.fence;
+  if (fence) {
+    need(fence.side, "fence.posts", "its fence");
+    for (const i of fence.gates.keys()) need(`${fence.side}.gate${i}`, "gate.posts", "its gate");
+  }
+  for (const h of plan.yard.hedges) {
+    need(h.id, "hedge.foliage", "its foliage");
+    want("hedge", h.id);
+  }
+  for (const s of plan.yard.shrubs) {
+    need(s.id, "shrub.foliage", "its foliage");
+    want("hedge", s.id);
+  }
+  for (const t of plan.yard.trees) need(t.id, "tree.foliage", "its foliage");
+  const painted = new Set<number>();
+  for (const f of mesh.finish) painted.add(f);
+  for (const [finish, why] of usedFinishes)
+    if (!painted.has(FINISHES.indexOf(finish as FinishName)))
+      missing.push(`nothing is painted in ${finish}, which the plan asks for (${why})`);
+  for (const name of Object.keys(d.pattern))
+    if (!painted.has(FINISHES.indexOf(name as FinishName)))
+      missing.push(`a pattern is given to ${name}, which nothing is painted in`);
+  if (missing.length) throw new Error(`the plan is not fully drawn: ${missing.join("; ")}`);
 }
 
 /** The full house: every tier's parts, each saying which tiers show it. */
@@ -638,5 +1200,7 @@ export function compileHouse(planRaw: unknown, descRaw: unknown): { mesh: Mesh; 
     const tri: [V3, V3, V3] = [corner(0), corner(1), corner(2)];
     for (const [x, y, z] of wall ? cutAtHeights(tri, cuts) : [tri]) b.tri(x, y, z, out, finish, part);
   }
-  return { mesh: b.build(), palette: paletteOf(d) };
+  const mesh = b.build();
+  assertDrawn(plan, d, mesh);
+  return { mesh, palette: paletteOf(d) };
 }

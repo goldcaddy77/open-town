@@ -7,10 +7,14 @@ import { packHouse } from "../engine/src/compiler/pack";
 
 const HOUSES = join(import.meta.dir, "../tests/fixtures/houses");
 
+/** Houses seen as a finished model on the invented town (tests/e2e/made-house.test.ts), not packed here. */
+const AS_MODEL = ["duplex"];
+
 export function houseNames(): string[] {
   return readdirSync(HOUSES)
     .filter((f) => f.startsWith("plan-") && f.endsWith(".json"))
     .map((f) => f.slice(5, -5))
+    .filter((n) => !AS_MODEL.includes(n))
     .sort();
 }
 
