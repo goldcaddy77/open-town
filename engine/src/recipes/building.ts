@@ -13,13 +13,22 @@ import { Mesher } from "../house/mesh";
 import { buildModels, modelDrive, type PlacedModel } from "../house/model";
 import { houseShell } from "../house/shell";
 import { partEstimated, partSentence, partTitle } from "../house/words";
+import type { TilePattern } from "../materials";
 import { layerIndex, ROOF_LAYER } from "../render/atlas";
 import { chunkDepthMaterial, chunkGeometry, chunkMaterial } from "../render/chunk-mesh";
 import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
+import { eraTile } from "../render/tile-era";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
 import type { Level } from "../scene/level";
-import { surfaceMaterial } from "../surface";
+import {
+  shellColours,
+  splitAtHeights,
+  surfaceMaterial,
+  surfaceTileSize,
+  surfaceUVs,
+  wallPattern,
+} from "../surface";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
@@ -49,6 +58,12 @@ const color = (v: unknown, fallback: string) =>
 // Buffers for the merged arrays; the recipe is synchronous, so it builds on this thread and the worker
 // entry (installWorker) serves callers that stream chunks.
 const pool = new BufferPool();
+
+/** The clay a brick tile takes when the stated colour is the legacy white of the pre-coloured brick textures. */
+const BRICK_CLAY = new THREE.Color("#a65a45");
+function tileWall(c: THREE.Color, pattern: TilePattern | null): THREE.Color {
+  return pattern === "brick" && c.r > 0.9 && c.g > 0.9 && c.b > 0.9 ? BRICK_CLAY.clone() : c;
+}
 
 /** The doors drawn on a building, in the shell builder's units, so no window is drawn behind one. */
 function doorsOf(
@@ -92,7 +107,16 @@ export const building = defineRecipe({
   name: "building",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
     const inputs: unknown[] = [];
-    const looks: { kind: string; variant: number; wall: THREE.Color; roof: THREE.Color }[] = [];
+    const looks: {
+      kind: string;
+      variant: number;
+      wall: THREE.Color;
+      roof: THREE.Color;
+      /** The wall's tile, when the house is described and draws its own openings: its walls are tiles, not atlas layers. */
+      pattern: TilePattern | null;
+      /** Height of the eave above the floor, metres, where a pitched roof overhangs the walls. */
+      eave: number | null;
+    }[] = [];
     const owners: number[] = [];
     const solids: Solid[] = [];
     const houses: LevelledHouse[] = [];
@@ -185,9 +209,11 @@ export const building = defineRecipe({
         looks.push({
           kind,
           variant: facadeVariant(kind, p["wall.color"], p._p?.["wall.color"]?.[0], ctx.hash(p._id)),
-          wall: color(p["wall.color"], "#e8e4da"),
-          // The shader lifts this under the dark shingle texture so the stated colour shows.
+          wall: tileWall(color(p["wall.color"], "#e8e4da"), built ? wallPattern(sidingOf(p)) : null),
+          // The stated roof colour tints the shingle tile.
           roof: color(p["roof.color"], "#4b4d52"),
+          pattern: built ? wallPattern(sidingOf(p)) : null,
+          eave: roofOf.form !== "flat" && top - base > eaveM + 0.05 ? eaveM : null,
         });
         solids.push({ id: p._id, ring });
       }
@@ -196,7 +222,14 @@ export const building = defineRecipe({
     // One merged geometry for every wall and roof of the layer: a facade layer, a version and a wall id per triangle.
     const v = shells.vertices as Float32Array;
     const rows = [...(shells.rows as Map<number, { start: number; end: number }>)];
-    const count = rows.reduce((n, [, r]) => n + (r.end - r.start), 0);
+    // Roofs, and the walls of a described house (which draws its own openings), are surface tiles at their real
+    // size, tinted by the stated colour. The other walls keep their facade layer, windows and all.
+    const tiled = (row: number, surface: number) => surface === ROOF || looks[row]!.pattern !== null;
+    const count = rows.reduce((n, [row, r]) => {
+      let c = 0;
+      for (let t = r.start; t < r.end; t++) if (!tiled(row, shells.surfaces[t] as number)) c++;
+      return n + c;
+    }, 0);
     const tris = {
       position: new Float32Array(count * 9),
       uv: new Float32Array(count * 6),
@@ -219,24 +252,60 @@ export const building = defineRecipe({
       versions[i * 2] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.wall) };
       versions[i * 2 + 1] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.roof) };
     });
+    /** The tile triangles by pattern, in metres: positions, vertex colours and the feature each belongs to. */
+    const tileGroups = new Map<TilePattern, { pos: number[]; col: number[]; owners: number[] }>();
+    const addTiles = (pattern: TilePattern, pos: Float32Array, col: Float32Array, who: number) => {
+      let g = tileGroups.get(pattern);
+      if (!g) tileGroups.set(pattern, (g = { pos: [], col: [], owners: [] }));
+      for (const x of pos) g.pos.push(x);
+      for (const x of col) g.col.push(x);
+      for (let k = 0; k < pos.length; k += 9) g.owners.push(who);
+    };
     let n = 0;
     rows.forEach(([row, range], i) => {
       const look = looks[row]!;
-      for (let t = range.start; t < range.end; t++, n++) {
+      const lift = lifts[row]!;
+      const wallPos: number[] = [];
+      const roofPos: number[] = [];
+      for (let t = range.start; t < range.end; t++) {
         const surface = shells.surfaces[t] as number;
         const k = t * TRIANGLE_FLOATS;
+        if (tiled(row, surface)) {
+          const into = surface === ROOF ? roofPos : wallPos;
+          for (let j = 0; j < 3; j++) {
+            const o = k + j * 6;
+            into.push(v[o]! * FOOT_M, v[o + 1]! * FOOT_M + lift, v[o + 2]! * FOOT_M);
+          }
+          continue;
+        }
         for (let j = 0; j < 3; j++) {
           const o = k + j * 6;
-          tris.position.set([v[o]!, v[o + 1]! + toEngine(lifts[row]!), v[o + 2]!], n * 9 + j * 3);
+          tris.position.set([v[o]!, v[o + 1]! + toEngine(lift), v[o + 2]!], n * 9 + j * 3);
           tris.uv.set([v[o + 3]!, v[o + 4]!], n * 6 + j * 2);
-          // The carried builder bakes a fixed shade into walls; roofs take the sun's light alone.
-          tris.shade[n * 3 + j] = surface === ROOF ? 1 : v[o + 5]!;
+          // The carried builder bakes a fixed shade into walls.
+          tris.shade[n * 3 + j] = v[o + 5]!;
         }
-        tris.version[n] = i * 2 + (surface === ROOF ? 1 : 0);
+        tris.version[n] = i * 2;
         tris.layer[n] = surfaceLayer(look.kind, look.variant, surface);
-        // Roofs carry world-scale UVs and walls local ones, so each gets its own id and resets on its own.
-        tris.wall[n] = i * 2 + (surface === ROOF ? 1 : 0);
+        tris.wall[n] = i * 2;
         owner.push(owners[row]!);
+        n++;
+      }
+      const rgb = (c: THREE.Color): [number, number, number] => [c.r, c.g, c.b];
+      if (roofPos.length) {
+        // Roofs take the sun's light alone, as in the scene book.
+        const pos = new Float32Array(roofPos);
+        addTiles("asphalt_shingle", pos, shellColours(pos, rgb(look.roof), -Infinity, null), owners[row]!);
+      }
+      if (wallPos.length && look.pattern) {
+        const floor = Math.min(...wallPos.filter((_, q) => q % 3 === 1));
+        const eave = look.eave === null ? null : lift + look.eave;
+        // Cut at the edge of each shaded band, so the shade changes over its own reach and not the whole wall.
+        const wall = splitAtHeights(new Float32Array(wallPos), [
+          floor + 0.4,
+          ...(eave === null ? [] : [eave - 0.6]),
+        ]);
+        addTiles(look.pattern, wall, shellColours(wall, rgb(look.wall), floor, eave), owners[row]!);
       }
     });
     const group = new THREE.Group();
@@ -268,10 +337,32 @@ export const building = defineRecipe({
       // The merged mesh keeps triangles in input order, so a face index is a triangle index.
       pickables.push({ mesh, owner: (face) => owner[face] ?? -1 });
     }
+    // One mesh per tile pattern drawn, in metres beside the scaled group: draw calls follow the patterns, not the houses.
+    const tileRoot = new THREE.Group();
+    tileRoot.name = "building-tiles";
+    for (const [pattern, g] of tileGroups) {
+      const pos = new Float32Array(g.pos);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute("color", new THREE.Float32BufferAttribute(g.col, 3));
+      geo.setAttribute("uv", new THREE.BufferAttribute(surfaceUVs(pos, ...surfaceTileSize(pattern)), 2));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(
+        geo,
+        eraTile(surfaceMaterial(ctx.lowPower, pattern, false), pattern === "asphalt_shingle"),
+      );
+      mesh.name = `building-tiles-${pattern}`;
+      mesh.userData.pattern = pattern;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      tileRoot.add(mesh);
+      pickables.push({ mesh, owner: (face) => g.owners[face] ?? -1 });
+    }
     // Doors and walks are metres, not the carried engine units: a sibling group, so tapping them taps the house.
     const root = new THREE.Group();
     root.name = "building-root";
     root.add(group);
+    root.add(tileRoot);
     const homes = features
       .map((f, owner) => ({ f, owner }))
       .filter(
@@ -298,7 +389,11 @@ export const building = defineRecipe({
       pickables.push({ mesh: foundation, owner: (face) => skirtOwners[face] ?? -1 });
     }
     if (houses.length) {
-      const levels = new HouseLevels(houses, surfaceMaterial(ctx.lowPower), ctx.lowPower);
+      const levels = new HouseLevels(
+        houses,
+        (pattern) => surfaceMaterial(ctx.lowPower, pattern),
+        ctx.lowPower,
+      );
       root.add(levels);
       pickables.push(...levels.pickables());
     }
@@ -310,6 +405,18 @@ export const building = defineRecipe({
     return { object: root, pickables, features, solids };
   },
 });
+
+/**
+ * What a wall is made of, for its tile: the town's own siding word (cards collapse wood shingle and asbestos
+ * into plain wood) unless something seen or measured on the house outranks it.
+ */
+export function sidingOf(p: Record<string, any>): unknown {
+  const word = p["wall.siding_word"];
+  const m0 = p._p?.["wall.material"]?.[0];
+  return word !== undefined && word !== null && (!m0 || m0 === "recorded" || m0 === "estimated")
+    ? word
+    : p["wall.material"];
+}
 
 /** A building with a `house` value is drawn from it; without one it is untouched. */
 function houseOf(

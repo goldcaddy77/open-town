@@ -1,13 +1,18 @@
 // The parts of every described house of a layer, drawn at the detail level its distance from the camera gives
-// (see `levelAt`): one merged mesh per level, each drawing only the houses now at that level, so draw calls
-// follow the number of levels, never the number of houses. Like `TreeLevels` it is a `THREE.LOD`, so the
+// (see `levelAt`): one merged mesh per level and tile pattern, each drawing only the houses now at that level, so draw calls
+// follow the levels and patterns, never the number of houses. Like `TreeLevels` it is a `THREE.LOD`, so the
 // renderer updates it, and picking follows what is drawn.
 import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { HouseBuilt } from "../house/build";
+import type { TilePattern } from "../materials";
 import { levelAt } from "../scene/detail";
 import type { Level } from "../scene/level";
-import { surfaceTileSize, surfaceUVs } from "../surface";
+import { patternOf, surfaceTileSize, surfaceUVs, wallPattern } from "../surface";
+
+/** The tile of a part: a wall part takes its material's tile, any other the tile of its kind. */
+const partPattern = (part: { kind: string; material?: unknown }): TilePattern =>
+  part.kind === "wall" ? wallPattern(part.material) : patternOf(part.kind);
 
 /** How far the camera moves before houses are sorted into levels again, metres. */
 export const MOVE_M = 2;
@@ -22,6 +27,7 @@ export interface LevelledHouse {
 }
 
 interface Slice {
+  level: Level;
   /** The first triangle of each house in this level's arrays, and one past the last. */
   start: number[];
   end: number[];
@@ -42,17 +48,27 @@ export class HouseLevels extends THREE.LOD {
 
   constructor(
     private houses: LevelledHouse[],
-    material: THREE.Material,
+    /** One material, or the material of each pattern: a part takes the tile of its kind. */
+    material: THREE.Material | ((pattern: TilePattern) => THREE.Material),
     lowPower: boolean,
   ) {
     super();
     this.name = "house-parts";
     this.current = houses.map(() => null);
     this.centres = houses.map((h) => centreOf(h.built[0]));
-    for (const level of [0, 1, 2] as const) this.slices.push(this.slice(level, material, lowPower));
+    // One mesh per level and pattern drawn: the count follows the patterns, never the number of houses.
+    const patterns = new Set<TilePattern>();
+    for (const h of houses)
+      for (const b of h.built) for (const d of b.drawn) patterns.add(partPattern(d.part));
+    if (!patterns.size) patterns.add(patternOf(""));
+    for (const level of [0, 1, 2] as const)
+      for (const pattern of patterns)
+        this.slices.push(
+          this.slice(level, pattern, typeof material === "function" ? material(pattern) : material, lowPower),
+        );
   }
 
-  private slice(level: Level, material: THREE.Material, lowPower: boolean): Slice {
+  private slice(level: Level, pattern: TilePattern, material: THREE.Material, lowPower: boolean): Slice {
     const pos: number[] = [];
     const col: number[] = [];
     const owners: number[] = [];
@@ -61,31 +77,39 @@ export class HouseLevels extends THREE.LOD {
     const end: number[] = [];
     for (const h of this.houses) {
       const m = h.built[level].mesh;
+      const drawn = h.built[level].drawn;
       start.push(owners.length);
-      for (const t of m.tags) parts.push(t >= 0 ? (h.parts[level][t] ?? null) : null);
       const lift = h.lift ?? 0;
-      for (let k = 0; k < m.pos.length; k++) pos.push(k % 3 === 1 ? m.pos[k]! + lift : m.pos[k]!);
-      for (const x of m.col) col.push(x);
-      for (let t = 0; t < m.size; t++) owners.push(h.owner);
+      for (let t = 0; t < m.size; t++) {
+        const tag = m.tags[t] ?? -1;
+        const part = tag >= 0 ? drawn[tag]?.part : undefined;
+        if ((part ? partPattern(part) : patternOf("")) !== pattern) continue;
+        parts.push(tag >= 0 ? (h.parts[level][tag] ?? null) : null);
+        for (let k = t * 9; k < t * 9 + 9; k++) {
+          pos.push(k % 3 === 1 ? m.pos[k]! + lift : m.pos[k]!);
+          col.push(m.col[k]!);
+        }
+        owners.push(h.owner);
+      }
       end.push(owners.length);
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-    g.setAttribute("uv", new THREE.Float32BufferAttribute(surfaceUVs(pos, ...surfaceTileSize()), 2));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(surfaceUVs(pos, ...surfaceTileSize(pattern)), 2));
     g.computeVertexNormals();
     const index = new THREE.BufferAttribute(new Uint32Array(owners.length * 3), 1);
     index.setUsage(THREE.DynamicDrawUsage);
     g.setIndex(index);
     g.setDrawRange(0, 0);
     const mesh = new THREE.Mesh(g, material);
-    mesh.name = `house-parts-L${level}`;
+    mesh.name = `house-parts-L${level}-${pattern}`;
     mesh.castShadow = !lowPower;
     mesh.receiveShadow = true;
     mesh.frustumCulled = false;
     mesh.visible = false;
     this.add(mesh);
-    return { start, end, mesh, drawnTri: [], owners, parts, index };
+    return { level, start, end, mesh, drawnTri: [], owners, parts, index };
   }
 
   /** The meshes to pick on, and which house and part a face of each belongs to. */
@@ -117,9 +141,9 @@ export class HouseLevels extends THREE.LOD {
     });
     // Nothing moved between levels: the index buffers stay as they are.
     if (!changed) return;
-    this.slices.forEach((s, level) => {
+    this.slices.forEach((s) => {
       s.drawnTri = [];
-      for (const i of chosen[level]!) for (let t = s.start[i]!; t < s.end[i]!; t++) s.drawnTri.push(t);
+      for (const i of chosen[s.level]!) for (let t = s.start[i]!; t < s.end[i]!; t++) s.drawnTri.push(t);
       const index = s.index.array as Uint32Array;
       s.drawnTri.forEach((t, n) => {
         index[n * 3] = t * 3;
