@@ -4,7 +4,6 @@
 import type { V2 } from "../frame";
 import { rgb } from "../materials";
 import type { P3 } from "../mesh";
-import { uniqueFractions } from "../roof";
 import { isConvex } from "./edges";
 import type { Builder } from "./types";
 
@@ -65,36 +64,20 @@ export const roof: Builder<"roof"> = (part, ctx) => {
   const n = ring.length;
   const normals = overhangNormals(ring, o);
   const y = (v: V2) => Math.min(ctx.top_m, ctx.roof.height(v));
+  const P = (v: V2): P3 => [v[0], y(v), v[1]];
+  // Every strip and corner patch is cut by the roof planes, so each piece lies on one plane and the
+  // overhang stays on the roof surface wherever the planes cross.
+  const draw = (poly: readonly V2[], up: P3) => {
+    for (const piece of ctx.roof.clip(poly))
+      for (let j = 2; j < piece.length; j++)
+        ctx.mesh.tri(P(piece[0]!), P(piece[j - 1]!), P(piece[j]!), up, color);
+  };
   ring.forEach((p, i) => {
     const out = normals[i];
     if (!out) return;
     const q = ring[(i + 1) % n]!;
-    const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
-    const tan: V2 = [(q[0] - p[0]) / len, (q[1] - p[1]) / len];
     const far = (v: V2): V2 => [v[0] + out[0] * o, v[1] + out[1] * o];
-    const at = (t: number): V2 => [p[0] + tan[0] * t, p[1] + tan[1] * t];
-    // Split at the creases of both the wall line and the outer line: between two splits each edge of the
-    // strip lies on one roof plane, so a crease crosses a quad corner to corner.
-    const cuts = uniqueFractions([...ctx.roof.breaks(p, q), ...ctx.roof.breaks(far(p), far(q))]);
-    const fr = [0, ...cuts, 1];
-    for (let k = 0; k + 1 < fr.length; k++) {
-      const [a, b] = [at(len * fr[k]!), at(len * fr[k + 1]!)];
-      const [fa, fb] = [far(a), far(b)];
-      const P = (v: V2): P3 => [v[0], y(v), v[1]];
-      const mid = (u: V2, v: V2): V2 => [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2];
-      const across = (u: V2, v: V2, t: number): V2 => [u[0] + (v[0] - u[0]) * t, u[1] + (v[1] - u[1]) * t];
-      // A crease running along the strip, between the wall line and the outer line, splits it lengthwise.
-      const levels = [0, ...uniqueFractions([...ctx.roof.breaks(a, fa), ...ctx.roof.breaks(b, fb)]), 1];
-      for (let l = 0; l + 1 < levels.length; l++) {
-        const [a0, b0] = [across(a, fa, levels[l]!), across(b, fb, levels[l]!)];
-        const [a1, b1] = [across(a, fa, levels[l + 1]!), across(b, fb, levels[l + 1]!)];
-        // The diagonal that follows the crease is the one whose midpoint lies on the roof.
-        const miss = (u: V2, v: V2) => Math.abs((y(u) + y(v)) / 2 - y(mid(u, v)));
-        const corners =
-          miss(a0, b1) <= miss(b0, a1) ? [P(a0), P(b0), P(b1), P(a1)] : [P(b0), P(b1), P(a1), P(a0)];
-        ctx.mesh.quad(corners[0]!, corners[1]!, corners[2]!, corners[3]!, [out[0], 1, out[1]], color);
-      }
-    }
+    draw([p, q, far(q), far(p)], [out[0], 1, out[1]]);
   });
   // A mitered patch fills the corner between the two overhangs at every convex vertex.
   ring.forEach((v, i) => {
@@ -103,36 +86,9 @@ export const roof: Builder<"roof"> = (part, ctx) => {
     if (!nPrev || !nCurr || !isConvex(ring, i)) return;
     const k = miterScale(nPrev, nCurr, o);
     if (k === null) return;
-    const [e1, tip, e2]: V2[] = [
-      [v[0] + nPrev[0] * o, v[1] + nPrev[1] * o],
-      [v[0] + (nPrev[0] + nCurr[0]) * k, v[1] + (nPrev[1] + nCurr[1]) * k],
-      [v[0] + nCurr[0] * o, v[1] + nCurr[1] * o],
-    ] as [V2, V2, V2];
-    const P = (q: V2): P3 => [q[0], y(q), q[1]];
-    const up: P3 = [nPrev[0] + nCurr[0], 1, nPrev[1] + nCurr[1]];
-    const flat = (t: readonly [V2, V2, V2]) => {
-      const [A, B, C] = t;
-      const sample = (u: V2, w: V2, x: number) =>
-        y(u) * (1 - x) + y(w) * x - y([u[0] + (w[0] - u[0]) * x, u[1] + (w[1] - u[1]) * x]);
-      return [sample(A, B, 0.5), sample(B, C, 0.5), sample(C, A, 0.5)].every((m) => Math.abs(m) < 1e-9);
-    };
-    // A triangle a crease runs through is split at the crease's point on one of its edges, until each piece
-    // lies on one roof plane. Corner creases (hip, valley) and ones parallel to an edge are both found.
-    const draw = (t: readonly [V2, V2, V2], depth: number) => {
-      if (depth < 6 && !flat(t)) {
-        for (let e = 0; e < 3; e++) {
-          const [u, w, o3] = [t[e]!, t[(e + 1) % 3]!, t[(e + 2) % 3]!];
-          const [f] = ctx.roof.breaks(u, w);
-          if (f === undefined) continue;
-          const d: V2 = [u[0] + f * (w[0] - u[0]), u[1] + f * (w[1] - u[1])];
-          draw([u, d, o3], depth + 1);
-          draw([d, w, o3], depth + 1);
-          return;
-        }
-      }
-      ctx.mesh.tri(P(t[0]), P(t[1]), P(t[2]), up, color);
-    };
-    draw([v, e1, tip], 0);
-    draw([v, tip, e2], 0);
+    const e1: V2 = [v[0] + nPrev[0] * o, v[1] + nPrev[1] * o];
+    const tip: V2 = [v[0] + (nPrev[0] + nCurr[0]) * k, v[1] + (nPrev[1] + nCurr[1]) * k];
+    const e2: V2 = [v[0] + nCurr[0] * o, v[1] + nCurr[1] * o];
+    draw([v, e1, tip, e2], [nPrev[0] + nCurr[0], 1, nPrev[1] + nCurr[1]]);
   });
 };

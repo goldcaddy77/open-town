@@ -306,8 +306,8 @@ test("a hip roof with the ridge on the shorter axis is pitched in the shell and 
   expect(model.height([4, 0])).toBeCloseTo(5, 6);
   expect(model.height([0, 6])).toBeCloseTo(5, 6);
   // Walking in along the middle of the 8 m side meets the peak.
-  expect(model.ridgeAt([4, 0], [4, 12])).toBeCloseTo(0.5, 6);
-  expect(model.ridgeAt([0, 6], [8, 6])).toBeCloseTo(0.5, 6);
+  expect(model.breaks([4, 0], [4, 12])).toEqual([expect.closeTo(0.5, 6)]);
+  expect(model.breaks([0, 6], [8, 6])).toEqual([expect.closeTo(0.5, 6)]);
 });
 
 test("a gable dormer is refused where the roof leaves no room for its face", () => {
@@ -481,3 +481,76 @@ test("trim boards on the L-shaped hip roof follow the roof along their edges", (
         expect(ok).toBe(true);
       }
 });
+
+const REVIEW_RING: V2[] = [
+  [0, 0],
+  [10, 0],
+  [10, 3.8],
+  [5, 3.8],
+  [5, 8],
+  [0, 8],
+];
+const RECT_RING: V2[] = [
+  [0, 0],
+  [8, 0],
+  [8, 12],
+  [0, 12],
+];
+
+for (const [name, ring] of [
+  ["rectangular", RECT_RING],
+  ["L-shaped", L_RING],
+  ["recessed L-shaped", REVIEW_RING],
+] as const)
+  for (const form of ["hip", "gable"] as const)
+    for (const ridge_bearing_deg of [90, 0])
+      test(`every overhang triangle is on the roof surface: ${name} ring, ${form}, ridge ${ridge_bearing_deg}`, () => {
+        const model = roofModel(ring, form, 5, 8, ridge_bearing_deg);
+        const H = (x: number, z: number) => Math.min(8, model.height([x, z]));
+        const roof = { kind: "roof", id: "roof", form, ridge: "along", overhang_m: 0.5 };
+        const built = build([roof], { ring, form, ridge_bearing_deg });
+        expect(built.issues).toEqual([]);
+        expect(verts(built).length).toBeGreaterThan(0);
+        for (const [x, y, z] of sampleTriangles(built)) expect(Math.abs(y - H(x, z))).toBeLessThan(1e-6);
+      });
+
+for (const [name, ring] of [
+  ["L-shaped", L_RING],
+  ["recessed L-shaped", REVIEW_RING],
+] as const)
+  for (const form of ["hip", "gable"] as const)
+    for (const ridge_bearing_deg of [90, 0])
+      test(`the top edge of every fascia and rake board follows the roof: ${name} ring, ${form}, ridge ${ridge_bearing_deg}`, () => {
+        const model = roofModel(ring, form, 5, 8, ridge_bearing_deg);
+        const H = (x: number, z: number) => Math.min(8, model.height([x, z]));
+        const roof = { kind: "roof", id: "roof", form, ridge: "along", overhang_m: 0.5 };
+        const base = verts(build([roof], { ring, form, ridge_bearing_deg })).length;
+        const boards = (["front", "right", "back", "left"] as const).flatMap((side) =>
+          (["fascia", "rake"] as const).map((element) => ({
+            kind: "trim",
+            id: `${side}.${element}`,
+            side,
+            element,
+          })),
+        );
+        const v = verts(build([roof, ...boards], { ring, form, ridge_bearing_deg })).slice(base);
+        expect(v.length).toBeGreaterThan(0);
+        const shifts: V2[] = [
+          [0, 0.02],
+          [0, -0.02],
+          [0.02, 0],
+          [-0.02, 0],
+        ];
+        // Each board is a quad of two triangles from its top-left corner a: [a, b, c, a, d, c] or [a, c, b, a, d, c].
+        for (let i = 0; i + 5 < v.length; i += 6) {
+          const a = v[i]!;
+          const [m, n] = [v[i + 1]!, v[i + 2]!];
+          const b = m[1]! > n[1]! ? m : n;
+          for (let t = 0; t <= 20; t++) {
+            const w = t / 20;
+            const p = [0, 1, 2].map((k) => a[k]! + (b[k]! - a[k]!) * w);
+            const ok = shifts.some(([dx, dz]) => Math.abs(p[1]! - H(p[0]! - dx, p[2]! - dz)) < 1e-6);
+            expect(ok).toBe(true);
+          }
+        }
+      });

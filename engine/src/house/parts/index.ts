@@ -1,11 +1,11 @@
 // One line per part kind. A kind with no builder yet is not drawn.
 import type { PartKind } from "@opentown/contracts";
 import { bay } from "./bay";
-import { fixture } from "./fixture";
 import { chimney } from "./chimney";
 import { cross_gable } from "./cross_gable";
 import { door } from "./door";
 import { dormer } from "./dormer";
+import { fixture } from "./fixture";
 import { gable } from "./gable";
 import { garage_door } from "./garage-door";
 import { light } from "./light";

@@ -18,8 +18,11 @@ export interface RoofModel {
   pitched: boolean;
   /** Roof surface above the base at a point (east, north); extends past the footprint on the same planes. */
   height(p: V2): number;
-  /** Fraction along p to q where the ridge line (or a hip's peak, walking along the middle) is crossed, or null. */
-  ridgeAt(p: V2, q: V2): number | null;
+  /**
+   * The polygon cut by every roof plane, as `clippedRoof` in `engine/oc/residential.mjs` does: one piece for
+   * each plane, holding the part of the polygon where that plane is the lowest. Each piece lies on one plane.
+   */
+  clip(poly: readonly V2[]): V2[][];
   /**
    * Fractions strictly between 0 and 1 along p to q where the lowest roof plane changes (ridge, hip and
    * valley creases, the top cap): the same pairwise plane intersections `buildingSolid` splits its edges at.
@@ -33,6 +36,28 @@ export function uniqueFractions(fs: readonly number[]): number[] {
   for (const f of [...fs].sort((a, b) => a - b))
     if (f > 1e-9 && f < 1 - 1e-9 && (out.length === 0 || f - out[out.length - 1]! > 1e-9)) out.push(f);
   return out;
+}
+
+/** The part of the polygon where `fn` is not negative (one Sutherland-Hodgman step). */
+function halfPlane(poly: readonly V2[], fn: (p: V2) => number): V2[] {
+  const cut: V2[] = [];
+  for (let i = 0; i < poly.length; i++) {
+    const [s, t] = [poly[i]!, poly[(i + 1) % poly.length]!];
+    const [m, n] = [fn(s), fn(t)];
+    if (m >= 0) cut.push(s);
+    if (m >= 0 !== n >= 0)
+      cut.push([s[0] + ((t[0] - s[0]) * m) / (m - n), s[1] + ((t[1] - s[1]) * m) / (m - n)]);
+  }
+  return cut;
+}
+
+function area(poly: readonly V2[]): number {
+  let a = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [p, q] = [poly[i]!, poly[(i + 1) % poly.length]!];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return Math.abs(a) / 2;
 }
 
 /** The same decisions as `buildingSolid`: the same minimum eave, flat below 0.4 m of rise, flat when narrow. */
@@ -51,7 +76,7 @@ export function roofModel(
     top_m: top,
     pitched: false,
     height: () => top,
-    ridgeAt: () => null,
+    clip: (poly) => [[...poly]],
     breaks: () => [],
   };
   const rise = top - eave;
@@ -81,7 +106,6 @@ export function roofModel(
             ...ends.map((d) => (p: V2) => eave + endSlope * d(p)),
           ]
         : sides.map((d) => (p: V2) => eave + slope * d(p));
-  const mid = (low + high) / 2;
   const height = (p: V2) => Math.min(top, ...planes.map((f) => f(p)));
   const all = [...planes, () => top];
   return {
@@ -103,18 +127,14 @@ export function roofModel(
         }
       return uniqueFractions(out);
     },
-    ridgeAt: (p, q) => {
-      if (form === "shed") return null;
-      const dv = V(q) - V(p);
-      if (Math.abs(dv) < 1e-9) {
-        // Walking along the middle of a hip: the peak is where the two end planes meet.
-        const du = U(q) - U(p);
-        if (form !== "hip" || Math.abs(du) < 1e-9) return null;
-        const tu = ((left + right) / 2 - U(p)) / du;
-        return Math.abs(V(p) - mid) < 1e-6 && tu > 1e-6 && tu < 1 - 1e-6 ? tu : null;
+    clip: (poly) => {
+      const pieces: V2[][] = [];
+      for (const f of all) {
+        let cell: V2[] = [...poly];
+        for (const g of all) if (g !== f && cell.length > 2) cell = halfPlane(cell, (p) => g(p) - f(p));
+        if (area(cell) > 1e-9) pieces.push(cell);
       }
-      const t = (mid - V(p)) / dv;
-      return t > 1e-6 && t < 1 - 1e-6 ? t : null;
+      return pieces;
     },
   };
 }

@@ -7,7 +7,7 @@ import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geo
 import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
-import { buildHouse, type HouseBuilt, onSide } from "../house/build";
+import { buildHouse, type HouseBuilt } from "../house/build";
 import { snapBearing } from "../house/frame";
 import { roofOverride } from "../house/roof";
 import { partEstimated, partSentence, partTitle } from "../house/words";
