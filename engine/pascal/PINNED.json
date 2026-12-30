@@ -1,0 +1,12 @@
+{
+  "repo": "https://github.com/pascalorg/editor",
+  "commit": "f9b91c4043ebdff2baf126b2ea7cb30523acd3d7",
+  "entry": {
+    "nodes/src/geometry.ts": [
+      "createBuiltinGeometryBuilder"
+    ],
+    "core/src/schema/types.ts": [
+      "AnyNode"
+    ]
+  }
+}
