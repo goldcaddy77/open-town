@@ -246,3 +246,59 @@ test("a wall at or below the floor level gets no estimated window", () => {
   const e = entries(estimateParts(input({ storeys: 2, above_floor_m: 0 })));
   expect(e.filter((p) => p.kind === "window")).toHaveLength(0);
 });
+
+test("a weak own guess does not outrank a confirmed plan patch when counting described sides", () => {
+  const planned = {
+    id: "p1",
+    value: {
+      "front.w1": {
+        kind: "window",
+        id: "front.w1",
+        side: "front",
+        u: 1,
+        v: 0.9,
+        w: 1,
+        h: 1.3,
+        type: "double_hung",
+      },
+    },
+    method: "seen",
+    cap: 0,
+  };
+  const guess = { id: "o1", value: { "7/front.w1": null }, method: "estimated" };
+  const sure = { id: "o2", value: { "7/front.w1": null }, method: "seen" };
+  expect([...describedSides([guess] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([
+    "front",
+  ]);
+  expect([...describedSides([sure] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([]);
+});
+
+test("an own recorded removal outranks a plan patch capped at a guess, and holds beneath a confirmed one", () => {
+  const w = { kind: "window", id: "x", side: "back", u: 1, v: 1, w: 1, h: 1, type: "double_hung" };
+  const planClaim = (cap: 0 | 1 | 2) => ({
+    id: "p",
+    method: "seen",
+    confidence: "high",
+    precedence: 0,
+    cap,
+    value: { x: w },
+  });
+  const removal = { id: "o", method: "recorded", confidence: "high", precedence: 0, value: { "7/x": null } };
+  // a plan capped at a guess (rung 6) loses to the own recorded removal (rung 3)
+  expect([...describedSides([removal] as never, ["7"], { "7": [planClaim(2)] as never }).get("7")!]).toEqual(
+    [],
+  );
+  // a confirmed plan patch (rung 2) beats it
+  expect([...describedSides([removal] as never, ["7"], { "7": [planClaim(0)] as never }).get("7")!]).toEqual([
+    "back",
+  ]);
+});
+
+test("a confirmed plan removal outranks a weaker own part under the same key", () => {
+  const w = { kind: "window", id: "x", side: "back", u: 1, v: 1, w: 1, h: 1, type: "double_hung" };
+  const planned = { id: "p", method: "seen", confidence: "high", precedence: 0, cap: 0, value: { x: null } };
+  for (const method of ["recorded", "estimated"]) {
+    const own = { id: "o", method, confidence: "high", precedence: 0, value: { "7/x": w } };
+    expect([...describedSides([own] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([]);
+  }
+});

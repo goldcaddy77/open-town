@@ -16,7 +16,7 @@ import { describedSides, estimateParts } from "../estimators/parts";
 import { type Candidate, pick } from "../resolve/pick";
 import { buildingFrame, wallAt } from "./frame";
 import { type Box, composeBuilding, issueOrder, type MirrorClaim, type PlanIn, type PlanRef } from "./house";
-import type { PartsClaimIn } from "./merge";
+import { type PartsClaimIn, type Tier, tierOf } from "./merge";
 
 /** The keys the house steps read; resolve loads their raw claims (never the estimator's own). */
 export const HOUSE_CLAIM_KEYS = ["form.parts", "form.frame", "plan.ref", "plan.mirror"] as const;
@@ -240,7 +240,14 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
   const described = describedSides(
     ownClaims,
     ids,
-    Object.fromEntries(Object.entries(refs).map(([home, r]) => [home, plans[r.plan]?.claims ?? []] as const)),
+    // Each home's plan claims carry the cap `composeBuilding` gives them: the weaker of the reference's and
+    // the mirror's tier, an absent mirror counting as a guess.
+    Object.fromEntries(
+      Object.entries(refs).map(([home, r]) => {
+        const cap = Math.max(tierOf(r.method), mirrors[home] ? tierOf(mirrors[home].method) : 2) as Tier;
+        return [home, (plans[r.plan]?.claims ?? []).map((c) => ({ ...c, cap }))] as const;
+      }),
+    ),
     frames,
     f.W,
     Object.fromEntries(Object.entries(mirrors).map(([home, m]) => [home, m.mirror])),

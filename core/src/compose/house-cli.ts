@@ -1,9 +1,9 @@
-// `opentown house check | compose | elevation FILE`: the house composer on a JSON file, no database.
+// `opentown house check | compose | elevation | review FILE`: the house composer on a JSON file, no database.
 // File: { box, frames, own, plans, refs, mirrors, previous_plans? }; see docs/house.md.
 import { readFileSync } from "node:fs";
 import { HouseFile, SIDES } from "@opentown/contracts";
 import { elevationSvg } from "./elevation";
-import { checkPlanVersion, composeBuilding } from "./house";
+import { checkPlanVersion, composeBuilding, needsLooking } from "./house";
 
 /** Issues that fail `check`; the rest (party wall, poor fit, plan changed) are shown and left to a person. */
 const BLOCKING = new Set([
@@ -44,9 +44,9 @@ export function check(f: HouseFile) {
 
 export function run(sub: string | undefined, rest: string[]): { out: string; code: number } {
   const file = rest.find((a, idx) => !a.startsWith("--") && rest[idx - 1] !== "--side");
-  if (!file || !["check", "compose", "elevation"].includes(sub ?? ""))
+  if (!file || !["check", "compose", "elevation", "review"].includes(sub ?? ""))
     return {
-      out: "usage: opentown house check|compose|elevation FILE [--side front|right|back|left]\n",
+      out: "usage: opentown house check|compose|elevation|review FILE [--side front|right|back|left]\n",
       code: 1,
     };
   const f = load(file);
@@ -55,6 +55,9 @@ export function run(sub: string | undefined, rest: string[]): { out: string; cod
     return { out: `${JSON.stringify(r, null, 2)}\n`, code: r.ok ? 0 : 1 };
   }
   const house = compose(f);
+  // The homes to look at again, first and machine-readable: `{ "review": [{ home, concerns: [{ code, parts }] }] }`.
+  if (sub === "review")
+    return { out: `${JSON.stringify({ review: needsLooking(house) }, null, 2)}\n`, code: 0 };
   if (sub === "compose") return { out: `${JSON.stringify(house, null, 2)}\n`, code: 0 };
   const i = rest.indexOf("--side");
   const side = (i >= 0 ? rest[i + 1] : "front") as (typeof SIDES)[number];

@@ -3,7 +3,17 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type HomeFrame, Part } from "@opentown/contracts";
 import { elevationSvg } from "../src/compose/elevation";
-import { checkPlanVersion, composeBuilding, type PlanIn, partHash } from "../src/compose/house";
+import {
+  checkPlanVersion,
+  composeBuilding,
+  needsLooking,
+  type PlanIn,
+  partHash,
+  planParts,
+  promoteToPlan,
+  routeFix,
+} from "../src/compose/house";
+import { run } from "../src/compose/house-cli";
 import type { PartsClaimIn } from "../src/compose/merge";
 
 let n = 0;
@@ -332,4 +342,190 @@ test("a plan part checked on a home becomes that home's own, with the check's me
   expect(provOf(run({ method: "seen" }), "a").p[3]).toBe("own");
   // the neighbour on the same plan is untouched
   expect(provOf(run({ method: "seen" }), "c").p[3]).toBe("plan");
+});
+
+// ---- fixes: routing, promotion, what needs looking at again ----
+
+const agreeOn = (home: string, id: string, p: PlanIn, over: Partial<PartsClaimIn> = {}) =>
+  claim({ value: { [`${home}/${id}`]: { agrees: partHash(planPartOf(p, id)) } }, ...over });
+function planPartOf(p: PlanIn, id: string) {
+  return composeBuilding([], { p }, { a: { plan: "p", ...ev } }, {}, { a: frame(0) }, box).parts.find(
+    (x) => x.home === "a" && x.part.id === id,
+  )!.part;
+}
+
+test("a wrong tap goes to the plan when no other copy checked it", () => {
+  const p = plan();
+  expect(routeFix("a", "front.w1", p, [], refs, "p")).toEqual({ to: "plan" });
+  // a check by the tapped home itself, or on an old value, is not another copy's check
+  const mine = [claim({ value: { "a/front.w1": { agrees: partHash(planParts(p).get("front.w1")!) } } })];
+  expect(routeFix("a", "front.w1", p, mine, refs, "p")).toEqual({ to: "plan" });
+  const stale = [claim({ value: { "b/front.w1": { agrees: "0000000000000000" } } })];
+  expect(routeFix("a", "front.w1", p, stale, refs, "p")).toEqual({ to: "plan" });
+  const guess = [
+    claim({
+      method: "estimated",
+      value: { "b/front.w1": { agrees: partHash(planParts(p).get("front.w1")!) } },
+    }),
+  ];
+  expect(routeFix("a", "front.w1", p, guess, refs, "p")).toEqual({ to: "plan" });
+});
+
+test("a wrong tap goes to this home when another copy checked the old value, and the pair is listed", () => {
+  const p = plan();
+  const hash = partHash(planParts(p).get("front.w1")!);
+  const others = [
+    claim({ value: { "c/front.w1": { agrees: hash } } }),
+    claim({ value: { "b/front.w1": { agrees: hash } } }),
+  ];
+  expect(routeFix("a", "front.w1", p, others, refs, "p")).toEqual({
+    to: "exception",
+    home: "a",
+    part: "front.w1",
+    pairs: [
+      ["a", "b"],
+      ["a", "c"],
+    ],
+  });
+  // a home on another plan does not count
+  expect(routeFix("a", "front.w1", p, others, { a: refs.a }, "p")).toEqual({ to: "plan" });
+});
+
+test("a checked home promoted to a plan composes to the same home", () => {
+  const f = frame(0);
+  const homeOwn = [
+    claim({
+      method: "observed_photo",
+      as_of: "2026-12-01",
+      value: { "a/front.d1": door, "a/front.w1": win },
+    }),
+    claim({
+      method: "seen",
+      value: {
+        "a/left.w1": sideWin,
+        "a/finish.wall": { kind: "finish", id: "finish.wall", role: "wall", color: "#8899aa" },
+      },
+    }),
+  ];
+  const one = { a: f };
+  const before = composeBuilding(homeOwn, {}, {}, {}, one, box);
+  const r = promoteToPlan("a", homeOwn, { scope: "home", width_m: 6, depth_m: 10 }, ev, "q");
+  const after = composeBuilding(r.own, { q: r.plan }, { a: r.ref }, { a: r.mirror }, one, box);
+  const strip = (h: typeof before) => ({ parts: h.parts, issues: h.issues });
+  expect(strip(after)).toEqual(strip(before));
+  expect([...(after.homes[0]?.checked ?? [])].sort()).toEqual(["front.d1", "front.w1", "left.w1"]);
+  // the finish stays on the home; the plan carries shapes only
+  expect(JSON.stringify(r.plan)).not.toContain("finish");
+  // and a plan fix later is noticed
+  const moved = {
+    ...r.plan,
+    claims: [
+      ...r.plan.claims,
+      claim({
+        origin: "plan",
+        method: "observed_photo",
+        precedence: 200,
+        as_of: "2026-12-09",
+        value: { "front.w1": { ...win, u: 4 } },
+      }),
+    ],
+  };
+  const again = composeBuilding(r.own, { q: moved }, { a: r.ref }, { a: r.mirror }, one, box);
+  expect(again.issues.some((i) => i.code === "plan_changed_after_check" && i.id === "front.w1")).toBe(true);
+});
+
+test("a plan part changed after a copy checked it is listed by the command with its home and part", () => {
+  const p = plan();
+  const checked = [agreeOn("a", "front.w1", p)];
+  const moved: PlanIn = {
+    ...p,
+    claims: [...p.claims, claim({ value: { "front.w1": { ...win, u: 4.2 } }, as_of: "2026-12-02" })],
+  };
+  const h = composeBuilding(checked, { p: moved }, refs, mirrors, frames, box);
+  expect(needsLooking(h)).toEqual([
+    { home: "a", concerns: [{ code: "plan_changed_after_check", parts: ["front.w1"] }] },
+  ]);
+  const path = `${process.env.TMPDIR ?? "/tmp"}/house-review-${process.pid}.json`;
+  writeFileSync(path, JSON.stringify({ box, frames, own: checked, plans: { p: moved }, refs, mirrors }));
+  const out = run("review", [path]);
+  expect(out.code).toBe(0);
+  expect(JSON.parse(out.out).review).toEqual(needsLooking(compose(moved, checked)));
+});
+
+test("a poor fit is listed with the parts the home inherits", () => {
+  const wide = { b: { ...frame(6), width_m: 7 } };
+  const h = composeBuilding([], { p: plan() }, { b: refs.b }, {}, wide, box);
+  const l = needsLooking(h);
+  expect(l.map((x) => x.home)).toEqual(["b"]);
+  expect(l[0]!.concerns[0]!.code).toBe("fit_poor");
+  expect(l[0]!.concerns[0]!.parts).toEqual(["front.d1", "front.w1", "left.w1"]);
+});
+
+test("a weaker, dated check does not lead a stronger one, and a stronger plan placement is not carried over", () => {
+  const p = plan();
+  const hash = partHash(planParts(p).get("front.w1")!);
+  const strong = claim({ method: "measured", value: { "a/front.w1": { agrees: hash } } });
+  const weak = claim({ method: "seen", as_of: "2026-12-05", value: { "a/front.w1": { agrees: hash } } });
+  const h = composeBuilding([weak, strong], { p }, refs, mirrors, frames, box);
+  const part = h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")!;
+  expect(part.p[0]).toBe("measured");
+  expect(part.p[3]).toBe("own");
+});
+
+test("a stronger plan placement is not carried over a weaker check", () => {
+  const p = plan();
+  const hash = partHash(planParts(p).get("front.w1")!);
+  const strong: PlanIn = {
+    ...p,
+    claims: [
+      claim({
+        method: "measured",
+        precedence: 200,
+        value: { "front.w1": { kind: "window", id: "front.w1" } },
+      }),
+      ...p.claims.map((c) => ({ ...c, method: "observed_photo" as const, precedence: 0 })),
+    ],
+  };
+  const sameHash = partHash(planParts(strong).get("front.w1")!);
+  expect(sameHash).toBe(hash);
+  const check = claim({ method: "seen", value: { "a/front.w1": { agrees: sameHash } } });
+  const h = composeBuilding([check], { p: strong }, refs, mirrors, frames, box);
+  const part = h.parts.find((x) => x.home === "a" && x.part.id === "front.w1")!;
+  expect(planParts(strong).get("front.w1")).toBeDefined();
+  expect(part.p[3]).toBe("own");
+  expect(part.p).toHaveLength(4);
+});
+
+test("promoting leaves a removed entry and an incomplete patch on the home", () => {
+  const own2 = [
+    claim({ method: "seen", value: { "a/front.w1": win, "a/front.d1": door } }),
+    claim({ method: "measured", value: { "a/front.w1": null } }),
+    claim({ method: "seen", value: { "a/left.w1": { kind: "window", shutters: true } } }),
+  ];
+  const r = promoteToPlan("a", own2, { scope: "home", width_m: 6, depth_m: 10 }, ev, "q");
+  const lifted = new Set(r.plan.claims.flatMap((c) => Object.keys(c.value)));
+  expect(lifted.has("front.w1")).toBe(false);
+  expect(lifted.has("left.w1")).toBe(false);
+  expect(lifted.has("front.d1")).toBe(true);
+  const agreed = r.own.flatMap((c) =>
+    Object.entries(c.value).filter(([, v]) => v && typeof v === "object" && "agrees" in v),
+  );
+  expect(agreed.map(([k]) => k)).toEqual(["a/front.d1"]);
+  const one = { a: frame(0) };
+  const before = composeBuilding(own2, {}, {}, {}, one, box);
+  const after = composeBuilding(r.own, { q: r.plan }, { a: r.ref }, { a: r.mirror }, one, box);
+  expect(after.parts).toEqual(before.parts);
+});
+
+test("promoting keeps a confirmed removal that a stronger confirmed part overrode", () => {
+  const own2 = [
+    claim({ method: "seen", value: { "a/front.w1": null } }),
+    claim({ method: "measured", value: { "a/front.w1": win, "a/front.d1": door } }),
+  ];
+  const r = promoteToPlan("a", own2, { scope: "home", width_m: 6, depth_m: 10 }, ev, "q");
+  const one = { a: frame(0) };
+  const before = composeBuilding(own2, {}, {}, {}, one, box);
+  const after = composeBuilding(r.own, { q: r.plan }, { a: r.ref }, { a: r.mirror }, one, box);
+  expect(before.parts.some((x) => x.part.id === "front.w1")).toBe(true);
+  expect(after.parts).toEqual(before.parts);
 });

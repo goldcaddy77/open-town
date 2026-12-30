@@ -338,7 +338,7 @@ const fileClaim = z.object({
   origin: z.enum(["own", "plan", "estimator"]).default("own"),
 });
 const filePlan = z.object({ claims: z.array(fileClaim), size: PlanSize.optional() });
-/** The input of `opentown house check | compose | elevation`: one building on a file, no database. */
+/** The input of `opentown house check | compose | elevation | review`: one building on a file, no database. */
 export const HouseFile = z.object({
   box: z.object({
     width_m: pos,
