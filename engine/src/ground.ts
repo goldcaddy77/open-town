@@ -11,6 +11,8 @@ export interface Cut {
   to: Pt;
   /** Floor height at `to` relative to the base there (negative is down). */
   sill_m: number;
+  /** Something else draws this cut's floor and walls: the ground only opens, and the walker still goes down it. */
+  lined?: boolean;
 }
 
 export interface Wall {
@@ -183,6 +185,8 @@ export class Ground {
   private wallPieces(minDepth: number, rect?: readonly Pt[]): Wall[] {
     const out: Wall[] = [];
     this.cuts.forEach((c, ci) => {
+      // With a rectangle the pieces are for drawing.
+      if (rect && c.lined) return;
       const p = ccw(c.polygon);
       if (p.length < 3) return;
       // A cut that only touches the rectangle has no floor in it, so it owns no wall there.
@@ -291,6 +295,7 @@ export class Ground {
       }
     }
     for (const c of this.cuts) {
+      if (c.lined) continue;
       const f = clipToRect(ccw(c.polygon), rect);
       if (f.length >= 3 && polygonArea(f) > 1e-9) emit(floor, f, (p) => this.floorAt(c, p));
     }

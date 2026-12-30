@@ -268,7 +268,8 @@ export function inspectFeature(
         `Drawn from the species' habit, not recorded: ${est.map((k) => manifest.attributes[k]?.label ?? k).join(", ")} (estimated).`,
       );
   }
-  const entrance = entranceNote(p._p);
+  // A finished model has its own doors and walks, and a tap on one says how it is known.
+  const entrance = p["house.model"] ? null : entranceNote(p._p);
   if (entrance) notes.push(entrance);
   const wires = wireNote(p._p, p._pe?.["wire.spans"]);
   if (wires) notes.push(wires);

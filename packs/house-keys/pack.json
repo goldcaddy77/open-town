@@ -1,6 +1,6 @@
 {
   "name": "house-keys",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "House description keys",
@@ -11,6 +11,7 @@
     { "key": "plan.ref", "type": "json", "merge": "by_entry", "public": false, "label": "House plan used", "description": "Per home: which plan." },
     { "key": "plan.mirror", "type": "json", "merge": "by_entry", "public": false, "label": "Plan is mirrored", "description": "Per home: whether it is the mirror image of its plan." },
     { "key": "plan.size", "type": "json", "public": false, "label": "House plan size", "description": "Scope (home or building), width and depth in metres." },
-    { "key": "house", "type": "json", "label": "House", "description": "The composed description: homes, parts with provenance, issues." }
+    { "key": "house", "type": "json", "label": "House", "description": "The composed description: homes, parts with provenance, issues." },
+    { "key": "house.model", "type": "json", "label": "House model", "description": "A finished mesh that stands in for the building's estimated shape (contracts/src/model.ts, docs/house-models.md)." }
   ]
 }

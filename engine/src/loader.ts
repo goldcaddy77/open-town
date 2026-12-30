@@ -1,6 +1,8 @@
 // Loads a town's live release: the pointer, the manifest, then the chunks of one area.
 import {
+  bytesOfBase64,
   type Chunk,
+  HouseModel,
   type LivePointer,
   type ReleaseArea,
   type ReleaseManifest,
@@ -12,11 +14,16 @@ export interface LoadedArea {
   area: ReleaseArea;
   /** Features by layer key, across the area's chunks. */
   layers: Map<string, Chunk["features"]>;
+  /** Finished house models by feature id, with their GLB files. */
+  models: Map<string, { spec: HouseModel; glb: ArrayBuffer }>;
   bytes: number;
 }
 
 /** Waits between tries, about 20 seconds in all: a deploy reaches the host's servers a few seconds apart. */
 export const RETRY_WAITS_MS = [1000, 2000, 4000, 5000, 8000];
+
+/** Tries after the first for a house model's file, about 3 seconds in all. */
+const MODEL_RETRIES = 2;
 
 /** Thrown for a withdrawn town: an answer, not a failure, so it is never retried. */
 class Withdrawn extends Error {}
@@ -45,7 +52,7 @@ export async function loadTown(
   for (let attempt = 0; ; attempt++) {
     try {
       // Each retry starts again from live.json, so a pointer that moved in between is followed.
-      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0);
+      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, waits, sleep);
     } catch (e) {
       if (e instanceof Withdrawn || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
@@ -59,6 +66,8 @@ async function loadOnce(
   areaSlug: string | null | undefined,
   fetcher: typeof fetch,
   reload: boolean,
+  waits: number[],
+  sleep: (ms: number) => Promise<void>,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
@@ -87,7 +96,32 @@ async function loadOnce(
       );
   }
   await Promise.all(jobs);
+  const models: LoadedArea["models"] = new Map();
+  await Promise.all(
+    [...layers.values()].flat().map(async (f) => {
+      const raw = f.properties["house.model"];
+      if (!raw) return;
+      // A model that cannot be had never fails the town or holds it back for long: its building keeps its
+      // estimated shape.
+      const parsed = HouseModel.safeParse(raw);
+      if (!parsed.success) return console.warn("a house model is not one this page can draw", parsed.error);
+      const spec = parsed.data;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const url = new URL(spec.mesh.url, base).href;
+          const file = await getJson<{ glb: string }>(url, fetcher, reload || attempt > 0);
+          bytes += file.bytes;
+          models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
+          return;
+        } catch (e) {
+          if (attempt >= Math.min(MODEL_RETRIES, waits.length))
+            return console.warn("a house model did not load", e);
+          await sleep(waits[attempt]!);
+        }
+      }
+    }),
+  );
   // Chunks arrive in any order; sort so the scene is built the same way every time.
   for (const list of layers.values()) list.sort((a, b) => (a.properties._id < b.properties._id ? -1 : 1));
-  return { manifest, area, layers, bytes };
+  return { manifest, area, layers, models, bytes };
 }

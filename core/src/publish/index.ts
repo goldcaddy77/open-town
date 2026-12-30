@@ -13,6 +13,7 @@ import {
   type ReleaseArea,
   type ReleaseLayer,
   ReleaseManifest,
+  readModelClaim,
   type Where,
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
@@ -117,6 +118,21 @@ export function attributionOf(sources: SourceRow[], forbidden: Set<string>) {
       attribution: s.attribution,
       url: s.url,
     }));
+}
+
+/** A house model stands on its building: its origin is this near a corner of the outline, metres. */
+const MODEL_REACH_M = 30;
+
+/** Metres from a longitude and latitude to the nearest corner of a feature's geometry. */
+function metresToOutline(at: [number, number], geometry: unknown, P: ReturnType<typeof projector>): number {
+  const [e, n] = P.toLocal(at[0], at[1], 0);
+  const nearest = (c: unknown): number => {
+    if (!Array.isArray(c)) return Number.POSITIVE_INFINITY;
+    if (typeof c[0] !== "number") return Math.min(Number.POSITIVE_INFINITY, ...c.map(nearest));
+    const p = P.toLocal(c[0], c[1], 0);
+    return Math.hypot(p[0] - e, p[1] - n);
+  };
+  return nearest((geometry as { coordinates?: unknown }).coordinates);
 }
 
 export async function publishTown(
@@ -402,6 +418,20 @@ export async function publishTown(
     bytes += text.length;
     return { url: `blobs/${h}.json`, sha256: h, bytes: text.length };
   };
+  // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
+  for (const byLayer of chunks.values())
+    for (const f of [...byLayer.values()].flat()) {
+      if (!f.properties["house.model"]) continue;
+      try {
+        const { glb, ...rest } = readModelClaim(f.properties["house.model"]);
+        const away = metresToOutline(rest.at, f.geometry, P);
+        if (!(away <= MODEL_REACH_M))
+          throw new Error(`it stands ${Math.round(away)} m from the building's outline`);
+        f.properties["house.model"] = { ...rest, mesh: await put({ glb }) };
+      } catch (e) {
+        throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);
+      }
+    }
   const index: ChunkIndex[] = [];
   for (const [cid, byLayer] of [...chunks].sort(([a], [b]) => a.localeCompare(b))) {
     const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };
