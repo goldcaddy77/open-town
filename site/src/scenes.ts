@@ -90,6 +90,8 @@ export async function openScene(name: string, cameraName: string | null): Promis
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
   document.body.replaceChildren(canvas);
   renderer.setSize(innerWidth, innerHeight, false);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   document.title = scene.title;
@@ -105,8 +107,8 @@ export async function openScene(name: string, cameraName: string | null): Promis
   if (!cam.ortho_height_m) three.fog = new THREE.Fog("#eaf1f7", near, near + 185);
   // The ground reaches past where the fog is total, so its edge never shows against the sky.
   const groundSize = Math.ceil(2 * (camDist + span + 300));
-  three.add(new THREE.HemisphereLight("#ffffff", "#8a8a80", 2.2));
-  const sun = new THREE.DirectionalLight("#ffffff", 1.5);
+  three.add(new THREE.HemisphereLight("#e4f0ff", "#a59f8f", 1.7));
+  const sun = new THREE.DirectionalLight("#fff4e2", 2.1);
   sun.position.set(cx - 20, 40, cz + 30);
   sun.target.position.set(cx, 0, cz);
   sun.castShadow = true;

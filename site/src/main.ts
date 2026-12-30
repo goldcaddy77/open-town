@@ -200,9 +200,10 @@ async function openTown(slug: string) {
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     start: det ? null : parseCamera(camera),
+    time: params.get("time"),
     deterministic: det
       ? {
-          time: params.get("time") ?? "2026-06-21T16:00:00Z",
+          time: params.get("time"),
           camera: parseCamera(camera) ?? undefined,
         }
       : null,

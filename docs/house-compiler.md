@@ -74,7 +74,7 @@ drawn. Neither the plan nor the description reaches the release.
 - `scripts/make-showcase.ts` packs the invented houses into the built site. `/testville?showcase=1` stands them
   on the invented town, each in its near and far version, with the town's own houses beyond for comparison;
   `light=dark` is the same scene at night. Pictures: `tests/e2e/houses.test.ts`.
-- The viewer's shadow frustum follows a walker (120 m across, moved in whole texels), so shadows stay sharp along a
+- The viewer's shadow frustum follows a walker (80 m across, moved in whole texels, redrawn at most four times a second), so shadows stay sharp along a
   long street. Proof renders keep the fixed area-wide one.
 
 ## Tiers

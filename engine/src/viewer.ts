@@ -16,6 +16,7 @@ import { heightfield } from "./heightfield";
 import { forgetUndrawn, type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
 import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
+import { mayRedraw, resolveMoment, SHADOW_BOX_M, shadowBoxCentre, shadowMapSize } from "./lighting";
 import { type LoadedArea, loadTown } from "./loader";
 import { type Built, recipes } from "./recipes";
 import { TreeLevels } from "./recipes/tree";
@@ -41,8 +42,10 @@ export interface ViewerOptions {
   features: Record<string, () => Promise<FeatureDefinition>>;
   ui: FeatureContext["ui"];
   stick?: HTMLElement | null;
-  /** Fixed time and camera, device pixel ratio 1, no animation: for proof and golden renders. */
-  deterministic?: { time: string; camera?: CameraSpec } | null;
+  /** `now` for the live sun, an ISO time for that moment; nothing for the default fixed summer afternoon. */
+  time?: string | null;
+  /** Fixed time (the default summer afternoon when absent) and camera, device pixel ratio 1, no animation: for proof and golden renders. */
+  deterministic?: { time?: string | null; camera?: CameraSpec } | null;
   /** Where to start instead of the area's start camera (a share link). */
   start?: CameraSpec | null;
   onStats?: (s: ViewerStats) => void;
@@ -102,6 +105,8 @@ export async function createViewer(opts: ViewerOptions) {
   });
   renderer.setPixelRatio(det ? 1 : Math.min(devicePixelRatio, lowPower ? 1.5 : 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
@@ -130,7 +135,7 @@ export async function createViewer(opts: ViewerOptions) {
   const radius = Math.hypot(maxE - minE, maxN - minN) / 2;
 
   // Daylight for this town at the chosen time (now, or fixed for a proof render).
-  const when = det ? new Date(det.time) : new Date();
+  const when = resolveMoment(det ? det.time : opts.time, new Date(), manifest.frame.origin);
   let sun = sunPosition(when, manifest.frame.origin.lat, manifest.frame.origin.lon);
   if (sun.elevation_deg < 12) sun = { azimuth_deg: 200, elevation_deg: 35 };
   const hemi = new THREE.HemisphereLight("#e4f0ff", "#a59f8f", 1.7);
@@ -146,7 +151,7 @@ export async function createViewer(opts: ViewerOptions) {
   );
   light.target.position.set(cx, 0, -cn);
   light.castShadow = true;
-  light.shadow.mapSize.set(lowPower ? 1024 : 2048, lowPower ? 1024 : 2048);
+  light.shadow.mapSize.set(shadowMapSize(lowPower), shadowMapSize(lowPower));
   const sc = light.shadow.camera;
   sc.left = -radius - 20;
   sc.right = radius + 20;
@@ -486,29 +491,39 @@ export async function createViewer(opts: ViewerOptions) {
   let fpsT = performance.now();
 
   // Along a long street the one area-wide shadow map is too coarse: a walker's shadows follow them instead,
-  // a frustum 120 m across moved in whole texels so the edges do not crawl.
-  const FOLLOW_HALF = 60;
+  // a box 80 m across moved in whole texels so the edges do not crawl, redrawn at most four times a second.
+  const FOLLOW_HALF = SHADOW_BOX_M / 2;
   let followed = false;
+  let lastFollowMs: number | null = null;
+  // Set when a move was held back by the redraw limit, so the box catches up once the wait is over.
+  let shadowPending = false;
   const followShadow = () => {
     if (det) return;
-    const size = light.shadow.mapSize.x;
-    const texel = (2 * FOLLOW_HALF) / size;
-    const snap = (v: number) => Math.round(v / texel) * texel;
-    const tx = snap(camera.position.x);
-    const tz = snap(camera.position.z);
+    const nowMs = performance.now();
+    if (followed && !mayRedraw(lastFollowMs, nowMs)) {
+      shadowPending = true;
+      return;
+    }
+    shadowPending = false;
+    const c = shadowBoxCentre(
+      { x: camera.position.x, z: camera.position.z },
+      SHADOW_BOX_M,
+      light.shadow.mapSize.x,
+    );
     // The light's centre rides the ground under the walker, so a hill never carries the frustum off them.
     const ty = Math.round(groundModel.height(camera.position.x, -camera.position.z));
     if (
       followed &&
-      tx === light.target.position.x &&
-      tz === light.target.position.z &&
+      c.x === light.target.position.x &&
+      c.z === light.target.position.z &&
       ty === light.target.position.y
     )
       return;
     followed = true;
+    lastFollowMs = nowMs;
     const off = light.position.clone().sub(light.target.position).normalize().multiplyScalar(dist);
-    light.target.position.set(tx, ty, tz);
-    light.position.set(tx + off.x, ty + off.y, tz + off.z);
+    light.target.position.set(c.x, ty, c.z);
+    light.position.set(c.x + off.x, ty + off.y, c.z + off.z);
     light.target.updateMatrixWorld();
     Object.assign(sc, { left: -FOLLOW_HALF, right: FOLLOW_HALF, top: FOLLOW_HALF, bottom: -FOLLOW_HALF });
     sc.updateProjectionMatrix();
@@ -551,6 +566,7 @@ export async function createViewer(opts: ViewerOptions) {
       renderer.shadowMap.needsUpdate = true;
       dirty = true;
     }
+    if (shadowPending && mayRedraw(lastFollowMs, now)) dirty = true;
     if (dirty || moving) {
       followShadow();
       drawFrame();
