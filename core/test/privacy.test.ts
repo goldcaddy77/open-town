@@ -317,7 +317,7 @@ async function publish(db: TestDb) {
 function blobsOf(out: string): Record<string, string> {
   const dir = join(out, "data/blobs");
   return Object.fromEntries(
-    readdirSync(dir).map((f) => [f.replace(/\.json$/, ""), readFileSync(join(dir, f), "utf8")]),
+    readdirSync(dir).map((f) => [f.replace(/\.(json|bin)$/, ""), readFileSync(join(dir, f), "utf8")]),
   );
 }
 const allText = (out: string) => Object.values(blobsOf(out)).join("\n");
@@ -389,6 +389,7 @@ test("a capped lot stays capped for a new entity in its fence, and its successor
   // The published chunk carries the cap, and no detail beyond massing, for the house in the fence.
   const { out } = await publish(db);
   const feat = Object.values(blobsOf(out))
+    .filter((t) => t.startsWith("{"))
     .flatMap((t) => (JSON.parse(t).features ?? []) as { properties?: Record<string, unknown> }[])
     .find((f) => f.properties?._id === house)!;
   expect((feat.properties!._f as Record<string, unknown>).detail_cap).toBe(true);
@@ -486,8 +487,14 @@ test("retract keeps every earlier state of the town; erase removes the claim and
   expect(dump).not.toContain(house);
 
   // The purge list is exactly the blobs that held the entity, sorted, without repeats.
+  // A binary file holds no entity id as text, so the index of which blob is about which entity names it.
+  const indexed = new Set(
+    (
+      await sql<{ blob_hash: string }[]>`SELECT blob_hash FROM artifact_entities WHERE entity_id = ${house}`
+    ).map((r) => r.blob_hash),
+  );
   const held = Object.entries(blobsOf(before.out))
-    .filter(([, t]) => t.includes(house))
+    .filter(([h, t]) => t.includes(house) || indexed.has(h))
     .map(([h]) => h)
     .sort();
   expect(held.length).toBeGreaterThan(0);
@@ -628,8 +635,10 @@ test("a publish with no redactions needs no key, records which blob holds which 
   >`SELECT blob_hash, artifact_kind, min_seq::text FROM artifact_entities WHERE entity_id = ${await entityId(db, "TV-100")}`;
   expect(rows.length).toBeGreaterThan(0);
   for (const row of rows) {
-    expect(blobs[row.blob_hash]).toContain(await entityId(db, "TV-100"));
-    expect(row.artifact_kind).toBe("live");
+    // A binary file holds no entity ids as text: only the files that are text can show the id.
+    if (existsSync(join(out, "data/blobs", `${row.blob_hash}.json`)))
+      expect(blobs[row.blob_hash]).toContain(await entityId(db, "TV-100"));
+    expect(["live", "overview", "inspect", "past"]).toContain(row.artifact_kind);
     expect(row.min_seq).toBe(top!.s);
   }
 });

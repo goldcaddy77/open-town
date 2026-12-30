@@ -3,12 +3,17 @@
 // flip the town's one mutable pointer. A release is immutable and records what it was built from.
 import { createHash } from "node:crypto";
 import {
+  type BlobRef,
   type CameraSpec,
   type Chunk,
   type ChunkFeature,
   type ChunkIndex,
+  chunkIdOfCm,
   emptyBox,
+  type GroundNodes,
   growBox,
+  LIVE_SEQ,
+  nodesOf,
   type PackManifest,
   projector,
   RELEASE_SCHEMA,
@@ -16,6 +21,9 @@ import {
   type ReleaseLayer,
   ReleaseManifest,
   readModelClaim,
+  sampleNodes,
+  snapCm,
+  superchunkIdOfChunkId,
   type Where,
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
@@ -27,6 +35,7 @@ import {
   type ArtifactKind,
   applyPrivacyFirewall,
   type EmittedBlob,
+  LINEAGE_KINDS,
   loadPrivacyPolicy,
   loadRedactor,
   MASSING,
@@ -38,11 +47,22 @@ import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 import { backdropInput, buildBackdrop } from "./backdrop";
 import { endDropsOnModels, housesWithoutDrop } from "./drops";
-import { type BasePoint, cutGround, packFolders, readPackGrids } from "./ground";
+import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
+import { epochStartsOf } from "./history";
+import {
+  CANOPY_SIDES,
+  compilePyramid,
+  numericIds,
+  type PyramidBlob,
+  type PyramidFeature,
+  type PyramidState,
+} from "./lod";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
+import { blobUri, buildPyramidManifest, planPyramid, type WorldEventRow } from "./manifest";
 import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
 import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
+import type { GroundAt } from "./roads";
 import {
   apronAfterShift,
   linesOf,
@@ -54,6 +74,7 @@ import {
   streetReach,
   walkEnds,
 } from "./street";
+import { type Tileset, validateTileset } from "./tileset";
 
 export interface PublishResult {
   seq: number;
@@ -164,6 +185,19 @@ function metresToOutline(at: [number, number], geometry: unknown, P: ReturnType<
   const out = (k: 0 | 1, v: number) => Math.max(box.lo[k] - v, v - box.hi[k], 0);
   return Math.hypot(out(0, e), out(1, n));
 }
+
+/**
+ * A merged piece of road (`parts.g`) turned to run the way its source line (`src.g`) does. The two directions are
+ * compared by their bearings at the piece's middle, never by where its ends fall along the source: on a closed
+ * loop a piece that wraps past the loop's first vertex has its quarter point near the end of the source and its
+ * three-quarter point near the start, which would turn it backwards.
+ */
+const alongSource = (sql: Sql) => sql`(CASE WHEN cos(
+    ST_Azimuth(ST_LineInterpolatePoint(parts.g, 0.499), ST_LineInterpolatePoint(parts.g, 0.501))
+    - ST_Azimuth(
+      ST_LineInterpolatePoint(src.g, GREATEST(ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.5)) - 0.0001, 0)),
+      ST_LineInterpolatePoint(src.g, LEAST(ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.5)) + 0.0001, 1)))
+  ) < 0 THEN ST_Reverse(parts.g) ELSE parts.g END)`;
 
 export async function publishTown(
   sql: Sql,
@@ -373,8 +407,7 @@ export async function publishTown(
             ST_Intersection(rg.geom, ST_Union(ca.area, zn.z)), 2)))).geom AS g) parts
           CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
             ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
-          CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.25))
-              > ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.75)) THEN ST_Reverse(parts.g) ELSE parts.g END AS g) oriented
+          CROSS JOIN LATERAL (SELECT ${alongSource(sql)} AS g) oriented
           GROUP BY e.id`;
         for (const m of more) if (m.geom) stretched.set(m.id, m.geom);
       }
@@ -558,8 +591,7 @@ export async function publishTown(
                   ST_Intersection(rg.geom, mask.m), 2)))).geom AS g) parts
                 CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
                   ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
-                CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.25))
-                    > ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.75)) THEN ST_Reverse(parts.g) ELSE parts.g END AS g) oriented
+                CROSS JOIN LATERAL (SELECT ${alongSource(sql)} AS g) oriented
                 WHERE rg.entity_id = ${r.id}`;
               const merged = m?.geom ? linesOf(JSON.parse(m.geom)).filter((ln) => ln.length >= 2) : [];
               const all = merged.length
@@ -621,6 +653,23 @@ export async function publishTown(
   // Nothing is written until every file has passed the canary scan: each goes through the firewall here
   // and waits in memory.
   const emitted = new Map<string, EmittedBlob>();
+  /** A binary file: named by the hash of its bytes; the scan and the entity index read a text description of it. */
+  const putBinary = async (bytes: Uint8Array, kind: ArtifactKind, entityIds: string[]): Promise<BlobRef> => {
+    const h = createHash("sha256").update(bytes).digest("hex");
+    const seen = emitted.get(h);
+    if (!seen) {
+      emitted.set(h, {
+        kind,
+        hash: h,
+        text: JSON.stringify({ binary: kind, bytes: bytes.length, entities: [...entityIds] }),
+        entityIds: [...entityIds],
+        bytes,
+      });
+      binaryBytes += bytes.length;
+    }
+    return { url: `blobs/${h}.bin`, sha256: h, bytes: bytes.length };
+  };
+  let binaryBytes = 0;
   const put = async (obj: unknown, kind: ArtifactKind = "live", entityIds?: string[]) => {
     const text = JSON.stringify(applyPrivacyFirewall(policy, obj));
     const h = sha256(text);
@@ -816,6 +865,34 @@ export async function publishTown(
     walk_left_m: typeof props["road.sidewalk_left_m"] === "number" ? props["road.sidewalk_left_m"] : 0,
     walk_right_m: typeof props["road.sidewalk_right_m"] === "number" ? props["road.sidewalk_right_m"] : 0,
   }));
+  // The highest world event number this release carries: the floor every later allocation stays above,
+  // taken also from OPENTOWN_HIGH_WATER_SEQ when the database was restored from an older backup.
+  const [{ hw }] = (await sql`SELECT GREATEST(
+      (SELECT max(seq) FROM world_events WHERE town_id = ${townId}),
+      (SELECT max(high_water_seq) FROM releases),
+      ${envHighWaterSeq()}::bigint, 0)::text AS hw`) as unknown as [{ hw: string }];
+  const pyramid = await compileTown({
+    sql,
+    townId,
+    forbidden,
+    P,
+    chunks,
+    drawn,
+    ground,
+    chunkSize,
+    originH,
+    policy,
+    hw: Number(hw),
+    startAt: areas.find((a) => a.default)?.start_camera.position
+      ? ([
+          areas.find((a) => a.default)!.start_camera.position.e,
+          areas.find((a) => a.default)!.start_camera.position.n,
+        ] as [number, number])
+      : null,
+    put,
+    putBinary,
+    log,
+  });
   const manifest = ReleaseManifest.parse({
     schema: RELEASE_SCHEMA,
     town: { id: town.id, slug: town.slug, name: town.name },
@@ -842,6 +919,7 @@ export async function publishTown(
     areas,
     chunks: index,
     ground: ground?.summary,
+    ...(pyramid ? { pyramid } : {}),
     features: features.map((f) => ({ id: f.feature_id, settings: f.settings })),
     settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !k.startsWith("estimate."))),
     attribution: attributionOf(
@@ -864,16 +942,20 @@ export async function publishTown(
     },
   });
   const ref = await put(manifest, "manifest");
-  // The highest world event number this release carries: the floor every later allocation stays above,
-  // taken also from OPENTOWN_HIGH_WATER_SEQ when the database was restored from an older backup.
-  const [{ hw }] = (await sql`SELECT GREATEST(
-      (SELECT max(seq) FROM world_events WHERE town_id = ${townId}),
-      (SELECT max(high_water_seq) FROM releases),
-      ${envHighWaterSeq()}::bigint, 0)::text AS hw`) as unknown as [{ hw: string }];
   // Last gate before anything is written or flipped: no hidden entity and no erased value in any file.
   const blobs = [...emitted.values()];
   runCanaryScan(blobs, { hiddenIds: policy.hidden, redactor });
-  for (const b of blobs) await store.put(`data/blobs/${b.hash}.json`, b.text, "application/json");
+  let skipped = 0;
+  for (const b of blobs) {
+    // A file named by its content that is already stored cannot have changed: an unchanged superchunk is not sent again.
+    const key = `data/blobs/${b.hash}.${b.bytes ? "bin" : "json"}`;
+    if (b.bytes && (await store.has?.(key))) {
+      skipped++;
+      continue;
+    }
+    await store.put(key, b.bytes ?? b.text, b.bytes ? "application/octet-stream" : "application/json");
+  }
+  if (skipped) log?.(`${skipped} binary files already stored, not sent again`);
   await sql.begin(async (tx) => {
     await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
     await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status, high_water_seq)
@@ -888,7 +970,7 @@ export async function publishTown(
     JSON.stringify({ town: town.slug, seq, manifest: ref, high_water_seq: Number(hw) }),
     "application/json",
   );
-  return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes };
+  return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes: bytes + binaryBytes };
 }
 
 /** Takes a town off the web: its pointer says withdrawn and no release is live. */
@@ -989,4 +1071,286 @@ async function startCamera(
   }
   const [e, n] = P.toLocal(at[0], at[1], 0);
   return { position: { e, n, u: eye }, yaw_deg: yaw, pitch_deg: 0, roll_deg: 0, vfov_deg: 60 };
+}
+
+/** Ground height, metres above sea level, at a point: the release's ground files, or the town's origin height where there are none. */
+function groundSampler(ground: GroundOut | null, chunkSize: number, originH: number): GroundAt {
+  if (!ground) return () => originH;
+  const cache = new Map<string, GroundNodes>();
+  return (e, n) => {
+    const id = `${Math.floor(e / chunkSize)}_${Math.floor(n / chunkSize)}`;
+    let g = cache.get(id);
+    if (!g) {
+      const file = ground.chunks.get(id);
+      if (!file) return originH;
+      cache.set(id, (g = nodesOf(file)));
+    }
+    return originH + sampleNodes(g, e, n);
+  };
+}
+
+/** The outer rings of a polygon or multipolygon, in local metres. */
+function outerRings(
+  g: { type?: string; coordinates?: unknown } | null,
+  P: ReturnType<typeof projector>,
+): [number, number][][] {
+  const toLocal = (c: number[]) => P.toLocal(c[0]!, c[1]!, 0).slice(0, 2) as [number, number];
+  if (g?.type === "Polygon") return [(g.coordinates as number[][][])[0]!.map(toLocal)];
+  if (g?.type === "MultiPolygon") return (g.coordinates as number[][][][]).map((p) => p[0]!.map(toLocal));
+  return [];
+}
+
+const KIND_OF_ROLE = { lod0: "live", lod1: "live", lod2: "overview", past: "past" } as const;
+
+/**
+ * The town LOD pyramid, compiled whole from everything the release draws: one street-detail file per 200 m
+ * chunk, one neighbourhood and one overview file per 800 m superchunk, a provenance file and a past sidecar per
+ * superchunk, and the tile index that links them. Everything comes from the features already past the privacy
+ * firewall, and each file is named by its content. Returns the pyramid manifest's reference, or nothing when the
+ * release draws nothing the pyramid holds.
+ */
+async function compileTown(a: {
+  sql: Sql;
+  townId: string;
+  P: ReturnType<typeof projector>;
+  chunks: Map<string, Map<string, ChunkFeature[]>>;
+  drawn: LayerRow[];
+  ground: GroundOut | null;
+  chunkSize: number;
+  originH: number;
+  policy: Awaited<ReturnType<typeof loadPrivacyPolicy>>;
+  hw: number;
+  forbidden: Set<string>;
+  startAt: [number, number] | null;
+  put: (
+    obj: unknown,
+    kind?: ArtifactKind,
+    entityIds?: string[],
+  ) => Promise<{ url: string; sha256: string; bytes: number }>;
+  putBinary: (bytes: Uint8Array, kind: ArtifactKind, entityIds: string[]) => Promise<BlobRef>;
+  log?: (m: string) => void;
+}): Promise<BlobRef | undefined> {
+  const { sql, townId, P, policy } = a;
+  const groundAt = groundSampler(a.ground, a.chunkSize, a.originH);
+  const layerOf = new Map(a.drawn.map((l) => [l.key, l]));
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const features: PyramidFeature[] = [];
+  const buildingIds: string[] = [];
+  for (const cid of [...a.chunks.keys()].sort()) {
+    const byLayer = a.chunks.get(cid)!;
+    for (const lk of [...byLayer.keys()].sort()) {
+      const recipe = layerOf.get(lk)?.render?.recipe;
+      const cls =
+        recipe === "building"
+          ? "building"
+          : recipe === "ribbon"
+            ? "road"
+            : recipe === "barrier"
+              ? "line"
+              : recipe === "tree"
+                ? "canopy"
+                : null;
+      if (!cls) continue;
+      const fc = applyPrivacyFirewall(policy, {
+        type: "FeatureCollection",
+        layer: lk,
+        features: byLayer.get(lk)!,
+      } as Chunk);
+      for (const f of fc.features) {
+        const id = f.properties._id as string;
+        const props = f.properties;
+        const geom = f.geometry as { type: string; coordinates: unknown };
+        let parts: [number, number][][] = [];
+        if (cls === "building") parts = outerRings(geom, P);
+        else if (cls === "canopy") {
+          if (props["tree.standing"] === false) continue;
+          if (geom.type !== "Point") continue;
+          const [e, n] = P.toLocal((geom.coordinates as number[])[0]!, (geom.coordinates as number[])[1]!, 0);
+          const r = (num(props["tree.crown_spread_m"]) ?? 6) / 2;
+          parts = [
+            Array.from({ length: CANOPY_SIDES }, (_, k): [number, number] => [
+              e + r * Math.cos((k * 2 * Math.PI) / CANOPY_SIDES),
+              n + r * Math.sin((k * 2 * Math.PI) / CANOPY_SIDES),
+            ]),
+          ];
+        } else
+          parts = linesOf(geom as Parameters<typeof linesOf>[0])
+            .filter((ln) => ln.length >= 2)
+            .map((ln) => ln.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]));
+        if (!parts.length) continue;
+        const [fe, fn] = parts[0]![0]!;
+        const base = num(props["height.base_elevation_m"]) ?? groundAt(fe, fn);
+        const eave = num(props["height.eave_elevation_m"]);
+        const top = num(props["height.top_elevation_m"]);
+        const roof =
+          cls === "building"
+            ? eave !== undefined && top !== undefined
+              ? (eave + top) / 2
+              : top
+            : cls === "canopy"
+              ? base + (num(props["tree.height_m"]) ?? 8)
+              : undefined;
+        const stories = num(props.stories);
+        features.push({
+          id,
+          cls,
+          states: [{ born_seq: 0, parts, z: base, ...(roof !== undefined ? { top: roof } : {}) }],
+          p: JSON.stringify(props._p ?? {}),
+          ...(cls === "building" && stories !== undefined
+            ? { facade: { floors: Math.max(0, Math.min(255, Math.round(stories))) } }
+            : {}),
+          ...(cls === "road" &&
+          (props["road.bridge"] === true ||
+            props["road.tunnel"] === true ||
+            props["road.grade_separated"] === true)
+            ? { grade_separated: true }
+            : {}),
+        });
+        if (cls === "building") buildingIds.push(id);
+      }
+    }
+  }
+  if (!features.length) return undefined;
+
+  // A building's earlier outlines: each closed geometry claim is a state that held from its event until it was retracted.
+  const byId = new Map(features.map((f) => [f.id, f]));
+  for (let i = 0; i < buildingIds.length; i += 5000) {
+    const part = buildingIds.slice(i, i + 5000);
+    const live = await sql<{ id: string; born: string | null }[]>`
+      SELECT rg.entity_id::text AS id, g.asserted_seq::text AS born FROM resolved_geometry rg
+      JOIN geometry_claims g ON g.id = rg.geometry_claim_id WHERE rg.role = 'footprint' AND rg.entity_id::text = ANY(${part}::text[])`;
+    for (const r of live) if (r.born !== null) byId.get(r.id)!.states[0]!.born_seq = Number(r.born);
+    const closed = await sql<{ id: string; born: string; died: string; geom: string }[]>`
+      SELECT g.entity_id::text AS id, g.asserted_seq::text AS born, rr.retracted_seq::text AS died, ST_AsGeoJSON(g.geom) AS geom
+      FROM geometry_claims g
+      JOIN pack_versions gv ON gv.id = g.pack_version_id AND gv.status <> 'revoked'
+      JOIN town_packs gtp ON gtp.town_id = ${townId} AND gtp.pack_id = gv.pack_id AND gtp.enabled
+      LEFT JOIN sources gs ON gs.id = g.source_id
+      JOIN geometry_claim_retractions rr ON rr.geometry_claim_id = g.id
+      LEFT JOIN pack_versions rv ON rv.id = rr.pack_version_id
+      WHERE g.role = 'footprint' AND g.asserted_seq IS NOT NULL AND (rv.id IS NULL OR rv.status <> 'revoked')
+        AND (gs.key IS NULL OR gs.key <> ALL(${[...a.forbidden]}::text[]))
+        AND g.entity_id::text = ANY(${part}::text[]) ORDER BY g.entity_id, g.asserted_seq, g.id`;
+    for (const r of closed) {
+      const f = byId.get(r.id)!;
+      const parts = outerRings(JSON.parse(r.geom), P);
+      if (!parts.length || Number(r.born) >= Number(r.died)) continue;
+      const now = f.states[0]!;
+      f.states.push({
+        born_seq: Number(r.born),
+        died_seq: Number(r.died),
+        parts,
+        z: now.z,
+        ...(now.top !== undefined ? { top: now.top } : {}),
+      } as PyramidState);
+    }
+  }
+
+  // Clock 2: incarnations a later building replaced, split or merged into, and who replaced whom.
+  const links = await sql<
+    {
+      from_id: string;
+      to_id: string;
+      rel: string;
+      year: number | null;
+      lon: number | null;
+      lat: number | null;
+    }[]
+  >`
+    SELECT l.from_entity_id::text AS from_id, l.to_entity_id::text AS to_id, l.kind AS rel,
+      extract(year FROM upper(fe.valid_to_window) - 1)::int AS year, ST_X(g.c) AS lon, ST_Y(g.c) AS lat
+    FROM entity_lineage l
+    JOIN entities fe ON fe.id = l.from_entity_id AND fe.town_id = ${townId}
+    JOIN entities te ON te.id = l.to_entity_id AND te.town_id = ${townId}
+    LEFT JOIN LATERAL (
+      SELECT ST_Centroid(c.geom) AS c FROM (
+        SELECT rg.geom, 0 AS o FROM resolved_geometry rg WHERE rg.entity_id = l.from_entity_id
+        UNION ALL
+        SELECT gc.geom, 1 AS o FROM geometry_claims gc WHERE gc.entity_id = l.from_entity_id AND gc.role = 'footprint'
+        UNION ALL
+        SELECT rg2.geom, 2 AS o FROM resolved_geometry rg2 WHERE rg2.entity_id = l.to_entity_id
+      ) c ORDER BY c.o LIMIT 1) g ON true
+    WHERE l.kind = ANY(${[...LINEAGE_KINDS]}::text[])
+    ORDER BY l.from_entity_id, l.to_entity_id, l.kind`;
+  const unknown: [number, number] = [0, LIVE_SEQ];
+  const past = new Map<
+    string,
+    { id: string; superchunk_id: number; valid_from: [number, number]; valid_to: [number, number] }
+  >();
+  const lineage: { from: string; to: string; kind: number }[] = [];
+  for (const l of links) {
+    if (l.lon === null || l.lat === null || policy.hidden.has(l.from_id) || policy.hidden.has(l.to_id))
+      continue;
+    const [e, n] = P.toLocal(l.lon, l.lat, 0);
+    past.set(l.from_id, {
+      id: l.from_id,
+      superchunk_id: superchunkIdOfChunkId(chunkIdOfCm(snapCm(e), snapCm(n))),
+      valid_from: unknown,
+      valid_to: l.year !== null ? [l.year, l.year] : unknown,
+    });
+    lineage.push({
+      from: l.from_id,
+      to: l.to_id,
+      kind: LINEAGE_KINDS.indexOf(l.rel as (typeof LINEAGE_KINDS)[number]) + 1,
+    });
+  }
+
+  const events = (
+    await sql<
+      {
+        seq: string;
+        kind: string;
+        title: string;
+        occurred_at: Date;
+        era_level: number;
+        era_extras: unknown;
+      }[]
+    >`
+      SELECT seq::text AS seq, kind, title, occurred_at, era_level, era_extras FROM world_events
+      WHERE town_id = ${townId} AND visible ORDER BY seq`
+  ).map(
+    (e): WorldEventRow => ({
+      seq: Number(e.seq),
+      kind: e.kind,
+      title: e.title,
+      occurred_at: new Date(e.occurred_at).toISOString(),
+      era_level: e.era_level,
+      era_extras: e.era_extras ?? null,
+    }),
+  );
+
+  const ids = numericIds([...features.map((f) => f.id), ...past.keys(), ...lineage.map((l) => l.to)]);
+  const blobs = compilePyramid({
+    features: features.sort((x, y) => x.id.localeCompare(y.id)),
+    groundAt,
+    ids,
+    epochStarts: epochStartsOf(events),
+    past: [...past.values()],
+    lineage,
+  });
+  const refs = new Map<PyramidBlob, BlobRef>();
+  for (const b of blobs)
+    refs.set(
+      b,
+      b.role === "inspect"
+        ? await a.put(JSON.parse(new TextDecoder().decode(b.bytes)), "inspect", b.entities)
+        : await a.putBinary(b.bytes, KIND_OF_ROLE[b.role], b.entities),
+    );
+  const plan = planPyramid(blobs, refs);
+  const known = new Set([...refs.values()].map((r) => blobUri(r)));
+  const problems = validateTileset(plan.tileset as Tileset, (uri) => known.has(uri));
+  if (problems.length) throw new Error(`the tile index is not sound: ${problems.slice(0, 3).join("; ")}`);
+  const tilesetRef = await a.put(plan.tileset, "manifest");
+  const manifest = buildPyramidManifest({
+    plan,
+    tilesetRef,
+    highWaterSeq: a.hw,
+    originH: a.originH,
+    worldEvents: events,
+    startAt: a.startAt,
+  });
+  a.log?.(
+    `pyramid: ${blobs.length} files in ${plan.entries.length} superchunks; the first street view fetches ${manifest.first_view.files} files`,
+  );
+  return a.put(manifest, "manifest");
 }

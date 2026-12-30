@@ -9,6 +9,7 @@ import {
   houseContext,
   houseGuess,
   houseStepInput,
+  palettePick,
 } from "./estimators";
 import { forbiddenSources, houseClaimsOf, sizeOf, townSettings } from "./resolve";
 
@@ -98,8 +99,18 @@ export async function exportHouse(sql: Sql, townId: string, label: string): Prom
     house_claims: await houseClaimsOf(sql, townId),
     plans,
   });
-  const { foundation, guess } = houseGuess(await townSettings(sql, townId));
-  const prepared = houseStepInput(building, ctx, values, new Set(), foundation, guess);
+  // The palette's finishes are not stored: the estimate step guesses them from the key, so the export does too.
+  const settings = await townSettings(sql, townId);
+  const { foundation, guess } = houseGuess(settings);
+  const year = typeof values["built.year"] === "number" ? (values["built.year"] as number) : null;
+  const guessed = new Set<string>();
+  for (const [k, val] of Object.entries(palettePick(settings, target.stable_key, year)))
+    if (values[k] === undefined) {
+      values[k] = val;
+      finish[k] = val;
+      guessed.add(k);
+    }
+  const prepared = houseStepInput(building, ctx, values, guessed, foundation, guess);
   if (!prepared) throw new Error(`building ${target.stable_key} has no front, so no house`);
   const p = houseParts(prepared.input);
   return {

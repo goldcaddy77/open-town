@@ -130,6 +130,38 @@ export function longAxisBearing(ring: [number, number][]): number {
   return best?.bearing ?? 0;
 }
 
+/** The finishes the palette gives a building: wall material and colour, trim and roof colour, from its stable key and build year. */
+export function palettePick(
+  s: Record<string, unknown>,
+  stableKey: string,
+  year: number | null,
+): Record<string, unknown> {
+  const palette = (s["estimate.palette"] ?? []) as Swatch[];
+  const byEra = (s["estimate.palette_by_era"] ?? []) as { until_year: number; palette: Swatch[] }[];
+  const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
+  const swatches = era?.length ? era : palette;
+  if (!swatches.length) return {};
+  const total = swatches.reduce((t, w) => t + (w.weight ?? 1), 0);
+  let r = (fnv(stableKey) / 4294967296) * total;
+  let pick = swatches[0]!;
+  for (const w of swatches) {
+    r -= w.weight ?? 1;
+    if (r < 0) {
+      pick = w;
+      break;
+    }
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of [
+    ["wall.material", pick.wall_material],
+    ["wall.color", pick.wall_color],
+    ["trim.color", pick.trim_color],
+    ["roof.color", pick.roof_color],
+  ] as const)
+    if (value !== undefined && value !== null) out[key] = value;
+  return out;
+}
+
 export function estimate(input: EstimateInput): Estimate[] {
   const s = input.settings;
   const storey = num(s["estimate.storey_height_m"]) ?? 3;
@@ -139,8 +171,6 @@ export function estimate(input: EstimateInput): Estimate[] {
   const eaveShare = num(s["estimate.eave_share_of_height"]) ?? 0.72;
   const foundation = num(s["estimate.foundation_m"]) ?? 0.6;
   const byStyle = (s["estimate.roof_form_by_style"] ?? {}) as Record<string, string>;
-  const palette = (s["estimate.palette"] ?? []) as Swatch[];
-  const byEra = (s["estimate.palette_by_era"] ?? []) as { until_year: number; palette: Swatch[] }[];
   const out: Estimate[] = [];
   const ctx = houseContext(input);
   const dropTargets: DropBuilding[] = [];
@@ -206,26 +236,14 @@ export function estimate(input: EstimateInput): Estimate[] {
       });
       if (h) add("homes", h, "records and address points; arrangement and sides estimated", source_id);
     }
-    // Guessed colours come before the house, which fills a home's missing finishes from them.
-    const year = num(v["built.year"]);
-    const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
-    const swatches = era?.length ? era : palette;
-    if (swatches.length) {
-      const total = swatches.reduce((t, w) => t + (w.weight ?? 1), 0);
-      let r = (fnv(b.stable_key) / 4294967296) * total;
-      let pick = swatches[0]!;
-      for (const w of swatches) {
-        r -= w.weight ?? 1;
-        if (r < 0) {
-          pick = w;
-          break;
-        }
+    // Guessed colours come before the house, which fills a home's missing finishes from them. A palette
+    // pick is a pure function of the building's stable key, so the viewer recomputes it from that key: it
+    // fills the house's finishes here but is never written as a claim.
+    for (const [key, value] of Object.entries(palettePick(s, b.stable_key, num(v["built.year"]))))
+      if (v[key] === undefined) {
+        v[key] = value;
+        mine.add(key);
       }
-      add("wall.material", pick.wall_material, "palette pick");
-      add("wall.color", pick.wall_color, "palette pick");
-      add("trim.color", pick.trim_color, "palette pick");
-      add("roof.color", pick.roof_color, "palette pick");
-    }
     const houseRun = detailed && (v["structure.kind"] ?? "building") === "building";
     const house = houseRun
       ? composeHouse(b, ctx, v, mine, foundation, out, {

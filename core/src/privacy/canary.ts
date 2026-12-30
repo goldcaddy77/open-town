@@ -21,6 +21,8 @@ export interface EmittedBlob {
   /** sha256 hex of `text`, the blob's name. */
   hash: string;
   text: string;
+  /** A binary file's bytes, when the blob is one: `hash` is then the hash of these, and `text` only describes the file for the scan and the entity index. */
+  bytes?: Uint8Array;
   /** Entities the blob is about when its text does not name them (a finished mesh holds only its bytes). */
   entityIds?: string[];
 }

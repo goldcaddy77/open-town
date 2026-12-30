@@ -109,6 +109,52 @@ export const StreetQuality = z.object({
 });
 export type StreetQuality = z.infer<typeof StreetQuality>;
 
+/**
+ * The town LOD pyramid a release carries: a tile index (`tileset`, a standard 3D Tiles file) and, per 800 m
+ * superchunk, an overview (LOD 2), a neighbourhood (LOD 1) and one street-detail file per 200 m chunk (LOD 0),
+ * all in the locked binary format. Every file is named by its content hash, so an unchanged superchunk is
+ * the same file in the next release.
+ */
+export const PyramidSuperchunk = z.object({
+  id: z.number().int(),
+  /** [west, south, east, north] in local metres. */
+  bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
+  z: z.tuple([z.number(), z.number()]),
+  lod2: BlobRef.nullable(),
+  lod1: BlobRef.nullable(),
+  /** Provenance of everything in the superchunk, fetched only when something is tapped. */
+  inspect: BlobRef.nullable(),
+  /** Clock 2 sidecar: demolished and replaced incarnations, and who replaced whom. */
+  past: BlobRef.nullable(),
+  chunks: z.array(z.object({ id: z.number().int(), slot: z.number().int(), lod0: BlobRef })),
+});
+export type PyramidSuperchunk = z.infer<typeof PyramidSuperchunk>;
+
+export const PyramidManifest = z.object({
+  schema: z.literal("pyramid.v1"),
+  format_version: z.number().int(),
+  min_engine_version: z.number().int(),
+  origin_enu_f64: z.tuple([z.number(), z.number(), z.number()]),
+  high_water_seq: z.number().int(),
+  chunk_m: z.number(),
+  superchunk_m: z.number(),
+  world_events: z.array(
+    z.object({
+      seq: z.number().int(),
+      kind: z.string(),
+      title: z.string(),
+      occurred_at: z.string(),
+      era_level: z.number().int(),
+      era_extras: z.unknown().nullable(),
+    }),
+  ),
+  tileset: BlobRef,
+  /** The files the first street view fetches: the tile index, the start superchunk's two coarser files, and the chunks near the camera. */
+  first_view: z.object({ radius_m: z.number(), files: z.number().int(), urls: z.array(z.string()) }),
+  superchunks: z.array(PyramidSuperchunk),
+});
+export type PyramidManifest = z.infer<typeof PyramidManifest>;
+
 export const ReleaseManifest = z.object({
   schema: z.literal(RELEASE_SCHEMA),
   town: z.object({ id: z.string(), slug: z.string(), name: z.string() }),
@@ -125,6 +171,8 @@ export const ReleaseManifest = z.object({
   packs: z.array(z.object({ name: z.string(), version: z.string(), precedence: z.number() })),
   /** The ground: absent when the town has no heights, so it draws flat. */
   ground: GroundSummary.optional(),
+  /** The town LOD pyramid manifest (a `PyramidManifest` file), when the release carries one. */
+  pyramid: BlobRef.optional(),
   /** The quality report: how much of what the release draws is described house by house. */
   quality: z.object({ house: HouseQuality, street: StreetQuality.optional() }).optional(),
 });

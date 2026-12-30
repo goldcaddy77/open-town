@@ -21,8 +21,13 @@ export const SUPERCHUNK_CM = SUPERCHUNK_M * 100;
 
 /** Stored grid step per LOD, in centimetres (int16 at 1 cm, 5 cm, 5 cm). */
 export const LOD_QUANTUM_CM: Record<Lod, number> = { 0: 1, 1: 5, 2: 5 };
+export const LOD1_SIMPLIFY_M = 0.5;
 export const LOD2_SIMPLIFY_M = 1.5;
 export const DEFAULT_SKIRT_CM = 300;
+
+/** Spare `facade.flags` bits the town pyramid sets: a road on a bridge or in a tunnel, and a tree canopy. */
+export const FLAG_GRADE_SEPARATED = 0x80;
+export const FLAG_CANOPY = 0x40;
 
 export const LIVE_SEQ = 0xffffffff;
 export const INT16_MAX = 32767;
@@ -156,7 +161,8 @@ export interface DecodedBlob {
 
 export interface InspectSidecar {
   schema: "inspect.v1";
-  entries: { entity_id: number; part_idx: number; _p: string }[];
+  /** `_id` is the entity's id, so the privacy firewall can see which entity an entry is about. */
+  entries: { entity_id: number; part_idx: number; _p: string; _id?: string }[];
 }
 
 export function assertUint(name: string, v: number, bits: 8 | 16 | 32): void {
