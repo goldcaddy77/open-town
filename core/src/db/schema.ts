@@ -419,20 +419,30 @@ export const resolution_pins = pgTable(
  * A restriction on one entity, or on whatever lands inside a fence or at an address (then `entity_id`
  * is null and `town_id` says whose). It reaches the entity's successors while `propagate_lineage` holds.
  */
-export const entity_restrictions = pgTable("entity_restrictions", {
-  id: id(),
-  entity_id: uuid("entity_id").references(() => entities.id),
-  town_id: text("town_id").references(() => towns.id),
-  kind: text("kind").notNull(),
-  level: text("level"),
-  source: text("source").notNull(),
-  active: boolean("active").notNull().default(true),
-  created_at: created(),
-  spatial_fence: geometry("spatial_fence"),
-  /** A normalized address (see privacy/normalize.ts). */
-  address_key: text("address_key"),
-  propagate_lineage: boolean("propagate_lineage").notNull().default(true),
-});
+export const entity_restrictions = pgTable(
+  "entity_restrictions",
+  {
+    id: id(),
+    entity_id: uuid("entity_id").references(() => entities.id),
+    town_id: text("town_id").references(() => towns.id),
+    kind: text("kind").notNull(),
+    level: text("level"),
+    source: text("source").notNull(),
+    active: boolean("active").notNull().default(true),
+    created_at: created(),
+    spatial_fence: geometry("spatial_fence"),
+    /** A normalized address (see privacy/normalize.ts). */
+    address_key: text("address_key"),
+    propagate_lineage: boolean("propagate_lineage").notNull().default(true),
+  },
+  (t) => [
+    index("entity_restrictions_fence").using("gist", t.spatial_fence),
+    check(
+      "entity_restrictions_target_check",
+      sql`${t.entity_id} IS NOT NULL OR (${t.town_id} IS NOT NULL AND (${t.spatial_fence} IS NOT NULL OR ${t.address_key} IS NOT NULL))`,
+    ),
+  ],
+);
 
 /** What an erasure left behind: a keyed hash of the value and the ingest rule that blocks it, never the value. */
 export const claim_redactions = pgTable(
@@ -448,7 +458,10 @@ export const claim_redactions = pgTable(
     reason: text("reason").notNull(),
     erased_at: created("erased_at"),
   },
-  (t) => [unique("claim_redactions_unique").on(t.town_id, t.scope_rule, t.value_hmac)],
+  (t) => [
+    unique("claim_redactions_unique").on(t.town_id, t.scope_rule, t.value_hmac),
+    check("claim_redactions_scope_check", sql`${t.scope_rule} IN ('alias', 'address_key', 'claim_key')`),
+  ],
 );
 
 /** Which entities sit inside which published blob: the exact list to purge when one is erased. */
@@ -526,6 +539,8 @@ export const resolved_geometry = pgTable(
   (t) => [
     primaryKey({ columns: [t.entity_id, t.role] }),
     index("resolved_geometry_geom").using("gist", t.geom),
+    // Deleting an outline checks this reference: without an index each delete reads the whole table.
+    index("resolved_geometry_claim").on(t.geometry_claim_id),
   ],
 );
 

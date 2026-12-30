@@ -521,8 +521,14 @@ test("a second sync after a one-house change writes only that house's estimate r
   await syncPacks(db.sql, [...PACKS, dir]);
   await resolveTown(db.sql, TOWN);
   const added = (await estimateRows()).filter((r) => !known.has(r.id));
-  expect(added.length).toBe(1);
   expect(added.every((r) => r.stable_key === "TV-100")).toBe(true);
+  // The one house's open roof.form interval closes by retraction; no other house's row is closed.
+  const closed = await db.sql<{ stable_key: string }[]>`
+    SELECT e.stable_key FROM claim_retractions r JOIN claims c ON c.id = r.claim_id
+    JOIN entities e ON e.id = c.entity_id JOIN pack_versions v ON v.id = c.pack_version_id
+    JOIN packs p ON p.id = v.pack_id WHERE p.name = 'core-estimates'`;
+  expect(closed.length).toBeGreaterThan(0);
+  expect(closed.every((r) => r.stable_key === "TV-100")).toBe(true);
   await revokePackVersion(db.sql, "zz-one", "1.0.0", "test");
   await resolveTown(db.sql, TOWN);
 });

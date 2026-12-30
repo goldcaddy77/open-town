@@ -611,3 +611,163 @@ test("backfill-intervals leaves rows of a revoked version alone, and a second ru
   expect(again.events).toBe(0);
   expect(await snap()).toEqual(before);
 });
+
+/** The estimates a release read before the backfill (its version's rows) and after (the intervals open at its event). */
+async function estimatesAt(db: TestDb, releaseId: string, versionId: string) {
+  const before = await db.sql`SELECT e.stable_key AS e, c.key AS k, c.value::text AS v FROM claims c
+    JOIN entities e ON e.id = c.entity_id WHERE c.pack_version_id = ${versionId} AND c.asserted_seq IS NULL
+    ORDER BY 1, 2, 3`;
+  const after = await db.sql`SELECT e.stable_key AS e, c.key AS k, c.value::text AS v FROM claims c
+    JOIN entities e ON e.id = c.entity_id
+    JOIN world_events w ON w.release_id = ${releaseId}
+    WHERE c.asserted_seq <= w.seq AND NOT EXISTS (SELECT 1 FROM claim_retractions r
+      WHERE r.claim_id = c.id AND r.retracted_seq <= w.seq)
+    ORDER BY 1, 2, 3`;
+  return { before: [...before].map((r) => ({ ...r })), after: [...after].map((r) => ({ ...r })) };
+}
+
+test("backfill-intervals folds three full estimate sets to one row per fact and every release reads back its own", async () => {
+  const db = await fresh("iv_estimates");
+  const sql = db.sql;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES ('zz-es', 'es', 'ES', 'R', 'ZZ', 32760, 'none')`;
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES ('core-estimates', 'core', 'Estimates') RETURNING id`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id) VALUES ('size', 'integer', 'Size', ${p!.id})`;
+  const T = (n: number) => new Date(Date.UTC(2026, 0, n));
+  const sets: [string, number][][] = [
+    [
+      ["a", 1],
+      ["b", 2],
+    ],
+    [
+      ["a", 1],
+      ["b", 3],
+    ],
+    [
+      ["a", 1],
+      ["b", 3],
+      ["c", 5],
+    ],
+  ];
+  const ver: string[] = [];
+  const ent = new Map<string, string>();
+  for (const [i, set] of sets.entries()) {
+    const [v] =
+      await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status, installed_at)
+      VALUES (${p!.id}, ${`0.0.0-${i}`}, '{}', ${`m${i}`}, ${`c${i}`}, ${i === 2 ? "active" : "installed"}, ${T(2 * i + 1)}) RETURNING id`;
+    ver.push(v!.id);
+    for (const [k, n] of set) {
+      if (!ent.has(k)) {
+        const [e] =
+          await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id) VALUES ('zz-es', 'thing', ${k}, ${v!.id}) RETURNING id`;
+        ent.set(k, e!.id);
+      }
+      await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+        VALUES (${ent.get(k)!}, 'size', ${sql.json(n)}, ${v!.id}, 'estimated', 'low')`;
+    }
+  }
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES ('zz-es', ${p!.id}, ${ver[2]!}, 0)`;
+  const [run] =
+    await sql`INSERT INTO resolve_runs (town_id, inputs_fingerprint, code_fingerprint) VALUES ('zz-es', 'i', 'c') RETURNING id`;
+  const rel: string[] = [];
+  for (const i of [0, 1, 2]) {
+    const [r] =
+      await sql`INSERT INTO releases (town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, created_at)
+      VALUES ('zz-es', ${i + 1}, ${run!.id}, 1, 'sha', 'file:///m', ${T(2 * i + 2)}) RETURNING id`;
+    rel.push(r!.id);
+    await sql`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${r!.id}, ${ver[i]!}, 0)`;
+  }
+  const before = [] as Awaited<ReturnType<typeof estimatesAt>>["before"][];
+  for (const i of [0, 1, 2]) before.push((await estimatesAt(db, rel[i]!, ver[i]!)).before);
+
+  const r = await backfillIntervals(sql);
+  expect(r.claims).toMatchObject({ before: 7, kept: 4, dropped: 3 });
+  const [{ n }] = (await sql`SELECT count(*)::int AS n FROM claims`) as [{ n: number }];
+  expect(n).toBe(4);
+  // Every release keeps its event, and what each one read is what the intervals say at its event.
+  const [lost] =
+    await sql`SELECT count(*)::int AS n FROM releases r WHERE NOT EXISTS (SELECT 1 FROM world_events w WHERE w.release_id = r.id)`;
+  expect(lost!.n).toBe(0);
+  for (const i of [0, 1, 2]) expect((await estimatesAt(db, rel[i]!, ver[i]!)).after).toEqual(before[i]!);
+  // A repeat changes nothing.
+  const counts = await rowCounts(db);
+  expect(await backfillIntervals(sql)).toMatchObject({ events: 0, releases: 0, claims: { before: 0 } });
+  expect(await rowCounts(db)).toEqual(counts);
+});
+
+test("after the backfill an unchanged sync writes no estimate rows, and a changed estimate closes the old interval", async () => {
+  const db = await fresh("iv_estimates_sync");
+  const sql = db.sql;
+  const packs = [CORE, TV];
+  await syncPacks(sql, packs);
+  await resolveTown(sql, TOWN);
+  const estimateRows = async () =>
+    sql<{ id: string; stable_key: string; value: unknown; seq: string | null; closed: string | null }[]>`
+      SELECT c.id, e.stable_key, c.value, c.asserted_seq::text AS seq, r.claim_id::text AS closed FROM claims c
+      JOIN entities e ON e.id = c.entity_id JOIN pack_versions v ON v.id = c.pack_version_id
+      JOIN packs p ON p.id = v.pack_id AND p.name = 'core-estimates'
+      LEFT JOIN claim_retractions r ON r.claim_id = c.id`;
+  const written = await estimateRows();
+  expect(written.length).toBeGreaterThan(0);
+  // Every estimate is an interval row from the first write.
+  expect(written.every((r) => r.seq !== null)).toBe(true);
+  await backfillIntervals(sql);
+  const folded = await rowCounts(db);
+  expect(await estimateRows()).toHaveLength(written.length);
+  // An unchanged sync and resolve, and an estimator "change" that says the same, write nothing.
+  await syncPacks(sql, packs);
+  await resolveTown(sql, TOWN);
+  await sql`UPDATE pack_versions SET content_sha256 = 'changed' WHERE id IN (
+    SELECT v.id FROM pack_versions v JOIN packs p ON p.id = v.pack_id WHERE p.name = 'core-estimates')`;
+  await resolveTown(sql, TOWN);
+  expect(await rowCounts(db)).toEqual(folded);
+
+  // A changed input: the estimates it touches close at one event and open anew; nothing else moves.
+  const dir = scratch();
+  mkdirSync(join(dir, "one"), { recursive: true });
+  writeFileSync(
+    join(dir, "one", "pack.json"),
+    JSON.stringify({
+      name: "zz-one",
+      version: "1.0.0",
+      kind: "corrections",
+      title: "One house",
+      applies_to: { towns: [TOWN] },
+      precedence: 50,
+      claims: [
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "roof.form",
+          value: "hip",
+          method: "observed_photo",
+        },
+      ],
+    }),
+  );
+  await syncPacks(sql, [...packs, dir]);
+  await resolveTown(sql, TOWN);
+  const known = new Set(written.map((r) => r.id));
+  const after = await estimateRows();
+  const added = after.filter((r) => !known.has(r.id));
+  expect(added.every((r) => r.stable_key === "TV-100" && r.seq !== null)).toBe(true);
+  // What was closed was an open interval of the changed house, and nothing was left as a bare null row.
+  const closedNow = after.filter((r) => known.has(r.id) && r.closed);
+  expect(closedNow.length).toBeGreaterThan(0);
+  for (const r of closedNow) expect(r.stable_key).toBe("TV-100");
+  expect(after.some((r) => r.value === null && r.seq === null)).toBe(false);
+  // A repeat backfill finds nothing to fold, and a second unchanged resolve writes nothing.
+  const settled = await rowCounts(db);
+  expect(await backfillIntervals(sql)).toMatchObject({ claims: { before: 0 } });
+  await resolveTown(sql, TOWN);
+  expect(await rowCounts(db)).toEqual(settled);
+});
+
+test("every foreign key to claims, geometry_claims and entity_links has an index that leads with it", async () => {
+  const db = await fresh("iv_fk_index");
+  const bare = await db.sql`SELECT c.conrelid::regclass::text AS tbl, c.conname FROM pg_constraint c
+    WHERE c.contype = 'f' AND c.confrelid IN ('claims'::regclass, 'geometry_claims'::regclass, 'entity_links'::regclass)
+      AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indisvalid AND i.indpred IS NULL
+        AND i.indkey[0] = c.conkey[1])`;
+  expect([...bare].map((r) => `${r.tbl}: ${r.conname}`)).toEqual([]);
+});
