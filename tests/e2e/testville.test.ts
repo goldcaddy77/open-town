@@ -400,19 +400,40 @@ test("without ?perf=1 nothing is measured and the table stays hidden", async () 
 
 test("walking moves along the street and never enters a house", async () => {
   const page = await open("/testville");
-  const hold = async (key: string, ms: number) => {
+  // The viewer caps one frame's time step at 0.1 s, so a slow runner walks less in the same wall
+  // time. Count the walking time the way the viewer does (each frame's gap, capped at 0.1 s) and hold
+  // the key until that much has passed, however fast the runner draws.
+  await page.evaluate(() => {
+    const w = window as unknown as { __walkSeconds: number };
+    w.__walkSeconds = 0;
+    let last = performance.now();
+    const tick = (now: number) => {
+      w.__walkSeconds += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  const walkSeconds = () =>
+    page.evaluate(() => (window as unknown as { __walkSeconds: number }).__walkSeconds);
+  const hold = async (key: string, seconds: number) => {
+    const until = (await walkSeconds()) + seconds;
     await page.keyboard.down(key);
-    await page.waitForTimeout(ms);
+    await page.waitForFunction(
+      (t) => (window as unknown as { __walkSeconds: number }).__walkSeconds >= t,
+      until,
+      { timeout: 40_000, polling: "raf" },
+    );
     await page.keyboard.up(key);
   };
   const where = () => page.evaluate(() => window.__opentownWhere!());
   const start = await where();
   // Forward along the street (east) at a walk, then running with Shift: the run covers far more.
-  await hold("w", 1500);
+  await hold("w", 1.5);
   const walked = await where();
   expect(walked[0] - start[0]).toBeGreaterThan(1.5);
   await page.keyboard.down("Shift");
-  await hold("w", 1500);
+  await hold("w", 1.5);
   await page.keyboard.up("Shift");
   const along = await where();
   expect(along[0] - walked[0]).toBeGreaterThan(2 * (walked[0] - start[0]));
@@ -422,7 +443,12 @@ test("walking moves along the street and never enters a house", async () => {
   await page.keyboard.down("a");
   const samples: [number, number][] = [];
   for (let i = 0; i < 40; i++) {
-    await page.waitForTimeout(150);
+    const next = (await walkSeconds()) + 0.15;
+    await page.waitForFunction(
+      (t) => (window as unknown as { __walkSeconds: number }).__walkSeconds >= t,
+      next,
+      { timeout: 40_000, polling: "raf" },
+    );
     samples.push(await where());
   }
   await page.keyboard.up("a");
