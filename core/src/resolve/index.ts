@@ -580,6 +580,33 @@ export async function townReview(sql: Sql, townId: string): Promise<CorrectionRe
   return reviewCorrections(await loadClaims(sql, townId, false), reviewOptions(await loadPins(sql, townId)));
 }
 
+/**
+ * The raw claims on the house keys that the estimate step composes from: the town's own claims without the
+ * seeders', a correction the town has caught up with left out, and nothing from a source forbidden to publish.
+ */
+export async function houseClaimsOf(sql: Sql, townId: string): Promise<HouseClaimRow[]> {
+  const retired = new Set((await townReview(sql, townId)).retired.map((r) => r.correction_id));
+  const forbidden = await forbiddenSources(sql, townId);
+  return (await loadClaims(sql, townId, true))
+    .filter(
+      (r) =>
+        !retired.has(r.id) &&
+        (HOUSE_CLAIM_KEYS as readonly string[]).includes(r.key) &&
+        !(r.source_id && forbidden.has(r.source_id)),
+    )
+    .map((r) => ({
+      entity_id: r.entity_id,
+      key: r.key,
+      id: r.id,
+      value: r.value,
+      method: r.method,
+      confidence: r.confidence,
+      precedence: r.precedence,
+      as_of: r.as_of,
+      source_key: r.source_key,
+    }));
+}
+
 export async function resolveTown(
   sql: Sql,
   townId: string,
@@ -854,7 +881,7 @@ function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
  * Every standing source of the town's enabled packs whose key has a licence forbidding redistribution
  * in any standing version of that pack: unchanged claims keep the source row of the version that wrote them.
  */
-async function forbiddenSources(sql: Sql, townId: string): Promise<Set<string>> {
+export async function forbiddenSources(sql: Sql, townId: string): Promise<Set<string>> {
   const rows = await sql<{ id: string }[]>`
     SELECT s.id FROM sources s
     JOIN pack_versions pv ON pv.id = s.pack_version_id AND pv.status <> 'revoked'
@@ -995,7 +1022,7 @@ async function estimateInput(
   };
 }
 
-const sizeOf = (v: unknown): PlanSource["size"] => {
+export const sizeOf = (v: unknown): PlanSource["size"] => {
   const r = PlanSize.safeParse(v);
   return r.success ? r.data : null;
 };
