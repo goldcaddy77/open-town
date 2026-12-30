@@ -23,7 +23,18 @@ import {
 } from "./house/model";
 import { createInput, TAP_MS, TAP_PX } from "./input";
 import { inspectFeature } from "./inspect";
-import { mayRedraw, resolveMoment, SHADOW_BOX_M, shadowBoxCentre, shadowMapSize } from "./lighting";
+import {
+  FAR_BOX_M,
+  FAR_MAP_SIZE,
+  FOLLOW_DEPTH_BIAS,
+  FOLLOW_DEPTH_RANGE_M,
+  mayRedraw,
+  normalBiasM,
+  resolveMoment,
+  SHADOW_BOX_M,
+  shadowBoxCentre,
+  shadowMapSize,
+} from "./lighting";
 import { type LoadedArea, loadTown } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
@@ -35,6 +46,7 @@ import { attachBackdrop } from "./render/backdrop";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
 import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
+import { installNearShadow } from "./render/near-shadow";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
@@ -53,8 +65,8 @@ import { Terrain } from "./terrain";
 import { applyPose, createReporter, lazy } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
 
-/** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
-const SHADOW_RADIUS = 1.5;
+/** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1 texel radius keeps edges close to the old soft look. */
+const SHADOW_RADIUS = 1;
 
 export interface ViewerOptions {
   canvas: HTMLCanvasElement;
@@ -147,7 +159,7 @@ function pixelBytes(t: THREE.Texture): number {
 function textureDescs(
   scene: THREE.Scene,
   renderer: THREE.WebGLRenderer,
-  light: THREE.DirectionalLight,
+  lights: readonly THREE.DirectionalLight[],
 ): TextureDesc[] {
   const seen = new Set<THREE.Texture>();
   const out: TextureDesc[] = [];
@@ -184,14 +196,16 @@ function textureDescs(
     for (const mat of Array.isArray(m) ? m : m ? [m] : []) addMaterial(mat);
     addMaterial((o as THREE.Mesh).customDepthMaterial);
   });
-  const map = light.shadow.map;
-  if (map)
-    out.push({
-      width: map.width,
-      height: map.height,
-      bytesPerPixel: map.depthTexture ? 4 : 8,
-      target: true,
-    });
+  for (const l of lights) {
+    const map = l.shadow.map;
+    if (map)
+      out.push({
+        width: map.width,
+        height: map.height,
+        bytesPerPixel: map.depthTexture ? 4 : 8,
+        target: true,
+      });
+  }
   // The drawing buffer: colour and depth, once for each sample.
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
   out.push({
@@ -323,9 +337,21 @@ export async function createViewer(opts: ViewerOptions) {
   sc.near = 1;
   sc.far = dist * 2 + 100;
   light.shadow.radius = SHADOW_RADIUS;
+  // The area-wide map (proof renders) is hundreds of metres across; the following box sets its own in followShadow.
   light.shadow.bias = -0.0004;
-  light.shadow.normalBias = 0.04;
+  light.shadow.normalBias = normalBiasM(lowPower, 2 * (radius + 20));
   scene.add(light, light.target);
+  // A walker also gets a fine shadow box round them: a second light with no colour of its own, there only for its
+  // shadow map, which the sun's shader reads inside the box (render/near-shadow.ts). A proof render has no walker.
+  const nearLight = !det && installNearShadow() ? new THREE.DirectionalLight("#000000", 0) : null;
+  if (nearLight) {
+    nearLight.castShadow = true;
+    nearLight.shadow.mapSize.set(shadowMapSize(lowPower), shadowMapSize(lowPower));
+    nearLight.shadow.radius = SHADOW_RADIUS;
+    scene.add(nearLight, nearLight.target);
+    // The sun's own map is the far one.
+    light.shadow.mapSize.set(FAR_MAP_SIZE, FAR_MAP_SIZE);
+  }
   setEraLevel(opts.eraLevel ?? ERA_MAX, performance.now(), true);
   const dark = opts.lighting === "dark";
   if (dark) {
@@ -700,7 +726,7 @@ export async function createViewer(opts: ViewerOptions) {
   let homeTriangles: [number, number, number] | null | undefined;
   const readPerf = (): ViewerPerf => {
     const rates = frameRates(samples, performance.now());
-    const tex = textureMemory(textureDescs(scene, renderer, light));
+    const tex = textureMemory(textureDescs(scene, renderer, nearLight ? [light, nearLight] : [light]));
     return {
       pictureTriangles,
       shadowTriangles,
@@ -725,8 +751,11 @@ export async function createViewer(opts: ViewerOptions) {
   };
 
   // Along a long street the one area-wide shadow map is too coarse: a walker's shadows follow them instead,
-  // a box 80 m across moved in whole texels so the edges do not crawl, redrawn at most four times a second.
-  const FOLLOW_HALF = SHADOW_BOX_M / 2;
+  // a far box 80 m across and a fine one 24 m across, moved in whole texels so the edges do not crawl,
+  // redrawn at most four times a second.
+  const NEAR_HALF = SHADOW_BOX_M / 2;
+  const FOLLOW_HALF = nearLight ? FAR_BOX_M / 2 : NEAR_HALF;
+  const followBoxM = nearLight ? FAR_BOX_M : SHADOW_BOX_M;
   let followed = false;
   let lastFollowMs: number | null = null;
   // Set when a move was held back by the redraw limit, so the box catches up once the wait is over.
@@ -741,26 +770,44 @@ export async function createViewer(opts: ViewerOptions) {
     shadowPending = false;
     const c = shadowBoxCentre(
       { x: camera.position.x, z: camera.position.z },
-      SHADOW_BOX_M,
+      followBoxM,
       light.shadow.mapSize.x,
     );
+    const cn = nearLight
+      ? shadowBoxCentre(
+          { x: camera.position.x, z: camera.position.z },
+          SHADOW_BOX_M,
+          nearLight.shadow.mapSize.x,
+        )
+      : c;
     // The light's centre rides the ground under the walker, so a hill never carries the frustum off them.
     const ty = Math.round(groundModel.height(camera.position.x, -camera.position.z));
     if (
       followed &&
       c.x === light.target.position.x &&
       c.z === light.target.position.z &&
-      ty === light.target.position.y
+      ty === light.target.position.y &&
+      (!nearLight || (cn.x === nearLight.target.position.x && cn.z === nearLight.target.position.z))
     )
       return;
     followed = true;
     lastFollowMs = nowMs;
     const off = light.position.clone().sub(light.target.position).normalize().multiplyScalar(dist);
-    light.target.position.set(c.x, ty, c.z);
-    light.position.set(c.x + off.x, ty + off.y, c.z + off.z);
-    light.target.updateMatrixWorld();
-    Object.assign(sc, { left: -FOLLOW_HALF, right: FOLLOW_HALF, top: FOLLOW_HALF, bottom: -FOLLOW_HALF });
-    sc.updateProjectionMatrix();
+    const place = (l: THREE.DirectionalLight, at: { x: number; z: number }, half: number, boxM: number) => {
+      l.target.position.set(at.x, ty, at.z);
+      l.position.set(at.x + off.x, ty + off.y, at.z + off.z);
+      l.target.updateMatrixWorld();
+      const cam = l.shadow.camera;
+      Object.assign(cam, { left: -half, right: half, top: half, bottom: -half });
+      // A short depth range round the walker, so the depth bias is millimetres and cannot swallow a frame.
+      cam.near = Math.max(1, dist - FOLLOW_DEPTH_RANGE_M / 2);
+      cam.far = dist + FOLLOW_DEPTH_RANGE_M / 2;
+      l.shadow.bias = FOLLOW_DEPTH_BIAS;
+      l.shadow.normalBias = normalBiasM(lowPower, boxM, l.shadow.mapSize.x);
+      cam.updateProjectionMatrix();
+    };
+    place(light, c, FOLLOW_HALF, followBoxM);
+    if (nearLight) place(nearLight, cn, NEAR_HALF, SHADOW_BOX_M);
     renderer.shadowMap.needsUpdate = true;
   };
 
@@ -989,6 +1036,7 @@ export async function createViewer(opts: ViewerOptions) {
             light.position.y,
             light.target.position.z - Math.cos(a) * h,
           );
+          nearLight?.position.copy(light.position).add(nearLight.target.position).sub(light.target.position);
           renderer.shadowMap.needsUpdate = true;
           dirty = true;
           pictureTriangles = null;

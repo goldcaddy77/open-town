@@ -1,5 +1,5 @@
 {
- "triangles": 2196,
+ "triangles": 2436,
  "bounds": {
   "min": [
    -0.4,
@@ -29,5 +29,5 @@
  "estimated": 5,
  "issues": 0,
  "not_drawn": [],
- "hash": "0a8d4b4f1be979"
+ "hash": "01340244ef082a"
 }
