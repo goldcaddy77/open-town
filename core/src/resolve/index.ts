@@ -1529,7 +1529,11 @@ async function homesInput(
   const redactor = await loadRedactor(sql, townId);
   const pointKinds = [
     ...new Set(
-      layers.flatMap((l) => l.links.filter((k) => k.contains && k.to_kind !== "card").map((k) => k.to_kind)),
+      layers.flatMap((l) =>
+        l.links
+          .filter((k) => k.contains && k.to_kind !== "card" && k.to_kind !== "roof_scan")
+          .map((k) => k.to_kind),
+      ),
     ),
   ];
   const points = new Map<string, { e: number; n: number }>();

@@ -174,6 +174,20 @@ there before). No building is named anywhere; the data surfaces them.
 | `house` (estimated parts) | For a building in a published area, each home on its own box gets a window per bay per storey on each exposed side no other source describes, and one door on the front, as `estimated` parts (`core/src/estimators/parts.ts`). A side counts as described when any other source has a `side` marker or a part on it. Stacked homes split the storeys. `openings.front` is no longer written, and the shell draws no textured windows for a building with a `house`. |
 | `homes` | The homes in a building: one per per-home record it links to (`has_record`), matched by the numbers on the address points inside it, with number, unit and storeys each. A record for a whole range ("1-3") splits into one home per number, marked estimated. Homes sharing one street number, or each with fewer storeys than the building, are `stacked`; otherwise `side_by_side`, and each gets an equal share (`span`) of the front's run, ordered the way numbers rise among the neighbours on the same street. Arrangement and sides are always estimated. |
 
+### Roofs and heights from the laser scan
+
+The `roof-scan` pack (`packs/roof-scan`) holds one point inside each building the scan reads, written
+by `building-models/roof_scan.py` from an outline and the scan's points (it reuses the kept plane fitter
+in `survey.py`). A reading is a `measured` claim on a `roof_scan` entity; the building takes it through
+a `contains` link with rule `sole`. The shape and ridge direction copy with `"strength": "source"`, so
+they are `measured` and replace the estimates by rank alone; where the scan is not clear there is no
+claim and the estimate stays, labelled estimated. Only two readings are made: a gable (two big planes
+falling in opposite directions, the ridge square to the fall) and a flat roof (one level plane). Hip
+readings were wrong about half the time in a trial, so hip, gambrel, mansard and every unclear roof stay
+estimated. The eave, top and ground (`height.base_elevation_m`, from ground points around the footprint) heights copy as `derived` and only fill a gap, because statewide outlines
+carry no heights but a town's own recorded ones are never replaced or disputed. The data file is
+private to a deployment (the shipped one is empty), like the property-card accounts: it lives in a private pack with its own name. A town's building layer must declare a `contains` link to `roof_scan`, or its buildings take nothing from the scan. Equal-slope hip roofs are kept estimated even when two long slopes dominate: any other steep plane of 5% or more of the roof rules a gable out.
+
 Doors and walks are three fields of their own, so a measured or photographed value under the same
 key replaces the estimate with no code change (a walk estimated after a door is replaced starts
 from the replacement). Positions are longitude and latitude.

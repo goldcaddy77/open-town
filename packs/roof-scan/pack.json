@@ -1,0 +1,91 @@
+{
+  "name": "roof-scan",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "Roof shapes and heights measured from the laser scan",
+  "description": "One point inside each building the scan reads, with the ridge direction and a gable or flat shape where the scan is clear, and the eave, top and ground heights. Hip, gambrel and mansard shapes and unclear roofs are left out, so those roofs stay estimated. The shipped file is empty: a deployment keeps its own in a private pack (see README).",
+  "applies_to": { "towns": "*" },
+  "licenses": [
+    {
+      "id": "state-lidar-open",
+      "name": "State aerial laser scan, open data",
+      "redistribution": "allowed",
+      "attribution_required": true
+    }
+  ],
+  "sources": [
+    {
+      "key": "roof-scan",
+      "connector": "geojson-file",
+      "path": "data/roofs.geojson",
+      "title": "Roof readings from the aerial laser scan",
+      "publisher": "State aerial laser scan, read by Open Town",
+      "license": "state-lidar-open",
+      "attribution": "State aerial laser scan"
+    }
+  ],
+  "layers": [
+    {
+      "key": "roof-scan",
+      "title": "Roof scan readings",
+      "entity_kind": "roof_scan",
+      "geometry": "point",
+      "from": "roof-scan",
+      "id": "building",
+      "fields": {
+        "roof.form": { "from": "form", "map": { "gable": "gable", "flat": "flat" } },
+        "roof.ridge_bearing_deg": { "from": "ridge_bearing_deg" },
+        "height.eave_elevation_m": { "from": "eave_elevation_m" },
+        "height.top_elevation_m": { "from": "top_elevation_m" },
+        "height.base_elevation_m": { "from": "base_elevation_m" }
+      },
+      "method": "measured",
+      "confidence": "medium"
+    }
+  ],
+  "derive": [
+    {
+      "entity_kind": "building",
+      "key": "roof.form",
+      "via": "contains",
+      "to_kind": "roof_scan",
+      "from_key": "roof.form",
+      "rule": "sole",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "roof.ridge_bearing_deg",
+      "via": "contains",
+      "to_kind": "roof_scan",
+      "from_key": "roof.ridge_bearing_deg",
+      "rule": "sole",
+      "strength": "source"
+    },
+    {
+      "entity_kind": "building",
+      "key": "height.eave_elevation_m",
+      "via": "contains",
+      "to_kind": "roof_scan",
+      "from_key": "height.eave_elevation_m",
+      "rule": "sole"
+    },
+    {
+      "entity_kind": "building",
+      "key": "height.top_elevation_m",
+      "via": "contains",
+      "to_kind": "roof_scan",
+      "from_key": "height.top_elevation_m",
+      "rule": "sole"
+    },
+    {
+      "entity_kind": "building",
+      "key": "height.base_elevation_m",
+      "via": "contains",
+      "to_kind": "roof_scan",
+      "from_key": "height.base_elevation_m",
+      "rule": "sole",
+      "strength": "derived"
+    }
+  ]
+}
