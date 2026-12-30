@@ -13,6 +13,7 @@ import {
   toMetres,
   type Where,
 } from "@opentown/contracts";
+import { conflateStaged, type StagedRecord } from "./conflation/store";
 import { connectors, type FetchResult, type SourceRecord } from "./connectors";
 import type { Sql } from "./db";
 import {
@@ -207,6 +208,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       asOf,
       claimsAsOf: asOf ?? r.editedAt?.toISOString().slice(0, 10) ?? null,
       attrTypes,
+      counts,
       log: ctx.log,
     });
     ctx.log?.(`layer ${layer.key}: ${counts[layer.key]} entities in town of ${kept.length} records`);
@@ -247,6 +249,8 @@ interface LayerJob {
   /** When the values were last edited at the source: what a `seen` correction is dated against. */
   claimsAsOf: string | null;
   attrTypes: Map<string, string>;
+  /** Where a conflating layer reports its overlap numbers: the ingest run's counts. */
+  counts: Record<string, number>;
   log?: (msg: string) => void;
 }
 
@@ -255,12 +259,15 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   const role = roleOf(layer);
   const prefix = `${layer.key}/`;
   const rows: { k: string; g: string; h: string }[] = [];
+  const records: StagedRecord[] = [];
   const claimRows: { k: string; key: string; v: string; m: string }[] = [];
   for (const rec of job.records) {
     const id = rec.props[layer.id];
     if (id === null || id === undefined || String(id).trim() === "") continue;
     const k = String(id).replaceAll("\u0000", "").trim();
-    rows.push({ k, g: JSON.stringify(rec.geometry), h: canonicalGeomHash(rec.geometry as never) });
+    const h = canonicalGeomHash(rec.geometry as never);
+    rows.push({ k, g: JSON.stringify(rec.geometry), h });
+    if (layer.conflate) records.push({ k, h, props: rec.props });
     for (const [key, f] of Object.entries(layer.fields)) {
       const v = convertValue(rec.props[f.from], f, job.attrTypes.get(key) ?? "string");
       if (v !== undefined) claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method });
@@ -269,8 +276,9 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   const tx = sql;
   await tx`DROP TABLE IF EXISTS pg_temp.stage`;
   await tx`DROP TABLE IF EXISTS pg_temp.stage_claims`;
-  await tx`CREATE TEMP TABLE stage (k text, g geometry, h text) ON COMMIT DROP`;
-  await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, vh text, m text) ON COMMIT DROP`;
+  // `eid` is the entity a row belongs to (set below); `keep_geom` says whether its outline is written.
+  await tx`CREATE TEMP TABLE stage (k text, g geometry, h text, eid uuid, keep_geom boolean NOT NULL DEFAULT true) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, vh text, m text, eid uuid) ON COMMIT DROP`;
   for (let i = 0; i < rows.length; i += 2000) {
     const batch = rows.slice(i, i + 2000);
     await tx`INSERT INTO stage (k, g, h)
@@ -294,9 +302,54 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       AND (t.boundary IS NULL OR NOT ST_Intersects(s.g, t.boundary))`;
   // A clipped entity states nothing here: its claims are dropped with its outline.
   await tx`DELETE FROM stage_claims c WHERE NOT EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
-  await tx`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
-    SELECT DISTINCT ${job.townId}, ${layer.entity_kind}, k, ${job.versionId}::uuid FROM stage
-    ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
+  // A conflating layer is matched to what the town already holds first: its records point at existing
+  // entities, new incarnations or nothing at all, and what adds nothing is left out of the rows below.
+  if (layer.conflate) {
+    const plan = await conflateStaged(tx, {
+      townId: job.townId,
+      versionId: job.versionId,
+      packId: job.packId,
+      namespace: job.namespace,
+      prefix,
+      spec: layer.conflate,
+      entityKind: layer.entity_kind,
+      asOf: job.asOf,
+      claimsAsOf: job.claimsAsOf,
+      method: layer.method,
+      records,
+      claims: claimRows,
+    });
+    // The same record twice in one file: the canonical survivor has the lowest outline hash.
+    await tx`DELETE FROM stage a USING stage b WHERE a.k = b.k AND a.h > b.h`;
+    const ks = [...plan.entity.keys()].sort();
+    await tx`UPDATE stage s SET eid = d.eid, keep_geom = d.keep
+      FROM unnest(${ks}::text[], ${ks.map((k) => plan.entity.get(k)!)}::uuid[], ${ks.map((k) => plan.keepGeometry.has(k))}::boolean[])
+        AS d(k, eid, keep)
+      WHERE s.k = d.k`;
+    // Records the matcher dropped (a refiner inside the right-of-way, a non-authoritative line) write nothing.
+    await tx`DELETE FROM stage WHERE eid IS NULL`;
+    await tx`DELETE FROM stage_claims c WHERE NOT EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
+    const drops = [...plan.dropClaims].map((d) => d.split("\u0000") as [string, string]);
+    if (drops.length)
+      await tx`DELETE FROM stage_claims c USING unnest(${drops.map((d) => d[0])}::text[], ${drops.map((d) => d[1])}::text[]) AS d(k, key)
+        WHERE c.k = d.k AND c.key = d.key`;
+    Object.assign(job.counts, plan.counts);
+    if (plan.counts[`${layer.key}_quarantined`])
+      job.log?.(
+        `layer ${layer.key}: quarantined, ${plan.counts[`${layer.key}_trample_attempts`]} records tried to overwrite stronger claims and were dropped`,
+      );
+  } else {
+    await tx`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
+      SELECT DISTINCT ${job.townId}, ${layer.entity_kind}, k, ${job.versionId}::uuid FROM stage
+      ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
+    await tx`UPDATE stage s SET eid = e.id FROM entities e
+      WHERE e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
+  }
+  await tx`UPDATE stage_claims c SET eid = s.eid FROM stage s WHERE s.k = c.k`;
+  await tx`CREATE INDEX ON stage (eid)`;
+  await tx`CREATE INDEX ON stage_claims (eid)`;
+  await tx`ANALYZE stage`;
+  await tx`ANALYZE stage_claims`;
 
   // Close what this layer no longer says: an open row of this pack and source, in this layer, that
   // the staged records do not repeat.
@@ -309,7 +362,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     WHERE x.asserted_seq IS NOT NULL AND starts_with(x.external_id, ${prefix})
       AND ${geometryOpen(sql, "x")}
       AND NOT (x.source_namespace = ${job.namespace} AND x.role = ${role} AND x.method = ${layer.method} AND x.confidence = ${layer.confidence}
-        AND EXISTS (SELECT 1 FROM stage s WHERE e.kind = ${layer.entity_kind} AND s.k = e.stable_key AND s.h = x.canonical_geom_hash))
+        AND EXISTS (SELECT 1 FROM stage s WHERE s.eid = e.id AND s.keep_geom AND s.h = x.canonical_geom_hash))
     ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
   const goneClaims = await tx`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
@@ -320,7 +373,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     WHERE x.asserted_seq IS NOT NULL AND starts_with(x.external_id, ${prefix})
       AND ${claimOpen(sql, "x")}
       AND NOT (x.source_namespace = ${job.namespace} AND x.confidence = ${layer.confidence} AND NOT x.asserted_absent AND EXISTS (
-        SELECT 1 FROM stage_claims c WHERE e.kind = ${layer.entity_kind} AND c.k = e.stable_key AND c.key = x.key
+        SELECT 1 FROM stage_claims c WHERE c.eid = e.id AND c.key = x.key
           AND c.vh = x.value_hash AND c.m = x.method))
     ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
@@ -332,8 +385,8 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       source_namespace, external_id, canonical_geom_hash, asserted_seq)
     SELECT DISTINCT ON (e.id, s.h) e.id, ${role}, s.g, ${job.versionId}::uuid, ${job.sourceId}::uuid, ${layer.method}, ${layer.confidence},
       ${job.asOf}::date, ${job.namespace}, ${prefix} || s.k, s.h, ${job.seq}::bigint
-    FROM stage s JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k
-    WHERE NOT EXISTS (
+    FROM stage s JOIN entities e ON e.id = s.eid
+    WHERE s.keep_geom AND NOT EXISTS (
       SELECT 1 FROM geometry_claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
       WHERE x.entity_id = e.id AND x.role = ${role} AND x.canonical_geom_hash = s.h AND x.asserted_seq IS NOT NULL
         AND x.source_namespace = ${job.namespace} AND x.method = ${layer.method} AND x.confidence = ${layer.confidence}
@@ -342,9 +395,8 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       source_namespace, external_id, value_hash, asserted_seq)
     SELECT DISTINCT ON (e.id, c.key, c.vh, c.m) e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence},
       ${job.claimsAsOf}::date, ${job.namespace}, ${prefix} || c.k, c.vh, ${job.seq}::bigint
-    FROM stage_claims c JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = c.k
-    WHERE EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)
-      AND NOT EXISTS (
+    FROM stage_claims c JOIN entities e ON e.id = c.eid
+    WHERE NOT EXISTS (
         SELECT 1 FROM claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
         WHERE x.entity_id = e.id AND x.key = c.key AND x.value_hash = c.vh AND x.asserted_seq IS NOT NULL
           AND x.source_namespace = ${job.namespace} AND x.method = c.m AND x.confidence = ${layer.confidence}

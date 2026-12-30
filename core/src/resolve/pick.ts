@@ -12,6 +12,8 @@ export interface Candidate {
   /** The source the claim rests on, carried onto anything derived from it. */
   source_id?: string | null;
   pinned?: boolean;
+  /** The entity incarnation the claim belongs to; claims never count across incarnations. */
+  incarnation?: string | null;
   /** The claim says the thing is not there: ranked like any other, and when it wins the key stays empty. */
   asserted_absent?: boolean;
 }
@@ -24,9 +26,13 @@ export interface Winner extends Candidate {
 /**
  * A pin wins; else the strongest method; then the higher pack precedence; then the newest `as_of`;
  * then the claim id, so the answer never depends on row order. Equally ranked claims (same method
- * and precedence) that disagree make the winner `disputed`.
+ * and precedence) that disagree make the winner `disputed`. Claims are only ever weighed inside one
+ * incarnation of an entity: with a `scope` the others are left out, and without one a mix is an error.
  */
-export function pick(cands: Candidate[]): Winner | null {
+export function pick(cands: Candidate[], scope?: { incarnation: string }): Winner | null {
+  if (scope) cands = cands.filter((c) => c.incarnation == null || c.incarnation === scope.incarnation);
+  else if (new Set(cands.map((c) => c.incarnation).filter((i) => i != null)).size > 1)
+    throw new Error("pick: claims from more than one incarnation; pass the incarnation to pick within");
   if (!cands.length) return null;
   const sorted = [...cands].sort(compare);
   const w = sorted[0]!;

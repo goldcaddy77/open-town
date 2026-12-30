@@ -1,0 +1,437 @@
+// Conflation inside ingest, on Testville: packs written on the fly are synced into one database, and
+// the town's entities, claims, aliases and lineage are read back. Needs a database
+// (OPENTOWN_TEST_DATABASE_URL); the pure rules are covered in conflation.test.ts.
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { syncPacks } from "../src/sync";
+
+const ROOT = join(import.meta.dir, "../..");
+const BASE_PACKS = [
+  join(ROOT, "packs/core"),
+  join(ROOT, "packs/house-keys"),
+  join(ROOT, "tests/fixtures/packs"),
+];
+const TOWN = "zz-qq-testville";
+
+let db: TestDb;
+const made: string[] = [];
+beforeAll(async () => {
+  db = await freshDatabase("conflation");
+});
+afterAll(async () => {
+  await db?.drop();
+  for (const d of made) rmSync(d, { recursive: true, force: true });
+});
+
+// ---- packs written on the fly, placed by metres from a point inside the town ----
+const LON0 = 174.779;
+const LAT0 = -41.291;
+const M_LAT = 111_320;
+const ll = (x: number, y: number): [number, number] => [
+  Math.round((LON0 + x / (M_LAT * Math.cos((LAT0 * Math.PI) / 180))) * 1e8) / 1e8,
+  Math.round((LAT0 + y / M_LAT) * 1e8) / 1e8,
+];
+const point = (x: number, y: number) => ({ type: "Point", coordinates: ll(x, y) });
+const box = (x: number, y: number, w: number, h: number) => ({
+  type: "Polygon",
+  coordinates: [[ll(x, y), ll(x + w, y), ll(x + w, y + h), ll(x, y + h), ll(x, y)]],
+});
+
+interface Feature {
+  id: string;
+  geometry: unknown;
+  props?: Record<string, unknown>;
+}
+interface PackDef {
+  name: string;
+  version?: string;
+  precedence: number;
+  /** The source's key, which is also the namespace its claims are credited under. */
+  source: string;
+  layer: string;
+  entity_kind: string;
+  geometry: "point" | "polygon";
+  method: string;
+  attrs: { key: string; from: string; type: "number" | "string" }[];
+  /** The attributes this pack registers; a key may be registered by one pack only (default: all it maps). */
+  defines?: { key: string; from: string; type: "number" | "string" }[];
+  conflate: Record<string, unknown>;
+  features: Feature[];
+  geometry_as_of?: string;
+}
+
+function writePack(root: string, p: PackDef) {
+  const dir = join(root, p.name);
+  mkdirSync(join(dir, "data"), { recursive: true });
+  writeFileSync(
+    join(dir, "data", "f.geojson"),
+    JSON.stringify({
+      type: "FeatureCollection",
+      features: p.features.map((f) => ({
+        type: "Feature",
+        properties: { id: f.id, ...f.props },
+        geometry: f.geometry,
+      })),
+    }),
+  );
+  writeFileSync(
+    join(dir, "pack.json"),
+    JSON.stringify({
+      name: p.name,
+      version: p.version ?? "1.0.0",
+      kind: "layer",
+      title: p.name,
+      applies_to: { towns: [TOWN] },
+      precedence: p.precedence,
+      licenses: [{ id: "testville-open", name: "Testville Open Data (invented)", redistribution: "allowed" }],
+      sources: [
+        {
+          key: p.source,
+          connector: "geojson-file",
+          path: "data/f.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+      ],
+      attributes: (p.defines ?? p.attrs).map((a) => ({ key: a.key, type: a.type, label: a.key })),
+      layers: [
+        {
+          key: p.layer,
+          entity_kind: p.entity_kind,
+          geometry: p.geometry,
+          from: p.source,
+          id: "id",
+          fields: Object.fromEntries(p.attrs.map((a) => [a.key, { from: a.from }])),
+          method: p.method,
+          geometry_as_of: p.geometry_as_of,
+          conflate: p.conflate,
+        },
+      ],
+    }),
+  );
+}
+
+/** Sync the given packs (each at the version it names) on top of Testville. */
+async function sync(...packs: PackDef[]) {
+  const root = mkdtempSync(join(tmpdir(), "opentown-conflate-"));
+  made.push(root);
+  for (const p of packs) writePack(root, p);
+  return syncPacks(db.sql, [...BASE_PACKS, root]);
+}
+const countsOf = (r: Awaited<ReturnType<typeof sync>>, pack: string) =>
+  r.ingested.find((i) => i.pack === pack)!.counts;
+
+const open = (alias: string) =>
+  `NOT EXISTS (SELECT 1 FROM claim_retractions r WHERE r.claim_id = ${alias}.id)`;
+
+// ---- trees ----
+const treeAttrs = [
+  { key: "tree.height_m", from: "h", type: "number" as const },
+  { key: "tree.species", from: "sp", type: "string" as const },
+];
+const census: PackDef = {
+  name: "zz-trees-a-census",
+  precedence: 80,
+  source: "census",
+  layer: "census",
+  entity_kind: "tree",
+  geometry: "point",
+  method: "recorded",
+  attrs: [{ key: "tree.species", from: "sp", type: "string" }],
+  defines: treeAttrs,
+  conflate: {
+    kind: "tree",
+    id_stability: "stable",
+    accuracy_m: 1,
+    tree_authority: "census",
+    fields: { in_row: "row" },
+  },
+  features: [
+    { id: "T1", geometry: point(0, 0), props: { sp: "Acer rubrum", row: true } },
+    { id: "T2", geometry: point(10, 0), props: { sp: "Quercus rubra", row: true } },
+  ],
+};
+const lidar: PackDef = {
+  name: "zz-trees-b-lidar",
+  precedence: 40,
+  source: "lidar",
+  layer: "lidar",
+  entity_kind: "tree",
+  geometry: "point",
+  method: "measured",
+  attrs: treeAttrs,
+  defines: [],
+  conflate: {
+    kind: "tree",
+    id_stability: "stable",
+    accuracy_m: 0.5,
+    tree_authority: "refiner",
+    fields: { in_row: "row" },
+  },
+  features: [
+    // Within 1 m of T1 (jittered): the same tree, whatever else disagrees.
+    { id: "L1", geometry: point(0.4, 0.3), props: { h: 12.4, sp: "ACER RUBRUM", row: true } },
+    // About 2 m from T2, on the same curb: refines it by the 1:1 assignment.
+    { id: "L2", geometry: point(12, 0.5), props: { h: 9.1, row: true } },
+    // A yard tree outside the right-of-way: a new tree.
+    { id: "L3", geometry: point(30, 30), props: { h: 7, sp: "Pinus strobus", row: false } },
+    // Inside the right-of-way with no census tree near: the census owns existence, so nothing is minted.
+    { id: "L4", geometry: point(50, 0), props: { h: 5, row: true } },
+  ],
+};
+const dump: PackDef = {
+  name: "zz-trees-c-dump",
+  precedence: 20,
+  source: "dump",
+  layer: "dump",
+  entity_kind: "tree",
+  geometry: "point",
+  method: "estimated",
+  attrs: treeAttrs,
+  defines: [],
+  conflate: { kind: "tree", id_stability: "none", accuracy_m: 2, fields: { in_row: "row" } },
+  features: [
+    { id: "D1", geometry: point(0.2, 0), props: { h: 3, sp: "Ulmus", row: true } },
+    { id: "D2", geometry: point(10.3, 0.2), props: { h: 4, sp: "Ulmus", row: true } },
+  ],
+};
+
+test("trees: 1 m exclusion, curb-order refinement, yard trees minted, a trampling pack credited nothing", async () => {
+  const r = await sync(census, lidar, dump);
+  expect(countsOf(r, "zz-trees-a-census")).toMatchObject({ census: 2, census_net_new: 2 });
+  expect(countsOf(r, "zz-trees-b-lidar")).toMatchObject({
+    lidar_net_new: 1,
+    lidar_refinements: 2,
+    lidar_dropped: 1,
+    lidar_cannot_link: 0,
+  });
+  expect(countsOf(r, "zz-trees-c-dump")).toMatchObject({ dump_net_new: 0, dump_trample_attempts: 2 });
+
+  // Two census trees and one yard tree: the jittered and the near records added no stacked tree.
+  const trees =
+    await db.sql`SELECT stable_key FROM entities WHERE town_id = ${TOWN} AND kind = 'tree' ORDER BY stable_key`;
+  expect(trees.map((t) => t.stable_key)).toEqual(["L3", "T1", "T2"]);
+  const [stacked] = await db.sql`
+    SELECT count(*)::int AS n FROM geometry_claims a JOIN geometry_claims b ON a.entity_id < b.entity_id
+    JOIN entities e ON e.id = a.entity_id AND e.kind = 'tree'
+    JOIN entities f ON f.id = b.entity_id AND f.kind = 'tree'
+    WHERE ST_Distance(a.geom::geography, b.geom::geography) <= 1.0`;
+  expect(stacked!.n).toBe(0);
+
+  // Credit stays where it began: the census keeps its species, LiDAR adds only heights and the yard tree.
+  const credit = await db.sql`
+    SELECT c.source_namespace AS ns, e.stable_key AS k, c.key FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.kind = 'tree' AND ${db.sql.unsafe(open("c"))} ORDER BY 1, 2, 3`;
+  expect(credit.map((c) => `${c.ns}:${c.k}:${c.key}`)).toEqual([
+    "census:T1:tree.species",
+    "census:T2:tree.species",
+    "lidar:L3:tree.height_m",
+    "lidar:L3:tree.species",
+    "lidar:T1:tree.height_m",
+    "lidar:T2:tree.height_m",
+  ]);
+  // The trampling pack wrote no row of any kind.
+  const [wrote] = await db.sql`SELECT (SELECT count(*) FROM claims WHERE source_namespace = 'dump')::int
+    + (SELECT count(*) FROM geometry_claims WHERE source_namespace = 'dump')::int AS n`;
+  expect(wrote!.n).toBe(0);
+});
+
+// ---- an id-unstable pack ----
+const houses = (version: string, swap: boolean): PackDef => ({
+  name: "zz-houses-gis",
+  version,
+  precedence: 50,
+  source: "houses",
+  layer: "houses",
+  entity_kind: "gis_house",
+  geometry: "polygon",
+  method: "recorded",
+  attrs: [{ key: "house.height_m", from: "h", type: "number" }],
+  conflate: { kind: "building", id_stability: "none" },
+  geometry_as_of: "2024-01-01",
+  features: [
+    // The layer is renumbered between versions: the same outlines carry the other row's id.
+    { id: swap ? "2" : "1", geometry: box(0, 100, 10, 10), props: { h: 10 } },
+    { id: swap ? "1" : "2", geometry: box(20, 100, 10, 10), props: { h: 20 } },
+  ],
+});
+
+test("an id-unstable pack renumbered between versions does not move values onto the neighbouring house", async () => {
+  await sync(houses("1.0.0", false));
+  const r = await sync(houses("1.0.1", true));
+  expect(r.ingested.find((i) => i.pack === "zz-houses-gis")).toBeDefined();
+  const rows = await db.sql`
+    SELECT e.stable_key AS k, c.value AS h, round(ST_X(ST_Centroid(g.geom))::numeric, 5)::float AS x
+    FROM entities e JOIN claims c ON c.entity_id = e.id AND c.key = 'house.height_m' AND ${db.sql.unsafe(open("c"))}
+    JOIN geometry_claims g ON g.entity_id = e.id
+    WHERE e.kind = 'gis_house' ORDER BY x`;
+  // The west house still says 10 and the east one 20, and the entities are the same two.
+  expect(rows.map((x) => [x.k, x.h])).toEqual([
+    ["1", 10],
+    ["2", 20],
+  ]);
+  const [cnt] = await db.sql`SELECT count(*)::int AS n FROM entities WHERE kind = 'gis_house'`;
+  expect(cnt!.n).toBe(2);
+  const aliases =
+    await db.sql`SELECT DISTINCT a.id_stability FROM entity_aliases a JOIN entities e ON e.id = a.entity_id WHERE e.kind = 'gis_house'`;
+  expect(aliases.map((a) => a.id_stability)).toEqual(["none"]);
+});
+
+// ---- demolition and rebuild ----
+const home = (version: string, ring: Feature["geometry"], built: number, asOf: string): PackDef => ({
+  name: "zz-homes-gis",
+  version,
+  precedence: 50,
+  source: "homes",
+  layer: "homes",
+  entity_kind: "gis_home",
+  geometry: "polygon",
+  method: "recorded",
+  attrs: [{ key: "home.units", from: "units", type: "number" }],
+  conflate: { kind: "building", id_stability: "stable", fields: { built_year: "built" } },
+  geometry_as_of: asOf,
+  features: [{ id: "H-1", geometry: ring, props: { units: built > 2000 ? 2 : 1, built } }],
+});
+
+test("a house replaced by a duplex closes via replaced_by, and a reused old id routes to the duplex", async () => {
+  await sync(home("1.0.0", box(0, 200, 12, 10), 1950, "2020-01-01"));
+  await sync(home("1.0.1", box(0, 200, 14, 10), 2024, "2024-06-01"));
+  const homes =
+    await db.sql`SELECT id, stable_key, lower(valid_to_window)::text AS closed, born_seq::int AS born
+    FROM entities WHERE kind = 'gis_home' ORDER BY born_seq`;
+  expect(homes.length).toBe(2);
+  const [old, duplex] = homes as unknown as {
+    id: string;
+    stable_key: string;
+    closed: string | null;
+    born: number;
+  }[];
+  expect(old!.stable_key).toBe("H-1");
+  expect(old!.closed).toBe("2024-06-01");
+  expect(duplex!.closed).toBeNull();
+  expect(duplex!.born).toBeGreaterThan(old!.born);
+  const edges = await db.sql`SELECT from_entity_id AS f, to_entity_id AS t, kind FROM entity_lineage`;
+  expect(edges.filter((e) => e.f === old!.id)).toEqual([{ f: old!.id, t: duplex!.id, kind: "replaced_by" }]);
+  // The old id moved to the new incarnation; the demolished house's alias was detached, not deleted.
+  const al = await db.sql`SELECT entity_id, detached_at IS NOT NULL AS gone, detach_reason FROM entity_aliases
+    WHERE source_namespace = 'homes' ORDER BY created_at, id`;
+  expect(al.map((a) => [a.entity_id, a.gone, a.detach_reason])).toEqual([
+    [old!.id, true, "teardown"],
+    [duplex!.id, false, null],
+  ]);
+
+  // The source still maps the id to the demolished house: the next update fails verification there.
+  await db.sql`UPDATE entity_aliases SET entity_id = ${old!.id}::uuid
+    WHERE source_namespace = 'homes' AND detached_at IS NULL`;
+  await sync(home("1.0.2", box(0, 200, 14.2, 10), 2024, "2025-03-01"));
+  const [cnt] = await db.sql`SELECT count(*)::int AS n FROM entities WHERE kind = 'gis_home'`;
+  expect(cnt!.n).toBe(2);
+  const live = await db.sql`SELECT entity_id, detach_reason FROM entity_aliases
+    WHERE source_namespace = 'homes' AND detached_at IS NULL`;
+  expect(live.map((a) => a.entity_id)).toEqual([duplex!.id]);
+  const gone =
+    await db.sql`SELECT detach_reason FROM entity_aliases WHERE entity_id = ${old!.id}::uuid AND detached_at IS NOT NULL`;
+  expect(gone.map((a) => a.detach_reason)).toContain("entity_closed");
+  // The new outline landed on the duplex, never on the demolished house.
+  const [onOld] =
+    await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE entity_id = ${old!.id}::uuid AND as_of = '2025-03-01'`;
+  expect(onOld!.n).toBe(0);
+  const [onNew] =
+    await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE entity_id = ${duplex!.id}::uuid AND as_of = '2025-03-01'`;
+  expect(onNew!.n).toBe(1);
+});
+
+// ---- a rowhouse block and its units ----
+const rowPack = (
+  name: string,
+  source: string,
+  layer: string,
+  precedence: number,
+  features: Feature[],
+  definesAttr = true,
+): PackDef => ({
+  name,
+  precedence,
+  source,
+  layer,
+  entity_kind: "rowhouse",
+  geometry: "polygon",
+  method: "recorded",
+  attrs: [{ key: "row.label", from: "label", type: "string" }],
+  defines: definesAttr ? undefined : [],
+  conflate: { kind: "building", id_stability: "stable" },
+  geometry_as_of: "2024-01-01",
+  features,
+});
+
+test("rowhouse units inside a block become part_of edges and one group instead of overlapping shells", async () => {
+  const r = await sync(
+    rowPack("zz-rows-a-block", "block", "block", 60, [
+      { id: "R", geometry: box(0, 300, 40, 10), props: { label: "Block" } },
+    ]),
+    rowPack(
+      "zz-rows-b-units",
+      "units",
+      "units",
+      70,
+      [
+        { id: "U1", geometry: box(0, 300, 10, 10), props: { label: "Unit 1" } },
+        { id: "U2", geometry: box(10, 300, 10, 10), props: { label: "Unit 2" } },
+      ],
+      false,
+    ),
+  );
+  expect(countsOf(r, "zz-rows-b-units")).toMatchObject({ units_net_new: 2, units_part_groups: 1 });
+  const edges = await db.sql`
+    SELECT l.kind, f.stable_key AS f, t.stable_key AS t FROM entity_lineage l
+    JOIN entities f ON f.id = l.from_entity_id JOIN entities t ON t.id = l.to_entity_id
+    WHERE f.kind = 'rowhouse' ORDER BY f.stable_key`;
+  expect(edges.map((e) => `${e.f}>${e.t}:${e.kind}`)).toEqual(["U1>R:part_of", "U2>R:part_of"]);
+  const [cnt] = await db.sql`SELECT count(*)::int AS n FROM entities WHERE kind = 'rowhouse'`;
+  expect(cnt!.n).toBe(3);
+});
+
+test("the same packs ingested again in a fresh database give the same lineage and aliases", async () => {
+  const again = await freshDatabase("conflation-again");
+  try {
+    const shape = async (sql: TestDb["sql"]) =>
+      (
+        await sql`
+        SELECT f.stable_key AS f, t.stable_key AS t, l.kind FROM entity_lineage l
+        JOIN entities f ON f.id = l.from_entity_id JOIN entities t ON t.id = l.to_entity_id ORDER BY 1, 2, 3`
+      ).map((r) => `${r.f}>${r.t}:${r.kind}`);
+    const root = mkdtempSync(join(tmpdir(), "opentown-conflate-"));
+    made.push(root);
+    // The same two row packs, written with their features in the opposite order.
+    writePack(
+      root,
+      rowPack("zz-rows-a-block", "block", "block", 60, [
+        { id: "R", geometry: box(0, 300, 40, 10), props: { label: "Block" } },
+      ]),
+    );
+    writePack(
+      root,
+      rowPack(
+        "zz-rows-b-units",
+        "units",
+        "units",
+        70,
+        [
+          { id: "U2", geometry: box(10, 300, 10, 10), props: { label: "Unit 2" } },
+          { id: "U1", geometry: box(0, 300, 10, 10), props: { label: "Unit 1" } },
+        ],
+        false,
+      ),
+    );
+    await syncPacks(again.sql, [...BASE_PACKS, root]);
+    expect(await shape(again.sql)).toEqual(
+      await shape(db.sql).then((all) => all.filter((e) => e.includes("U"))),
+    );
+  } finally {
+    await again.drop();
+  }
+});

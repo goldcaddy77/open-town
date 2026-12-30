@@ -3,7 +3,9 @@
 // edited: when a newer town record agrees, the correction is retired (resolve leaves it out and
 // says so); when a newer record disagrees, the correction stays and the pair is listed for a person.
 
+import { createHash } from "node:crypto";
 import type { Confidence, Method } from "@opentown/contracts";
+import { stableStringify } from "../db/intervals";
 import { pick } from "./pick";
 import { SEEDER_ESTIMATES } from "./seeders";
 
@@ -20,6 +22,41 @@ export interface ReviewClaim {
   pack_kind?: string;
   confidence?: string;
   precedence?: number;
+  /** The database's `claims.value_hash` for this claim, when read from there. */
+  value_hash?: string | null;
+  /** The incarnation of the entity the claim belongs to; defaults to the entity itself. */
+  incarnation?: string | null;
+  /**
+   * On a `seen` claim: the hash (see `valueHash`) of the value the person was correcting. A newer
+   * town record that still carries that value is the old record again, not news.
+   */
+  base_value_hash?: string | null;
+  /** Where the claim was made, in metres; a record anchored far from it describes something else. */
+  anchor?: { x: number; y: number } | null;
+}
+
+/** A person's choice of which claim shows for one key on one incarnation. */
+export interface ResolutionPin {
+  entity_id: string;
+  key: string;
+  claim_id: string;
+  incarnation?: string | null;
+}
+
+export interface ReviewOptions {
+  resolution_pins?: ResolutionPin[];
+  /** A record anchored farther than this from the correction is not about the same thing (metres). */
+  anchor_tolerance_m?: number;
+}
+
+/**
+ * The hash of a value's canonical JSON text (object keys sorted), as `opentown_value_hash` computes it
+ * for scalars: the number 2 and the text "2" hash differently, as they do in the database. Rows read
+ * from the database carry their own `value_hash`, which is preferred; this is the fallback for values
+ * that never touched it.
+ */
+export function valueHash(v: unknown): string {
+  return createHash("sha256").update(stableStringify(v)).digest("hex");
 }
 
 export interface Retired {
@@ -42,6 +79,8 @@ export interface Conflict {
   record_id: string;
   record_value: unknown;
   record_as_of: string;
+  /** The town's new value is neither what was seen nor what it replaced. */
+  third_value: boolean;
 }
 
 export interface CorrectionReview {
@@ -71,7 +110,10 @@ const NOT_TOWN_KINDS = new Set(["corrections", "contribution"]);
  * a date cannot be told from the stale one, so it never retires or contests anything. Judging by
  * the record that actually wins means retiring never lets a weaker newer claim bring back an older one.
  */
-export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
+export function reviewCorrections(claims: ReviewClaim[], opts: ReviewOptions = {}): CorrectionReview {
+  const pins = new Set((opts.resolution_pins ?? []).map((p) => p.claim_id));
+  const tol = opts.anchor_tolerance_m ?? 25;
+  const scope = (c: ReviewClaim) => `${c.entity_id}\u0000${c.incarnation ?? c.entity_id}\u0000${c.key}`;
   const records = new Map<string, ReviewClaim[]>();
   const seen: ReviewClaim[] = [];
   for (const c of claims) {
@@ -82,7 +124,7 @@ export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
       c.method !== "estimated" &&
       c.method !== "observed_photo"
     ) {
-      const k = `${c.entity_id}\u0000${c.key}`;
+      const k = scope(c);
       const list = records.get(k);
       if (list) list.push(c);
       else records.set(k, [c]);
@@ -91,16 +133,25 @@ export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
   const out: CorrectionReview = { retired: [], conflicts: [] };
   for (const s of seen.sort((a, b) => a.id.localeCompare(b.id))) {
     if (!s.as_of) continue;
-    const list = records.get(`${s.entity_id}\u0000${s.key}`);
-    if (!list) continue;
+    // A person pinned this very correction: they have decided, so the town's record does not review it.
+    if (pins.has(s.id)) continue;
+    const list = records
+      .get(scope(s))
+      ?.filter(
+        (r) => !(s.anchor && r.anchor) || Math.hypot(s.anchor.x - r.anchor.x, s.anchor.y - r.anchor.y) <= tol,
+      );
+    if (!list?.length) continue;
     const won = pick(
       list.map((r) => ({
         ...r,
+        pinned: pins.has(r.id),
+        incarnation: r.incarnation ?? r.entity_id,
         method: r.method as Method,
         confidence: (r.confidence ?? "medium") as Confidence,
         precedence: r.precedence ?? 0,
         source_key: null,
       })),
+      { incarnation: s.incarnation ?? s.entity_id },
     );
     if (!won || !won.as_of || won.as_of <= s.as_of) continue;
     const latest = won.as_of;
@@ -115,6 +166,11 @@ export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
         record_as_of: latest,
         note: `Retired: the town's record of ${latest} now agrees with what was seen on ${s.as_of}.`,
       });
+    else if (
+      s.base_value_hash &&
+      (list.find((r) => r.id === won.id)?.value_hash ?? valueHash(won.value)) === s.base_value_hash
+    )
+      continue; // the town re-dated the very value that was corrected: nothing new to retire or contest
     else
       out.conflicts.push({
         correction_id: s.id,
@@ -125,6 +181,7 @@ export function reviewCorrections(claims: ReviewClaim[]): CorrectionReview {
         record_id: won.id,
         record_value: won.value,
         record_as_of: latest,
+        third_value: !!s.base_value_hash,
       });
   }
   return out;
