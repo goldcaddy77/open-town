@@ -397,6 +397,25 @@ test("an opening has to be on its wall, give or take a hand's width", () => {
   expect(on({ curveOffset: 1 }, [50, 1.5, 0])).toThrow("past the end of wall_1");
   expect(on({ height: 5 }, [2, 4, 0])).not.toThrow();
   expect(on({ curveOffset: 1 }, [6.0 - 0.75, 1.5, 0])).not.toThrow();
+  // On a sunken slab the wall is taller, on a raised one shorter; a gable is only as high as it is there.
+  const slab = (elevation: number, position: number[], size: object, wall: object = {}, visible = true) => {
+    const polygon = [[-1, -1], [7, -1], [7, 1], [-1, 1]]; // biome-ignore format: a rectangle
+    const nodes = [
+      { type: "level", id: "level_1", height: 2.7 },
+      { type: "slab", id: "slab_1", parentId: "level_1", polygon, elevation, visible },
+      { type: "wall", id: "wall_1", parentId: "level_1", start: [0, 0], end: [6, 0], ...wall },
+      { type: "window", id: "window_1", parentId: "wall_1", position, width: 1, ...size },
+    ];
+    return () => buildPascal(nodes as unknown as PascalNode[]);
+  };
+  expect(slab(-0.6, [3, 1.525, 0], { height: 3.05 })).not.toThrow();
+  expect(slab(0.9, [3, 2.3, 0], { height: 1 })).toThrow("above or below wall_1, which is 1.80 high");
+  expect(slab(2.7, [3, 1.5, 0], { height: 1 })).toThrow("above or below wall_1");
+  expect(on({ height: 3, endHeightOffset: -2.5 }, [5.2, 2.4, 0], { width: 1, height: 1 })).toThrow("above");
+  expect(on({ height: 3, endHeightOffset: -2.5 }, [0.8, 1.5, 0], { width: 1, height: 1 })).not.toThrow();
+  // A hidden slab lifts nothing.
+  expect(box(slab(1, [3, 1.5, 0], { height: 1 }, {}, false)(), "wall_1").b[1]!).toBeCloseTo(0, 3);
+  expect(on({ height: 0 }, [2, 0, 0], { height: 0.2 })).toThrow("wall_1: this wall has nothing to draw");
   // A wall that is all window has nothing left to draw, and the window still comes out.
   const all = on({ end: [2, 0] }, [1, 1.35, 0], { width: 2, height: 2.7 })();
   expect(box(all, "window_1").count).toBeGreaterThan(0);
@@ -432,6 +451,9 @@ test("two nodes that disagree about who stands where are refused", () => {
   const own = { fasciaMaterialPreset: "scene:trim", slots: { top: "scene:tile" } };
   const t = change("rseg_1", own)();
   expect(t.parts.find((p) => p.node === "rseg_1" && p.slot === "top")?.finish).toBe("tile");
+  expect(change("rseg_1", { ...own, topMaterialPreset: "scene:slate" })).toThrow("slot top does nothing");
+  expect(change("rseg_1", { ...own, slots: { tpo: "scene:tile" } })).toThrow("slot tpo does nothing");
+  expect(change("", {}, stair, { ...flight, visible: false })).not.toThrow();
   expect(change("rseg_1", { slots: { "glazing-glass": "scene:glass" } })).toThrow("does nothing here");
 });
 
