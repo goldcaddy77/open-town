@@ -41,6 +41,85 @@ test("a road 1.5 m off the middle of its land is drawn in the middle", () => {
   expect(line[0]).toEqual([-100, 1.5]);
 });
 
+/** A road on y = 0 with lots leaving `land` metres between them, their middle `off` metres north of the line. */
+const landAround = (land: number, off: number): Pt[][] => [
+  rect(-100, off + land / 2, 100, off + land / 2 + 40),
+  rect(-100, off - land / 2 - 40, 100, off - land / 2),
+];
+const flat: Pt[] = [
+  [-100, 0],
+  [100, 0],
+];
+
+test("a road beside a parking area keeps its recorded line", () => {
+  // 27 m of land for a 7.3 m road, its middle 4.9 m from the line: not the street's own land.
+  const p = placeRoad({ line: flat, lots: landAround(27, 4.9), width_m: 7.3 });
+  expect(p).toEqual({ line: flat, source: "line", shift_m: 0 });
+  // Not cut to the limit either: land of fair width whose middle lies past the limit is dropped too.
+  const far = placeRoad({ line: flat, lots: landAround(12, 4.9), width_m: 7.3 });
+  expect(far).toEqual({ line: flat, source: "line", shift_m: 0 });
+  // No tree or pole beside the recorded pavement stands on it.
+  const drawn = [{ line: p.line, width_m: 7.3 }];
+  for (const t of [
+    [0, 4],
+    [10, -4.5],
+    [-20, 8],
+  ] as Pt[]) {
+    const c = clearPavement(t, drawn);
+    expect(onPavement(c.status === "moved" ? c.to : t, drawn)).toBe(false);
+  }
+});
+
+test("streets whose land is about the road's own width still move to the middle of it", () => {
+  const rows: [number, number, number][] = [
+    [7.9, 12.5, 1.3],
+    [7.3, 12.9, 0.8],
+    [7.9, 12.3, 2.8],
+    [11, 17.7, 0.2],
+  ];
+  for (const [width, land, off] of rows) {
+    const p = placeRoad({ line: flat, lots: landAround(land, off), width_m: width });
+    expect(p.source).toBe("land");
+    const mid = p.line[Math.floor(p.line.length / 2)]![1];
+    expect(mid).toBeCloseTo(off, 1);
+    const drawn = [{ line: p.line, width_m: width }];
+    for (const t of [
+      [0, off + width / 2 + 1],
+      [15, off - width / 2 - 1],
+    ] as Pt[])
+      expect(onPavement(t, drawn)).toBe(false);
+    // A thing on the drawn pavement is moved clear of it.
+    const c = clearPavement([5, off + 1], drawn);
+    expect(c.status === "moved" && onPavement(c.to, drawn)).toBe(false);
+  }
+});
+
+test("a road with too few good measures stays on its recorded line", () => {
+  // Good land over only the first 20 m of a 200 m road; the rest is a wide lot.
+  const lotsFew = [rect(-100, 6.25, -80, 40), rect(-100, -40, -80, -6.25)];
+  expect(placeRoad({ line: flat, lots: lotsFew, width_m: 7.8 })).toEqual({
+    line: flat,
+    source: "line",
+    shift_m: 0,
+  });
+});
+
+test("a recorded pavement edge still wins over land that is dropped", () => {
+  const edges: Pt[][] = [
+    [
+      [-100, -2],
+      [100, -2],
+    ],
+    [
+      [-100, 5],
+      [100, 5],
+    ],
+  ];
+  const p = placeRoad({ line: flat, edges, lots: landAround(27, 4.9), width_m: 7.3 });
+  expect(p.source).toBe("edges");
+  expect(p.line[1]![1]).toBeCloseTo(1.5, 1);
+});
+
 test("trees on both sides of the drawn road stand clear of it", () => {
   const trees: Pt[] = [
     [0, 4.4],
