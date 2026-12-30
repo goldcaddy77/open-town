@@ -252,6 +252,7 @@ export function houseStep(input: HouseStepInput): HouseStepOutput {
         width_m: f.W,
         depth_m: f.D,
         described,
+        footprint: f,
         ...input.guess,
       })
     : [];
