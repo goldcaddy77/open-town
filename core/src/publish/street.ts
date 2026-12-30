@@ -2,7 +2,7 @@
 // street must lie from that end to count as the walk's street, and how many walks have none.
 import type { StreetQuality } from "@opentown/contracts";
 import { nearOnLine } from "../estimators/entrances";
-import { onPavement } from "../estimators/road-place";
+import { onPavement, onSidewalk } from "../estimators/road-place";
 
 type Pt = [number, number];
 
@@ -32,6 +32,9 @@ export interface PublishedStreet {
   reach_m: number;
   /** The width of its pavement, metres; with it the street counts what stands on it. */
   surface_m?: number;
+  /** The widths of its sidewalks, metres, left and right of its line's direction. */
+  walk_left_m?: number;
+  walk_right_m?: number;
 }
 
 /** Half the road's width plus its widest sidewalk: what a walk's end may be from the line and still be on the sidewalk. */
@@ -73,6 +76,19 @@ export function thingsOnPavement(points: readonly Pt[], streets: readonly Publis
   return points.filter((p) => onPavement(p, roads)).length;
 }
 
+/** How many of the points (local metres) stand on a published street's sidewalk. */
+export function thingsOnSidewalk(points: readonly Pt[], streets: readonly PublishedStreet[]): number {
+  const roads = streets.flatMap((s) =>
+    s.lines.map((line) => ({
+      line,
+      width_m: s.surface_m ?? 0,
+      walk_left_m: s.walk_left_m ?? 0,
+      walk_right_m: s.walk_right_m ?? 0,
+    })),
+  );
+  return points.filter((p) => onSidewalk(p, roads)).length;
+}
+
 export function streetQuality(
   ends: readonly Pt[],
   streets: readonly PublishedStreet[],
@@ -80,14 +96,18 @@ export function streetQuality(
     points: [],
     placed: { moved: 0, left_out_keys: [] },
   },
+  unwired: readonly string[] = [],
 ): StreetQuality {
   return {
     walks: ends.length,
     without_street: walksWithoutStreet(ends, streets),
     on_pavement: thingsOnPavement(things.points, streets),
+    on_sidewalk: thingsOnSidewalk(things.points, streets),
     moved: things.placed.moved,
     left_out: things.placed.left_out_keys.length,
     left_out_keys: [...things.placed.left_out_keys],
+    unwired: unwired.length,
+    unwired_keys: [...unwired],
   };
 }
 

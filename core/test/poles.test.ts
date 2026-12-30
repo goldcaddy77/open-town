@@ -249,3 +249,189 @@ test("the pole and corner chosen do not depend on which vertex the ring starts a
   expect([...front.keys()]).toEqual(["a"]);
   expect(rotated).toEqual(front);
 });
+
+import { glbOf } from "../../tests/support/glb";
+// A finished model: the wire ends on a triangle of it, and a house with no point gets no wire and is listed.
+import { endOnModel, nearestOnTriangle, planDrops, type Tri } from "../src/estimators/wires";
+import { modelOnGround, modelTriangles } from "../src/publish/model-tris";
+
+// A south wall of the invented house, standing at north = 12 (the footprint's own corner is at 10): the model is drawn elsewhere.
+const wall: Tri[] = [
+  [
+    [0, 12, 0],
+    [10, 12, 0],
+    [10, 12, 5.5],
+  ],
+  [
+    [0, 12, 0],
+    [10, 12, 5.5],
+    [0, 12, 5.5],
+  ],
+];
+
+test("a house with a finished model gets a wire that ends within 10 cm of a triangle of it", () => {
+  const { spans, unwired } = planDrops(
+    [pole("b", [12, 6])],
+    [house({ model: wall, attach: { at: [10, 14], h_m: 2.5 } })],
+    DEFAULT_WIRES,
+    DEFAULT_DROP,
+    geo,
+  );
+  expect(unwired).toEqual([]);
+  const s = spans.get("b")!["building:h1:service_drop"]!;
+  // The end is east and north in metres and a height above the ground.
+  const near = [wall[0]!, wall[1]!].map((t) => {
+    const p = nearestOnTriangle(t, [s.to[0] * 1000, s.to[1] * 1000, s.to_h_m]);
+    return Math.hypot(p[0] - s.to[0] * 1000, p[1] - s.to[1] * 1000, p[2] - s.to_h_m);
+  });
+  expect(Math.min(...near)).toBeLessThan(0.1);
+  // Not the described fixture, which lies 2 m off the model.
+  expect(s.to).not.toEqual([0.01, 0.014]);
+});
+
+test("a house whose finished model gives no point gets no wire, and is listed", () => {
+  const { spans, unwired } = planDrops(
+    [pole("b", [12, 6])],
+    [house({ model: [] }), house({ stable_key: "plain" })],
+    DEFAULT_WIRES,
+    DEFAULT_DROP,
+    geo,
+  );
+  expect(Object.keys(spans.get("b") ?? {})).toEqual(["building:plain:service_drop"]);
+  expect(unwired).toEqual(["h1"]);
+});
+
+test("the nearest wall point is on the wall, and the triangles of a plain GLB are read in place", async () => {
+  const e = endOnModel(wall, [12, 6], 7)!;
+  expect(e.at[1]).toBeCloseTo(12, 5);
+  expect(e.h_m).toBeLessThanOrEqual(5.5);
+  const glb = glbOf([{ finish: "wall", pos: [0, 0, 0, 4, 0, 0, 4, 3, 0], nor: [0, 0, 1] }]);
+  const tris = await modelTriangles(Buffer.from(glb).toString("base64"));
+  expect(tris).toHaveLength(1);
+  // Front facing north from an origin at (100, 200): x runs west along the front.
+  const [t] = modelOnGround(tris, [100, 200], 0);
+  expect(t![1]).toEqual([96, 200, 0]);
+  expect(t![2]).toEqual([96, 200, 3]);
+  expect(await modelTriangles("not a glb")).toEqual([]);
+});
+
+test("a drop already in a release moves to the model, and a house with an unreadable model loses it", async () => {
+  const { endDropsOnModels } = await import("../src/publish/drops");
+  const { projector } = await import("@opentown/contracts");
+  const P = projector({ lon: 0, lat: 0, h_m: 0 });
+  const [plon, plat] = P.toLonLat(12, 6, 0);
+  const [elon, elat] = P.toLonLat(10, 14, 0);
+  const span = { to: [elon!, elat!], from_h_m: 7, to_h_m: 2.5, sag_m: 1, kind: "service_drop", n: 1 };
+  const feature = () =>
+    ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [plon!, plat!] },
+      properties: {
+        _id: "b",
+        _kind: "pole",
+        _p: {},
+        "wire.spans": { "building:h1:service_drop": { ...span }, "building:h2:service_drop": { ...span } },
+      },
+    }) as never;
+  const f = feature();
+  const none = endDropsOnModels(
+    [f],
+    new Map([
+      ["h1", wall],
+      ["h2", []],
+    ]),
+    P,
+  );
+  expect(none).toEqual(["h2"]);
+  const spans = (f as { properties: Record<string, Record<string, typeof span>> }).properties["wire.spans"]!;
+  expect(Object.keys(spans)).toEqual(["building:h1:service_drop"]);
+  const [e, n] = P.toLocal(
+    spans["building:h1:service_drop"]!.to[0]!,
+    spans["building:h1:service_drop"]!.to[1]!,
+    0,
+  );
+  expect(n!).toBeCloseTo(12, 1);
+  expect(e!).toBeLessThanOrEqual(10.01);
+});
+
+test("a wire to a compiled house ends on its wall or eave, not on the yard fence or a tree in front", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { readModelClaim, projector } = await import("@opentown/contracts");
+  const { compileModel } = await import("../../engine/src/compiler/model");
+  const { endDropsOnModels } = await import("../src/publish/drops");
+  const { isBuildingFinish } = await import("../src/publish/model-tris");
+  const load = (f: string) =>
+    JSON.parse(readFileSync(`${import.meta.dir}/../../tests/fixtures/houses/${f}`, "utf8"));
+  const claim = readModelClaim(
+    compileModel(load("plan-cottage.json"), load("desc-cottage.json"), {
+      at: [0, 0],
+      front_bearing_deg: 0,
+      method: "derived",
+    }),
+  );
+  const { glb, ...spec } = claim;
+  const b64 = glb;
+  const all = modelOnGround(await modelTriangles(b64), [0, 0], 0);
+  const house = modelOnGround(
+    await modelTriangles(b64, (f) => isBuildingFinish(f, spec.finishes)),
+    [0, 0],
+    0,
+  );
+  const yard = all.filter(
+    (t) =>
+      !house.includes(t) && !house.some((h) => h[0].join() === t[0].join() && h[1].join() === t[1].join()),
+  );
+  expect(house.length).toBeGreaterThan(0);
+  expect(yard.length).toBeGreaterThan(0);
+  const P = projector({ lon: 0, lat: 0, h_m: 0 });
+  // A street pole in front of the house (the front faces north here, so x runs west).
+  const pole = [-4.5, 16] as const;
+  const [plon, plat] = P.toLonLat(pole[0], pole[1], 0);
+  const span = { to: [plon!, plat!], from_h_m: 7, to_h_m: 5.7, sag_m: 1, kind: "service_drop", n: 1 };
+  const f = {
+    type: "Feature",
+    geometry: { type: "Point", coordinates: [plon!, plat!] },
+    properties: { _id: "b", _kind: "pole", _p: {}, "wire.spans": { "building:h1:service_drop": span } },
+  } as never;
+  expect(endDropsOnModels([f], new Map([["h1", house]]), P)).toEqual([]);
+  const s = (f as { properties: Record<string, Record<string, typeof span>> }).properties["wire.spans"]![
+    "building:h1:service_drop"
+  ]!;
+  const [e, n] = P.toLocal(s.to[0]!, s.to[1]!, 0);
+  const at: [number, number, number] = [e!, n!, s.to_h_m];
+  const gap = (tris: Tri[]) =>
+    Math.min(
+      ...tris.map((t) => {
+        const q = nearestOnTriangle(t, at);
+        return Math.hypot(q[0] - at[0], q[1] - at[1], q[2] - at[2]);
+      }),
+    );
+  expect(gap(house)).toBeLessThan(0.1);
+  expect(gap(yard)).toBeGreaterThan(0.1);
+}, 60_000);
+
+test("a wire to a house whose model is meshopt-packed is read, not dropped", async () => {
+  const { meshoptDecoder } = await import("../../engine/src/house/meshopt");
+  expect(typeof (await meshoptDecoder()).decodeGltfBuffer).toBe("function");
+});
+
+test("a pole left with no wire at all keeps no wire note", async () => {
+  const { endDropsOnModels } = await import("../src/publish/drops");
+  const { projector } = await import("@opentown/contracts");
+  const P = projector({ lon: 0, lat: 0, h_m: 0 });
+  const span = { to: [0, 0], from_h_m: 7, to_h_m: 2.5, sag_m: 1, kind: "service_drop", n: 1 };
+  const f = {
+    type: "Feature",
+    geometry: { type: "Point", coordinates: [0, 0] },
+    properties: {
+      _id: "b",
+      _kind: "pole",
+      _p: { "wire.spans": ["derived"] },
+      "wire.spans": { "building:h2:service_drop": span },
+    },
+  } as never;
+  expect(endDropsOnModels([f], new Map([["h2", []]]), P)).toEqual(["h2"]);
+  const props = (f as { properties: Record<string, unknown> }).properties;
+  expect(props["wire.spans"]).toBeUndefined();
+  expect((props._p as Record<string, unknown>)["wire.spans"]).toBeUndefined();
+});

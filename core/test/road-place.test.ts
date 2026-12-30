@@ -4,13 +4,16 @@ import { expect, test } from "bun:test";
 import { estimateDoors, estimateWalks, type NearRoad } from "../src/estimators/entrances";
 import {
   CLEARANCE_M,
+  CURB_M,
   clearPavement,
   JOIN_TAPER_M,
   junctionsOf,
   MAX_SHIFT_M,
   onPavement,
+  onSidewalk,
   placeRoad,
   placeTown,
+  WALK_CLEARANCE_M,
 } from "../src/estimators/road-place";
 import { apronAfterShift, streetReach, walksWithoutStreet } from "../src/publish/street";
 
@@ -320,4 +323,96 @@ test("a road met by several crossings at one place keeps no repeated vertex", ()
   ]);
   const p = placeRoad({ line, lots, width_m: W, joins });
   for (let i = 1; i < p.line.length; i++) expect(p.line[i]).not.toEqual(p.line[i - 1]);
+});
+
+// Sidewalks: an invented road along y = 0, pavement 7.8 m wide (to y = 3.9), a 0.15 m curb, then the walk 1.8 m wide on the north side.
+const WALK = 1.8;
+const east: Pt[] = [
+  [-100, 0],
+  [100, 0],
+];
+const northWalk = (strip = 0) => [{ line: east, width_m: W, walk_left_m: WALK, strip_left_m: strip }];
+
+test("a tree in a sidewalk with no strip moves to the lawn side, 0.3 m clear of the walk's edge", () => {
+  const c = clearPavement([10, 5], northWalk());
+  expect(c.status).toBe("moved");
+  if (c.status !== "moved") return;
+  expect(c.to[0]).toBeCloseTo(10, 5);
+  expect(c.to[1]).toBeCloseTo(W / 2 + CURB_M + WALK + WALK_CLEARANCE_M, 5);
+  expect(onSidewalk(c.to, northWalk())).toBe(false);
+});
+
+test("a tree in a sidewalk with a strip moves to the strip by the shortest way", () => {
+  const roads = northWalk(1.5);
+  // The walk now runs from 5.55 to 7.35; the strip from 4.05 to 5.55.
+  const c = clearPavement([10, 6], roads);
+  expect(c.status).toBe("moved");
+  if (c.status !== "moved") return;
+  expect(c.to[1]).toBeCloseTo(W / 2 + CURB_M + 1.5 - WALK_CLEARANCE_M, 5);
+  expect(c.by_m).toBeLessThan(1);
+  expect(onSidewalk(c.to, roads)).toBe(false);
+  expect(onPavement(c.to, roads)).toBe(false);
+});
+
+test("a tree already clear of the pavement and the sidewalk does not move", () => {
+  expect(clearPavement([10, 8], northWalk()).status).toBe("clear");
+  expect(clearPavement([10, 5], northWalk(1.5)).status).toBe("clear"); // in the strip
+  expect(clearPavement([10, -5], northWalk()).status).toBe("clear"); // the side with no walk
+});
+
+test("a tree on a pavement with a walk beside it goes past the walk, and one too deep is left out", () => {
+  const out = placeTown({
+    roads: [{ id: "r", lines: [east], width_m: W, walk_left_m: WALK }],
+    things: [
+      { id: "walk", at: [0, 5] },
+      { id: "deep", at: [30, 2] },
+      { id: "clear", at: [60, 9] },
+    ],
+  });
+  expect(out.things.get("walk")?.status).toBe("moved");
+  expect(out.things.get("deep")?.status).toBe("left_out");
+  expect(out.things.has("clear")).toBe(false);
+});
+
+test("past the end of a side street, the opposite side of the street it meets is not its sidewalk", () => {
+  const side = {
+    line: [
+      [-100, 0],
+      [0, 0],
+    ] as Pt[],
+    width_m: W,
+    walk_left_m: WALK,
+  };
+  const main = {
+    line: [
+      [0, -100],
+      [0, 100],
+    ] as Pt[],
+    width_m: W,
+    walk_right_m: 0,
+  };
+  expect(onSidewalk([4.3, 1], [side, main])).toBe(false);
+  expect(clearPavement([4.3, 1], [side, main])).toEqual({ status: "clear" });
+  // Beside the side street itself the walk still counts.
+  expect(onSidewalk([-10, 5], [side])).toBe(true);
+});
+
+test("when the nearest spot is another road's, the next spot is taken", () => {
+  // A tree on the pavement, a 0.7 m strip and a 0.5 m walk beside it; a cross street ends over the strip spot.
+  const roads = [
+    { line: east, width_m: W, walk_left_m: 0.5, strip_left_m: 0.7 },
+    {
+      line: [
+        [16, -100],
+        [16, 3.5],
+      ] as Pt[],
+      width_m: 8.2,
+    },
+  ];
+  const c = clearPavement([12, 3.8], roads);
+  expect(c.status).toBe("moved");
+  if (c.status === "moved") {
+    expect(onPavement(c.to, roads)).toBe(false);
+    expect(onSidewalk(c.to, roads)).toBe(false);
+  }
 });
