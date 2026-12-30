@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
-import { type Browser, chromium, type Page } from "playwright-core";
+import { type APIResponse, type Browser, chromium, type Page } from "playwright-core";
 import { PNG } from "pngjs";
 import { connect } from "../../core/src/db";
 import { pointInRing } from "../../core/src/estimators/entrances";
@@ -140,8 +140,16 @@ async function openWithSky(
 ): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
   await page.route("**/data/**", async (route) => {
-    const res = await route.fetch();
-    const text = await res.text();
+    let res: APIResponse;
+    let text: string;
+    try {
+      res = await route.fetch();
+      text = await res.text();
+    } catch (e) {
+      // Only a page that is closing may drop a request in flight; any other failure still fails the test.
+      if (page.isClosed()) return;
+      throw e;
+    }
     try {
       const m = JSON.parse(text);
       if (m && typeof m === "object" && m.town && m.settings) {
@@ -171,14 +179,22 @@ async function openWithSky(
   return page;
 }
 
+/** Ends the page's routes, dropping requests still in flight quietly, then closes it. */
+async function closeSky(page: Page): Promise<void> {
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+  await page.close();
+}
+
 // The invented town under a generated test sky: the land fades into the sky with no line at the horizon.
 pictureTest("testville-sky.png", async () => {
   const page = await openWithSky(
     `/testville?render=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`,
   );
-  const buf = await page.locator("#scene").screenshot();
-  await page.close();
-  return PNG.sync.read(buf);
+  try {
+    return PNG.sync.read(await page.locator("#scene").screenshot());
+  } finally {
+    await closeSky(page);
+  }
 });
 
 test("the street is ready before the sky picture is asked for, and the credit is listed once it draws", async () => {
@@ -186,25 +202,31 @@ test("the street is ready before the sky picture is asked for, and the credit is
   const page = await openWithSky(`/testville`, async (p) => {
     ready = await p.evaluate(() => performance.getEntriesByName("opentown:street-ready").length);
   });
-  await page.waitForFunction(
-    () => document.getElementById("credits-list")?.textContent?.includes("Sky: generated test"),
-    null,
-    {
-      timeout: 30_000,
-    },
-  );
-  expect(ready).toBe(1);
-  await page.close();
+  try {
+    await page.waitForFunction(
+      () => document.getElementById("credits-list")?.textContent?.includes("Sky: generated test"),
+      null,
+      {
+        timeout: 30_000,
+      },
+    );
+    expect(ready).toBe(1);
+  } finally {
+    await closeSky(page);
+  }
 }, 60_000);
 
 test("a sky picture that fails to load keeps the painted sky and adds no sky credit", async () => {
   const page = await openWithSky(`/testville`, undefined, true);
-  expect(await page.evaluate(() => window.__opentown?.ready)).toBe(true);
-  await page.waitForTimeout(500);
-  expect(await page.evaluate(() => document.getElementById("credits-list")?.textContent ?? "")).not.toContain(
-    "Sky:",
-  );
-  await page.close();
+  try {
+    expect(await page.evaluate(() => window.__opentown?.ready)).toBe(true);
+    await page.waitForTimeout(500);
+    expect(
+      await page.evaluate(() => document.getElementById("credits-list")?.textContent ?? ""),
+    ).not.toContain("Sky:");
+  } finally {
+    await closeSky(page);
+  }
 }, 60_000);
 
 let first: PNG;
