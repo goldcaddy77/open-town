@@ -18,6 +18,9 @@ import { type LoadedArea, loadTown } from "./loader";
 import { type Built, recipes } from "./recipes";
 import { setWireView } from "./recipes/prop";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
+import { ERA_MAX, precompile } from "./render/eras";
+import { renderFrame } from "./render/frame";
+import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { sunPosition } from "./sun";
 
 export interface ViewerOptions {
@@ -38,6 +41,8 @@ export interface ViewerOptions {
   lighting?: "light" | "dark";
   /** Compiled houses to stand on the town, at local metres (east, north). A null tier follows the walker's distance. */
   showcase?: { house: HouseLod; e: number; n: number; yaw_deg: number; tier: number | null }[];
+  /** Ordered visual era level: 1 light massing, 2 textured walls with flat roofs, 3 textured walls and shingle roofs (default). */
+  eraLevel?: number;
 }
 
 export interface ViewerStats {
@@ -141,6 +146,7 @@ export async function createViewer(opts: ViewerOptions) {
   light.shadow.bias = -0.0004;
   light.shadow.normalBias = 0.04;
   scene.add(light, light.target);
+  setEraLevel(opts.eraLevel ?? ERA_MAX, performance.now(), true);
   const dark = opts.lighting === "dark";
   if (dark) {
     // The same scene at night: a dim blue sky light and a faint moon from the sun's side.
@@ -453,6 +459,14 @@ export async function createViewer(opts: ViewerOptions) {
     renderer.shadowMap.needsUpdate = true;
   };
 
+  let shadowSeq = sharedUniforms.seq.value;
+  let shadowEra = sharedUniforms.era.value;
+  const drawFrame = () => {
+    skyDome.position.copy(camera.position);
+    renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
+    stats.drawCalls = renderer.info.render.calls;
+    stats.triangles = renderer.info.render.triangles;
+  };
   const frameOnce = () => {
     const now = performance.now();
     dt = Math.min(0.1, (now - last) / 1000);
@@ -462,12 +476,20 @@ export async function createViewer(opts: ViewerOptions) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
     }
+    if (eraMoving(now)) {
+      stepEra(now);
+      dirty = true;
+    }
+    // The shadow map is only redrawn on request: a new sequence number or era changes who casts.
+    if (sharedUniforms.seq.value !== shadowSeq || sharedUniforms.era.value !== shadowEra) {
+      shadowSeq = sharedUniforms.seq.value;
+      shadowEra = sharedUniforms.era.value;
+      renderer.shadowMap.needsUpdate = true;
+      dirty = true;
+    }
     if (dirty || moving) {
       followShadow();
-      skyDome.position.copy(camera.position);
-      renderer.render(scene, camera);
-      stats.drawCalls = renderer.info.render.calls;
-      stats.triangles = renderer.info.render.triangles;
+      drawFrame();
       dirty = false;
       frames++;
     }
@@ -481,10 +503,9 @@ export async function createViewer(opts: ViewerOptions) {
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
   pickTiers();
   followShadow();
-  skyDome.position.copy(camera.position);
-  renderer.render(scene, camera);
-  stats.drawCalls = renderer.info.render.calls;
-  stats.triangles = renderer.info.render.triangles;
+  // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.
+  await precompile(renderer, scene, camera);
+  drawFrame();
   dirty = false;
   stats.buildMs = performance.now() - t0;
   opts.onStats?.(stats);
@@ -496,8 +517,7 @@ export async function createViewer(opts: ViewerOptions) {
     stats,
     ctx,
     render() {
-      skyDome.position.copy(camera.position);
-      renderer.render(scene, camera);
+      drawFrame();
     },
     dispose() {
       renderer.setAnimationLoop(null);

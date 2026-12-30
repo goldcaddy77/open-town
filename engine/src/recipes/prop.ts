@@ -2,6 +2,7 @@
 // a height attribute. Kits are built from primitives here; a glTF model reference is a later kit.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
+import { withSeqFilter } from "../render/shared";
 import { type Built, defineRecipe, num, pointOf, type RecipeContext } from "./types";
 
 /** What a feature says about its hardware; a kit that ignores a field just does not draw it. */
@@ -371,7 +372,10 @@ export function buildProps(
     }
   }
   for (const [color, { geoms, owners }] of parts) {
-    const mesh = new THREE.Mesh(mergeNonIndexed(geoms), new THREE.MeshLambertMaterial({ color }));
+    const mesh = new THREE.Mesh(
+      mergeNonIndexed(geoms),
+      withSeqFilter(new THREE.MeshLambertMaterial({ color })),
+    );
     mesh.castShadow = !ctx.lowPower;
     group.add(mesh);
     pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });

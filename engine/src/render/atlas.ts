@@ -1,0 +1,85 @@
+// One facade texture array instead of a canvas texture per material: 6 kinds x 4 variants x plain/blank
+// plus the roof, 49 layers of one size, one format and one mip count. Plain RGBA; the driver builds the mips.
+import * as THREE from "three";
+
+export const FACADE_KINDS = ["brick", "wood", "stucco", "stone", "metal", "glass"] as const;
+export const VARIANTS = 4;
+export const ROOF_LAYER = FACADE_KINDS.length * VARIANTS * 2;
+export const LAYER_COUNT = ROOF_LAYER + 1;
+export const ANISOTROPY = 4;
+
+/** The integer layer of a facade; a whole number, so no sampler ever blends two layers. */
+export function layerIndex(kind: string, variant: number, blank: boolean): number {
+  const k = FACADE_KINDS.indexOf(kind as (typeof FACADE_KINDS)[number]);
+  if (k < 0) throw new RangeError(`unknown facade kind: ${kind}`);
+  const v = ((Math.floor(Number.isFinite(variant) ? variant : 0) % VARIANTS) + VARIANTS) % VARIANTS;
+  return (k * VARIANTS + v) * 2 + (blank ? 1 : 0);
+}
+
+export interface AtlasLayer {
+  width: number;
+  height: number;
+  /** A three.js format constant. */
+  format: string | number;
+  /** The mips uploaded, largest first: one, the base image, since the driver generates the rest. */
+  mips: Uint8Array[];
+}
+
+/** Throws unless every layer shares size, format and mip count, and all LAYER_COUNT layers exist. */
+export function validateLayers(layers: readonly AtlasLayer[]): void {
+  if (layers.length !== LAYER_COUNT) throw new RangeError(`need ${LAYER_COUNT} layers, got ${layers.length}`);
+  const a = layers[0]!;
+  layers.forEach((l, i) => {
+    if (!(l.width > 0) || !(l.height > 0)) throw new RangeError(`layer ${i} has no size`);
+    if (!l.mips.length) throw new RangeError(`layer ${i} has no mips`);
+    if (l.width !== a.width || l.height !== a.height) throw new RangeError(`layer ${i} size differs`);
+    if (l.format !== a.format) throw new RangeError(`layer ${i} format differs`);
+    if (l.mips.length !== a.mips.length) throw new RangeError(`layer ${i} mip count differs`);
+    if (l.mips.some((m, k) => m.byteLength !== a.mips[k]?.byteLength))
+      throw new RangeError(`layer ${i} mip byte length differs`);
+  });
+}
+
+/** Reverses the rows of an RGBA image: canvases are top-down, WebGL layers (and the wall UVs) run bottom-up. */
+export function flipRows(rgba: Uint8Array, w: number, h: number): Uint8Array {
+  const out = new Uint8Array(rgba.length);
+  const row = w * 4;
+  for (let y = 0; y < h; y++) out.set(rgba.subarray(y * row, (y + 1) * row), (h - 1 - y) * row);
+  return out;
+}
+
+export function rgbaLayer(base: Uint8Array, w: number, h: number): AtlasLayer {
+  if (base.length !== w * h * 4) throw new RangeError(`layer data is ${base.length} bytes, not ${w * h * 4}`);
+  return { width: w, height: h, format: THREE.RGBAFormat, mips: [base] };
+}
+
+function finish<T extends THREE.Texture>(t: T): T {
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.magFilter = THREE.LinearFilter;
+  t.anisotropy = ANISOTROPY;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** The facade array: a DataArrayTexture of the base images; the driver builds the mip chain. */
+export function rgbaAtlas(layers: readonly AtlasLayer[]): THREE.DataArrayTexture {
+  validateLayers(layers);
+  const { width, height } = layers[0]!;
+  const data = new Uint8Array(width * height * 4 * layers.length);
+  layers.forEach((l, i) => {
+    data.set(l.mips[0]!, i * width * height * 4);
+  });
+  const t = new THREE.DataArrayTexture(data, width, height, layers.length);
+  t.generateMipmaps = true;
+  return finish(t);
+}
+
+export const ATLAS_GLSL = /* glsl */ `
+uniform highp sampler2DArray uFacades;
+flat in highp uint vLayer;
+vec4 facade(vec2 localMetres) {
+  return texture(uFacades, vec3(localMetres, float(vLayer)));
+}
+`;

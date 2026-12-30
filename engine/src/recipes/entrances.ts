@@ -6,6 +6,7 @@
 import type { ChunkFeature, Projector } from "@opentown/contracts";
 import * as THREE from "three";
 import { describesEntry, isDescribed } from "../house/described";
+import { withSeqFilter } from "../render/shared";
 
 const RAD = Math.PI / 180;
 const TREAD_M = 0.28;
@@ -186,16 +187,18 @@ export function entranceMeshes(
   }
   const out: { mesh: THREE.Mesh; owners: number[] }[] = [];
   const flat = walks.mesh(
-    new THREE.MeshLambertMaterial({
-      vertexColors: true,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    }),
+    withSeqFilter(
+      new THREE.MeshLambertMaterial({
+        vertexColors: true,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      }),
+    ),
     false,
   );
   if (flat) out.push(flat);
-  const stood = solids.mesh(new THREE.MeshLambertMaterial({ vertexColors: true }), !lowPower);
+  const stood = solids.mesh(withSeqFilter(new THREE.MeshLambertMaterial({ vertexColors: true })), !lowPower);
   if (stood) out.push(stood);
   return out;
 }

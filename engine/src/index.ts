@@ -7,5 +7,8 @@ export { WALK_INTENT } from "./input";
 export { inspectFeature } from "./inspect";
 export { loadTown } from "./loader";
 export { defineRecipe, recipes } from "./recipes";
+export { ERA_EXTRAS, ERA_LOOK, ERA_MAX, ERA_MIN, EraRamp, eraUniform } from "./render/eras";
+export { setEraLevel, sharedUniforms } from "./render/shared";
 export * from "./scene";
 export { createViewer, type ViewerOptions, type ViewerStats } from "./viewer";
+export { installWorker } from "./worker/chunk-builder";

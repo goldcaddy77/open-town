@@ -4,7 +4,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
-import { FACADE_KINDS, facadeCanvas } from "../../oc/facades.js";
+import { FACADE_KINDS } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
 import { buildHouse, type HouseBuilt } from "../house/build";
@@ -13,25 +13,21 @@ import { Mesher } from "../house/mesh";
 import { buildModels, type PlacedModel } from "../house/model";
 import { roofOverride } from "../house/roof";
 import { partEstimated, partSentence, partTitle } from "../house/words";
+import { layerIndex, ROOF_LAYER } from "../render/atlas";
+import { chunkDepthMaterial, chunkGeometry, chunkMaterial } from "../render/chunk-mesh";
+import { facadeTextures } from "../render/facade-atlas";
+import { sharedUniforms } from "../render/shared";
+import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
 import type { Level } from "../scene/geometry";
+import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import { buildingSolid, type RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
 
-const facadeCache = new Map<string, THREE.Material>();
-function facadeMaterial(kind: string, variant: number, blank: boolean): THREE.Material {
-  const k = `${kind}:${variant}:${blank}`;
-  let m = facadeCache.get(k);
-  if (!m) {
-    const tex = new THREE.CanvasTexture(facadeCanvas(kind, variant, blank) as HTMLCanvasElement);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    tex.anisotropy = 4;
-    m = new THREE.MeshLambertMaterial({ map: tex, vertexColors: true, side: THREE.DoubleSide });
-    facadeCache.set(k, m);
-  }
-  return m;
+/** The texture-array layer of a surface: the single-path renderer reads this instead of a material per batch. */
+export function surfaceLayer(kind: string, variant: number, surface: number): number {
+  return surface === ROOF ? ROOF_LAYER : layerIndex(kind, variant, surface === BLANK);
 }
 
 /** A recorded wall colour needs the light base; an estimated one keeps the per-building variety. */
@@ -48,13 +44,9 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const color = (v: unknown, fallback: string) =>
   new THREE.Color(typeof v === "string" && HEX.test(v) ? v : fallback);
 
-class Batch {
-  pos: number[] = [];
-  uv: number[] = [];
-  col: number[] = [];
-  owners: number[] = [];
-  constructor(readonly material: THREE.Material) {}
-}
+// Buffers for the merged arrays; the recipe is synchronous, so it builds on this thread and the worker
+// entry (installWorker) serves callers that stream chunks.
+const pool = new BufferPool();
 
 /** The doors drawn on a building, in the shell builder's units, so no window is drawn behind one. */
 function doorsOf(
@@ -161,60 +153,87 @@ export const building = defineRecipe({
           kind,
           variant: facadeVariant(kind, p["wall.color"], p._p?.["wall.color"]?.[0], ctx.hash(p._id)),
           wall: color(p["wall.color"], "#e8e4da"),
-          // The carried shingle texture is dark; lift the tint so the stated colour shows.
-          roof: color(p["roof.color"], "#4b4d52").multiplyScalar(1.6),
+          // The shader lifts this under the dark shingle texture so the stated colour shows.
+          roof: color(p["roof.color"], "#4b4d52"),
         });
         solids.push({ id: p._id, ring });
       }
     });
     const shells = buildShells(inputs);
-    const batches = new Map<string, Batch>();
-    const roofMat = ctx.materials.shingle?.mat ?? new THREE.MeshLambertMaterial({ vertexColors: true });
-    const batchFor = (key: string, mat: () => THREE.Material) => {
-      let b = batches.get(key);
-      if (!b) batches.set(key, (b = new Batch(mat())));
-      return b;
-    };
+    // One merged geometry for every wall and roof of the layer: a facade layer, a version and a wall id per triangle.
     const v = shells.vertices as Float32Array;
-    for (const [row, range] of shells.rows as Map<number, { start: number; end: number }>) {
+    const rows = [...(shells.rows as Map<number, { start: number; end: number }>)];
+    const count = rows.reduce((n, [, r]) => n + (r.end - r.start), 0);
+    const tris = {
+      position: new Float32Array(count * 9),
+      uv: new Float32Array(count * 6),
+      version: new Uint32Array(count),
+      layer: new Uint32Array(count),
+      wall: new Uint32Array(count),
+      glass: new Uint8Array(count),
+      shade: new Float32Array(count * 3),
+    };
+    const owner: number[] = [];
+    const versions: Version[] = [];
+    rows.forEach(([row], i) => {
       const look = looks[row]!;
-      for (let t = range.start; t < range.end; t++) {
-        const surface = shells.surfaces[t];
-        const b =
-          surface === ROOF
-            ? batchFor("roof", () => roofMat)
-            : batchFor(`${look.kind}:${look.variant}:${surface === BLANK}`, () =>
-                facadeMaterial(look.kind, look.variant, surface === BLANK),
-              );
-        const tint = surface === ROOF ? look.roof : look.wall;
+      const tint = (c: THREE.Color): [number, number, number, number] => {
+        const { r, g, b } = c.getRGB({ r: 0, g: 0, b: 0 } as THREE.RGB, THREE.SRGBColorSpace);
+        const byte = (x: number) => Math.round(Math.min(1, Math.max(0, x)) * 255);
+        return [byte(r), byte(g), byte(b), 255];
+      };
+      // Version 2i is the walls, 2i + 1 the roof; every one stands from seq 0 on, at every era level.
+      versions[i * 2] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.wall) };
+      versions[i * 2 + 1] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.roof) };
+    });
+    let n = 0;
+    rows.forEach(([row, range], i) => {
+      const look = looks[row]!;
+      for (let t = range.start; t < range.end; t++, n++) {
+        const surface = shells.surfaces[t] as number;
         const k = t * TRIANGLE_FLOATS;
         for (let j = 0; j < 3; j++) {
           const o = k + j * 6;
-          b.pos.push(v[o]!, v[o + 1]!, v[o + 2]!);
-          b.uv.push(v[o + 3]!, v[o + 4]!);
-          // The carried builder bakes a fixed shade into roofs; real sunlight shades them here.
-          const shade = surface === ROOF ? 1 : v[o + 5]!;
-          b.col.push(tint.r * shade, tint.g * shade, tint.b * shade);
+          tris.position.set([v[o]!, v[o + 1]!, v[o + 2]!], n * 9 + j * 3);
+          tris.uv.set([v[o + 3]!, v[o + 4]!], n * 6 + j * 2);
+          // The carried builder bakes a fixed shade into walls; roofs take the sun's light alone.
+          tris.shade[n * 3 + j] = surface === ROOF ? 1 : v[o + 5]!;
         }
-        b.owners.push(owners[row]!);
+        tris.version[n] = i * 2 + (surface === ROOF ? 1 : 0);
+        tris.layer[n] = surfaceLayer(look.kind, look.variant, surface);
+        // Roofs carry world-scale UVs and walls local ones, so each gets its own id and resets on its own.
+        tris.wall[n] = i * 2 + (surface === ROOF ? 1 : 0);
+        owner.push(owners[row]!);
       }
-    }
+    });
     const group = new THREE.Group();
     group.name = "building";
     group.scale.setScalar(FOOT_M);
     const pickables: Built["pickables"] = [];
-    for (const b of batches.values()) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(b.pos, 3));
-      g.setAttribute("uv", new THREE.Float32BufferAttribute(b.uv, 2));
-      g.setAttribute("color", new THREE.Float32BufferAttribute(b.col, 3));
+    if (count) {
+      const built = buildChunk(tris, [0, 0, 0], pool);
+      const g = chunkGeometry(built.opaque);
       g.computeVertexNormals();
-      const mesh = new THREE.Mesh(g, b.material);
+      const timeData = packVersions(versions);
+      const { time, color } = createTimeTextures(timeData);
+      const atlas = facadeTextures(
+        (ctx.materials.shingle?.mat as THREE.MeshLambertMaterial | undefined)?.map?.image as
+          | CanvasImageSource
+          | undefined,
+      );
+      const textures = { time, color, facades: atlas.facades, shared: sharedUniforms };
+      const mesh = new THREE.Mesh(g, chunkMaterial(textures));
+      mesh.customDepthMaterial = chunkDepthMaterial({
+        time,
+        seq: sharedUniforms.seq,
+        era: sharedUniforms.era,
+      });
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      mesh.name = "building-chunk";
       group.add(mesh);
-      const own = b.owners;
-      pickables.push({ mesh, owner: (face) => own[face] ?? -1 });
+      // The merged mesh keeps triangles in input order, so a face index is a triangle index.
+      pickables.push({ mesh, owner: (face) => owner[face] ?? -1 });
     }
     // Doors and walks are metres, not the carried engine units: a sibling group, so tapping them taps the house.
     const root = new THREE.Group();
