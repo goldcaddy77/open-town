@@ -33,3 +33,37 @@ export function houseQuality(drawn: readonly unknown[]): HouseQuality {
   q.issues = Object.fromEntries(Object.entries(q.issues).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   return q;
 }
+
+/** A part a confirmed claim describes that the composer refused: the building, the home and the part. */
+export interface ConfirmedDrop {
+  building: string;
+  home?: string;
+  part?: string;
+  message: string;
+}
+
+/** The refused confirmed parts of the buildings a release draws; `drawn` pairs each building's name with its house. */
+export function confirmedDrops(drawn: readonly { building: string; house: unknown }[]): ConfirmedDrop[] {
+  const out: ConfirmedDrop[] = [];
+  for (const { building, house } of drawn) {
+    const h = house === undefined || house === null ? null : House.safeParse(house);
+    if (!h?.success) continue;
+    for (const i of h.data.issues)
+      if (i.confirmed && DROPPED_CODES.includes(i.code))
+        out.push({
+          building,
+          ...(i.home ? { home: i.home } : {}),
+          ...(i.id ? { part: i.id } : {}),
+          message: i.message,
+        });
+  }
+  return out;
+}
+
+/** The message that stops a release over refused confirmed parts; it names each building and part. */
+export function confirmedDropsMessage(drops: readonly ConfirmedDrop[]): string {
+  const list = drops.map(
+    (d) => `${d.building}${d.home ? `/${d.home}` : ""} part ${d.part ?? "?"}: ${d.message}`,
+  );
+  return `parts a confirmed claim describes were dropped from their house: ${list.join("; ")}`;
+}

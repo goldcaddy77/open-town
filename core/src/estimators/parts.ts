@@ -4,7 +4,7 @@
 // from a neighbour. Every part is written as an `estimated` claim, so a tap on it says so.
 import { type HomeFrame, mergePatches, mirrorSide, SIDES, type Side } from "@opentown/contracts";
 import { type BuildingFrame, cornerUs, fitsWall, wallAt } from "../compose/frame";
-import { type PartsClaimIn, rung, type Tier } from "../compose/merge";
+import { normalizeEntry, type PartsClaimIn, rung, type Tier } from "../compose/merge";
 import { type Candidate, pick } from "../resolve/pick";
 
 export interface PartsInput {
@@ -136,12 +136,25 @@ export function describedSides(
   };
   // Folded field by field like `form.parts`: a patch that does not repeat `side` or `u` still leaves the entry
   // described by the patch beneath it. A winning `null` removes the entry.
-  const fold = (patches: unknown[]): unknown => {
+  const fold = (patches: unknown[], key: string): unknown => {
     if (!patches.length || patches[0] === null) return null;
-    return mergePatches(patches as never).part;
+    // The entry's key is its id, and a placement-only patch takes the kind another patch gives.
+    const norm = normalizeEntry(patches as never, key.slice(key.lastIndexOf("/") + 1));
+    return norm ? mergePatches(norm).part : null;
   };
   const ownPatches = ranked(claims, "own");
-  const own = new Map([...ownPatches].map(([k, p]) => [k, fold(p.map((x) => x.v))] as const));
+  const own = new Map(
+    [...ownPatches].map(
+      ([k, p]) =>
+        [
+          k,
+          fold(
+            p.map((x) => x.v),
+            k,
+          ),
+        ] as const,
+    ),
+  );
   const plannedBy = Object.entries(planClaims).map(([home, list]) => [home, ranked(list, "plan")] as const);
   // An entry a plan also claims is decided below, by rung, with the own patches in the ranking.
   const handled = new Set(plannedBy.flatMap(([home, m]) => [...m.keys()].map((k) => `${home}/${k}`)));
@@ -168,7 +181,7 @@ export function describedSides(
           : planned;
       // Own rungs are odd and plan rungs even, so the stable sort keeps each origin's order.
       const all = [...mine, ...base].sort((a, b) => a.rung - b.rung).map((x) => x.v);
-      const v = fold(all);
+      const v = fold(all, k);
       if (all[0] === null || (isMap(v) && v.kind === "side" && v.described === false)) continue;
       mark(home, v);
     }

@@ -31,6 +31,7 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 ## Rules
 
 - `form.parts` is a map of entries: `<home>/<part id>` on a building (`*` for the whole building), `<part id>` on a plan. An entry is a partial part, or `null` for "not there". The merged part must pass the full schema, or it is dropped and listed as an issue.
+- An entry's `id` is its key (the part id after `<home>/`). Leave it out, or give the same; a different `id` drops the entry and lists it. A patch holding only placement (`u`, `v`, `w`, `h`, nothing else) is valid with no `kind` when another claim for the same entry gives the kind; with none anywhere the entry is dropped and listed. Each field keeps the source of the claim that set it, so a photographed part placed by a guess shows `observed_photo` with the position `estimated`. The same rules hold from the database and from a file.
 - Each home lists its exposed sides. A part on a party wall is dropped and listed as an issue.
 - A plan is an entity (`house_plan`) declared in a pack's `entities`. `plan.ref[<home>]` names it; `plan.mirror[<home>]` is its own claim, since sameness and handedness have different evidence.
 - Mirroring maps `u` to `length - u - w`, swaps left and right sides, and flips turning steps, sidelights and railings. Mirroring twice returns the part.
@@ -65,7 +66,7 @@ The hash in `{ agrees }` is `partHash` of the plan part as merged in plan space,
 - The composed `house` is written as `derived` (`estimated` when every part is a guess). Each part keeps its own method in `p`. A confirmed part is never turned into an estimate; a plan part is capped at the weaker of its reference and its mirror.
 - The front doors of the house give `door.positions` (and so the walks): the wall at the door's middle is found by the same ray the engine casts (`core/src/compose/frame.ts`, held to the engine's by a test), the steps are the `steps` part under the door, or the home's floor height. A home with no door part keeps its estimated door.
 - The code fingerprint covers `core/src/compose/*`, the estimators and `contracts/src/house.ts`, so a rule change composes again everywhere.
-- Publish adds `quality.house` to the manifest: `buildings` drawn, `described` and `share`, `homes`, `parts` by origin (`own`, `plan`), `issues` by code, and `dropped` (parts refused: `part_on_party_wall`, `invalid_part`). `houseQuality` in `core/src/publish/quality.ts` is the pure function.
+- Publish adds `quality.house` to the manifest: `buildings` drawn, `described` and `share`, `homes`, `parts` by origin (`own`, `plan`), `issues` by code, and `dropped` (parts refused: `part_on_party_wall`, `invalid_part`). `houseQuality` in `core/src/publish/quality.ts` is the pure function. A dropped part that a confirmed claim describes carries `confirmed: true` on its issue; publish refuses the release and names the building and part (`confirmedDrops`), while a dropped guess is only listed.
 
 ## Part kinds
 

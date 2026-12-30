@@ -82,7 +82,7 @@ test("the copies of a plan and the halves of a two-family each carry a house, an
   // The halves differ and nothing is copied from one onto the other.
   const pair = by["TV-105"]!.value;
   const half = (id: string) => pair.parts.filter((p) => p.home === id);
-  expect(half("11").map((p) => p.part.type)).toEqual(["panel"]);
+  expect(half("11").map((p) => p.part.type)).toEqual(["panel", "double_hung"]);
   expect(half("13").map((p) => p.part.type)).toEqual(["slab", "double_hung"]);
   expect(pair.homes.every((h) => h.plan === null)).toBe(true);
   // What someone recorded for the halves is not a guess.

@@ -15,6 +15,7 @@ import {
 } from "../src/compose/house";
 import { run } from "../src/compose/house-cli";
 import type { PartsClaimIn } from "../src/compose/merge";
+import { confirmedDrops, confirmedDropsMessage } from "../src/publish/quality";
 
 let n = 0;
 const claim = (over: Partial<PartsClaimIn> & Pick<PartsClaimIn, "value">): PartsClaimIn => ({
@@ -624,4 +625,79 @@ test("promote prints what promoteToPlan returns, refuses what is missing, and co
       .sort((a: { id: string }, b: { id: string }) => (a.id < b.id ? -1 : 1));
   expect(ids(after)).toEqual(ids(before));
   expect(run("check", [applied]).code).toBe(0);
+});
+
+const photo = (value: Record<string, unknown>, over: Partial<PartsClaimIn> = {}) =>
+  claim({ method: "observed_photo", as_of: "2026-12-20", source_key: "photo-1", value, ...over });
+const placed = (value: Record<string, unknown>) =>
+  claim({ method: "estimated", confidence: "low", source_key: "estimator", value });
+const lone = (o: PartsClaimIn[]) => composeBuilding(o, {}, {}, {}, { a: frame(0) }, box);
+
+test("a photographed entry with no id and its placement in a second claim give the whole part", () => {
+  const h = lone([
+    photo({ "a/front.w9": { kind: "window", side: "front", type: "double_hung", shutters: true } }),
+    placed({ "a/front.w9": { u: 2, v: 0.9, w: 1.1, h: 1.3 } }),
+  ]);
+  expect(h.issues.filter((i) => i.code === "invalid_part")).toEqual([]);
+  const x = h.parts.find((q) => q.home === "a" && q.part.id === "front.w9");
+  expect(x?.part).toMatchObject({ kind: "window", id: "front.w9", type: "double_hung", u: 2, w: 1.1 });
+  // existence from the photo, position from the weaker claim
+  expect(x?.p).toEqual(["observed_photo", "high", "photo-1", "own", "estimated"]);
+});
+
+test("an entry whose id disagrees with its key is dropped and listed; a placement with no kind is too", () => {
+  const h = lone([
+    photo({ "a/front.w1": { kind: "window", id: "front.w2", type: "double_hung", side: "front" } }),
+    placed({ "a/front.w3": { u: 1, v: 1, w: 1, h: 1 } }),
+  ]);
+  expect(h.parts.filter((q) => q.home === "a" && q.part.kind === "window")).toEqual([]);
+  expect(h.issues).toEqual([
+    expect.objectContaining({ code: "invalid_part", home: "a", id: "front.w1", confirmed: true }),
+    expect.objectContaining({ code: "invalid_part", home: "a", id: "front.w3" }),
+  ]);
+  expect(h.issues[0]!.message).toContain("differs from its key");
+  expect(h.issues[1]!.confirmed).toBeUndefined();
+});
+
+test("the file schema takes a placement with no kind and still refuses unknown fields", () => {
+  const f = (v: unknown) =>
+    HouseFile.safeParse({
+      box,
+      frames: { a: frame(0) },
+      own: [{ id: "x", value: { "a/front.w9": v }, method: "estimated", confidence: "low" }],
+    }).success;
+  expect(f({ u: 1, w: 1 })).toBe(true);
+  expect(f({ u: 1, colour: "red" })).toBe(false);
+  expect(f({})).toBe(false);
+});
+
+test("a dropped confirmed part stops the release, naming the building and part; a dropped guess is listed", () => {
+  const bad = lone([photo({ "a/front.w1": { kind: "window", id: "front.w2", type: "double_hung" } })]);
+  const guess = lone([placed({ "a/front.w3": { u: 1, v: 1, w: 1, h: 1 } })]);
+  const lost = confirmedDrops([
+    { building: "TV-1", house: bad },
+    { building: "TV-2", house: guess },
+  ]);
+  expect(lost).toEqual([expect.objectContaining({ building: "TV-1", home: "a", part: "front.w1" })]);
+  expect(confirmedDropsMessage(lost)).toContain("TV-1/a part front.w1");
+  expect(confirmedDrops([{ building: "TV-2", house: guess }])).toEqual([]);
+});
+
+test("an id that differs from its key is no issue once a confirmed removal leads the entry", () => {
+  const h = lone([
+    photo({ "a/front.w1": null }),
+    placed({ "a/front.w1": { kind: "window", id: "front.w9", type: "double_hung", u: 1, v: 1, w: 1, h: 1 } }),
+  ]);
+  expect(h.issues.filter((i) => i.code === "invalid_part")).toEqual([]);
+});
+
+test("a patch with no kind that holds more than placement is dropped, never given a borrowed kind", () => {
+  const h = lone([
+    photo({ "a/front.w1": { kind: "window", type: "double_hung", side: "front" } }),
+    placed({ "a/front.w1": { u: 1, shutters: true } }),
+  ]);
+  expect(h.parts.find((q) => q.home === "a" && q.part.id === "front.w1")).toBeUndefined();
+  expect(h.issues).toEqual([
+    expect.objectContaining({ code: "invalid_part", id: "front.w1", confirmed: true }),
+  ]);
 });

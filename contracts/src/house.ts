@@ -172,10 +172,19 @@ export const PartialPart = union((k) =>
     .strict(),
 ) as unknown as z.ZodType<PartialPart>;
 
+/**
+ * A patch that holds only placement (`u`, `v`, `w`, `h`). It has no `kind`: another claim for the same entry gives
+ * it, and with none anywhere the entry is dropped and listed. Unknown fields stay refused.
+ */
+export const Placement = z
+  .object({ u: m.optional(), v: m.optional(), w: pos.optional(), h: pos.optional() })
+  .strict()
+  .refine((o) => Object.keys(o).length > 0, "a placement names at least one of u, v, w, h");
+
 /** "Looked at on this home, same as the plan": the hash of the plan part it was checked against. */
 export const Agrees = z.object({ agrees: z.string().min(1) }).strict();
 /** A claim's value under `form.parts`: entry key to a patch, or `null` for "not there". */
-export const PartsClaim = z.record(z.string().min(1), z.union([PartialPart, Agrees, z.null()]));
+export const PartsClaim = z.record(z.string().min(1), z.union([PartialPart, Placement, Agrees, z.null()]));
 export type PartsClaim = z.infer<typeof PartsClaim>;
 
 /** A home's box: its share of the building's front, and its first floor above the building's base. */
@@ -237,6 +246,8 @@ export const House = z.object({
       home: z.string().optional(),
       id: z.string().optional(),
       message: z.string(),
+      /** True on a dropped part that a confirmed claim describes: a release holding one is refused. */
+      confirmed: z.boolean().optional(),
     }),
   ),
 });

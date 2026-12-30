@@ -26,7 +26,7 @@ import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { choosePoles } from "./poles";
-import { houseQuality } from "./quality";
+import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
 import {
   linesOf,
   type PublishedStreet,
@@ -223,6 +223,7 @@ export async function publishTown(
   >();
   /** One entry per building the release draws: its published house value, or undefined. */
   const drawnBuildings: unknown[] = [];
+  const drawnNames: string[] = [];
   /** The ends of the front walks of every building the release draws, in lon/lat, by building. */
   const walkEndsOf = new Map<string, [number, number][]>();
   /** The streets the release draws, to see which walk has none. */
@@ -513,6 +514,7 @@ export async function publishTown(
         placed.set(placeKey, { feature, inside: r.inside, cid, street, masks });
         if (l.render?.recipe === "building") {
           drawnBuildings.push(props.house);
+          drawnNames.push(r.stable_key);
           walkEndsOf.set(r.id, walkEnds(props));
         }
         if (street) drawnStreets.push(street);
@@ -567,6 +569,9 @@ export async function publishTown(
         throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);
       }
     }
+  // A part someone confirmed that the composer refused stops the release, naming the building and part.
+  const lost = confirmedDrops(drawnBuildings.map((house, i) => ({ building: drawnNames[i]!, house })));
+  if (lost.length) throw new Error(confirmedDropsMessage(lost));
   const index: ChunkIndex[] = [];
   for (const [cid, byLayer] of [...chunks].sort(([a], [b]) => a.localeCompare(b))) {
     const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };

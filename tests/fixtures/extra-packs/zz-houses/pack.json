@@ -149,6 +149,42 @@
       "method": "recorded",
       "confidence": "medium",
       "note": "each half as written down"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
+      "key": "form.parts",
+      "value": {
+        "11/front.w2": {
+          "kind": "window",
+          "side": "front",
+          "type": "double_hung",
+          "trim": true
+        }
+      },
+      "method": "observed_photo",
+      "confidence": "high",
+      "note": "seen in a photo: no id, no place"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
+      "key": "form.parts",
+      "value": {
+        "11/front.w2": {
+          "u": 4,
+          "v": 0.9,
+          "w": 1.2,
+          "h": 1.3
+        }
+      },
+      "method": "estimated",
+      "confidence": "low",
+      "note": "its place, a guess, with no kind"
     }
   ]
 }
