@@ -354,7 +354,8 @@ export const ribbon = defineRecipe({
         const given = ctx.ways?.get(`${f.properties._id}#${k}`);
         const way = given ?? wayOf(f, spec, line, base, 0);
         // The ground is open under a way it was given: the strip's edges are closed with faces, so no sky shows through.
-        const open = !!given;
+        // A bridge leaves the land under it alone, so it has no hole to close and no skirt down to the ground.
+        const open = !!given && !way.straight;
         const { half } = way;
         const left = num(f, spec, "sidewalk_left", "road.sidewalk_left_m");
         const right = num(f, spec, "sidewalk_right", "road.sidewalk_right_m");

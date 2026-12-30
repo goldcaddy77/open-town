@@ -63,6 +63,21 @@ function writeBlockPack(dir: string) {
       },
     ]),
   );
+  // Two drives close together across the crowned lane's north curb: each crosses it, so the curb drops twice.
+  const drive = (id: string, e0: number, e1: number) => ({
+    type: "Feature",
+    properties: { drive_no: id },
+    geometry: {
+      type: "Polygon",
+      coordinates: [
+        [lonLat(e0, -80.5), lonLat(e1, -80.5), lonLat(e1, -70), lonLat(e0, -70), lonLat(e0, -80.5)],
+      ],
+    },
+  });
+  writeFileSync(
+    join(dir, "data/drives.geojson"),
+    geojson([drive("D1", -41.5, -38.5), drive("D2", -36, -33)]),
+  );
   const [bw, bs, be, bn] = [-300, -100, 300, 300];
   writeFileSync(
     join(dir, "data/block.geojson"),
@@ -153,6 +168,14 @@ function writeBlockPack(dir: string) {
           attribution: "Testville Council",
         },
         {
+          key: "drives",
+          connector: "geojson-file",
+          path: "data/drives.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+        {
           key: "lanes",
           connector: "geojson-file",
           path: "data/lanes.geojson",
@@ -173,6 +196,17 @@ function writeBlockPack(dir: string) {
           fields: { "pond.name": { from: "name" } },
           method: "recorded",
           render: { recipe: "surface", level: true, color: "#3d6f8f" },
+        },
+        {
+          key: "drives",
+          title: "Drives",
+          entity_kind: "driveway",
+          geometry: "polygon",
+          from: "drives",
+          id: "drive_no",
+          fields: {},
+          method: "recorded",
+          render: { recipe: "surface", color: "#6b6a66" },
         },
         {
           key: "lanes",
@@ -282,11 +316,11 @@ beforeAll(async () => {
   views.street = cameraAt(-150, -12, 90);
   views.house = cameraAt(he + 20.7, hn, 270, 3);
   views.pond = cameraAt(200, -20, 330);
-  // The pond from its south shore, the lane on its bank from the low land south of it looking at where it meets the
-  // cross lane, and the finished house's drive where it drops the curb, close.
-  views.shore = cameraAt(0, 8, 0, -6);
+  // The pond from its south-west shore, clear of every road, the lane on its bank from the low land south of it
+  // looking at where it meets the cross lane, and two drives close together where the lane's curb drops, from one's yard.
+  views.shore = cameraAt(-230, 8, 10, -6);
   views.bank = cameraAt(-40, -125, 73, -8);
-  views.drop = cameraAt(he + 22, hn + 6, 245, -8);
+  views.drop = cameraAt(-37.2, -66, 180, -8);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);

@@ -34,8 +34,19 @@ export function healSeams(pos: readonly number[]): number[] {
     const found: { s: number; v: [number, number, number] }[] = [];
     const lo = [Math.min(a[0]!, b[0]!) - ON_EDGE_M, Math.min(a[2]!, b[2]!) - ON_EDGE_M];
     const hi = [Math.max(a[0]!, b[0]!) + ON_EDGE_M, Math.max(a[2]!, b[2]!) + ON_EDGE_M];
-    for (let cx = Math.floor(lo[0]! / CELL_M); cx <= Math.floor(hi[0]! / CELL_M); cx++)
-      for (let cz = Math.floor(lo[1]! / CELL_M); cz <= Math.floor(hi[1]! / CELL_M); cz++)
+    for (let cx = Math.floor(lo[0]! / CELL_M); cx <= Math.floor(hi[0]! / CELL_M); cx++) {
+      // Only the cells the edge crosses in this column, not the whole box: a long diagonal is O(length), not O(length squared).
+      const x0 = Math.max(cx * CELL_M, lo[0]!) - ON_EDGE_M;
+      const x1 = Math.min((cx + 1) * CELL_M, hi[0]!) + ON_EDGE_M;
+      const zAt = (x: number) => a[2]! + ((x - a[0]!) / ex) * ez;
+      const [zlo, zhi] =
+        ex === 0
+          ? [lo[1]!, hi[1]!]
+          : [
+              Math.max(lo[1]!, Math.min(zAt(x0), zAt(x1)) - ON_EDGE_M),
+              Math.min(hi[1]!, Math.max(zAt(x0), zAt(x1)) + ON_EDGE_M),
+            ];
+      for (let cz = Math.floor(zlo / CELL_M); cz <= Math.floor(zhi / CELL_M); cz++)
         for (const v of cells.get(`${cx},${cz}`) ?? []) {
           const s = ((v[0] - a[0]!) * ex + (v[2] - a[2]!) * ez) / len2;
           if (s <= 0 || s >= 1) continue;
@@ -45,6 +56,7 @@ export function healSeams(pos: readonly number[]): number[] {
           if (Math.hypot(a[0]! + ex * s - v[0], a[2]! + ez * s - v[2]) > ON_EDGE_M) continue;
           found.push({ s, v });
         }
+    }
     found.sort((p, q) => p.s - q.s);
     return found.filter((f, i) => i === 0 || f.s - found[i - 1]!.s > 1e-9).map((f) => f.v);
   };
