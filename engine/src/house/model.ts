@@ -63,7 +63,7 @@ function standsLikeAHouse(meshes: ModelMesh[]): boolean {
   const lo = [0, 1, 2].map(() => Number.POSITIVE_INFINITY);
   const hi = [0, 1, 2].map(() => Number.NEGATIVE_INFINITY);
   for (const { pos, index } of meshes)
-    for (const i of index)
+    for (const i of Array.from(index))
       for (const k of [0, 1, 2]) {
         lo[k] = Math.min(lo[k]!, pos[i * 3 + k]!);
         hi[k] = Math.max(hi[k]!, pos[i * 3 + k]!);
