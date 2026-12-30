@@ -148,20 +148,22 @@ export function pixelSpanM(distance: number, heightPx: number, fovDeg: number): 
   return (2 * distance * Math.tan((fovDeg * Math.PI) / 360)) / heightPx;
 }
 
-/** Width a wire is drawn at: its real size up close, never under one canvas pixel. */
+/** Thinnest the three-sided tube ever looks: its altitude, 1.5 radii, seen from straight along the sides. */
+export const WIRE_THICKNESS_M = 1.5 * WIRE_RADIUS_M;
+
+/** Thickness a wire is drawn at: its real size up close, never under one canvas pixel. */
 export function wireDrawnWidthM(distance: number, heightPx: number, fovDeg: number): number {
-  return Math.max(2 * WIRE_RADIUS_M, pixelSpanM(distance, heightPx, fovDeg));
+  return Math.max(WIRE_THICKNESS_M, pixelSpanM(distance, heightPx, fovDeg));
 }
 
-/** How much of the wire's colour shows: 1 while it is a pixel or wider, else the share of a pixel it would cover. */
+/** How much of the wire's colour shows: 1 while it is a pixel or thicker, else the share of a pixel it would cover. */
 export function wireStrength(distance: number, heightPx: number, fovDeg: number): number {
-  return (2 * WIRE_RADIUS_M) / wireDrawnWidthM(distance, heightPx, fovDeg);
+  return WIRE_THICKNESS_M / wireDrawnWidthM(distance, heightPx, fovDeg);
 }
 
 /** Shared by every wire material; the viewer sets it from the canvas and camera. */
 const wireView = {
   pixelPerM: { value: pixelSpanM(1, 1170, 60) },
-  fade: { value: new THREE.Color("#cfe0ea") },
 };
 
 /** Tell the wires the canvas height in drawing-buffer pixels and the camera's vertical view in degrees. */
@@ -169,12 +171,11 @@ export function setWireView(heightPx: number, fovDeg: number): void {
   wireView.pixelPerM.value = pixelSpanM(1, Math.max(1, heightPx), fovDeg);
 }
 
-/** A wire material that widens each vertex to one pixel and fades it by the share of a pixel it covers (same maths as above). */
+/** A wire material that thickens each vertex to one pixel and fades its alpha by the share of a pixel it covers (same maths as above). */
 function wireMaterial(): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ color: "#1d1d1f" });
+  const m = new THREE.MeshLambertMaterial({ color: "#1d1d1f", transparent: true, depthWrite: false });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.wirePx = wireView.pixelPerM;
-    sh.uniforms.wireFade = wireView.fade;
     sh.vertexShader = sh.vertexShader
       .replace(
         "#include <common>",
@@ -190,16 +191,16 @@ varying float vWireStrength;`,
   float r = ${WIRE_RADIUS_M.toFixed(4)};
   vec3 centre = position - wireEdge * r;
   float px = distance(cameraPosition, (modelMatrix * vec4(centre, 1.0)).xyz) * wirePx;
-  float width = max(2.0 * r, px);
-  transformed += wireEdge * r * (width / (2.0 * r) - 1.0);
-  vWireStrength = 2.0 * r / width;
+  float scale = max(1.0, px / (1.5 * r));
+  transformed += wireEdge * r * (scale - 1.0);
+  vWireStrength = 1.0 / scale;
 }`,
       );
     sh.fragmentShader = sh.fragmentShader
-      .replace("#include <common>", "#include <common>\nuniform vec3 wireFade;\nvarying float vWireStrength;")
+      .replace("#include <common>", "#include <common>\nvarying float vWireStrength;")
       .replace(
-        "#include <dithering_fragment>",
-        "#include <dithering_fragment>\n  gl_FragColor.rgb = mix(wireFade, gl_FragColor.rgb, vWireStrength);",
+        "#include <alphamap_fragment>",
+        "#include <alphamap_fragment>\n  diffuseColor.a *= vWireStrength;",
       );
   };
   return m;
@@ -356,6 +357,7 @@ export function buildProps(
         }
       }
     });
+    const material = wireMaterial();
     for (const { tris, edges, owners } of cells.values()) {
       if (!tris.length) continue;
       const g = new THREE.BufferGeometry();
@@ -363,7 +365,7 @@ export function buildProps(
       g.setAttribute("wireEdge", new THREE.Float32BufferAttribute(edges, 3));
       g.computeVertexNormals();
       g.computeBoundingSphere();
-      const mesh = new THREE.Mesh(g, wireMaterial());
+      const mesh = new THREE.Mesh(g, material);
       group.add(new WireSet(mesh));
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
