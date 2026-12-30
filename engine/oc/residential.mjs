@@ -1,4 +1,4 @@
-// Walk detail selection for cambridge-2026-12-23. Land use describes a
+// Walk detail selection for the carried house list. Land use describes a
 // parcel. It does not establish the occupancy of each wing or shared lot.
 import earcut from "earcut";
 

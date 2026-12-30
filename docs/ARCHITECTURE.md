@@ -9,7 +9,7 @@ Three rules hold everywhere:
 
 1. **Nothing about a town lives in code.** Town, streets, projection, units, defaults, palettes,
    coverage areas and special cases are rows in the database, loaded from data packs. A guard test
-   fails if code names any town, street or coordinate (`tests/guards/no-place-names.test.ts`), and
+   fails if code names any town, street or coordinate, and if any file in the repository names a place of the project this one forked from, outside `LICENSE`, `NOTICE.md` and the file ledger (`tests/guards/no-place-names.test.ts`), and
    an invented town on the other side of the world runs the whole pipeline in CI.
 2. **Claims are append-only.** Every value and every outline is a claim owned by an immutable pack
    version. Nothing is edited or deleted; withdrawing a pack version and resolving again restores
@@ -45,6 +45,8 @@ engine/src/house/model.ts  a finished mesh drawn in place of a building's estima
 features/    code features, one folder each (walk)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site
+building-models/  the laser roof reader (Python), carried from Open Cambridge, used by the roof-scan pack
+docs/file-ledger.tsv  what happened to every original path when the old code was removed
 tests/       guards, the invented test town, end-to-end and golden-image tests
 ```
 

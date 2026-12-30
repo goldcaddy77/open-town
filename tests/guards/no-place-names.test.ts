@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { CREDIT_PHRASES, LEGACY_ALLOWED, LEGACY_ALLOWED_DIRS, LEGACY_WORDS } from "../support/legacy-words";
 
 const ROOT = join(import.meta.dir, "../..");
 const CODE = ["contracts", "core", "engine", "features", "site", "scripts"];
@@ -59,7 +60,7 @@ function packNames(): string[] {
   return [...names];
 }
 
-const LEGACY = ["cambridge", "harvard", "kendall", "761000", "2963000"];
+const LEGACY = LEGACY_WORDS;
 
 test("code folders name no town, street or legacy place", () => {
   const names = [...packNames(), ...LEGACY];
@@ -68,9 +69,47 @@ test("code folders name no town, street or legacy place", () => {
   for (const dir of CODE)
     for (const f of files(join(ROOT, dir))) {
       // Crediting the project this one forked from is not naming a place.
-      const text = readFileSync(f, "utf8").toLowerCase().replaceAll("open cambridge", "");
+      let text = readFileSync(f, "utf8").toLowerCase();
+      for (const c of CREDIT_PHRASES) text = text.replaceAll(c, "");
       for (const n of names) if (text.includes(n)) hits.push(`${relative(ROOT, f)}: ${n}`);
     }
+  expect(hits).toEqual([]);
+});
+
+/** Every file git tracks, or the files on disk when this is not a checkout. */
+function trackedFiles(): string[] {
+  const r = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: ROOT });
+  if (r.exitCode === 0)
+    return r.stdout
+      .toString()
+      .split("\0")
+      .filter((f) => f && existsSync(join(ROOT, f)));
+  const out: string[] = [];
+  const walk = (d: string) => {
+    for (const e of readdirSync(join(ROOT, d), { withFileTypes: true })) {
+      if (e.name === "node_modules" || e.name === ".git" || e.name === "dist") continue;
+      const p = d ? `${d}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(p);
+      else out.push(p);
+    }
+  };
+  walk("");
+  return out;
+}
+
+test("no file in the repository names a place of the project this one forked from", () => {
+  const hits: string[] = [];
+  const all = trackedFiles();
+  expect(all).toContain("LICENSE");
+  for (const rel of all) {
+    if (LEGACY_ALLOWED.has(rel) || LEGACY_ALLOWED_DIRS.some((d) => rel.startsWith(d))) continue;
+    const bytes = readFileSync(join(ROOT, rel));
+    if (bytes.subarray(0, 8000).includes(0)) continue; // a picture or other binary
+    let text = bytes.toString("utf8").toLowerCase();
+    for (const c of CREDIT_PHRASES) text = text.replaceAll(c, "");
+    for (const n of LEGACY_WORDS)
+      if (text.includes(n) || rel.toLowerCase().includes(n)) hits.push(`${rel}: ${n}`);
+  }
   expect(hits).toEqual([]);
 });
 

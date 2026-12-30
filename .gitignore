@@ -2,21 +2,9 @@
 __pycache__/
 *.pyc
 .venv/
-vendor/
 node_modules/
-viewer/bundle.js
-atlas.b64
-buildings.json
-pilot.json
 *.part
-answer.json
-proposal.md
 *.local.*
-!/verify/buildings.json
-!/viewer/campus/inside/buildings.json
-
-# Building models: downloaded photos, laser points and outputs stay local
-/building-models/work/
 
 # Agent worktrees
 .worktrees/

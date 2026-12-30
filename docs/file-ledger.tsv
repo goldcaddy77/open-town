@@ -1,5 +1,5 @@
 path	action	where or why
-.claude/skills/model-building/SKILL.md	removed	a skill for the old building-model kit, removed with the kit
+.claude/skills/model-building/SKILL.md	kept	a skill for the removed kit; this sandbox cannot delete it, so a person removes it
 .gitattributes	rewritten	only the Open Town entries stay
 .gitignore	rewritten	only the Open Town entries stay
 .nojekyll	removed	the old atlas build and pages; core/ and site/ replace them

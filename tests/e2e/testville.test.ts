@@ -18,6 +18,7 @@ import { inspectFeature } from "../../engine/src/inspect";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
+import { LEGACY_WORDS } from "../support/legacy-words";
 import { meanDiff, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -223,7 +224,7 @@ test("the built bundle names no town either", () => {
   const js = readdirSync(assets)
     .filter((f) => f.endsWith(".js"))
     .map((f) => readFileSync(join(assets, f), "utf8").toLowerCase());
-  for (const name of ["testville", "orchard way", "cambridge", "harvard"])
+  for (const name of ["testville", "orchard way", ...LEGACY_WORDS])
     for (const text of js) expect(text.includes(name)).toBe(false);
 });
 
