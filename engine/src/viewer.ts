@@ -8,6 +8,7 @@ import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
 import type { HouseLod } from "./compiler/read";
+import { confine } from "./bounds";
 import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
@@ -320,6 +321,27 @@ export async function createViewer(opts: ViewerOptions) {
   let last = performance.now();
   let dt = 0;
 
+  // The visitor stays inside the published area, though a home's street may be drawn past its edge.
+  const areaRings = area.outline.map((r) =>
+    r.map(([lon, lat]) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number]),
+  );
+  const moveFree = (e: number, n: number, de: number, dn: number): [number, number] => {
+    const [x, y] = walls.move(toEngine(e), toEngine(n), toEngine(de), toEngine(dn));
+    const to: [number, number] = [toMetres(x), toMetres(y)];
+    // Deep retaining walls stop the walker like a building does; slide along an axis if one is free.
+    if (!groundModel.blocks([e, n], to)) return to;
+    // Each slide goes through the building walls too, so it never ends inside a building.
+    const slide = (sde: number, sdn: number): [number, number] => {
+      const [sx, sy] = walls.move(toEngine(e), toEngine(n), toEngine(sde), toEngine(sdn));
+      return [toMetres(sx), toMetres(sy)];
+    };
+    const alongE = slide(de, 0);
+    if (!groundModel.blocks([e, n], alongE)) return alongE;
+    const alongN = slide(0, dn);
+    if (!groundModel.blocks([e, n], alongN)) return alongN;
+    return [e, n];
+  };
+
   const ctx: FeatureContext = {
     scene,
     camera,
@@ -328,22 +350,8 @@ export async function createViewer(opts: ViewerOptions) {
     input,
     query: {
       groundHeight: (e, n) => groundModel.height(e, n),
-      move(e, n, de, dn) {
-        const [x, y] = walls.move(toEngine(e), toEngine(n), toEngine(de), toEngine(dn));
-        const to: [number, number] = [toMetres(x), toMetres(y)];
-        // Deep retaining walls stop the walker like a building does; slide along an axis if one is free.
-        if (!groundModel.blocks([e, n], to)) return to;
-        // Each slide goes through the building walls too, so it never ends inside a building.
-        const slide = (sde: number, sdn: number): [number, number] => {
-          const [sx, sy] = walls.move(toEngine(e), toEngine(n), toEngine(sde), toEngine(sdn));
-          return [toMetres(sx), toMetres(sy)];
-        };
-        const alongE = slide(de, 0);
-        if (!groundModel.blocks([e, n], alongE)) return alongE;
-        const alongN = slide(0, dn);
-        if (!groundModel.blocks([e, n], alongN)) return alongN;
-        return [e, n];
-      },
+      move: (e, n, de, dn) =>
+        confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       nearestRoadPoint(e, n) {
         if (!nav) return null;

@@ -26,6 +26,15 @@ import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 import { choosePoles } from "./poles";
 import { houseQuality } from "./quality";
+import {
+  linesOf,
+  type PublishedStreet,
+  STREET_SEARCH_M,
+  STREET_STRETCH_M,
+  streetQuality,
+  streetReach,
+  walkEnds,
+} from "./street";
 
 export interface PublishResult {
   seq: number;
@@ -202,6 +211,13 @@ export async function publishTown(
   const placed = new Map<string, { feature: ChunkFeature; inside: boolean }>();
   /** One entry per building the release draws: its published house value, or undefined. */
   const drawnBuildings: unknown[] = [];
+  /** The ends of the front walks of every building the release draws, in lon/lat, by building. */
+  const walkEndsOf = new Map<string, [number, number][]>();
+  /** The streets the release draws, to see which walk has none. */
+  const drawnStreets: {
+    props: Record<string, unknown>;
+    geom: { type: string; coordinates?: unknown; geometries?: unknown[] };
+  }[] = [];
 
   for (const a of areaRows) {
     const sel = a.selector as { layer: string; where: Where; buffer_m: number };
@@ -218,12 +234,32 @@ export async function publishTown(
     const perLayer: Record<string, number> = {};
     // Buildings this area publishes, so poles just outside it can keep the wires that serve them.
     const areaBuildings = new Set<string>();
-    // Pole layers go last: which poles are published depends on the buildings.
-    const order = [...drawn].sort(
-      (x, y) => Number(x.render?.recipe === "pole") - Number(y.render?.recipe === "pole"),
-    );
+    // Walk ends of this area's published buildings: the streets they lead to are published with them.
+    const areaWalkEnds: [number, number][] = [];
+    // Streets go after the buildings, pole layers last: which streets and poles are published depends on the buildings.
+    const rank = (l: LayerRow) => (l.render?.recipe === "pole" ? 2 : l.render?.recipe === "ribbon" ? 1 : 0);
+    const order = [...drawn].sort((x, y) => rank(x) - rank(y));
     for (const l of order) {
       const isPole = l.render?.recipe === "pole";
+      // A published home's own street is published too: the stretch its front walk ends at, with the
+      // rest of the road where the area already has it. Other roads are cut at the area's edge.
+      const zoneIds: string[] = [];
+      const zoneGeoms: string[] = [];
+      if (l.render?.recipe === "ribbon" && l.geometry_type === "line" && areaWalkEnds.length) {
+        const near = await sql<{ id: string; zone: string }[]>`
+          SELECT DISTINCT ON (ends.i) e.id::text AS id,
+            ST_AsGeoJSON(ST_Buffer(ends.p::geography, ${STREET_STRETCH_M})::geometry) AS zone
+          FROM (SELECT t.i, ST_SetSRID(ST_MakePoint(t.lon, t.lat), 4326) AS p
+            FROM unnest(${areaWalkEnds.map((x) => x[0])}::float8[], ${areaWalkEnds.map((x) => x[1])}::float8[])
+              WITH ORDINALITY AS t(lon, lat, i)) ends
+          JOIN resolved_geometry rg ON ST_DWithin(rg.geom::geography, ends.p::geography, ${STREET_SEARCH_M})
+          JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind = ${l.entity_kind}
+          ORDER BY ends.i, ST_Distance(rg.geom::geography, ends.p::geography), e.stable_key`;
+        for (const n of near) {
+          zoneIds.push(n.id);
+          zoneGeoms.push(n.zone);
+        }
+      }
       // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
       // so a walk ends where the published area ends.
       const rows = await sql<
@@ -247,6 +283,7 @@ export async function publishTown(
         JOIN coverage_areas ca ON ca.id = ${a.id}
         WHERE CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
           ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END
+          OR e.id::text = ANY(${zoneIds}::text[])
           OR (${isPole} AND EXISTS (
             SELECT 1 FROM resolved w, jsonb_object_keys(w.value) k
             WHERE w.entity_id = e.id AND w.key = 'wire.spans' AND jsonb_typeof(w.value) = 'object'
@@ -255,6 +292,18 @@ export async function publishTown(
         ORDER BY e.stable_key`;
       perLayer[l.key] = rows.length;
       if (!rows.length) continue;
+      // A home's street: the line cut to the area, plus the stretch each walk end asks for, in one geometry.
+      const stretched = new Map<string, string>();
+      if (zoneIds.length) {
+        const more = await sql<{ id: string; geom: string }[]>`
+          SELECT e.id::text AS id, ST_AsGeoJSON(ST_Intersection(rg.geom, ST_Union(ca.area, zn.z))) AS geom
+          FROM (SELECT t.id, ST_Union(ST_SetSRID(ST_GeomFromGeoJSON(t.g), 4326)) AS z
+            FROM unnest(${zoneIds}::text[], ${zoneGeoms}::text[]) AS t(id, g) GROUP BY t.id) zn
+          JOIN entities e ON e.id::text = zn.id
+          JOIN resolved_geometry rg ON rg.entity_id = e.id
+          JOIN coverage_areas ca ON ca.id = ${a.id}`;
+        for (const m of more) if (m.geom) stretched.set(m.id, m.geom);
+      }
       const ids = rows.map((r) => r.id);
       const vals: {
         entity_id: string;
@@ -323,8 +372,15 @@ export async function publishTown(
           continue;
         // An outline from a source whose licence forbids redistribution is never published.
         if (r.source_key && forbidden.has(r.source_key)) continue;
-        const geom = JSON.parse(r.geom);
+        let geom = JSON.parse(stretched.get(r.id) ?? r.geom);
         if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) continue;
+        if (l.geometry_type === "line") {
+          // A line cut to the area keeps its lines only; a touch at one point leaves nothing to publish.
+          const lines = linesOf(geom).filter((ln) => ln.length >= 2);
+          if (!lines.length) continue;
+          if (geom.type !== "LineString" && geom.type !== "MultiLineString")
+            geom = { type: "MultiLineString", coordinates: lines };
+        }
         const props: ChunkFeature["properties"] = { _id: r.id, _kind: l.entity_kind, _p: {} };
         for (const v of byEntity.get(r.id) ?? []) {
           if (!publicKeys.has(v.key) || (!v.entries && v.source_key && forbidden.has(v.source_key))) continue;
@@ -369,7 +425,10 @@ export async function publishTown(
           geometry: { ...geom, coordinates: roundCoords(geom.coordinates) },
           properties: props,
         };
-        if (l.render?.recipe === "building") areaBuildings.add(r.stable_key);
+        if (l.render?.recipe === "building") {
+          areaBuildings.add(r.stable_key);
+          areaWalkEnds.push(...walkEnds(props));
+        }
         // Each entity lands in exactly one chunk, even when two areas overlap.
         const placeKey = `${l.key}\u0000${r.id}`;
         areaIds.add(chunkOf(geom, P, chunkSize));
@@ -385,7 +444,11 @@ export async function publishTown(
           continue;
         }
         placed.set(placeKey, { feature, inside: r.inside });
-        if (l.render?.recipe === "building") drawnBuildings.push(props.house);
+        if (l.render?.recipe === "building") {
+          drawnBuildings.push(props.house);
+          walkEndsOf.set(r.id, walkEnds(props));
+        }
+        if (l.render?.recipe === "ribbon") drawnStreets.push({ props, geom });
         const cid = chunkOf(geom, P, chunkSize);
         let c = chunks.get(cid);
         if (!c) chunks.set(cid, (c = new Map()));
@@ -455,6 +518,16 @@ export async function publishTown(
   const releaseId = crypto.randomUUID();
   const features =
     await sql`SELECT feature_id, settings FROM town_features WHERE town_id = ${townId} AND enabled ORDER BY feature_id`;
+  const allEnds = [...walkEndsOf.values()]
+    .flat()
+    .map(([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number]);
+  const defaultSurface = Number(settings["estimate.road_surface_m"]) || 7;
+  const streets: PublishedStreet[] = drawnStreets.map(({ props, geom }) => ({
+    lines: linesOf(geom).map((l) =>
+      l.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
+    ),
+    reach_m: streetReach(props, defaultSurface),
+  }));
   const manifest = ReleaseManifest.parse({
     schema: RELEASE_SCHEMA,
     town: { id: town.id, slug: town.slug, name: town.name },
@@ -485,7 +558,7 @@ export async function publishTown(
       forbidden,
     ),
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
-    quality: { house: houseQuality(drawnBuildings) },
+    quality: { house: houseQuality(drawnBuildings), street: streetQuality(allEnds, streets) },
   });
   const ref = await put(manifest);
   await sql.begin(async (tx) => {
