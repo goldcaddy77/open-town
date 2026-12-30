@@ -120,6 +120,7 @@ export default defineFeature({
         return moved || target !== null;
       },
       exit() {
+        target = null;
         ctx.ui.setHint(null);
       },
     };

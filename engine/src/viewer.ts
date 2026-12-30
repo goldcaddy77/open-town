@@ -18,12 +18,13 @@ import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { mayRedraw, resolveMoment, SHADOW_BOX_M, shadowBoxCentre, shadowMapSize } from "./lighting";
 import { type LoadedArea, loadTown } from "./loader";
+import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
-import { lawnMaterial, makeHaze } from "./render/lawn";
+import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
@@ -76,6 +77,9 @@ function fnv(s: string): number {
   }
   return h >>> 0;
 }
+
+/** How far the map camera keeps from a house wall, metres. */
+const WALL_CLEARANCE_M = 0.6;
 
 export async function createViewer(opts: ViewerOptions) {
   const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
@@ -179,6 +183,8 @@ export async function createViewer(opts: ViewerOptions) {
 
   // The carried painted sky, centred on the camera every frame so it never shows an edge.
   let skyDome = carriedSky(scene) as THREE.Mesh;
+  // The map controls ray-cast the scene to find what is under a finger; the sky is not a surface.
+  skyDome.raycast = () => {};
   skyDome.scale.setScalar(1.6);
   skyDome.visible = !dark;
   const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
@@ -348,6 +354,8 @@ export async function createViewer(opts: ViewerOptions) {
     result.pickables.map((p) => ({ ...p, layer, features: result.features })),
   );
   const meshes = pickables.map((p) => p.mesh);
+  // Only buildings count as cover for the map camera: a tree crown or a wire must not lift it.
+  const buildingMeshes = pickables.filter((p) => p.layer.render?.recipe === "building").map((p) => p.mesh);
   const byId = new Map<
     string,
     { layer: (typeof manifest.layers)[number]; feature: (typeof built)[number]["result"]["features"][number] }
@@ -538,11 +546,101 @@ export async function createViewer(opts: ViewerOptions) {
     stats.drawCalls = renderer.info.render.calls;
     stats.triangles = renderer.info.render.triangles;
   };
+  // Two ways to move: street level (the mode feature) and a map. Each keeps its own camera.
+  let view: "street" | "map" = "street";
+  let map: MapMode | null = null;
+  let streetCam: { position: THREE.Vector3; quaternion: THREE.Quaternion } | null = null;
+  let switching = false;
+  let disposed = false;
+  const down = new THREE.Raycaster();
+  // The roof over a point, found only where a building footprint stands.
+  const coverHeight = (e: number, n: number): number | null => {
+    // A body's width of clearance around each footprint, so the near plane never slices a wall.
+    const at = WALL_CLEARANCE_M;
+    const d = at * Math.SQRT1_2;
+    const spot = (
+      [
+        [0, 0],
+        [at, 0],
+        [-at, 0],
+        [0, at],
+        [0, -at],
+        [d, d],
+        [d, -d],
+        [-d, d],
+        [-d, -d],
+      ] as const
+    ).find(([de, dn]) => walls.inside(toEngine(e + de), toEngine(n + dn)));
+    if (!spot) return null;
+    e += spot[0];
+    n += spot[1];
+    down.set(new THREE.Vector3(e, 1000, -n), new THREE.Vector3(0, -1, 0));
+    const hit = down.intersectObjects(buildingMeshes, false)[0];
+    return hit ? hit.point.y : groundModel.height(e, n) + 12;
+  };
+  const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
+  const setView = async (to: "street" | "map") => {
+    if (to === view || switching) return view;
+    switching = true;
+    try {
+      if (to === "map") {
+        map ??= await createMapMode({
+          scene,
+          camera,
+          canvas: opts.canvas,
+          groundHeight: (e, n) => groundModel.height(e, n),
+          extent: { minE, maxE, minN, maxN },
+          eyeHeightM: 1.6,
+          coverHeight,
+          onInteract: () => opts.ui.setHint(null),
+          invalidate,
+        });
+        if (disposed) {
+          map.dispose();
+          map = null;
+          return view;
+        }
+        // A walk toward a tapped spot does not carry on behind the map.
+        mode.exit();
+        streetCam = { position: camera.position.clone(), quaternion: camera.quaternion.clone() };
+        input.enable(false);
+        opts.ui.showInspection(null);
+        opts.ui.setHint("Drag to move. Pinch to zoom. Two fingers turn the view.");
+        map.enter();
+        // From high up the whole town is in view: keep the haze from washing it away.
+        const fog = scene.fog as THREE.Fog;
+        // Never past the ground's edge, or its straight border shows against the sky.
+        fog.far = Math.min(baseFog.far, half * 0.8);
+        fog.near = fog.far * 0.35;
+      } else {
+        const fog = scene.fog as THREE.Fog;
+        fog.near = baseFog.near;
+        fog.far = baseFog.far;
+        map?.exit();
+        if (streetCam) {
+          camera.position.copy(streetCam.position);
+          camera.quaternion.copy(streetCam.quaternion);
+          camera.updateMatrixWorld(true);
+        }
+        input.enable(true);
+        opts.ui.setHint(null);
+      }
+      view = to;
+      shadowFollowDirty();
+      invalidate();
+    } finally {
+      switching = false;
+    }
+    return view;
+  };
+  const shadowFollowDirty = () => {
+    followed = false;
+  };
   const frameOnce = () => {
     const now = performance.now();
     dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    const moving = mode.update(dt) === true || input.active();
+    const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
     if (pickTiers()) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
@@ -593,7 +691,6 @@ export async function createViewer(opts: ViewerOptions) {
 
   // The photographed sky is asked for only now, with the street ready. The painted sky stays until it
   // arrives, and for good when it fails, when the town has no setting, or at night.
-  let disposed = false;
   performance.mark("opentown:street-ready");
   const skySetting = dark ? null : readSkySetting(manifest.settings);
   const sky: Promise<{ credit: string } | null> = skySetting
@@ -606,6 +703,7 @@ export async function createViewer(opts: ViewerOptions) {
           scene.add(dome.mesh);
           skyDome.visible = false;
           skyDome = dome.mesh;
+          skyDome.raycast = () => {};
           scene.background = new THREE.Color(dome.horizon);
           (scene.fog as THREE.Fog).color.set(dome.horizon);
           // The sun comes from the bright side of the picture, at the same height as before.
@@ -641,10 +739,16 @@ export async function createViewer(opts: ViewerOptions) {
     render() {
       drawFrame();
     },
+    /** Street level or map; resolves to the one now showing. */
+    setView,
+    get view() {
+      return view;
+    },
     dispose() {
       disposed = true;
       renderer.setAnimationLoop(null);
       input.dispose();
+      map?.dispose();
       mode.exit();
       renderer.dispose();
     },

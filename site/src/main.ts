@@ -28,6 +28,8 @@ declare global {
   interface Window {
     __opentown?: { ready: boolean; error?: string; stats?: unknown };
     __opentownWhere?: () => [number, number];
+    __opentownCameraY?: () => number;
+    __opentownAim?: () => [number, number, number];
     __opentownInside?: (e: number, n: number) => boolean;
     __opentownLook?: (u: number, pitchDeg: number) => void;
     __opentownShowcase?: () => number[];
@@ -236,7 +238,22 @@ async function openTown(slug: string) {
   document.title = `${area.title}, ${manifest.town.name}`;
   $("town-name").textContent = manifest.town.name;
   $("area-title").textContent = area.title;
-  if (det) for (const id of ["stick", "hint"]) $(id).hidden = true;
+  if (det) for (const id of ["stick", "hint", "view-switch"]) $(id).hidden = true;
+  // One tap switches between street level and the map; each keeps its place.
+  const sw = $<HTMLButtonElement>("view-switch");
+  sw.addEventListener("click", async () => {
+    sw.disabled = true;
+    try {
+      const now = await viewer.setView(viewer.view === "street" ? "map" : "street");
+      sw.classList.toggle("map", now === "map");
+      sw.setAttribute("aria-label", now === "map" ? "Switch to street level" : "Switch to map view");
+      $("stick").hidden = now === "map";
+    } catch (e) {
+      console.error(e);
+    } finally {
+      sw.disabled = false;
+    }
+  });
   if (det) document.querySelector<HTMLElement>(".bar")!.hidden = params.get("chrome") !== "1";
   const list = $("credits-list");
   list.replaceChildren(
@@ -264,6 +281,12 @@ async function openTown(slug: string) {
     viewer.ctx.camera.position.y = viewer.ctx.query.groundHeight(x, -z) + u;
     viewer.ctx.camera.rotation.x = (pitchDeg * Math.PI) / 180;
     viewer.render();
+  };
+  window.__opentownCameraY = () => viewer.ctx.camera.position.y;
+  window.__opentownAim = () => {
+    viewer.ctx.camera.updateMatrixWorld(true);
+    const m = viewer.ctx.camera.matrixWorld.elements;
+    return [-m[8]!, -m[9]!, -m[10]!];
   };
   window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
   // The version each compiled house is drawn in, in the order they stand.

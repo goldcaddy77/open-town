@@ -13,6 +13,8 @@ export interface Input {
   look(): [number, number];
   axes(): [number, number];
   taps(): { x: number; y: number }[];
+  /** Off while another control (map mode) owns the canvas: no look, no taps, nothing held. */
+  enable(on: boolean): void;
   /** True while anything is held, so the loop keeps rendering. */
   active(): boolean;
   dispose(): void;
@@ -28,18 +30,27 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
     number,
     { x: number; y: number; t: number; sx: number; sy: number; moved: boolean }
   >();
+  let enabled = true;
+  // Latched when a second finger lands; cleared only once every finger is up, so lifting one finger of
+  // a pinch never turns into a look.
+  let multi = false;
   const turn = () => Number(target.dataset.lookSpeed ?? 0.005);
 
   const down = (e: PointerEvent) => {
-    if (e.target !== target) return;
+    if (!enabled || e.target !== target) return;
     target.setPointerCapture(e.pointerId);
+    // A second finger ends the look and the tap: it never spins the view.
+    if (drags.size && !drags.has(e.pointerId)) {
+      multi = true;
+      for (const o of drags.values()) o.moved = true;
+    }
     drags.set(e.pointerId, {
       x: e.clientX,
       y: e.clientY,
       sx: e.clientX,
       sy: e.clientY,
       t: performance.now(),
-      moved: false,
+      moved: drags.size > 0,
     });
   };
   const move = (e: PointerEvent) => {
@@ -50,7 +61,7 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
     d.x = e.clientX;
     d.y = e.clientY;
     if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > TAP_PX) d.moved = true;
-    if (d.moved) {
+    if (d.moved && !multi && drags.size === 1) {
       lookX += dx * turn();
       lookY += dy * turn();
       onChange();
@@ -59,6 +70,7 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
   const up = (e: PointerEvent) => {
     const d = drags.get(e.pointerId);
     drags.delete(e.pointerId);
+    if (!drags.size) multi = false;
     if (d && !d.moved && performance.now() - d.t < TAP_MS) {
       const r = target.getBoundingClientRect();
       taps.push({ x: e.clientX - r.left, y: e.clientY - r.top });
@@ -71,6 +83,7 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
   target.addEventListener("pointercancel", up);
 
   const keyOn = (e: KeyboardEvent) => {
+    if (!enabled) return;
     if (e.target instanceof HTMLInputElement) return;
     keys.add(e.key.toLowerCase());
     onChange();
@@ -81,6 +94,14 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
   addEventListener("blur", () => keys.clear());
 
   let stickId: number | null = null;
+  const resetStick = () => {
+    stickId = null;
+    stickAxes = [0, 0];
+    if (!stick) return;
+    stick.classList.remove("held");
+    stick.style.setProperty("--x", "0%");
+    stick.style.setProperty("--y", "0%");
+  };
   const setStick = (e: PointerEvent) => {
     if (!stick) return;
     const r = stick.getBoundingClientRect();
@@ -101,6 +122,7 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
   };
   if (stick) {
     stick.addEventListener("pointerdown", (e) => {
+      if (!enabled) return;
       stickId = e.pointerId;
       stick.setPointerCapture(e.pointerId);
       stick.classList.add("held");
@@ -110,16 +132,12 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
     stick.addEventListener("pointermove", (e) => {
       if (e.pointerId === stickId) setStick(e);
     });
-    const release = (e: PointerEvent) => {
-      if (e.pointerId !== stickId) return;
-      stickId = null;
-      stickAxes = [0, 0];
-      stick.classList.remove("held");
-      stick.style.setProperty("--x", "0%");
-      stick.style.setProperty("--y", "0%");
-    };
-    stick.addEventListener("pointerup", release);
-    stick.addEventListener("pointercancel", release);
+    stick.addEventListener("pointerup", (e) => {
+      if (e.pointerId === stickId) resetStick();
+    });
+    stick.addEventListener("pointercancel", (e) => {
+      if (e.pointerId === stickId) resetStick();
+    });
   }
 
   const on = (...k: string[]) => (k.some((x) => keys.has(x)) ? 1 : 0);
@@ -151,6 +169,17 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
     taps() {
       return taps.splice(0);
     },
+    enable(on) {
+      enabled = on;
+      if (!on) {
+        drags.clear();
+        multi = false;
+        keys.clear();
+        resetStick();
+        taps.length = 0;
+        lookX = lookY = 0;
+      }
+    },
     active() {
       const [f, r] = this.axes();
       return f !== 0 || r !== 0 || drags.size > 0;
@@ -159,6 +188,7 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
       target.removeEventListener("pointerdown", down);
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
+      target.removeEventListener("pointercancel", up);
       removeEventListener("keydown", keyOn);
       removeEventListener("keyup", keyOff);
     },
