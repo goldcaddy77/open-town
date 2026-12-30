@@ -48,7 +48,15 @@ afterAll(async () => {
 async function open(light: "light" | "dark"): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 1200, height: 500 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
+  const warnings: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (
+      (m.type() === "warning" || m.type() === "error") &&
+      /THREE\.|three\.js|deprecat|removed/i.test(m.text())
+    )
+      warnings.push(m.text());
+  });
   const q = `render=1&time=2026-01-15T00:00:00Z&showcase=1&light=${light}&camera=${encodeURIComponent(CAMERA)}`;
   await page.goto(`http://localhost:${server.port}/testville?${q}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
@@ -56,6 +64,8 @@ async function open(light: "light" | "dark"): Promise<Page> {
   });
   expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
   expect(errors).toEqual([]);
+  // No three.js deprecation or removal warning while the page loaded and drew.
+  expect(warnings).toEqual([]);
   return page;
 }
 

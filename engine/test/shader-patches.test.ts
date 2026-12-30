@@ -23,6 +23,8 @@ test("three's lambert shader still has every target the building colour patch re
   const tex = new THREE.Texture();
   run(chunkMaterial({ time: tex, color: tex, facades: tex, shared: sharedUniforms }), sh);
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
+  expect(sh.vertexShader).toContain("vVersion = aVersionIdx;");
+  expect(sh.fragmentShader).toContain("uniform highp sampler2D uColor;");
   expect(sh.fragmentShader).toContain("if (!versionVisible(t)) discard;");
   expect(sh.fragmentShader).not.toContain("#include <map_fragment>");
 });
@@ -45,6 +47,8 @@ test("the wire patch finds its targets in three's lambert shader", () => {
   expect(lib.fragmentShader).toContain("#include <alphamap_fragment>");
   const sh = shaderOf(lib);
   run(wireMaterial(), sh);
+  expect(sh.vertexShader).toContain("attribute vec3 wireEdge;");
+  expect(sh.vertexShader).toContain("uniform float wirePx;");
   expect(sh.vertexShader).toContain("vWireStrength = 1.0 / scale;");
   expect(sh.fragmentShader).toContain("diffuseColor.a *= vWireStrength;");
   expect(sh.fragmentShader).toContain("varying float vWireStrength;");
@@ -55,4 +59,3 @@ test("a patch whose target is missing leaves the shader unchanged, which these t
   run(wireMaterial(), sh);
   expect(sh.fragmentShader).not.toContain("vWireStrength");
 });
-
