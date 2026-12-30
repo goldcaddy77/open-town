@@ -415,17 +415,59 @@ export const resolution_pins = pgTable(
   (t) => [primaryKey({ columns: [t.entity_id, t.key] }), index("resolution_pins_claim").on(t.claim_id)],
 );
 
+/**
+ * A restriction on one entity, or on whatever lands inside a fence or at an address (then `entity_id`
+ * is null and `town_id` says whose). It reaches the entity's successors while `propagate_lineage` holds.
+ */
 export const entity_restrictions = pgTable("entity_restrictions", {
   id: id(),
-  entity_id: uuid("entity_id")
-    .notNull()
-    .references(() => entities.id),
+  entity_id: uuid("entity_id").references(() => entities.id),
+  town_id: text("town_id").references(() => towns.id),
   kind: text("kind").notNull(),
   level: text("level"),
   source: text("source").notNull(),
   active: boolean("active").notNull().default(true),
   created_at: created(),
+  spatial_fence: geometry("spatial_fence"),
+  /** A normalized address (see privacy/normalize.ts). */
+  address_key: text("address_key"),
+  propagate_lineage: boolean("propagate_lineage").notNull().default(true),
 });
+
+/** What an erasure left behind: a keyed hash of the value and the ingest rule that blocks it, never the value. */
+export const claim_redactions = pgTable(
+  "claim_redactions",
+  {
+    id: id(),
+    town_id: text("town_id")
+      .notNull()
+      .references(() => towns.id),
+    value_hmac: text("value_hmac").notNull(),
+    /** alias, address_key or claim_key. */
+    scope_rule: text("scope_rule").notNull(),
+    reason: text("reason").notNull(),
+    erased_at: created("erased_at"),
+  },
+  (t) => [unique("claim_redactions_unique").on(t.town_id, t.scope_rule, t.value_hmac)],
+);
+
+/** Which entities sit inside which published blob: the exact list to purge when one is erased. */
+export const artifact_entities = pgTable(
+  "artifact_entities",
+  {
+    blob_hash: text("blob_hash").notNull(),
+    entity_id: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id),
+    artifact_kind: text("artifact_kind").notNull(),
+    /** The highest world event number at the publish that first wrote this blob with this entity. */
+    min_seq: bigint("min_seq", { mode: "bigint" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.blob_hash, t.entity_id, t.artifact_kind] }),
+    index("artifact_entities_entity").on(t.entity_id),
+  ],
+);
 
 export const resolve_runs = pgTable("resolve_runs", {
   id: id(),
@@ -502,6 +544,8 @@ export const releases = pgTable(
     manifest_sha256: text("manifest_sha256").notNull(),
     manifest_url: text("manifest_url").notNull(),
     status: text("status").notNull().default("built"),
+    /** The highest world event number published with this release. */
+    high_water_seq: bigint("high_water_seq", { mode: "bigint" }),
     created_at: created(),
   },
   (t) => [unique().on(t.town_id, t.seq)],

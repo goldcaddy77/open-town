@@ -27,6 +27,8 @@ import {
   type Seq,
 } from "./db/intervals";
 import { sourceFieldsOf } from "./packs";
+import { ADDRESS_KEY } from "./privacy/normalize";
+import { loadRedactor, type Redactor } from "./privacy/redactions";
 
 export interface IngestContext {
   sql: Sql;
@@ -125,6 +127,8 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
   const [done] =
     await sql`SELECT finished_at FROM ingest_runs WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
   if (done?.finished_at) return {};
+  // An erased value never comes back: a town with redactions needs the key to check against them.
+  const redactor = await loadRedactor(sql, townId);
   await sql`INSERT INTO ingest_runs (town_id, pack_version_id) VALUES (${townId}, ${versionId}) ON CONFLICT DO NOTHING`;
   const [pv] = await sql<{ pack_id: string }[]>`SELECT pack_id FROM pack_versions WHERE id = ${versionId}`;
   const packId = pv!.pack_id;
@@ -209,6 +213,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       claimsAsOf: asOf ?? r.editedAt?.toISOString().slice(0, 10) ?? null,
       attrTypes,
       counts,
+      redactor,
       log: ctx.log,
     });
     ctx.log?.(`layer ${layer.key}: ${counts[layer.key]} entities in town of ${kept.length} records`);
@@ -227,6 +232,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     seq,
     manifest,
     sourceIds,
+    redactor,
   });
   if (manifestCount !== null) counts.claims = manifestCount;
   await sql`UPDATE ingest_runs SET finished_at = clock_timestamp(), counts = ${sql.json(counts)}
@@ -251,6 +257,7 @@ interface LayerJob {
   attrTypes: Map<string, string>;
   /** Where a conflating layer reports its overlap numbers: the ingest run's counts. */
   counts: Record<string, number>;
+  redactor: Redactor;
   log?: (msg: string) => void;
 }
 
@@ -265,13 +272,34 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     const id = rec.props[layer.id];
     if (id === null || id === undefined || String(id).trim() === "") continue;
     const k = String(id).replaceAll("\u0000", "").trim();
+    // A record erased by the id its source gave it is left out whole; an erased value alone is left out of it.
+    if (
+      job.redactor.aliasBlocked(job.namespace, k) ||
+      job.redactor.aliasBlocked(job.namespace, `${prefix}${k}`)
+    )
+      continue;
     const h = canonicalGeomHash(rec.geometry as never);
     rows.push({ k, g: JSON.stringify(rec.geometry), h });
     if (layer.conflate) records.push({ k, h, props: rec.props });
-    for (const [key, f] of Object.entries(layer.fields)) {
+    const converted = Object.entries(layer.fields).flatMap(([key, f]) => {
       const v = convertValue(rec.props[f.from], f, job.attrTypes.get(key) ?? "string");
-      if (v !== undefined) claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method });
-    }
+      return v === undefined ? [] : [{ key, f, v }];
+    });
+    // An address point erased by any one of its forms (label, or a home number of its range with the street)
+    // brings none of its address claims back, however the others are written.
+    const text = (k: string) => {
+      const v = converted.find((c) => c.key === k && typeof c.v === "string")?.v;
+      return typeof v === "string" ? v : null;
+    };
+    const num = converted.find((c) => c.key === "address.number" && typeof c.v === "number")?.v;
+    const pointErased = job.redactor.addressPointBlocked(
+      text("address.label"),
+      text("address.number_label") ?? (num === undefined ? null : String(num)),
+      text("address.street"),
+    );
+    for (const { key, f, v } of converted)
+      if (!(pointErased && ADDRESS_KEY.test(key)) && !job.redactor.claimBlocked(key, v))
+        claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method });
   }
   const tx = sql;
   await tx`DROP TABLE IF EXISTS pg_temp.stage`;
@@ -346,6 +374,15 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       WHERE e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
   }
   await tx`UPDATE stage_claims c SET eid = s.eid FROM stage s WHERE s.k = c.k`;
+  // A value erased on one entity only is known by the entity now, so it is left out here.
+  if (job.redactor.size) {
+    const staged = await tx<{ eid: string; key: string; v: unknown }[]>`SELECT eid, key, v FROM stage_claims`;
+    const barred = staged.filter((c) => job.redactor.claimBlockedAt(c.eid, c.key, c.v));
+    if (barred.length)
+      await tx`DELETE FROM stage_claims c USING unnest(${barred.map((c) => c.eid)}::uuid[], ${barred.map((c) => c.key)}::text[],
+          ${barred.map((c) => JSON.stringify(c.v))}::text[]) AS d(eid, key, v)
+        WHERE c.eid = d.eid AND c.key = d.key AND c.v = d.v::jsonb`;
+  }
   await tx`CREATE INDEX ON stage (eid)`;
   await tx`CREATE INDEX ON stage_claims (eid)`;
   await tx`ANALYZE stage`;
@@ -412,6 +449,7 @@ interface ManifestJob {
   seq: Seq;
   manifest: PackManifest;
   sourceIds: Map<string, string>;
+  redactor: Redactor;
 }
 
 const manifestNamespace = (m: PackManifest, source?: string) => source ?? `pack:${m.name}`;
@@ -427,6 +465,7 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
     n text, src uuid, ns text, absent boolean, ext text) ON COMMIT DROP`;
   const unmatched: string[] = [];
   for (const c of manifest.claims) {
+    if (!c.absent && job.redactor.claimBlocked(c.key, c.value ?? null)) continue;
     const absent = c.absent === true;
     // Sent as text and cast: `sql.json(null)` binds an SQL null, and a jsonb parameter would encode the text twice.
     const json = JSON.stringify(absent ? null : (c.value ?? null));
@@ -438,6 +477,16 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
     if (!r.count) unmatched.push(`${c.entity.kind}/${c.entity.stable_key}`);
   }
   // A claim that names nothing is a mistake in the pack, not data to skip: the sync fails with its name.
+  if (job.redactor.size) {
+    const staged = await sql<
+      { entity_id: string; key: string; v: unknown; absent: boolean }[]
+    >`SELECT entity_id, key, v, absent FROM stage_manifest`;
+    const barred = staged.filter((c) => !c.absent && job.redactor.claimBlockedAt(c.entity_id, c.key, c.v));
+    if (barred.length)
+      await sql`DELETE FROM stage_manifest m USING unnest(${barred.map((c) => c.entity_id)}::uuid[], ${barred.map((c) => c.key)}::text[],
+          ${barred.map((c) => JSON.stringify(c.v))}::text[]) AS d(eid, key, v)
+        WHERE m.entity_id = d.eid AND m.key = d.key AND m.v = d.v::jsonb AND NOT m.absent`;
+  }
   if (unmatched.length)
     throw new Error(
       `pack ${manifest.name} has ${unmatched.length} claim(s) naming no entity in town ${job.townId}: ${[...new Set(unmatched)].join(", ")}`,
