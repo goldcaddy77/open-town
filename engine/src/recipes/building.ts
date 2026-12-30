@@ -234,10 +234,8 @@ export const building = defineRecipe({
       return n + c;
     }, 0);
     // A house's wall and roof triangles are drawn at every level, so the speed page counts them in each.
-    const shellOf = new Map(rows.map(([row, r]) => [row, r.end - r.start]));
-    houses.forEach((h, k) => {
-      h.shellTriangles = shellOf.get(houseRows[k]!) ?? 0;
-    });
+    // Counted as drawn, after the walls are cut at each shaded band.
+    const shellOf = new Map<number, number>();
     const tris = {
       position: new Float32Array(count * 9),
       uv: new Float32Array(count * 6),
@@ -275,6 +273,7 @@ export const building = defineRecipe({
       const lift = lifts[row]!;
       const wallPos: number[] = [];
       const roofPos: number[] = [];
+      let drawn = 0;
       for (let t = range.start; t < range.end; t++) {
         const surface = shells.surfaces[t] as number;
         const k = t * TRIANGLE_FLOATS;
@@ -298,12 +297,14 @@ export const building = defineRecipe({
         tris.wall[n] = i * 2;
         owner.push(owners[row]!);
         n++;
+        drawn++;
       }
       const rgb = (c: THREE.Color): [number, number, number] => [c.r, c.g, c.b];
       if (roofPos.length) {
         // Roofs take the sun's light alone, as in the scene book.
         const pos = new Float32Array(roofPos);
         addTiles("asphalt_shingle", pos, shellColours(pos, rgb(look.roof), -Infinity, null), owners[row]!);
+        drawn += pos.length / 9;
       }
       if (wallPos.length && look.pattern) {
         const floor = Math.min(...wallPos.filter((_, q) => q % 3 === 1));
@@ -314,7 +315,12 @@ export const building = defineRecipe({
           ...(eave === null ? [] : [eave - 0.6]),
         ]);
         addTiles(look.pattern, wall, shellColours(wall, rgb(look.wall), floor, eave), owners[row]!);
+        drawn += wall.length / 9;
       }
+      shellOf.set(row, drawn);
+    });
+    houses.forEach((h, k) => {
+      h.shellTriangles = shellOf.get(houseRows[k]!) ?? 0;
     });
     const group = new THREE.Group();
     group.name = "building";

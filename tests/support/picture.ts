@@ -77,7 +77,7 @@ const HOW =
   "A pull request built by the Factory gets its pictures from the Factory. On the Mini, run `bun scripts/pictures.ts <pull request number>` only for a pull request a person made, and look at what it pushes.";
 
 /** Compares a render with the committed picture at `path`; throws when it is missing or differs. */
-export function comparePicture(path: string, rendered: PNG, make: boolean): void {
+export function comparePicture(path: string, rendered: PNG, make: boolean, tolerance = TOLERANCE): void {
   if (make) {
     // An unchanged picture keeps its file, so a run that changes nothing commits nothing.
     if (!existsSync(path) || blockDiff(rendered, PNG.sync.read(readFileSync(path))) > 0)
@@ -86,13 +86,18 @@ export function comparePicture(path: string, rendered: PNG, make: boolean): void
   }
   if (!existsSync(path)) throw new Error(`No committed picture at ${path}. ${HOW}`);
   const diff = blockDiff(rendered, PNG.sync.read(readFileSync(path)));
-  console.log(`${basename(path)}: ${diff.toFixed(3)} from the committed picture (limit ${TOLERANCE})`);
-  if (diff >= TOLERANCE)
-    throw new Error(`${path} differs from the render by ${diff.toFixed(2)} (limit ${TOLERANCE}). ${HOW}`);
+  console.log(`${basename(path)}: ${diff.toFixed(3)} from the committed picture (limit ${tolerance})`);
+  if (diff >= tolerance)
+    throw new Error(`${path} differs from the render by ${diff.toFixed(2)} (limit ${tolerance}). ${HOW}`);
 }
 
 /** Registers a picture test for `file` in tests/golden. `render` is called twice and must repeat exactly. */
-export function pictureTest(file: string, render: () => Promise<PNG>, timeout = 120_000): void {
+export function pictureTest(
+  file: string,
+  render: () => Promise<PNG>,
+  timeout = 120_000,
+  tolerance = TOLERANCE,
+): void {
   test(
     `${PICTURE_PREFIX}${file}`,
     async () => {
@@ -104,7 +109,7 @@ export function pictureTest(file: string, render: () => Promise<PNG>, timeout = 
       for (let i = 0; i < first.data.length; i += 4 * 13)
         colours.add((first.data[i]! >> 4) * 256 + (first.data[i + 1]! >> 4) * 16 + (first.data[i + 2]! >> 4));
       expect(colours.size).toBeGreaterThan(40);
-      comparePicture(join(GOLDEN_DIR, file), first, making());
+      comparePicture(join(GOLDEN_DIR, file), first, making(), tolerance);
     },
     timeout,
   );

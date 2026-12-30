@@ -250,7 +250,7 @@ async function openTown(slug: string) {
     ui: {
       showInspection,
       setHint(text) {
-        hint.hidden = det || !text;
+        hint.hidden = det || perfOn || !text;
         hint.textContent = text ?? "";
       },
     },

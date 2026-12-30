@@ -295,6 +295,8 @@ const PERF_ROWS = [
   "frame rate, slowest 5% (fps)",
 ];
 
+const PHONE_TABLE_TOLERANCE = 1.5;
+
 async function perfTable(): Promise<Page> {
   const page = await open(PERF_PATH);
   await page.keyboard.down("w");
@@ -331,6 +333,12 @@ async function perfTable(): Promise<Page> {
     { polling: 400, timeout: 30_000 },
   );
   await page.evaluate(() => window.__opentownSettle!());
+  // Settling publishes again: no row may have fallen back to "not measured" since the check above.
+  const text = await page.evaluate(() => document.getElementById("perf")!.textContent ?? "");
+  for (const r of PERF_ROWS) {
+    expect(text).toContain(`${r}:`);
+    expect(text).not.toContain(`${r}: not measured`);
+  }
   return page;
 }
 
@@ -357,6 +365,8 @@ pictureTest(
     return PNG.sync.read(buf);
   },
   180_000,
+  // Text is drawn by the machine's own fonts, which differ between the one that makes the picture and the runner.
+  PHONE_TABLE_TOLERANCE,
 );
 
 test("without ?perf=1 nothing is measured and the table stays hidden", async () => {
