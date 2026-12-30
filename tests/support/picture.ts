@@ -73,7 +73,8 @@ export function making(env: Record<string, string | undefined> = process.env): b
   return true;
 }
 
-const HOW = "On the Mini, run `bun scripts/pictures.ts <pull request number>` and look at what it pushes.";
+const HOW =
+  "A pull request built by the Factory gets its pictures from the Factory. On the Mini, run `bun scripts/pictures.ts <pull request number>` only for a pull request a person made, and look at what it pushes.";
 
 /** Compares a render with the committed picture at `path`; throws when it is missing or differs. */
 export function comparePicture(path: string, rendered: PNG, make: boolean): void {

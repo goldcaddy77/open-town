@@ -1,6 +1,7 @@
 // Renders a pull request's committed pictures (tests/golden) and pushes them to its branch.
 //   bun scripts/pictures.ts PULL_REQUEST_NUMBER
-// Run it on the Mini, where the pictures are made. It works in its own temporary checkout, on the
+// A pull request built by the Factory gets its pictures from the Factory; this command is only for pull
+// requests a person made. Run it on the Mini, where the pictures are made. It works in its own temporary checkout, on the
 // branch with main merged in, because that is what the pull request's check renders.
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
