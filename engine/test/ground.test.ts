@@ -288,3 +288,24 @@ test("the drawn walls of two touching cuts leave the seam open", () => {
   const seam = verts(m.walls).filter((q) => q.every((v) => Math.abs(v.n - 5) < 1e-9));
   expect(seam).toEqual([]);
 });
+
+test("collisionWalls is computed once per set of cuts", () => {
+  const g = new Ground({
+    cuts: [
+      {
+        polygon: [
+          [0, 0],
+          [4, 0],
+          [4, 6],
+          [0, 6],
+        ],
+        from: [2, 6],
+        to: [2, 0],
+        sill_m: -2,
+      },
+    ],
+  });
+  const first = g.collisionWalls();
+  expect(first.length).toBeGreaterThan(0);
+  expect(g.collisionWalls()).toBe(first);
+});

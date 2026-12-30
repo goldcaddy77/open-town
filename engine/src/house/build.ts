@@ -12,10 +12,12 @@ import {
   spanToU,
 } from "@opentown/contracts";
 import { FOOT_M } from "../adapters/frame";
+import { type Level, SMALL } from "../scene/geometry";
 import { type BuildingFrame, buildingFrame, FACING, sideAxes, type V2, wallAt } from "./frame";
 import { resolveFinishes } from "./materials";
 import { Mesher } from "./mesh";
 import { BUILDERS } from "./parts";
+import { doorCard, windowCard } from "./parts/card";
 import type { PartCtx } from "./parts/types";
 import { isRoofForm, type RoofFormName, roofModel } from "./roof";
 import type { PartHow } from "./words";
@@ -47,6 +49,30 @@ export interface HouseInput {
   top_m?: number | undefined;
   /** The roof as the shell draws it (the `roof` part's override already applied). */
   roof?: { form: RoofFormName; ridge_bearing_deg: number | null } | undefined;
+  /** Detail: 0 every part (the default), 1 flat opening cards and box porches, 2 no parts (the shell and roof alone). */
+  level?: Level;
+}
+
+/** The builder for a part at a detail level, or none when that level leaves the part out. */
+export function builderAt(part: Part, level: Level): ((p: Part, c: PartCtx) => void) | undefined {
+  const full = BUILDERS[part.kind] as ((p: Part, c: PartCtx) => void) | undefined;
+  if (level === 0 || !full) return full;
+  if (level === 2 || SMALL.has(part.kind)) return undefined;
+  switch (part.kind) {
+    case "window":
+      return windowCard as (p: Part, c: PartCtx) => void;
+    case "door":
+    case "garage_door":
+      return doorCard as (p: Part, c: PartCtx) => void;
+    case "steps":
+      return (p, c) => full({ ...p, railing: "none" } as Part, c);
+    case "porch":
+    case "deck":
+      // A box porch: floor and roof (or slab) with no posts, rails, skirt or glazing.
+      return (p, c) => full({ ...p, posts: 0, railing: false, skirt: false, enclosed: false } as Part, c);
+    default:
+      return full;
+  }
 }
 
 export interface HouseBuilt {
@@ -216,7 +242,7 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
     | undefined;
   for (const [at, { home, part }] of drawn.entries()) {
     mesh.tag = at;
-    const build = BUILDERS[part.kind] as ((p: Part, c: PartCtx) => void) | undefined;
+    const build = builderAt(part, input.level ?? 0);
     if (!build) continue;
     const ctx: PartCtx = {
       frame,

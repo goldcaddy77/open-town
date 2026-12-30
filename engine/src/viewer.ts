@@ -52,8 +52,9 @@ function fnv(s: string): number {
 }
 
 export async function createViewer(opts: ViewerOptions) {
-  const t0 = performance.now();
   const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
+  // Building time counts from when the data has arrived, not from the request.
+  const t0 = performance.now();
   const { manifest, area } = loaded;
   const frame = projector(manifest.frame.origin);
   const det = opts.deterministic ?? null;
@@ -338,7 +339,11 @@ export async function createViewer(opts: ViewerOptions) {
       b.result.pickables.reduce(
         (m, p) =>
           m +
-          ((p.mesh.geometry.index?.count ?? p.mesh.geometry.attributes.position!.count) / 3) *
+          (Math.min(
+            p.mesh.geometry.index?.count ?? p.mesh.geometry.attributes.position!.count,
+            p.mesh.geometry.drawRange.count,
+          ) /
+            3) *
             (p.mesh instanceof THREE.InstancedMesh ? p.mesh.count : 1),
         0,
       ),
@@ -364,6 +369,7 @@ export async function createViewer(opts: ViewerOptions) {
       skyDome.position.copy(camera.position);
       renderer.render(scene, camera);
       stats.drawCalls = renderer.info.render.calls;
+      stats.triangles = renderer.info.render.triangles;
       dirty = false;
       frames++;
     }
@@ -374,13 +380,15 @@ export async function createViewer(opts: ViewerOptions) {
       opts.onStats?.(stats);
     }
   };
-  if (det) {
-    dt = 0;
-    skyDome.position.copy(camera.position);
-    renderer.render(scene, camera);
-    stats.drawCalls = renderer.info.render.calls;
-  } else renderer.setAnimationLoop(frameOnce);
+  // The first frame is drawn here, so the counts and build time are real before anything reads them.
+  skyDome.position.copy(camera.position);
+  renderer.render(scene, camera);
+  stats.drawCalls = renderer.info.render.calls;
+  stats.triangles = renderer.info.render.triangles;
+  dirty = false;
+  stats.buildMs = performance.now() - t0;
   opts.onStats?.(stats);
+  if (!det) renderer.setAnimationLoop(frameOnce);
 
   return {
     manifest,

@@ -1,7 +1,14 @@
 // The site shell. `/` lists towns with a listed area; `/<town>` and `/<town>/<area>` open the walk.
 // Feature folders are found by a build-time glob, so a new feature needs no edit here.
 import { CameraSpec } from "@opentown/contracts";
-import { createViewer, type FeatureDefinition, type Inspection } from "@opentown/engine";
+import {
+  type BudgetRow,
+  budgetRows,
+  createViewer,
+  type FeatureDefinition,
+  type Inspection,
+  type ViewerStats,
+} from "@opentown/engine";
 import { openScene } from "./scenes";
 
 const DATA = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
@@ -112,6 +119,20 @@ function showInspection(i: Inspection | null) {
   $("hint").hidden = true;
 }
 
+/** A whole number as it is, anything else to one decimal. */
+const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+
+/** Compressed KB moved for the resources under `prefix` (of one kind), or undefined where the browser does not say. */
+function transferKb(prefix: string, kind?: string): number | undefined {
+  const list = performance
+    .getEntriesByType("resource")
+    .filter((e): e is PerformanceResourceTiming => e.name.startsWith(prefix))
+    .filter((e) => !kind || e.initiatorType === kind);
+  // A cross-origin resource reports 0 unless it allows timing: that is "not known", not "free".
+  if (!list.length || list.every((e) => e.transferSize === 0)) return undefined;
+  return list.reduce((n, e) => n + e.transferSize, 0) / 1024;
+}
+
 async function openTown(slug: string) {
   $("town").hidden = false;
   const det = params.get("render") === "1";
@@ -119,6 +140,29 @@ async function openTown(slug: string) {
   const hint = $("hint");
   const perf = $("perf");
   perf.hidden = params.get("perf") !== "1";
+  // The table is for a 390 px phone; a long task is any main-thread task over 50 ms after the first frame.
+  const phone = innerWidth <= 480;
+  let longTasks: number | undefined;
+  let rows: BudgetRow[] = [];
+  const enrich = (s: ViewerStats) => {
+    rows = budgetRows(
+      {
+        transferKb: transferKb(DATA),
+        shellKb: transferKb(location.origin, "script"),
+        drawCalls: s.drawCalls,
+        triangles: s.triangles,
+        firstFrameS: s.buildMs / 1000,
+        longTasksOver50: longTasks,
+        fps: s.fps || undefined,
+      },
+      phone,
+    );
+    if (!perf.hidden)
+      perf.textContent = rows
+        .map((r) => `${r.row}: ${r.value === null ? "not measured" : fmt(r.value)} of ${r.limit}`)
+        .join("\n");
+    return { ...s, budget: rows };
+  };
   $("inspect")
     .querySelector(".close")!
     .addEventListener("click", () => showInspection(null));
@@ -144,11 +188,23 @@ async function openTown(slug: string) {
       },
     },
     onStats(s) {
-      if (!perf.hidden)
-        perf.textContent = `${s.fps.toFixed(0)} fps\n${s.drawCalls} draws\n${(s.triangles / 1000).toFixed(0)}k tris\n${(s.bytes / 1024).toFixed(0)} KB data\nbuilt ${s.buildMs.toFixed(0)} ms`;
-      window.__opentown = { ready: true, stats: s };
+      window.__opentown = { ready: window.__opentown?.ready ?? false, stats: enrich(s) };
     },
   });
+  try {
+    // From here on: tasks after the first frame, not the page load. A browser without them leaves the row unmeasured.
+    if (
+      typeof PerformanceObserver === "undefined" ||
+      !PerformanceObserver.supportedEntryTypes?.includes("longtask")
+    )
+      throw new Error("no long task entries");
+    new PerformanceObserver((l) => {
+      longTasks = (longTasks ?? 0) + l.getEntries().length;
+    }).observe({ type: "longtask" });
+    longTasks = 0;
+  } catch {
+    longTasks = undefined;
+  }
   const { manifest, area } = viewer;
   document.title = `${area.title}, ${manifest.town.name}`;
   $("town-name").textContent = manifest.town.name;
@@ -166,7 +222,7 @@ async function openTown(slug: string) {
   const dialog = $("credits") as HTMLDialogElement;
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
-  window.__opentown = { ready: true, stats: viewer.stats };
+  window.__opentown = { ready: true, stats: enrich(viewer.stats) };
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
   window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
