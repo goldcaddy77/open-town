@@ -1,0 +1,5 @@
+{
+  "v": 1,
+  "plan": "cottage",
+  "finish": { "wall": "#d9d2c0", "trim": "#f4f2ec", "roof": "#4b4d52", "door": "#8a2f2f", "fence": "#f4f2ec" }
+}

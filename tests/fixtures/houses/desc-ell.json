@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "plan": "ell",
+  "storey_m": 3,
+  "roof_pitch_deg": 22,
+  "finish": { "wall": "#8f9c8a", "trim": "#e9e6df", "roof": "#6a4f3f", "door": "#2f4a6a", "garage": "#cfcab8" },
+  "trees": { "leaf": "#6a8a3c", "trunk": "#4a3a2a" }
+}

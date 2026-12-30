@@ -7,6 +7,7 @@ import {
   createViewer,
   type FeatureDefinition,
   type Inspection,
+  loadHouse,
   type ViewerStats,
 } from "@opentown/engine";
 import { openScene } from "./scenes";
@@ -28,6 +29,7 @@ declare global {
     __opentown?: { ready: boolean; error?: string; stats?: unknown };
     __opentownWhere?: () => [number, number];
     __opentownInside?: (e: number, n: number) => boolean;
+    __opentownShowcase?: () => number[];
   }
 }
 
@@ -133,6 +135,25 @@ function transferKb(prefix: string, kind?: string): number | undefined {
   return list.reduce((n, e) => n + e.transferSize, 0) / 1024;
 }
 
+/**
+ * The two invented houses, each twice, in a row on open ground west of the street: near then far of the
+ * first house, near then far of the second. Their fronts face west, towards a walker coming from there.
+ */
+async function showcaseHouses() {
+  const base = `${location.origin}/showcase`;
+  const res = await fetch(`${base}/index.json`);
+  if (!res.ok) throw new Error(`showcase index: HTTP ${res.status}`);
+  const { houses } = (await res.json()) as { houses: string[] };
+  const row: NonNullable<Parameters<typeof createViewer>[0]["showcase"]> = [];
+  let slot = 0;
+  for (const name of houses)
+    for (const tier of [0, 2]) {
+      row.push({ house: await loadHouse(base, name), e: -190, n: 75 - 30 * slot, yaw_deg: -90, tier });
+      slot++;
+    }
+  return row;
+}
+
 async function openTown(slug: string) {
   $("town").hidden = false;
   const det = params.get("render") === "1";
@@ -166,7 +187,10 @@ async function openTown(slug: string) {
   $("inspect")
     .querySelector(".close")!
     .addEventListener("click", () => showInspection(null));
+  const showcase = params.get("showcase") === "1" ? await showcaseHouses() : undefined;
   const viewer = await createViewer({
+    lighting: params.get("light") === "dark" ? "dark" : "light",
+    showcase,
     canvas: $("scene") as HTMLCanvasElement,
     dataBase: DATA,
     town: slug,
@@ -226,6 +250,8 @@ async function openTown(slug: string) {
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
   window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
+  // The version each compiled house is drawn in, in the order they stand.
+  window.__opentownShowcase = () => (showcase ?? []).map((s) => s.house.tier);
 }
 
 async function openIndex() {
