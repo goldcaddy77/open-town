@@ -347,6 +347,10 @@ test("a window with shutters builds, and a hidden roof segment is not drawn", ()
   const noPane = HOUSE.map((n) => (n.id === "window_1" ? { ...n, visible: false } : n)) as PascalNode[];
   const without = HOUSE.filter((n) => n.id !== "window_1");
   expect(box(buildPascal(noPane), "wall_front").count).toBe(box(buildPascal(without), "wall_front").count);
+  // A hidden storey still holds up the one above it.
+  const noGround = HOUSE.map((n) => (n.id === "level_1" ? { ...n, visible: false } : n)) as PascalNode[];
+  expect(box(buildPascal(noGround), "wall_front").count).toBe(0);
+  expect(box(buildPascal(noGround), "roof_1").b).toEqual(box(built, "roof_1").b);
   const bare = HOUSE.map((n) => (n.id === "rseg_1" ? { ...n, visible: false } : n)) as PascalNode[];
   expect(box(buildPascal(bare), "roof_1").count).toBe(0);
 });
@@ -413,6 +417,9 @@ test("an opening has to be on its wall, give or take a hand's width", () => {
   expect(slab(2.7, [3, 1.5, 0], { height: 1 })).toThrow("above or below wall_1");
   expect(on({ height: 3, endHeightOffset: -2.5 }, [5.2, 2.4, 0], { width: 1, height: 1 })).toThrow("above");
   expect(on({ height: 3, endHeightOffset: -2.5 }, [0.8, 1.5, 0], { width: 1, height: 1 })).not.toThrow();
+  const gable = { topProfile: [{ t: 0, height: 2.7 }, { t: 0.5, height: 5.5 }, { t: 1, height: 2.7 }], end: [8, 0] }; // biome-ignore format: one line
+  expect(on(gable, [4, 4.4, 0], { width: 3, height: 2 })).toThrow("above");
+  expect(on(gable, [4, 3.9, 0], { width: 1, height: 1.5 })).not.toThrow();
   // A hidden slab lifts nothing.
   expect(box(slab(1, [3, 1.5, 0], { height: 1 }, {}, false)(), "wall_1").b[1]!).toBeCloseTo(0, 3);
   expect(on({ height: 0 }, [2, 0, 0], { height: 0.2 })).toThrow("wall_1: this wall has nothing to draw");

@@ -293,14 +293,19 @@ const OVERHANG = 0.15;
 /** Pascal draws an opening that misses its wall in mid-air. */
 function checkOnWall(node: AnyNode, nodes: Record<string, AnyNode>): void {
   if (node.type !== "window" && node.type !== "door") return;
-  const { position, width, height } = node as WindowNode | DoorNode;
+  const { position, width, height, openingShape } = node as WindowNode | DoorNode;
   const wall = nodes[node.parentId ?? ""] as WallNode | undefined;
   if (wall?.type !== "wall") return;
   const [x, y, z] = position;
   const length = getWallCurveLength(wall);
-  const top = wallHeight(wall, nodes, x - width / 2, x + width / 2);
+  const [left, right] = [x - width / 2, x + width / 2];
+  // Under a slope, both top corners of a rectangle have to fit; an arch only has to fit somewhere.
+  const top =
+    openingShape === "rectangle"
+      ? Math.min(wallHeight(wall, nodes, left, left), wallHeight(wall, nodes, right, right))
+      : wallHeight(wall, nodes, left, right);
   const off =
-    x - width / 2 < -OVERHANG || x + width / 2 > length + OVERHANG
+    left < -OVERHANG || right > length + OVERHANG
       ? `past the end of ${wall.id}, which is ${length.toFixed(2)} long`
       : y - height / 2 < -OVERHANG || y + height / 2 > top + OVERHANG
         ? `above or below ${wall.id}, which is ${top.toFixed(2)} high there`
@@ -365,8 +370,10 @@ export function buildPascal(
   const all = readNodes(input);
   // Hidden means gone: a hidden window leaves no hole and a hidden slab lifts no wall. A stair needs its
   // hidden segments, to know where the next one starts, and leaves them out itself.
+  // A hidden level stays, holding nothing: the levels above it are stacked on its height.
   const gone = (n: AnyNode) =>
-    n.type === "stair-segment" ? hidden(all[n.parentId ?? ""]!, all) : hidden(n, all);
+    !Object.hasOwn(HOLDERS, n.type) &&
+    (n.type === "stair-segment" ? hidden(all[n.parentId ?? ""]!, all) : hidden(n, all));
   const nodes = Object.fromEntries(Object.entries(all).filter(([, n]) => !gone(n)));
   checkPlaces(nodes);
   const painted = new Map(input.map((n) => [n.id, n.slots]));
