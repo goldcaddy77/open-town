@@ -32,7 +32,7 @@ import {
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
-import { footing } from "./footing";
+import { type Door, footing } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
 
@@ -87,6 +87,21 @@ function doorsOf(
         ? { nx: Math.sin((b * Math.PI) / 180), ny: Math.cos((b * Math.PI) / 180) }
         : {};
     out.push({ x: toEngine(l[0]!), y: toEngine(l[1]!), half, ...facing });
+  }
+  return out;
+}
+
+/** The doors of a building as the footing reads them: town metres and the way each faces. */
+function footingDoors(f: ChunkFeature, ctx: RecipeContext): Door[] {
+  const list = f.properties["door.positions"];
+  if (!Array.isArray(list)) return [];
+  const out: Door[] = [];
+  for (const d of list as { position?: unknown; bearing_deg?: unknown }[]) {
+    const pos = d?.position;
+    if (!Array.isArray(pos) || !Number.isFinite(pos[0]) || !Number.isFinite(pos[1])) continue;
+    const l = ctx.frame.toLocal(pos[0], pos[1], 0);
+    const b = d?.bearing_deg;
+    out.push({ at: [l[0]!, l[1]!], bearing_deg: typeof b === "number" && Number.isFinite(b) ? b : null });
   }
   return out;
 }
@@ -174,7 +189,14 @@ export const building = defineRecipe({
           front_bearing_deg: p["frame.front_bearing_deg"],
         });
         if (!model.vertices.length) continue;
-        const fp = footing(ring, p["frame.front_bearing_deg"], stand);
+        const fp = footing(
+          ring,
+          p["frame.front_bearing_deg"],
+          stand,
+          undefined,
+          undefined,
+          footingDoors(f, ctx),
+        );
         if (!floors.has(i)) floors.set(i, fp.y);
         addSkirt(fp.skirt, i);
         const eaveM = (eave ?? top) - base;
