@@ -173,7 +173,7 @@ export function setWireView(heightPx: number, fovDeg: number): void {
 }
 
 /** A wire material that thickens each vertex to one pixel and fades its alpha by the share of a pixel it covers (same maths as above). */
-function wireMaterial(): THREE.MeshLambertMaterial {
+export function wireMaterial(): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ color: "#1d1d1f", transparent: true, depthWrite: false });
   m.onBeforeCompile = (sh) => {
     sh.uniforms.wirePx = wireView.pixelPerM;

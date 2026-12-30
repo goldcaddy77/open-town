@@ -24,6 +24,9 @@ import { renderFrame } from "./render/frame";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { sunPosition } from "./sun";
 
+/** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
+const SHADOW_RADIUS = 1.5;
+
 export interface ViewerOptions {
   canvas: HTMLCanvasElement;
   dataBase: string;
@@ -93,7 +96,7 @@ export async function createViewer(opts: ViewerOptions) {
   renderer.setPixelRatio(det ? 1 : Math.min(devicePixelRatio, lowPower ? 1.5 : 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.shadowMap.autoUpdate = false;
 
   const scene = new THREE.Scene();
@@ -144,6 +147,7 @@ export async function createViewer(opts: ViewerOptions) {
   sc.bottom = -radius - 20;
   sc.near = 1;
   sc.far = dist * 2 + 100;
+  light.shadow.radius = SHADOW_RADIUS;
   light.shadow.bias = -0.0004;
   light.shadow.normalBias = 0.04;
   scene.add(light, light.target);

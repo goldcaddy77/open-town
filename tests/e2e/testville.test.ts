@@ -59,7 +59,15 @@ const read = (p: string) => JSON.parse(readFileSync(join(out, p), "utf8"));
 async function open(path: string, viewport = { width: 390, height: 640 }): Promise<Page> {
   const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
   const errors: string[] = [];
+  const warnings: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => {
+    if (
+      (m.type() === "warning" || m.type() === "error") &&
+      /^THREE\..*(deprecat|removed|renamed|no longer)/i.test(m.text())
+    )
+      warnings.push(m.text());
+  });
   await page.goto(`${base()}${path}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 60_000,
@@ -67,6 +75,8 @@ async function open(path: string, viewport = { width: 390, height: 640 }): Promi
   const state = await page.evaluate(() => window.__opentown);
   expect(state?.error).toBeUndefined();
   expect(errors).toEqual([]);
+  // No three.js deprecation or removal warning while the page loaded and drew.
+  expect(warnings).toEqual([]);
   return page;
 }
 

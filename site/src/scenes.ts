@@ -11,6 +11,9 @@ import {
   THREE,
 } from "@opentown/engine";
 
+/** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
+const SHADOW_RADIUS = 1.5;
+
 interface SceneFile {
   name: string;
   title: string;
@@ -101,7 +104,7 @@ export async function openScene(name: string, cameraName: string | null): Promis
   document.body.replaceChildren(canvas);
   renderer.setSize(innerWidth, innerHeight, false);
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   document.title = scene.title;
   const three = new THREE.Scene();
   three.background = sky();
@@ -121,6 +124,7 @@ export async function openScene(name: string, cameraName: string | null): Promis
   sun.target.position.set(cx, 0, cz);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.radius = SHADOW_RADIUS;
   sun.shadow.bias = -0.0004;
   sun.shadow.normalBias = 0.04;
   const half = Math.max(25, span * 0.75);
