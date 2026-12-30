@@ -309,9 +309,10 @@ export async function publishTown(
           CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(ST_Union(
             ST_CollectionExtract(ST_Intersection(rg.geom, ca.area), 2),
             ST_CollectionExtract(ST_Intersection(rg.geom, zn.z), 2)), 2)))).geom AS g) parts
-          CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_StartPoint(parts.g))
-              > ST_LineLocatePoint(src.g, ST_EndPoint(parts.g)) THEN ST_Reverse(parts.g) ELSE parts.g END AS g
-            FROM (SELECT d.geom AS g FROM ST_Dump(rg.geom) d ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src) oriented
+          CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
+            ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
+          CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.25))
+              > ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.75)) THEN ST_Reverse(parts.g) ELSE parts.g END AS g) oriented
           GROUP BY e.id`;
         for (const m of more) if (m.geom) stretched.set(m.id, m.geom);
       }
@@ -456,7 +457,22 @@ export async function publishTown(
               (ln) => !seen.has(JSON.stringify(ln)),
             );
             if (add.length) {
-              const all = [...have, ...add];
+              // Stretches of one road from two areas may overlap: merge them into single lines, in the road's direction.
+              const [m] = await sql<{ geom: string | null }[]>`
+                SELECT ST_AsGeoJSON(ST_Collect(oriented.g)) AS geom
+                FROM resolved_geometry rg
+                CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(ST_Union(
+                  ST_SetSRID(ST_GeomFromGeoJSON(${JSON.stringify({ type: "MultiLineString", coordinates: have })}), 4326),
+                  ST_SetSRID(ST_GeomFromGeoJSON(${JSON.stringify({ type: "MultiLineString", coordinates: add })}), 4326)), 2)))).geom AS g) parts
+                CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
+                  ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
+                CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.25))
+                    > ST_LineLocatePoint(src.g, ST_LineInterpolatePoint(parts.g, 0.75)) THEN ST_Reverse(parts.g) ELSE parts.g END AS g) oriented
+                WHERE rg.entity_id = ${r.id}`;
+              const merged = m?.geom ? linesOf(JSON.parse(m.geom)).filter((ln) => ln.length >= 2) : [];
+              const all = merged.length
+                ? merged.map((ln) => ln.map(([x, y]) => [round7(x!), round7(y!)]))
+                : [...have, ...add];
               prev.feature.geometry = {
                 type: "MultiLineString",
                 coordinates: all,
