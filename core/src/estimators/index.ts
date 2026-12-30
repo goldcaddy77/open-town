@@ -344,6 +344,8 @@ interface HouseRun {
   ids: string[];
   /** True when the building has no `homes` value: its one home is `main`, and its doors name no home. */
   implicit: boolean;
+  /** Homes whose estimated door fits nowhere: no door of theirs is drawn, so no steps lead to a blank wall. */
+  doorless?: readonly string[];
 }
 
 /** The one home of a building whose records name none. */
@@ -442,7 +444,7 @@ function composeHouse(
     confidence: guessedOnly ? "low" : "medium",
   });
   v.house = r.house;
-  return { house: r.house, ids, implicit };
+  return { house: r.house, ids, implicit, doorless: r.doorless };
 }
 
 /** The door's size, from the `estimate.door` setting. */
@@ -536,7 +538,12 @@ function addEntrances(
     const described =
       house && front !== null ? doorsFromHouse(house.house, b.ring, front, house.ids, input.step_rise_m) : [];
     const covered = new Set(described.map((d) => d.home));
-    const rest = estimated.filter((d) => (d.home === null ? !described.length : !covered.has(d.home)));
+    const none = new Set(house?.doorless ?? []);
+    const rest = estimated.filter((d) =>
+      d.home === null
+        ? !described.length && !none.size
+        : !covered.has(d.home) && !(house && none.has(house.ids[d.home] ?? "")),
+    );
     doors = [
       ...described.map(({ guessed: _g, home, ...d }) => ({ ...d, home: house?.implicit ? null : home })),
       ...rest,

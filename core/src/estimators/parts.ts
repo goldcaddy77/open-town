@@ -27,6 +27,8 @@ export interface PartsInput {
    * or jog) slides along its side to the nearest straight stretch that holds it; without it, boxes only.
    */
   footprint?: BuildingFrame;
+  /** Filled with the id of each home whose front door fits nowhere on its wall (so it gets no steps either). */
+  doorless?: Set<string>;
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
@@ -39,6 +41,12 @@ const MIN_DOOR_GAP_M = 1.8;
 /** Steps a part is tried at along its side, and the margin kept from a corner it is set against. */
 const SLIDE_STEP_M = 0.05;
 const CORNER_MARGIN_M = 0.05;
+/**
+ * A part keeps this much clear of a corner at every spot, the first it asks for included. Slightly under
+ * CORNER_MARGIN_M so a spot set exactly CORNER_MARGIN_M off a corner passes; far more than the rounding the
+ * published outline and bearing go through, so the page agrees with the estimator.
+ */
+const KEEP_CLEAR_M = CORNER_MARGIN_M * 0.9;
 /** A window that cannot keep its width tries these shares of it, and is left out under the least width. */
 const NARROW = [1, 0.85, 0.7, 0.55] as const;
 const MIN_WINDOW_W_M = 0.45;
@@ -235,7 +243,9 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     const rw = round(w);
     if (ru < -1e-9 || ru + rw > len + 1e-9) return false;
     const o = offsetOf(f, side);
-    if (!fitsWall(fp, side, ru + o, ru + rw + o)) return false;
+    // The wall must also be one straight wall a margin past both ends: a part flush to a corner passes on the
+    // exact outline and fails on the rounded one.
+    if (!fitsWall(fp, side, ru + o - KEEP_CLEAR_M, ru + rw + o + KEEP_CLEAR_M)) return false;
     if (side === "left" || side === "right") {
       // As the engine's `ownsPoint`: the wall must lie in this home's share of the front axis.
       const hit = wallAt(fp, side, ru + rw / 2);
@@ -300,6 +310,7 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
       );
     const u = fit(f, "front", f.width_m, want, w, apart);
     if (u !== null) doors.set(home, [u, u + w]);
+    else input.doorless?.add(home);
   }
   for (const home of input.ids) {
     const f = input.frames[home];

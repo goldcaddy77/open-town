@@ -208,7 +208,7 @@ test("a wing narrower than half the width keeps each side-by-side home's side wi
 });
 
 test("a door fits a straight stretch only a little wider than itself", () => {
-  // Front stretches of 0.67 m, except one of 1.04 m: a 1 m door has that one place only.
+  // Front stretches of 0.67 m, except one of 1.12 m: a 1 m door has that one place only.
   const tight: Pt[] = [
     [0, 0],
     [3.05, 0],
@@ -217,8 +217,8 @@ test("a door fits a straight stretch only a little wider than itself", () => {
     [2.38, 9],
     [1.71, 9],
     [1.71, 10],
-    [1.04, 10],
-    [1.04, 9],
+    [1.12, 10],
+    [1.12, 9],
     [0, 9],
     [0, 0],
   ];
@@ -282,4 +282,124 @@ test("core's straight-wall rule agrees with the engine's", () => {
             expect(fitsWall(c, side, u0, u0 + w)).toBe(placed.ok);
           }
     }
+});
+
+// Publishing rounds the outline (to a centimetre) and the front bearing (to a tenth of a degree): the page
+// judges parts on that, so the estimator must leave a margin that survives it.
+const roundRing = (ring: Pt[]): Pt[] =>
+  ring.map(([x, y]) => [Math.round(x * 100) / 100, Math.round(y * 100) / 100]);
+const slanted: Pt[] = [
+  [0.004, 0.003],
+  [7.3333, -0.0049],
+  [7.3367, 3.0051],
+  [11.6649, 3.4951],
+  [12.0049, 9.9951],
+  [3.0033, 10.3349],
+  [-0.0049, 9.6651],
+  [0.004, 0.003],
+];
+
+for (const [name, ring] of Object.entries({ ...rings, slanted, zig, step }))
+  for (const bearing of [0, 0.04, 17.3449, 90.0449, 180.0049, 271.2349]) {
+    test(`published rounding refuses no estimated part (${name}, bearing ${bearing})`, () => {
+      const f = buildingFrame(ring, bearing);
+      const homes = { a: frame(0, f.W) } as never;
+      const r = run(ring, homes, ["a"], bearing);
+      const pubBearing = Math.round(bearing * 10) / 10;
+      const issues = issuesOf(roundRing(ring), pubBearing, homes, r.out);
+      expect(issues).not.toBe("no house");
+      const refused = (issues as { code: string }[]).filter((i) =>
+        ["window_spans_corner", "window_off_wall", "door_spans_corner"].includes(i.code),
+      );
+      expect(refused).toEqual([]);
+    });
+  }
+
+test("a door that fits nowhere on its wall is reported, so it gets no steps", () => {
+  // Front stretches of 0.67 m only: a 1 m door fits nowhere.
+  const narrow: Pt[] = [
+    [0, 0],
+    [2.01, 0],
+    [2.01, 10],
+    [1.34, 10],
+    [1.34, 9],
+    [0.67, 9],
+    [0.67, 10],
+    [0, 10],
+    [0, 0],
+  ];
+  const f = buildingFrame(narrow, BEARING);
+  const doorless = new Set<string>();
+  const out = estimateParts({
+    ...base,
+    ids: ["a"],
+    frames: { a: frame(0, f.W, ["front"]) } as never,
+    width_m: f.W,
+    depth_m: f.D,
+    footprint: f,
+    doorless,
+  });
+  expect(doorsOf(out)).toEqual([]);
+  expect([...doorless]).toEqual(["a"]);
+});
+
+test("a door that fits is not reported as doorless", () => {
+  const f = buildingFrame(L, BEARING);
+  const doorless = new Set<string>();
+  const out = estimateParts({
+    ...base,
+    ids: ["a"],
+    frames: { a: frame(0, f.W) } as never,
+    width_m: f.W,
+    depth_m: f.D,
+    footprint: f,
+    doorless,
+  });
+  expect(doorsOf(out).length).toBe(1);
+  expect(doorless.size).toBe(0);
+});
+
+test("a part asked for flush against a jog stays clear of it once the outline is rounded", () => {
+  // Sweep the jog across a centimetre so some run has an estimated part ending at the corner to the millimetre.
+  for (let d = 0; d <= 20; d++) {
+    const x = 7.89 + d * 0.001;
+    const ring: Pt[] = [
+      [0, 0],
+      [x, 0],
+      [x, 3],
+      [12, 3],
+      [12, 10],
+      [0, 10],
+      [0, 0],
+    ];
+    const f = buildingFrame(ring, BEARING);
+    const homes = { a: frame(0, f.W) } as never;
+    const r = run(ring, homes, ["a"], BEARING);
+    const issues = issuesOf(roundRing(ring), BEARING, homes, r.out) as { code: string }[];
+    expect(issues.filter((i) => /spans_corner|off_wall/.test(i.code))).toEqual([]);
+  }
+});
+
+test("a part set flush to a jog just under a rounding boundary fails when judged on the rounded outline without the margin", () => {
+  // Jogs at 7.896..7.899 round to 7.90: the part must not end on either number.
+  for (const jog of [7.896, 7.897, 7.898, 7.899]) {
+    const ring: Pt[] = [
+      [0, 0],
+      [12, 0],
+      [12, 10],
+      [jog, 10],
+      [jog, 8],
+      [0, 8],
+      [0, 0],
+    ];
+    for (const bearing of [0, 0.04, 90.0449]) {
+      const f = buildingFrame(ring, bearing);
+      const homes = { a: frame(0, f.W) } as never;
+      const r = run(ring, homes, ["a"], bearing);
+      const issues = issuesOf(roundRing(ring), Math.round(bearing * 10) / 10, homes, r.out) as {
+        code: string;
+      }[];
+      expect(issues.filter((i) => /spans_corner|off_wall/.test(i.code))).toEqual([]);
+    }
+  }
 });
