@@ -17,6 +17,7 @@ import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
 import { type Built, recipes } from "./recipes";
+import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
@@ -284,6 +285,10 @@ export async function createViewer(opts: ViewerOptions) {
   };
   pickTiers();
   renderer.shadowMap.needsUpdate = true;
+  const treeLevels: TreeLevels[] = [];
+  scene.traverse((o) => {
+    if (o instanceof TreeLevels) treeLevels.push(o);
+  });
 
   // Collision and the street graph, through the carried modules in engine units.
   const walls = createWalls(
@@ -492,6 +497,13 @@ export async function createViewer(opts: ViewerOptions) {
     if (pickTiers()) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
+    }
+    // Trees in view take the leaves first, so a turn re-sorts them; the shadow map follows who casts.
+    for (const lv of treeLevels) {
+      if (lv.refresh(camera)) {
+        dirty = true;
+        renderer.shadowMap.needsUpdate = true;
+      }
     }
     if (eraMoving(now)) {
       stepEra(now);
