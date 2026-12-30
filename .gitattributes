@@ -71,3 +71,6 @@ postcards/library.mjs linguist-generated=true -diff
 trees/map.json.gz binary linguist-generated=true
 EXTRACTION.md linguist-generated=true
 *.sql text eol=lf
+
+# One line per part kind in the builders registry; a merge keeps both sides' lines.
+engine/src/house/parts/index.ts merge=union
