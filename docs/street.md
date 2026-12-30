@@ -30,6 +30,13 @@ off the pavement. The move is an estimate: `flags.moved_from` keeps the recorded
 than 2 m is not guessed: the thing is flagged `left_out`, not published, and listed. One already clear
 does not move.
 
+A sidewalk is not a place for a trunk either. A thing standing on a sidewalk (`road.sidewalk_left_m` and
+`road.sidewalk_right_m`, left and right of the line's direction, starting at the 0.15 m curb) moves the shortest
+way to the strip of ground between curb and sidewalk when the road has one wide enough, else to the lawn side of
+the walk, keeping 0.3 m clear of the walk's edge. It is the same estimate with the same `flags.moved_from`, the same
+2 m limit and the same left-out list. A thing already clear of pavement and walk does not move. No pack records a
+strip yet, so today a thing in a walk goes to the lawn side.
+
 Every pack's things follow the same rule.
 
 ## What follows the road
@@ -42,5 +49,17 @@ the recorded one.
 ## The release's count
 
 `quality.street` carries `on_pavement` (things in the release that stand on a published pavement),
-`moved`, `left_out` and `left_out_keys`. After placing, `on_pavement` is zero; a number above zero is
-the next case to look at.
+`on_sidewalk` (those on a published sidewalk), `moved`, `left_out` and `left_out_keys`. After placing, both
+counts are zero; a number above zero is the next case to look at. It also carries `unwired` and `unwired_keys`
+(see below).
+
+## Where a wire ends
+
+A service drop from a pole ends on what is drawn. The estimate ends it on the estimated house (the described
+house's `service attach` fixture, else the footprint's nearest corner under the eave). When a finished model
+(`house.model`) stands in for the house, publishing moves the end to the point of the model's own wall (its steep
+triangles; any triangle when it has no wall) nearest the pole's own position at the old end's height, so it lies on a drawn triangle. The yard in the model (fences,
+trees, hedges, railings, drives, walks) is never an end, and a wire does not end below 0.5 m. A drop a person
+saw is left as it is. A model whose triangles cannot be read (a mesh that is not plain triangles in plain or meshopt-packed buffers)
+gives no point: that house
+gets no wire and is listed in `quality.street.unwired_keys`.

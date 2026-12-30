@@ -22,6 +22,7 @@ import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import type { Sql } from "../db";
 import { claimOpen, envHighWaterSeq, geometryOpen } from "../db/intervals";
 import { isStreetThing } from "../estimators/road-place";
+import type { Tri } from "../estimators/wires";
 import {
   type ArtifactKind,
   applyPrivacyFirewall,
@@ -35,8 +36,10 @@ import {
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { endDropsOnModels } from "./drops";
 import { type BasePoint, cutGround, packFolders, readPackGrids } from "./ground";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
+import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
 import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
 import {
@@ -243,6 +246,8 @@ export async function publishTown(
   /** Trees, poles and hydrants moved off the pavement, and those left out of the release (by layer and stable key). */
   const moved = new Set<string>();
   const leftOut = new Set<string>();
+  // A building's key by its entity id, to find the wires that serve it.
+  const buildingKeyOf = new Map<string, string>();
   /** One entry per building the release draws: its published house value, or undefined. */
   const drawnBuildings: unknown[] = [];
   const drawnNames: string[] = [];
@@ -491,6 +496,7 @@ export async function publishTown(
         };
         if (l.render?.recipe === "building") {
           areaBuildings.add(r.stable_key);
+          buildingKeyOf.set(r.id, r.stable_key);
           areaWalkEnds.push(...walkEnds(props));
         }
         // Each entity lands in exactly one chunk, even when two areas overlap.
@@ -613,6 +619,7 @@ export async function publishTown(
     return { drawn, recorded: x.recorded ? toLocalLines(x.recorded) : drawn };
   });
   // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
+  const modelTris = new Map<string, Tri[]>();
   for (const byLayer of chunks.values())
     for (const f of [...byLayer.values()].flat()) {
       // A house made from data becomes its finished file here; its plan and description stay with the pack.
@@ -642,6 +649,18 @@ export async function publishTown(
           );
           rest.drive = { ...rest.drive, apron_m: apron };
         }
+        const key = buildingKeyOf.get(f.properties._id);
+        if (key !== undefined) {
+          const origin = P.toLocal(rest.at[0], rest.at[1], 0);
+          modelTris.set(
+            key,
+            modelOnGround(
+              await modelTriangles(glb, (finish) => isBuildingFinish(finish, rest.finishes)),
+              [origin[0]!, origin[1]!],
+              rest.front_bearing_deg,
+            ),
+          );
+        }
         f.properties["house.model"] = {
           ...rest,
           mesh: await put({ glb }, "mesh", [f.properties._id as string]),
@@ -650,6 +669,12 @@ export async function publishTown(
         throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);
       }
     }
+  // A wire to a house with a finished model ends on that model; a house with no point to end on gets none.
+  const unwired = endDropsOnModels(
+    [...chunks.values()].flatMap((byLayer) => [...byLayer.values()].flat()),
+    modelTris,
+    P,
+  );
   // A part someone confirmed that the composer refused stops the release, naming the building and part.
   const lost = confirmedDrops(drawnBuildings.map((house, i) => ({ building: drawnNames[i]!, house })));
   if (lost.length) throw new Error(confirmedDropsMessage(lost));
@@ -715,6 +740,8 @@ export async function publishTown(
     reach_m: streetReach(props, defaultSurface),
     surface_m:
       typeof props["road.surface_width_m"] === "number" ? props["road.surface_width_m"] : defaultSurface,
+    walk_left_m: typeof props["road.sidewalk_left_m"] === "number" ? props["road.sidewalk_left_m"] : 0,
+    walk_right_m: typeof props["road.sidewalk_right_m"] === "number" ? props["road.sidewalk_right_m"] : 0,
   }));
   const manifest = ReleaseManifest.parse({
     schema: RELEASE_SCHEMA,
@@ -751,10 +778,15 @@ export async function publishTown(
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
     quality: {
       house: houseQuality(drawnBuildings),
-      street: streetQuality(allEnds, streets, {
-        points: thingPoints,
-        placed: { moved: moved.size, left_out_keys: [...leftOut].sort() },
-      }),
+      street: streetQuality(
+        allEnds,
+        streets,
+        {
+          points: thingPoints,
+          placed: { moved: moved.size, left_out_keys: [...leftOut].sort() },
+        },
+        unwired,
+      ),
     },
   });
   const ref = await put(manifest, "manifest");

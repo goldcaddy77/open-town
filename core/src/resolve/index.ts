@@ -991,12 +991,18 @@ async function placeOnRoads(
           ? (g.coordinates as number[][][]).map(local)
           : [];
     const w = base.get(r.id)?.get("road.surface_width_m")?.value;
+    const walk = (k: string) => {
+      const v = base.get(r.id)?.get(k)?.value;
+      return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : null;
+    };
     if (lines.length)
       roads.push({
         id: r.id,
         role: r.role,
         lines,
         width_m: typeof w === "number" && Number.isFinite(w) && w > 0 ? w : defaultWidth,
+        walk_left_m: walk("road.sidewalk_left_m"),
+        walk_right_m: walk("road.sidewalk_right_m"),
       });
   }
   const thingKinds = streetThingKinds(versions);

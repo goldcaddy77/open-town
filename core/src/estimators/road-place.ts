@@ -360,16 +360,29 @@ export function junctionsOf(line: Pt[], others: readonly Pt[][]): Pt[] {
   return out;
 }
 
-/** A road as the things on it see it: the drawn line and the width of its pavement. */
+/**
+ * A road as the things on it see it: the drawn line, the width of its pavement, and what lies beside the curb.
+ * Sides are the line's own: left is left of its digitized direction. A sidewalk starts `CURB_M` past the pavement
+ * (the curb) and `strip_*_m` farther when a strip of ground lies between curb and walk.
+ */
 export interface Pavement {
   line: Pt[];
   width_m: number;
+  walk_left_m?: number;
+  walk_right_m?: number;
+  strip_left_m?: number;
+  strip_right_m?: number;
 }
 
 export type Clearing =
   | { status: "clear" }
   | { status: "moved"; to: Pt; by_m: number }
   | { status: "left_out"; by_m: number };
+
+/** The curb between the pavement and what lies beside it, metres. */
+export const CURB_M = 0.15;
+/** Clear ground a trunk keeps from the edge of a sidewalk, metres. */
+export const WALK_CLEARANCE_M = 0.3;
 
 /** True when the point lies on any pavement: nearer a line than half its width. */
 export function onPavement(p: Pt, roads: readonly Pavement[]): boolean {
@@ -379,10 +392,45 @@ export function onPavement(p: Pt, roads: readonly Pavement[]): boolean {
   });
 }
 
+/** Which side of its line a point is on: 1 left, -1 right; a point on the line goes left. */
+function sideOf(p: Pt, near: NonNullable<ReturnType<typeof nearOnLine>>): 1 | -1 {
+  return near.tangent[0] * (p[1] - near.pt[1]) - near.tangent[1] * (p[0] - near.pt[0]) >= 0 ? 1 : -1;
+}
+
+/** True when the point lies beyond an open end of the line, where no sidewalk runs. */
+function pastEnd(p: Pt, near: NonNullable<ReturnType<typeof nearOnLine>>, line: Pt[]): boolean {
+  const along = (p[0] - near.pt[0]) * near.tangent[0] + (p[1] - near.pt[1]) * near.tangent[1];
+  const first = line[0]!;
+  const last = line[line.length - 1]!;
+  const at = (v: Pt) => Math.hypot(near.pt[0] - v[0], near.pt[1] - v[1]) < 1e-9;
+  return (at(first) && along < -1e-6) || (at(last) && along > 1e-6);
+}
+
+/** Where a road's sidewalk lies on a side, as distances from the line: its inner and outer edge; null with no sidewalk. */
+function walkBand(road: Pavement, side: 1 | -1): { inner: number; outer: number } | null {
+  const w = (side === 1 ? road.walk_left_m : road.walk_right_m) ?? 0;
+  if (!(w > 0)) return null;
+  const strip = Math.max(0, (side === 1 ? road.strip_left_m : road.strip_right_m) ?? 0);
+  const inner = road.width_m / 2 + CURB_M + strip;
+  return { inner, outer: inner + w };
+}
+
+/** True when the point lies on the sidewalk of any road (and not on its pavement). */
+export function onSidewalk(p: Pt, roads: readonly Pavement[]): boolean {
+  if (onPavement(p, roads)) return false;
+  return roads.some((r) => {
+    const n = nearOnLine(p, r.line);
+    const band = n && walkBand(r, sideOf(p, n));
+    return !!n && !!band && n.d >= band.inner && n.d <= band.outer && !pastEnd(p, n, r.line);
+  });
+}
+
 /**
- * What a tree, pole or hydrant does about the pavement: nothing when it stands clear, a move to the
- * nearest strip beside the curb (marked estimated by the caller; the recorded point is kept there) when
- * that is no more than `MAX_MOVE_M` away, and otherwise it is left out.
+ * What a tree, pole or hydrant does about the pavement and the sidewalk: nothing when it stands clear; else a
+ * move by the shortest way to the strip between curb and sidewalk when there is one wide enough, otherwise to the
+ * lawn side of the sidewalk (marked estimated by the caller; the recorded point is kept there) when that is no
+ * more than `MAX_MOVE_M` away, and otherwise it is left out. A trunk keeps `CLEARANCE_M` off the pavement and
+ * `WALK_CLEARANCE_M` off the sidewalk's edge.
  */
 export function clearPavement(
   p: Pt,
@@ -391,23 +439,50 @@ export function clearPavement(
 ): Clearing {
   const clearance = opts.clearance_m ?? CLEARANCE_M;
   const maxMove = opts.max_move_m ?? MAX_MOVE_M;
-  let best: { road: Pavement; near: NonNullable<ReturnType<typeof nearOnLine>>; into: number } | null = null;
+  type Hit = {
+    road: Pavement;
+    near: NonNullable<ReturnType<typeof nearOnLine>>;
+    side: 1 | -1;
+    depth: number;
+  };
+  let best: Hit | null = null;
   for (const road of roads) {
     const near = nearOnLine(p, road.line);
     if (!near) continue;
-    const into = road.width_m / 2 - near.d;
-    if (into > 0 && (!best || into > best.into)) best = { road, near, into };
+    const side = sideOf(p, near);
+    const band = walkBand(road, side);
+    // How far in: past the pavement's edge, or past a sidewalk's near edge (the pavement counts deeper).
+    let depth = road.width_m / 2 - near.d;
+    if (depth <= 0 && band && near.d >= band.inner && near.d <= band.outer && !pastEnd(p, near, road.line))
+      depth = 1e-6;
+    if (depth > 0 && (!best || depth > best.depth)) best = { road, near, side, depth };
   }
   if (!best) return { status: "clear" };
-  const { road, near } = best;
-  // Which side of the line the point is on, from the line's direction; a point on the line goes left.
-  const side = near.tangent[0] * (p[1] - near.pt[1]) - near.tangent[1] * (p[0] - near.pt[0]) >= 0 ? 1 : -1;
-  const out = road.width_m / 2 + clearance;
-  const to: Pt = [near.pt[0] + -near.tangent[1] * side * out, near.pt[1] + near.tangent[0] * side * out];
-  const by = dist(p, to);
-  // Another road's pavement under the new spot (a junction) leaves nowhere to stand.
-  if (by > maxMove || onPavement(to, roads)) return { status: "left_out", by_m: by };
-  return { status: "moved", to, by_m: by };
+  const { road, near, side } = best;
+  const half = road.width_m / 2;
+  const band = walkBand(road, side);
+  // The places to stand, as distances from the line.
+  const options: number[] = [];
+  if (!band) options.push(half + clearance);
+  else {
+    // A strip holds a trunk when it leaves room for both clearances.
+    const lo = half + clearance;
+    const hi = band.inner - WALK_CLEARANCE_M;
+    if (hi >= lo) options.push(Math.max(lo, Math.min(hi, near.d)));
+    options.push(band.outer + WALK_CLEARANCE_M);
+  }
+  const at = (off: number): Pt => [
+    near.pt[0] + -near.tangent[1] * side * off,
+    near.pt[1] + near.tangent[0] * side * off,
+  ];
+  const tries = options.map((o) => at(o)).sort((a, b) => dist(p, a) - dist(p, b));
+  // Another road's pavement or sidewalk under a spot (a junction) leaves nowhere to stand there: take the next.
+  for (const to of tries) {
+    const by = dist(p, to);
+    if (by <= maxMove && !onPavement(to, roads) && !onSidewalk(to, roads))
+      return { status: "moved", to, by_m: by };
+  }
+  return { status: "left_out", by_m: dist(p, tries[0]!) };
 }
 
 /** Whether a layer draws trees, poles or hydrants: the things that must not stand on the pavement. */
@@ -422,6 +497,11 @@ export interface TownRoad {
   id: string;
   lines: Pt[][];
   width_m: number;
+  /** Sidewalk widths on each side of the line, and any strip of ground between curb and sidewalk, metres. */
+  walk_left_m?: number | null;
+  walk_right_m?: number | null;
+  strip_left_m?: number | null;
+  strip_right_m?: number | null;
 }
 
 export interface TownPlaceInput {
@@ -495,8 +575,26 @@ export function placeTown(input: TownPlaceInput): TownPlaced {
       }
     }
     if (source !== "line") placed.set(road.id, { lines: parts, source, shift_m: shift });
+    const beside = (a?: number | null) => (a && a > 0 ? a : 0);
+    const reach =
+      road.width_m / 2 +
+      CURB_M +
+      Math.max(
+        beside(road.walk_left_m) + beside(road.strip_left_m),
+        beside(road.walk_right_m) + beside(road.strip_right_m),
+      );
     for (const l of parts)
-      drawn.push({ box: boxOf(l, road.width_m / 2 + MAX_MOVE_M), v: { line: l, width_m: road.width_m } });
+      drawn.push({
+        box: boxOf(l, reach + MAX_MOVE_M),
+        v: {
+          line: l,
+          width_m: road.width_m,
+          walk_left_m: beside(road.walk_left_m),
+          walk_right_m: beside(road.walk_right_m),
+          strip_left_m: beside(road.strip_left_m),
+          strip_right_m: beside(road.strip_right_m),
+        },
+      });
   }
   const things: TownPlaced["things"] = new Map();
   for (const t of input.things ?? []) {

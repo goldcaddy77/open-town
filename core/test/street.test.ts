@@ -131,10 +131,30 @@ test("the quality counts what stands on the pavement, what was moved and what wa
     walks: 0,
     without_street: 0,
     on_pavement: 0,
+    on_sidewalk: 0,
     moved: 3,
     left_out: 2,
     left_out_keys: ["a", "b"],
+    unwired: 0,
+    unwired_keys: [],
   });
+  // What stands on a sidewalk is counted beside what stands on the pavement; unwired houses are listed.
+  const walked = { ...paved, surface_m: 7.8, walk_left_m: 1.8 };
+  expect(
+    streetQuality(
+      [],
+      [walked],
+      {
+        points: [
+          [0, 5],
+          [10, 2],
+          [20, 9],
+        ],
+        placed: { moved: 0, left_out_keys: [] },
+      },
+      ["h1"],
+    ),
+  ).toMatchObject({ on_pavement: 1, on_sidewalk: 1, unwired: 1, unwired_keys: ["h1"] });
 });
 
 test("an apron follows the road: longer when the road moves away, shorter when it comes nearer", () => {

@@ -181,6 +181,12 @@ export function dropSettings(raw: unknown): DropSettings {
   };
 }
 
+/** A triangle in local metres: east, north, up. */
+export type Tri = [[number, number, number], [number, number, number], [number, number, number]];
+
+/** A wire's end must lie this near something that is drawn, metres. */
+export const END_REACH_M = 1;
+
 export interface DropBuilding {
   stable_key: string;
   /** Exterior ring in local metres (east, north). */
@@ -189,6 +195,80 @@ export interface DropBuilding {
   eave_h_m: number;
   /** Where the house description puts its `service attach` fixture, when it has one. */
   attach?: { at: Pt; h_m: number } | null;
+  /** The triangles of the building's finished model, when it has one (empty when none could be read). What is drawn is then the model. */
+  model?: readonly Tri[] | null;
+}
+
+type V3 = [number, number, number];
+const sub = (a: V3, b: V3): V3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a: V3, b: V3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: V3, b: V3): V3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+
+/** The point of a triangle nearest `p`. */
+export function nearestOnTriangle(t: Tri, p: V3): V3 {
+  const [a, b, c] = t;
+  const ab = sub(b, a);
+  const ac = sub(c, a);
+  const ap = sub(p, a);
+  const d1 = dot(ab, ap);
+  const d2 = dot(ac, ap);
+  if (d1 <= 0 && d2 <= 0) return a;
+  const bp = sub(p, b);
+  const d3 = dot(ab, bp);
+  const d4 = dot(ac, bp);
+  if (d3 >= 0 && d4 <= d3) return b;
+  const at = (u: V3, k: number, v: V3): V3 => [u[0] + v[0] * k, u[1] + v[1] * k, u[2] + v[2] * k];
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(a, d1 / (d1 - d3), ab);
+  const cp = sub(p, c);
+  const d5 = dot(ab, cp);
+  const d6 = dot(ac, cp);
+  if (d6 >= 0 && d5 <= d6) return c;
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(a, d2 / (d2 - d6), ac);
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return at(b, (d4 - d3) / (d4 - d3 + (d5 - d6)), sub(c, b));
+  const den = 1 / (va + vb + vc);
+  return at(at(a, vb * den, ab), vc * den, ac);
+}
+
+/**
+ * The point of a finished model's own wall or eave nearest where the wire would come from: walls (steep
+ * triangles) first, any triangle when it has no wall. `from` is the pole (east, north) and the height the old end
+ * had. Null when the model has no triangle.
+ */
+export function endOnModel(tris: readonly Tri[], from: Pt, h_m: number): { at: Pt; h_m: number } | null {
+  const steep = tris.filter(([a, b, c]) => {
+    const n = cross(sub(b, a), sub(c, a));
+    const len = Math.hypot(n[0], n[1], n[2]);
+    return len > 1e-9 && Math.abs(n[2]) / len < 0.5;
+  });
+  const q: V3 = [from[0], from[1], h_m];
+  const nearest = (from: readonly Tri[]) => {
+    let best: { p: V3; d: number } | null = null;
+    for (const t of from) {
+      const p = nearestOnTriangle(t, q);
+      // A wire does not end underground.
+      if (p[2] < 0.5) continue;
+      const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+      if (!best || d < best.d) best = { p, d };
+    }
+    return best;
+  };
+  const best = (steep.length ? nearest(steep) : null) ?? nearest(tris);
+  return best ? { at: [best.p[0], best.p[1]], h_m: best.p[2] } : null;
+}
+
+/** True when a point (east, north, up) lies within `END_REACH_M` of a triangle. */
+function nearTriangles(tris: readonly Tri[], at: Pt, h: number): boolean {
+  return tris.some((t) => {
+    const p = nearestOnTriangle(t, [at[0], at[1], h]);
+    return Math.hypot(p[0] - at[0], p[1] - at[1], p[2] - h) <= END_REACH_M;
+  });
 }
 
 /** The ring corner nearest a point: the street-side corner when the point is a pole on the street. */
@@ -205,43 +285,68 @@ function nearestCorner(ring: [number, number][], to: Pt): Pt | null {
   return best;
 }
 
+export interface Drops {
+  spans: Map<string, Record<string, Span>>;
+  /** Buildings with a pole to serve them but no point within reach of what is drawn: no wire is drawn, they are listed. */
+  unwired: string[];
+}
+
 /**
- * One service drop per building, from the nearest utility pole to the house's `service attach` fixture, else
- * to the corner of the footprint nearest that pole, just under the eave. Entry key
- * `building:<building key>:service_drop`, so a seen span (or a `null`) under the same key replaces it.
+ * One service drop per building, from the nearest utility pole. It ends on what is drawn: a point on the finished
+ * model's own wall or eave when the building has one, else the house's `service attach` fixture, else the corner
+ * of the footprint nearest that pole, just under the eave. A house whose finished model gives no point within
+ * `END_REACH_M` of a drawn triangle gets no wire and is listed. Entry key `building:<building key>:service_drop`,
+ * so a seen span (or a `null`) under the same key replaces it.
  */
-export function estimateDrops(
+export function planDrops(
   poles: WirePole[],
   buildings: DropBuilding[],
   settings: WireSettings,
   drop: DropSettings,
   toGeo: (p: Pt) => [number, number],
-): Map<string, Record<string, Span>> {
-  const out = new Map<string, Record<string, Span>>();
+): Drops {
+  const spans = new Map<string, Record<string, Span>>();
+  const unwired: string[] = [];
   const carriers = poles.filter(carriesWires);
-  if (!carriers.length) return out;
+  if (!carriers.length) return { spans, unwired };
   for (const b of buildings) {
     // Each pole with the end it would serve; the shortest drop wins, whatever vertex the ring starts at.
     let pole: WirePole | null = null;
     let end: Pt | null = null;
+    let endH = 0;
     let pd = Infinity;
     for (const p of carriers) {
-      const e = b.attach ? b.attach.at : nearestCorner(b.ring, p.at);
+      let e: Pt | null;
+      let h: number;
+      const top = num(p.values["pole.height_m"]) ?? settings.default_pole_height_m;
+      const model = b.model ? endOnModel(b.model, p.at, Math.max(0.5, top - drop.below_top_m)) : null;
+      if (model) {
+        e = model.at;
+        h = model.h_m;
+      } else {
+        e = b.attach ? b.attach.at : nearestCorner(b.ring, p.at);
+        h = b.attach ? b.attach.h_m : b.eave_h_m - drop.below_eave_m;
+        // The finished model is what is drawn: a point that is not near it ends in the air.
+        if (e && b.model && !nearTriangles(b.model, e, h)) e = null;
+      }
       if (!e) continue;
       const d = Math.hypot(p.at[0] - e[0], p.at[1] - e[1]);
       if (d < pd || (d === pd && pole && p.entity_id < pole.entity_id)) {
         pd = d;
         pole = p;
         end = e;
+        endH = h;
       }
     }
-    if (!pole || !end) continue;
-    const endH = b.attach ? b.attach.h_m : b.eave_h_m - drop.below_eave_m;
+    if (!pole || !end) {
+      if (b.model) unwired.push(b.stable_key);
+      continue;
+    }
     const len = Math.hypot(end[0] - pole.at[0], end[1] - pole.at[1]);
     if (len > drop.max_m || len < 1e-6) continue;
     const top = num(pole.values["pole.height_m"]) ?? settings.default_pole_height_m;
-    const spans = out.get(pole.entity_id) ?? {};
-    spans[`building:${b.stable_key}:service_drop`] = {
+    const own = spans.get(pole.entity_id) ?? {};
+    own[`building:${b.stable_key}:service_drop`] = {
       to: toGeo(end),
       from_h_m: r2(Math.max(0.5, top - drop.below_top_m)),
       to_h_m: r2(Math.max(0.5, endH)),
@@ -249,7 +354,17 @@ export function estimateDrops(
       kind: "service_drop",
       n: 1,
     };
-    out.set(pole.entity_id, spans);
+    spans.set(pole.entity_id, own);
   }
-  return out;
+  return { spans, unwired: unwired.sort() };
+}
+
+export function estimateDrops(
+  poles: WirePole[],
+  buildings: DropBuilding[],
+  settings: WireSettings,
+  drop: DropSettings,
+  toGeo: (p: Pt) => [number, number],
+): Map<string, Record<string, Span>> {
+  return planDrops(poles, buildings, settings, drop, toGeo).spans;
 }
