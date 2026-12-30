@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
@@ -59,7 +59,10 @@
     { "key": "road.surface_width_m", "type": "number", "unit": "m", "label": "Road width" },
     { "key": "road.row_width_m", "type": "number", "unit": "m", "label": "Right of way" },
     { "key": "road.sidewalk_left_m", "type": "number", "unit": "m", "label": "Left sidewalk" },
-    { "key": "road.sidewalk_right_m", "type": "number", "unit": "m", "label": "Right sidewalk" }
+    { "key": "road.sidewalk_right_m", "type": "number", "unit": "m", "label": "Right sidewalk" },
+    { "key": "road.bridge", "type": "boolean", "label": "Bridge" },
+    { "key": "road.layer", "type": "integer", "label": "Layer (above ground is over)" },
+    { "key": "road.crown_m", "type": "number", "unit": "m", "label": "Crown" }
   ],
   "settings": {
     "publish.chunk_size_m": 200,

@@ -1,6 +1,23 @@
 // The ground: one height function, lowered by local cuts. See docs/ground.md.
 // Pure geometry, no three.js: the viewer turns the arrays into meshes.
+import type { Way } from "./way";
+
 export type Pt = readonly [number, number];
+
+/**
+ * The land round a finished house model: the ground is the model's own ground line `h` under its hull, and blends
+ * back to the scan over `blend_m` beyond it, so the model's walls, drive and walks are not buried or left standing in air.
+ */
+export interface Lot {
+  /** Convex outline of what the model covers, metres east/north. */
+  polygon: readonly Pt[];
+  /** The height the model stands at. */
+  h: number;
+  blend_m?: number;
+}
+
+/** How far a lot's ground line blends back to the scan, metres. */
+export const LOT_BLEND_M = 3;
 
 export interface Cut {
   /** Convex outline, metres east/north, either winding. */
@@ -150,19 +167,140 @@ export interface SharedSides {
 
 const SIDE_EPS = 1e-9;
 
+/** Distance from a point to a segment. */
+export function segDistance(p: Pt, a: Pt, b: Pt): number {
+  const [dx, dn] = [b[0] - a[0], b[1] - a[1]];
+  const len2 = dx * dx + dn * dn;
+  const t = len2 === 0 ? 0 : Math.min(1, Math.max(0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dn) / len2));
+  return Math.hypot(p[0] - a[0] - dx * t, p[1] - a[1] - dn * t);
+}
+
+/**
+ * Several things pull the land to their own heights, each with a weight from 0 to 1. Where one holds it fully (1) the
+ * land is its height (the lowest of them for `lowest`, else their mean); short of that the targets are mixed by
+ * `w / (1 - w)` and applied with the strongest weight, so the land has no step where one weight passes another.
+ */
+class Mix {
+  private num = 0;
+  private den = 0;
+  private maxW = 0;
+  private full = 0;
+  private fullSum = 0;
+  private fullMin = Number.POSITIVE_INFINITY;
+  private lowest = false;
+
+  add(w: number, target: number, lowest: boolean) {
+    this.lowest = lowest;
+    if (w >= 1) {
+      this.full++;
+      this.fullSum += target;
+      this.fullMin = Math.min(this.fullMin, target);
+      return;
+    }
+    if (w <= 0) return;
+    const u = w / (1 - w);
+    this.num += u * target;
+    this.den += u;
+    this.maxW = Math.max(this.maxW, w);
+  }
+
+  over(h: number): number {
+    if (this.full) return this.lowest ? this.fullMin : this.fullSum / this.full;
+    if (!this.den) return h;
+    return h + (this.num / this.den - h) * this.maxW;
+  }
+}
+
+/** Whether a point is inside a ring already wound counter-clockwise (the edges' left side, borders count). */
+function insideCcw(q: readonly Pt[], e: number, n: number): boolean {
+  for (let i = 0; i < q.length; i++) if (cross(pt(q, i), pt(q, i + 1), [e, n]) < 0) return false;
+  return true;
+}
+
+const boxOf = (poly: readonly Pt[], pad = 0): { lo: Pt; hi: Pt } => ({
+  lo: [Math.min(...poly.map((p) => p[0])) - pad, Math.min(...poly.map((p) => p[1])) - pad],
+  hi: [Math.max(...poly.map((p) => p[0])) + pad, Math.max(...poly.map((p) => p[1])) + pad],
+});
+
 export class Ground {
   readonly cuts: Cut[];
+  readonly ways: readonly Way[];
+  readonly lots: readonly (Lot & { ring: Pt[]; lo: Pt; hi: Pt })[];
   private readonly base: Base;
   private collide: Wall[] | null = null;
   private collideCuts = -1;
+  private boxes: { lo: Pt; hi: Pt }[] | null = null;
+  private boxesCuts = -1;
+  private holes: { poly: Pt[]; lo: Pt; hi: Pt }[] | null = null;
 
-  constructor(opts: { base?: Base; cuts?: Cut[] } = {}) {
+  constructor(opts: { base?: Base; cuts?: Cut[]; ways?: readonly Way[]; lots?: readonly Lot[] } = {}) {
     this.base = opts.base ?? flat;
     this.cuts = opts.cuts ?? [];
+    this.ways = opts.ways ?? [];
+    this.lots = (opts.lots ?? []).map((l) => {
+      const ring = ccw(l.polygon);
+      return { ...l, ring, ...boxOf(ring, l.blend_m ?? LOT_BLEND_M) };
+    });
   }
 
+  /** The scan itself: no cut, no way, no lot. */
   baseHeight(e: number, n: number): number {
     return this.base(e, n);
+  }
+
+  /**
+   * The land before any cut: the scan, set to a model's ground line round a finished house, then lowered under
+   * roads, curbs and sidewalks (which win where they meet a lot) and blended back. Every distance level and the
+   * walker see this one function.
+   */
+  landHeight(e: number, n: number): number {
+    let h = this.base(e, n);
+    if (this.lots.length) {
+      const mix = new Mix();
+      for (const l of this.lots) {
+        if (e < l.lo[0] || e > l.hi[0] || n < l.lo[1] || n > l.hi[1] || l.ring.length < 3) continue;
+        const blend = l.blend_m ?? LOT_BLEND_M;
+        let d = 0;
+        if (!insideCcw(l.ring, e, n)) {
+          d = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < l.ring.length; i++)
+            d = Math.min(d, segDistance([e, n], pt(l.ring, i), pt(l.ring, i + 1)));
+        }
+        if (d === 0) mix.add(1, l.h, false);
+        else if (d < blend) mix.add(1 - d / blend, l.h, false);
+      }
+      h = mix.over(h);
+    }
+    if (this.ways.length) {
+      const mix = new Mix();
+      for (const way of this.ways) {
+        const s = way.sample(e, n);
+        if (s) mix.add(s.w, s.target, true);
+      }
+      h = mix.over(h);
+    }
+    return h;
+  }
+
+  /** Whether anything shapes the land in a square: a cut, a way or a lot, so it is not a plain piece of the scan. */
+  touches(min: Pt, max: Pt): boolean {
+    if (!this.boxes || this.boxesCuts !== this.cuts.length) {
+      this.boxes = this.cuts.map((c) => boxOf(c.polygon));
+      this.boxesCuts = this.cuts.length;
+    }
+    const hit = (b: { lo: Pt; hi: Pt }) =>
+      !(max[0] < b.lo[0] || min[0] > b.hi[0] || max[1] < b.lo[1] || min[1] > b.hi[1]);
+    return this.boxes.some(hit) || this.ways.some((w) => w.touches(min, max)) || this.lots.some(hit);
+  }
+
+  /** The outlines the ground is left open under (every way's strip) that reach a square. */
+  private holesIn(min: Pt, max: Pt): Pt[][] {
+    if (!this.ways.length) return [];
+    if (!this.holes)
+      this.holes = this.ways.flatMap((w) => w.footprint().map((poly) => ({ poly, ...boxOf(poly) })));
+    return this.holes
+      .filter((h) => !(max[0] < h.lo[0] || min[0] > h.hi[0] || max[1] < h.lo[1] || min[1] > h.hi[1]))
+      .map((h) => h.poly);
   }
 
   /** How far the cut's floor is below the base at a point on its axis (0 at the street end). */
@@ -175,9 +313,10 @@ export class Ground {
   }
 
   height(e: number, n: number): number {
-    let h = this.base(e, n);
+    const land = this.landHeight(e, n);
+    let h = land;
     for (const c of this.cuts) {
-      if (insidePolygon(c.polygon, e, n)) h = Math.min(h, this.base(e, n) - this.depth(c, e, n));
+      if (insidePolygon(c.polygon, e, n)) h = Math.min(h, land - this.depth(c, e, n));
     }
     return h;
   }
@@ -304,13 +443,13 @@ export class Ground {
         let k = 0;
         while (k + 2 < sd.along.length && sd.along[k + 1]! <= t) k++;
         const [t0, t1] = [sd.along[k]!, sd.along[k + 1]!];
-        if (Math.abs(t - t0) < SIDE_EPS) return this.base(...at(sd, t0));
-        if (Math.abs(t - t1) < SIDE_EPS) return this.base(...at(sd, t1));
+        if (Math.abs(t - t0) < SIDE_EPS) return this.landHeight(...at(sd, t0));
+        if (Math.abs(t - t1) < SIDE_EPS) return this.landHeight(...at(sd, t1));
         const f = (t - t0) / (t1 - t0);
-        const [h0, h1] = [this.base(...at(sd, t0)), this.base(...at(sd, t1))];
+        const [h0, h1] = [this.landHeight(...at(sd, t0)), this.landHeight(...at(sd, t1))];
         return h0 + (h1 - h0) * f;
       }
-      return this.base(p[0], p[1]);
+      return this.landHeight(p[0], p[1]);
     };
     const at = (sd: { fixed: number; line: number }, t: number): Pt =>
       sd.fixed === 0 ? [sd.line, t] : [t, sd.line];
@@ -340,6 +479,12 @@ export class Ground {
       lo: [Math.min(...c.polygon.map((p) => p[0])), Math.min(...c.polygon.map((p) => p[1]))] as Pt,
       hi: [Math.max(...c.polygon.map((p) => p[0])), Math.max(...c.polygon.map((p) => p[1]))] as Pt,
     }));
+    const holes = this.holesIn(min, max);
+    const holeBoxes = holes.map((poly) => ({ poly, ...boxOf(poly) }));
+    const holesHere = (e0: number, n0: number, e1: number, n1: number) =>
+      holeBoxes
+        .filter((h) => !(e1 < h.lo[0] || e0 > h.hi[0] || n1 < h.lo[1] || n0 > h.hi[1]))
+        .map((h) => h.poly);
     for (let i = 0; i < nx; i++) {
       for (let j = 0; j < ny; j++) {
         const e0 = min[0] + ((max[0] - min[0]) * i) / nx;
@@ -371,6 +516,9 @@ export class Ground {
             }
           pieces = pieces.flatMap((t) => subtractConvex(t, c.polygon).outside);
         }
+        // Under a road, curb or sidewalk the ground is left open: the strip is drawn there, and no coarse triangle can lie above it.
+        for (const hole of holesHere(e0, n0, e1, n1))
+          pieces = pieces.flatMap((t) => subtractConvex(t, hole).outside);
         for (const t of pieces) emit(ground, t, top);
       }
     }

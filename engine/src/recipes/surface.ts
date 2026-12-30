@@ -3,6 +3,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { planDriveway, triangulate } from "../driveway";
+import { polygonArea } from "../ground";
 import { type Built, defineRecipe, type RecipeContext, ringsOf } from "./types";
 
 /** Paving sits this far above the ground so it never fights it, metres. */
@@ -47,16 +48,37 @@ function split(t: readonly [P, P, P], ground: (e: number, n: number) => number):
   ].flatMap((x) => split(x as [P, P, P], ground));
 }
 
-/** Flat triangle list [e, h, -n] for one outline; on sloping ground the triangles are cut to follow it. */
+/** An outline bigger than this is a body of water, not paving, whatever the layer says, square metres. */
+export const LEVEL_AREA_M2 = 2000;
+
+/** The height of a level body: a low quantile of the ground along its shore, so one stray low vertex does not sink it. */
+function shoreLevel(ring: readonly P[], ground: (e: number, n: number) => number): number {
+  const h = ring.map((v) => ground(v[0], v[1])).sort((a, b) => a - b);
+  return h[Math.floor((h.length - 1) * 0.1)] ?? 0;
+}
+
+/**
+ * Flat triangle list [e, h, -n] for one outline; on sloping ground the triangles are cut to follow it.
+ * A `level` outline (water) is not cut: its triangles are the outline's own, all at the one height of its low
+ * shore, so a pond of any size is a few triangles and lies level.
+ */
 export function surfaceTriangles(
   ring: readonly [number, number][],
   ground: (e: number, n: number) => number,
+  level = false,
 ) {
   const pos: number[] = [];
   const q = planDriveway(ring, {}).ring;
-  for (const t of triangulate(q))
-    for (const piece of split([q[t[0]]!, q[t[1]]!, q[t[2]]!], ground))
+  const flatAt = level ? shoreLevel(q, ground) : 0;
+  for (const t of triangulate(q)) {
+    const tri = [q[t[0]]!, q[t[1]]!, q[t[2]]!] as const;
+    if (level) {
+      for (const v of tri) pos.push(v[0], flatAt + SURFACE_LIFT_M, -v[1]);
+      continue;
+    }
+    for (const piece of split(tri, ground))
       for (const v of piece) pos.push(v[0], ground(v[0], v[1]) + SURFACE_LIFT_M, -v[1]);
+  }
   return pos;
 }
 
@@ -73,8 +95,10 @@ export const surface = defineRecipe({
           garage_drop_m: f.properties["driveway.garage_drop_m"],
         });
         if (plan.cut) continue;
-        const tri = surfaceTriangles(ring, ctx.groundHeight);
-        pos.push(...tri);
+        const level = spec.level === true || (spec.level !== false && polygonArea(ring) > LEVEL_AREA_M2);
+        const tri = surfaceTriangles(ring, ctx.groundHeight, level);
+        // A loop, not `push(...tri)`: a spread of a long list overflows the call stack.
+        for (const v of tri) pos.push(v);
         for (let k = 0; k < tri.length / 9; k++) owners.push(i);
       }
     });

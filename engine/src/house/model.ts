@@ -12,7 +12,7 @@ import {
 } from "@opentown/contracts";
 import * as THREE from "three";
 import type { PickedPart } from "../feature";
-import { type Cut, insidePolygon, type Pt } from "../ground";
+import { type Cut, insidePolygon, type Lot, type Pt } from "../ground";
 import { pointOf, ringsOf } from "../recipes/types";
 import { patternMaterial, patternSize } from "./model-finishes";
 import { partSentence } from "./words";
@@ -98,6 +98,54 @@ export function modelDrive(spec: HouseModel, frame: Projector): { cut: Cut; ring
     cut: { polygon: outline(z[1]), from: at(mid, z[1]), to: at(mid, z[0]), sill_m: -drop_m, lined: true },
     ring: outline(z[1] + spec.drive.apron_m + TO_CURB_M),
   };
+}
+
+/** The model's walls and drive stand on this part of it: vertices up to this height set its lot's outline, metres. */
+const LOT_ABOVE_M = 0.5;
+
+/** The convex hull of points, counter-clockwise. */
+function hull(points: Pt[]): Pt[] {
+  const p = [...points].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (p.length < 3) return p;
+  const cross = (o: Pt, a: Pt, b: Pt) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const chain = (list: Pt[]) => {
+    const out: Pt[] = [];
+    for (const v of list) {
+      while (out.length >= 2 && cross(out[out.length - 2]!, out[out.length - 1]!, v) <= 0) out.pop();
+      out.push(v);
+    }
+    out.pop();
+    return out;
+  };
+  return [...chain(p), ...chain(p.reverse())];
+}
+
+/**
+ * The land a finished model brings with it. It stands at the height that fits its drive and front walk to the
+ * street: the ground at the street end of its apron (at its front-most ground point with no drive), not the height of its origin
+ * point. Under its walls, drive and walks the ground is that height, and it blends back to the scan within 3 m.
+ */
+export function modelLot(model: LoadedModel, frame: Projector, base: (e: number, n: number) => number): Lot {
+  const { spec } = model;
+  const at = modelPoint(spec, frame);
+  const points: Pt[] = [];
+  // The front-most point of the model on the ground, in its own frame: where its front walk meets the street with no drive.
+  let front: [number, number] = [0, 0];
+  let frontZ = Number.NEGATIVE_INFINITY;
+  for (const m of model.meshes)
+    for (let i = 0; i + 2 < m.pos.length; i += 3)
+      if (m.pos[i + 1]! <= LOT_ABOVE_M) {
+        points.push(at(m.pos[i]!, m.pos[i + 2]!));
+        if (m.pos[i + 2]! > frontZ) [front, frontZ] = [[m.pos[i]!, m.pos[i + 2]!], m.pos[i + 2]!];
+      }
+  const d = spec.drive;
+  let h: number;
+  if (d) {
+    const street = d.z[1] + d.apron_m;
+    for (const x of d.x) points.push(at(x, d.z[0]), at(x, street));
+    h = base(...at((d.x[0] + d.x[1]) / 2, street));
+  } else h = base(...at(...front));
+  return { polygon: hull(points), h };
 }
 
 /** Whether a feature of the town is something a model already draws: its drive, or one of its trees. */

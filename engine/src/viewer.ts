@@ -13,7 +13,14 @@ import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
 import { heightfield } from "./heightfield";
-import { forgetUndrawn, type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
+import {
+  forgetUndrawn,
+  type LoadedModel,
+  modelDoubles,
+  modelDrive,
+  modelLot,
+  readModel,
+} from "./house/model";
 import { createInput, TAP_MS, TAP_PX } from "./input";
 import { inspectFeature } from "./inspect";
 import { mayRedraw, resolveMoment, SHADOW_BOX_M, shadowBoxCentre, shadowMapSize } from "./lighting";
@@ -21,6 +28,7 @@ import { type LoadedArea, loadTown } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
 import { HouseLevels } from "./recipes/house-levels";
+import { CROWN_M, roadWays } from "./recipes/ribbon";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { attachBackdrop } from "./render/backdrop";
@@ -43,6 +51,7 @@ import {
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { applyPose, createReporter, lazy } from "./view-report";
+import { WAY_SINK_M, type Way } from "./way";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
 const SHADOW_RADIUS = 1.5;
@@ -365,8 +374,28 @@ export async function createViewer(opts: ViewerOptions) {
     );
   // A town with ground heights stands on them; one with none is flat, as it always was.
   const field = loaded.ground.length ? heightfield(loaded.ground, manifest.chunk_size_m) : null;
+  // The ground gives way to what is built on it: roads take their own smooth heights, and a finished model brings its lot.
+  const roadWayMap = new Map<string, Way>();
+  if (field)
+    for (const l of manifest.layers)
+      if (l.render?.recipe === "ribbon")
+        for (const [k, w] of roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, field, CROWN_M))
+          roadWayMap.set(k, w);
+  // A model stands to the street as it is drawn: where its front lies on a way, the way's surface, else the scan.
+  const standAt = (e: number, n: number) => {
+    for (const w of roadWayMap.values()) {
+      const s = w.sample(e, n);
+      if (s && s.w >= 1) return s.target + WAY_SINK_M;
+    }
+    return field ? field(e, n) : 0;
+  };
+  const lots = field
+    ? [...models.entries()].map(([id, m]) => [id, modelLot(m, frame, standAt)] as const)
+    : [];
   const groundModel = new Ground({
     ...(field ? { base: field } : {}),
+    ways: [...roadWayMap.values()],
+    lots: lots.map(([, l]) => l),
     cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
   });
   // The light looks at the ground under the middle of the area, not at the datum.
@@ -436,7 +465,9 @@ export async function createViewer(opts: ViewerOptions) {
     hash: fnv,
     lowPower,
     groundHeight: (e: number, n: number) => groundModel.height(e, n),
-    baseHeight: (e: number, n: number) => groundModel.baseHeight(e, n),
+    baseHeight: (e: number, n: number) => groundModel.landHeight(e, n),
+    ways: roadWayMap,
+    modelStands: new Map(lots.map(([id, l]) => [id, l.h])),
     driveways: [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)],
     models,
   };
