@@ -157,16 +157,23 @@ test("a house drawn from a finished model does not call its door and walk estima
   } as unknown as ReleaseManifest;
   const layer = { key: "structures", title: "Buildings", inspect: { title: "House", rows: [] } };
   const notes = (extra: object) =>
-    inspectFeature(manifest, layer as never, {
-      type: "Feature",
-      geometry: { type: "Point", coordinates: [0, 0] },
-      properties: {
-        _id: "e1",
-        _kind: "building",
-        _p: { "door.positions": ["estimated", "low", null], "front_walk.paths": ["estimated", "low", null] },
-        ...extra,
-      },
-    } as unknown as ChunkFeature).notes;
+    inspectFeature(
+      manifest,
+      layer as never,
+      {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [0, 0] },
+        properties: {
+          _id: "e1",
+          _kind: "building",
+          _p: {
+            "door.positions": ["estimated", "low", null],
+            "front_walk.paths": ["estimated", "low", null],
+          },
+          ...extra,
+        },
+      } as unknown as ChunkFeature,
+    ).notes;
   expect(notes({})).toContain("Door and walk are estimated.");
   expect(notes({ "house.model": { v: 1 } })).not.toContain("Door and walk are estimated.");
 });

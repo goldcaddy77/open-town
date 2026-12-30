@@ -42,6 +42,62 @@ test("a claim is refused when its mesh is not a whole GLB, or names a finish it 
   expect(() => readModelClaim({ ...claim, finishes: { wall: finishes.wall } })).toThrow("back");
 });
 
+interface Doc {
+  scenes?: object[];
+  meshes: { primitives: { mode?: number; attributes: { NORMAL?: number } }[] }[];
+  materials: { name: string }[];
+  buffers: { byteLength: number; uri?: string }[];
+  images?: object[];
+  extensionsRequired?: string[];
+}
+/** The invented GLB with its description changed. */
+function withDoc(change: (doc: Doc) => void): string {
+  const view = new DataView(glb.buffer);
+  const length = view.getUint32(12, true);
+  const doc = JSON.parse(new TextDecoder().decode(glb.subarray(20, 20 + length)));
+  change(doc);
+  let json = JSON.stringify(doc);
+  while (json.length % 4) json += " ";
+  const rest = glb.subarray(20 + length);
+  const out = Buffer.alloc(20 + json.length + rest.length);
+  out.set(glb.subarray(0, 20));
+  out.writeUInt32LE(out.length, 8);
+  out.writeUInt32LE(json.length, 12);
+  out.write(json, 20);
+  out.set(rest, 20 + json.length);
+  return out.toString("base64");
+}
+
+test("a claim is refused when the page could not draw its mesh, or would fetch something for it", () => {
+  const refused: [(doc: Doc) => void, string][] = [
+    [(d) => (d.scenes = [{ nodes: [] }]), "empty"],
+    [(d) => delete d.scenes, "empty"],
+    [(d) => (d.meshes = d.meshes.map(() => ({ primitives: [] }))), "empty"],
+    [(d) => (d.meshes[0]!.primitives[0]!.mode = 1), "triangles"],
+    [(d) => delete d.meshes[0]!.primitives[0]!.attributes.NORMAL, "normals"],
+    [(d) => (d.extensionsRequired = ["KHR_draco_mesh_compression"]), "KHR_draco_mesh_compression"],
+    [(d) => (d.buffers[0]!.byteLength += 4), "whole GLB"],
+    [(d) => (d.buffers[0]!.uri = "https://example.invalid/x.bin"), "another file"],
+    [(d) => (d.images = [{ uri: "https://example.invalid/x.png" }]), "texture"],
+    [(d) => (d.materials[0]!.name = "constructor"), "constructor"],
+  ];
+  expect(() => readModelClaim({ ...claim, glb: withDoc(() => {}) })).not.toThrow();
+  for (const [change, reason] of refused)
+    expect(() => readModelClaim({ ...claim, glb: withDoc(change) })).toThrow(reason);
+  const seen = { ...finishes, wall: { ...finishes.wall, method: "seen" } };
+  expect(() => readModelClaim({ ...claim, finishes: seen })).toThrow();
+});
+
+test("a model that draws nothing is no model, so the building keeps its estimated shape", async () => {
+  const empty = Uint8Array.from(
+    Buffer.from(
+      withDoc((d) => (d.scenes = [{ nodes: [] }])),
+      "base64",
+    ),
+  );
+  await expect(readModel(spec, empty.buffer)).rejects.toThrow("draws nothing");
+});
+
 test("the front faces its bearing: +z runs that way, +x along the front", () => {
   const at = modelPoint(spec, frame);
   // Facing east: 5 m out of the front is 5 m east; along +x, seen from the street on the right hand, is north.

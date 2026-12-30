@@ -22,6 +22,9 @@ export interface LoadedArea {
 /** Waits between tries, about 20 seconds in all: a deploy reaches the host's servers a few seconds apart. */
 export const RETRY_WAITS_MS = [1000, 2000, 4000, 5000, 8000];
 
+/** Tries after the first for a house model's file, about 3 seconds in all. */
+const MODEL_RETRIES = 2;
+
 /** Thrown for a withdrawn town: an answer, not a failure, so it is never retried. */
 class Withdrawn extends Error {}
 
@@ -49,7 +52,7 @@ export async function loadTown(
   for (let attempt = 0; ; attempt++) {
     try {
       // Each retry starts again from live.json, so a pointer that moved in between is followed.
-      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, attempt >= waits.length);
+      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, waits, sleep);
     } catch (e) {
       if (e instanceof Withdrawn || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
@@ -63,7 +66,8 @@ async function loadOnce(
   areaSlug: string | null | undefined,
   fetcher: typeof fetch,
   reload: boolean,
-  last: boolean,
+  waits: number[],
+  sleep: (ms: number) => Promise<void>,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
@@ -97,15 +101,23 @@ async function loadOnce(
     [...layers.values()].flat().map(async (f) => {
       const raw = f.properties["house.model"];
       if (!raw) return;
-      try {
-        const spec = HouseModel.parse(raw);
-        const file = await getJson<{ glb: string }>(new URL(spec.mesh.url, base).href, fetcher, reload);
-        bytes += file.bytes;
-        models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
-      } catch (e) {
-        // Tried again with the town; at the last try the building keeps its estimated shape.
-        if (!last) throw e;
-        console.warn("a house model did not load", e);
+      // A model that cannot be had never fails the town or holds it back for long: its building keeps its
+      // estimated shape.
+      const parsed = HouseModel.safeParse(raw);
+      if (!parsed.success) return console.warn("a house model is not one this page can draw", parsed.error);
+      const spec = parsed.data;
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const url = new URL(spec.mesh.url, base).href;
+          const file = await getJson<{ glb: string }>(url, fetcher, reload || attempt > 0);
+          bytes += file.bytes;
+          models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
+          return;
+        } catch (e) {
+          if (attempt >= Math.min(MODEL_RETRIES, waits.length))
+            return console.warn("a house model did not load", e);
+          await sleep(waits[attempt]!);
+        }
       }
     }),
   );

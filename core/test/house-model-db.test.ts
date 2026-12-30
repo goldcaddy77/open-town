@@ -23,19 +23,22 @@ afterEach(async () => {
   await db?.drop();
   if (dir) rmSync(dir, { recursive: true, force: true });
   db = dir = undefined;
-});
+}, 60_000);
 
 const glb = Buffer.from(
   glbOf([{ finish: "wall", pos: [-2, 0, 0, 2, 0, 0, 2, 3, 0], nor: [0, 0, 1] }]),
 ).toString("base64");
 
-async function publish(finishes: object) {
+/** A corner of the building's outline in the invented town. */
+const CORNER = [174.7795638, -41.2906608];
+
+async function publish(finishes: object, at = CORNER) {
   db = await freshDatabase("house_model");
   dir = mkdtempSync(join(tmpdir(), "opentown-model-"));
   const pack = join(dir, "zz-models");
   cpSync(join(ROOT, "tests/fixtures/extra-packs/zz-houses"), pack, { recursive: true });
   const manifest = JSON.parse(readFileSync(join(pack, "pack.json"), "utf8"));
-  const value = { v: 1, at: [0, 0], front_bearing_deg: 0, finishes, glb };
+  const value = { v: 1, at, front_bearing_deg: 0, finishes, glb };
   writeFileSync(
     join(pack, "pack.json"),
     JSON.stringify({
@@ -76,4 +79,8 @@ test("a model's mesh is published once, beside the chunk that names it", async (
 
 test("a model that names a finish it does not describe stops the release", async () => {
   await expect(publish({ roof: wall })).rejects.toThrow("no known finish: wall");
+}, 60_000);
+
+test("a model that stands away from its building stops the release", async () => {
+  await expect(publish({ wall }, [CORNER[1]!, CORNER[0]!])).rejects.toThrow("m from the building's outline");
 }, 60_000);

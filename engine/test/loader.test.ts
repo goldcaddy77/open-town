@@ -102,4 +102,22 @@ describe("house models", () => {
     expect(r.models.size).toBe(0);
     expect(r.layers.get("buildings")).toHaveLength(1);
   });
+
+  test("a missing model holds the town back about 3 seconds, one this page cannot draw not at all", async () => {
+    const waited: number[] = [];
+    const count = async (ms: number) => void waited.push(ms);
+    await loadTown(BASE, "t", null, town(99), undefined, count);
+    expect(waited).toEqual([1000, 2000]);
+    waited.length = 0;
+    const later = { ...spec, finishes: { wall: { color: "#ffffff", pattern: "thatch", title: "Wall" } } };
+    const f = (async (url: string) => {
+      if (url.endsWith("live.json")) return json(pointer);
+      if (url.endsWith("m.json")) return json(manifest);
+      return json({ features: [{ properties: { _id: "b1", "house.model": later } }] });
+    }) as unknown as typeof fetch;
+    const r = await loadTown(BASE, "t", null, f, undefined, count);
+    expect(waited).toEqual([]);
+    expect(r.models.size).toBe(0);
+    expect(r.layers.get("buildings")).toHaveLength(1);
+  });
 });

@@ -120,6 +120,21 @@ export function attributionOf(sources: SourceRow[], forbidden: Set<string>) {
     }));
 }
 
+/** A house model stands on its building: its origin is this near a corner of the outline, metres. */
+const MODEL_REACH_M = 30;
+
+/** Metres from a longitude and latitude to the nearest corner of a feature's geometry. */
+function metresToOutline(at: [number, number], geometry: unknown, P: ReturnType<typeof projector>): number {
+  const [e, n] = P.toLocal(at[0], at[1], 0);
+  const nearest = (c: unknown): number => {
+    if (!Array.isArray(c)) return Number.POSITIVE_INFINITY;
+    if (typeof c[0] !== "number") return Math.min(Number.POSITIVE_INFINITY, ...c.map(nearest));
+    const p = P.toLocal(c[0], c[1], 0);
+    return Math.hypot(p[0] - e, p[1] - n);
+  };
+  return nearest((geometry as { coordinates?: unknown }).coordinates);
+}
+
 export async function publishTown(
   sql: Sql,
   townId: string,
@@ -409,6 +424,9 @@ export async function publishTown(
       if (!f.properties["house.model"]) continue;
       try {
         const { glb, ...rest } = readModelClaim(f.properties["house.model"]);
+        const away = metresToOutline(rest.at, f.geometry, P);
+        if (!(away <= MODEL_REACH_M))
+          throw new Error(`it stands ${Math.round(away)} m from the building's outline`);
         f.properties["house.model"] = { ...rest, mesh: await put({ glb }) };
       } catch (e) {
         throw new Error(`house.model of ${f.properties._id}: ${e instanceof Error ? e.message : e}`);

@@ -38,7 +38,8 @@ const Placed = z.object({
       pattern: z.enum(PATTERNS).default("plain"),
       /** What a tap calls it. */
       title: z.string().min(1),
-      method: z.enum(METHODS),
+      /** Not `seen`: that says who looked and when, which a claim of its own says. */
+      method: z.enum(METHODS).exclude(["seen"]),
     }),
   ),
   /** Surfaces behind this z were in no photo: a tap calls them estimated, whatever their finish says. */
@@ -81,25 +82,58 @@ export function bytesOfBase64(text: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-/** Reads a claim, and checks that the mesh is a GLB whose every material has a finish. Throws with the reason. */
+interface GlbDoc {
+  scene?: number;
+  scenes?: { nodes?: number[] }[];
+  nodes?: { mesh?: number; children?: number[] }[];
+  meshes?: { primitives: { material?: number; mode?: number; attributes: Record<string, number> }[] }[];
+  materials?: { name?: string }[];
+  images?: unknown[];
+  textures?: unknown[];
+  buffers?: { uri?: string; byteLength: number }[];
+  extensionsRequired?: string[];
+}
+/** What the page can read beyond plain glTF. */
+const GLB_EXTENSIONS = ["EXT_meshopt_compression", "KHR_mesh_quantization"];
+
+/** Reads a claim, and checks that the page can draw its mesh and every material has a finish. Throws with the reason. */
 export function readModelClaim(raw: unknown): HouseModelClaim {
   const model = HouseModelClaim.parse(raw);
   const bytes = bytesOfBase64(model.glb);
   const view = new DataView(bytes.buffer);
-  if (bytes.length < 20 || view.getUint32(0, true) !== 0x46546c67 || view.getUint32(8, true) !== bytes.length)
-    throw new Error("the mesh is not a whole GLB file");
-  const doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + view.getUint32(12, true)))) as {
-    materials?: { name?: string }[];
-    meshes?: { primitives: { material?: number }[] }[];
+  const whole = () => {
+    if (bytes.length < 28 || view.getUint32(0, true) !== 0x46546c67) return null;
+    if (view.getUint32(8, true) !== bytes.length) return null;
+    const json = view.getUint32(12, true);
+    if (28 + json > bytes.length || 28 + json + view.getUint32(20 + json, true) > bytes.length) return null;
+    const doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + json))) as GlbDoc;
+    return (doc.buffers?.[0]?.byteLength ?? 0) <= view.getUint32(20 + json, true) ? doc : null;
   };
-  for (const mesh of doc.meshes ?? [])
-    for (const p of mesh.primitives) {
-      const name = p.material === undefined ? undefined : doc.materials?.[p.material]?.name;
-      if (!name || !model.finishes[name])
-        throw new Error(`the mesh names no known finish: ${name ?? "none"}`);
+  const doc = whole();
+  if (!doc) throw new Error("the mesh is not a whole GLB file");
+  if (doc.images?.length || doc.textures?.length) throw new Error("the mesh carries a texture");
+  if (doc.buffers?.some((b) => b.uri !== undefined)) throw new Error("the mesh points at another file");
+  const unread = doc.extensionsRequired?.filter((x) => !GLB_EXTENSIONS.includes(x)) ?? [];
+  if (unread.length) throw new Error(`the mesh needs what the page cannot read: ${unread.join(", ")}`);
+  const drawn = new Set<number>();
+  const visit = (nodes: number[] = []) => {
+    for (const i of nodes) {
+      const node = doc.nodes?.[i];
+      if (node?.mesh !== undefined) drawn.add(node.mesh);
+      visit(node?.children);
     }
-  if (model.drive?.apron_m && !model.finishes[model.drive.finish])
+  };
+  visit(doc.scenes?.[doc.scene ?? 0]?.nodes);
+  const primitives = [...drawn].flatMap((i) => doc.meshes?.[i]?.primitives ?? []);
+  if (!primitives.length) throw new Error("the mesh is empty");
+  for (const p of primitives) {
+    const name = p.material === undefined ? undefined : doc.materials?.[p.material]?.name;
+    if (!name || !Object.hasOwn(model.finishes, name))
+      throw new Error(`the mesh names no known finish: ${name ?? "none"}`);
+    if ((p.mode ?? 4) !== 4 || p.attributes.POSITION === undefined || p.attributes.NORMAL === undefined)
+      throw new Error(`the mesh's ${name} is not triangles with positions and normals`);
+  }
+  if (model.drive?.apron_m && !Object.hasOwn(model.finishes, model.drive.finish))
     throw new Error(`the drive names no known finish: ${model.drive.finish}`);
-  if (!doc.meshes?.length) throw new Error("the mesh is empty");
   return model;
 }

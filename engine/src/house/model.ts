@@ -33,7 +33,7 @@ export async function readModel(spec: HouseModel, glb: ArrayBuffer): Promise<Loa
   scene.traverse((o) => {
     if (!(o instanceof THREE.Mesh)) return;
     const finish = (o.material as THREE.Material).name;
-    if (!spec.finishes[finish]) throw new Error(`a model's mesh has no finish ${finish}`);
+    if (!Object.hasOwn(spec.finishes, finish)) throw new Error(`a model's mesh has no finish ${finish}`);
     const P = o.geometry.getAttribute("position") as THREE.BufferAttribute;
     const N = o.geometry.getAttribute("normal") as THREE.BufferAttribute;
     const normalMatrix = new THREE.Matrix3().getNormalMatrix(o.matrixWorld);
@@ -52,6 +52,7 @@ export async function readModel(spec: HouseModel, glb: ArrayBuffer): Promise<Loa
     const index = o.geometry.index?.array ?? Uint32Array.from({ length: P.count }, (_, i) => i);
     meshes.push({ finish, pos, nor, index });
   });
+  if (!meshes.some((m) => m.index.length)) throw new Error("a model draws nothing");
   return { spec, meshes };
 }
 
