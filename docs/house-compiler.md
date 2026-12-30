@@ -40,8 +40,29 @@ closed). Beyond blocks, openings, porches, a fence and trees it can say:
 - steps with treads and a rail that follows them, walks, a garage under the house (`garages`: the door in a wall below
   the ground, the sloping drive, a retaining wall each side), picket fences with gates, hedges and round shrubs.
 
+- a second door paint (`finish: door2`) and glass in a door's leaf (`half`, `full`), so two homes in one building may
+  have different doors; dormers (gable, shed or hip, with their windows) and chimneys; a hip roof; a level landing
+  before the steps; a porch without a railing; the place of each house number (the description gives its text).
+- a house raised over its garage: `floor_m` up to 2.5 m, garage doors that rise above the ground as far as the first
+  floor, several `doors` on one drive (each its own size and paint, `garage2`), and a pent roof over them (`pents`);
+- a porch with a gable or a slope for a roof (`roof`), a lattice under it (`under`) and its opening on any edge
+  (`entry`); steps that begin at the porch's edge (`start`) and may go down along the wall (`toward`);
+- a window outside the storeys (`wall_windows`: an attic's in the gable end, a basement's in the foundation) and stone
+  or block walls standing in the yard (`yard_walls`), which step down by courses between two heights; a row of small
+  lights in a garage door (`lights`) or at the top of a door (`glass: top`); planting beds (a walk with `finish:
+  bed`); a house number out on a porch's post (`out`); twin windows with a post between them (`units`), a shutter's
+  own width (`shutter_w`), balusters on steps, gutters, siding that starts below the first floor (`siding_from_m`),
+  the wall round garage doors (`face`), a chain-link fence, mailboxes, meters and air conditioners (`fixtures`), and a
+  second leaf colour (`leaf2`). `tests/fixtures/houses/plan-raised-cottage.json` uses all of these.
+
+A description also says what nobody saw: `estimated` names finishes a tap must call estimated, and `seen_from_z`
+marks every surface behind it as in no photo.
+
 A description gives each finish a colour and a `pattern` (`clapboard`, `shake`, `shingle`, `louver`, `fieldstone`,
-`block`, `paver`, `asphalt` ...). Detail a plan cannot say yet is added to this format, never dropped.
+`block`, `brick`, `paver`, `asphalt` ...). Detail a plan cannot say yet is added to this format, never dropped.
+
+`bun core/scripts/check-made-pack.ts PACK_DIR` reads a pack the way publishing does and compiles every house in it as if
+it were approved, with no town and no database: a tool that writes packs runs it before anyone sees one.
 
 Nothing is dropped without an error: after drawing, `assertDrawn` (`compile.ts`) fails the build, naming the item,
 when a part the plan asks for has no triangle, when a finish it asks for is worn by none, or when a pattern is given
@@ -63,6 +84,12 @@ stands, and `approved`). Publishing (`core/src/publish/made.ts`) takes a buildin
 
 A description that is not approved is checked when read and set aside: it never replaces a finished file and is not
 drawn. Neither the plan nor the description reaches the release.
+
+A house with two pitched roofs can go over the far tier's 600 triangles. That limit is for tier files (`packHouse`);
+a finished model from a pack has only the near version, so it is not held to it.
+
+A plan that uses none of the newer values compiles to the same bytes as before they were added, but for a shrub under
+half a metre, now a low tuft, and the manifest beside the tier files, which lists every finish there is.
 
 ## Seen, packed, drawn
 
@@ -102,3 +129,12 @@ replaced for described houses (and nothing in it is deleted by this change):
 The bespoke box-and-quad drawing the first version of `engine/src/compiler/compile.ts` held (its own walls,
 siding strips, roofs, openings, porch, fence and tree drawing) is gone: it was deleted when Pascal's code was
 added to the repo.
+
+## Making and drawing one house by itself
+
+`bun engine/scripts/make-house.ts PLAN.json MADE.json OUT.json` checks a plan and a `house.description` and writes the
+finished `house.model`; `--schema` prints both formats as JSON Schema, and
+`--formats` prints them with their comments, which a model needs to know what each value means.
+
+`bun engine/scripts/house-shot.ts MODEL.json SHOTS.json OUT_DIR` draws a finished house model from given spots with the
+town's own model reader and materials, plain ground and daylight, no town and no database. `CHROME_PATH` names a Chrome.

@@ -1,0 +1,5 @@
+{"v":1,"plan":"raised-cottage","storey_m":2.6,"floor_m":1.3,"siding_from_m":0.6,"roof_pitch_deg":34,
+"finish":{"wall":"#5fb8c9","wall2":"#d98fb0","trim":"#f6f3ea","roof":"#5b4a43","door":"#c43fa0","foundation":"#7d7a74","garage":"#f0ede4","garage2":"#6b7f5e","block":"#a7a39a","stone":"#827a6e","walk":"#a5644e","drive":"#4d4d50","shutter":"#2f4a3a","fence":"#9a9d9e"},
+"pattern":{"wall":"shake","wall2":"clapboard","roof":"shingle","block":"block","stone":"fieldstone","walk":"paver","drive":"asphalt"},
+"trees":{"leaf":"#5d8a3f","leaf2":"#b4552d"},
+"numbers":{"number":"950"},"seen_from_z":-3.2}

@@ -1,0 +1,21 @@
+{"v":1,"id":"gable-front-two","blocks":[
+ {"id":"main","x":-5.5,"z":-6,"w":11,"d":12,"storeys":2,"roof":{"kind":"gable","ridge":"z","overhang":0.4},"base":"wall","upper":"wall","gable":"wall2","corner_trim":true,"eave_trim":true},
+ {"id":"ell","x":-3,"z":-9,"w":6,"d":3,"storeys":1,"roof":{"kind":"hip","ridge":"x","overhang":0.3},"base":"wall"}],
+"openings":[
+ {"id":"door-l","kind":"door","block":"main","side":"front","storey":0,"at":0.3,"w":0.95,"h":2.1,"panels":2,"casing":true,"finish":"door","glass":"half"},
+ {"id":"door-r","kind":"door","block":"main","side":"front","storey":0,"at":0.7,"w":0.95,"h":2.1,"panels":4,"casing":true,"finish":"door2"},
+ {"id":"g-m","kind":"window","block":"main","side":"front","storey":0,"at":0.5,"w":1.1,"h":1.4,"sill":0.8,"casing":true,"grid":{"cols":1,"rows":2}},
+ {"id":"u-l","kind":"window","block":"main","side":"front","storey":1,"at":0.25,"w":1.1,"h":1.4,"sill":0.8,"casing":true,"grid":{"cols":1,"rows":2},"shutters":"louvered"},
+ {"id":"u-r","kind":"window","block":"main","side":"front","storey":1,"at":0.75,"w":1.1,"h":1.4,"sill":0.8,"casing":true,"grid":{"cols":1,"rows":2},"shutters":"louvered"},
+ {"id":"l-1","kind":"window","block":"main","side":"left","storey":0,"at":0.3,"w":1.0,"h":1.4,"sill":0.8,"casing":true},
+ {"id":"l-2","kind":"window","block":"main","side":"left","storey":1,"at":0.7,"w":1.0,"h":1.4,"sill":0.8,"casing":true},
+ {"id":"r-1","kind":"window","block":"main","side":"right","storey":1,"at":0.4,"w":1.0,"h":1.4,"sill":0.8,"casing":true}],
+"porches":[{"id":"porch","block":"main","side":"front","from":0.08,"to":0.92,"depth":1.8,"posts":4,"railing":false}],
+"dormers":[
+ {"id":"dormer-l","block":"main","side":"left","at":0.6,"w":2.2,"h":1.3,"back":0.7,"roof":"shed","windows":2},
+ {"id":"dormer-r","block":"main","side":"right","at":0.5,"w":1.5,"h":1.3,"back":0.7,"roof":"gable","windows":1}],
+"chimneys":[{"id":"stack","block":"main","x":0.5,"z":0.35,"w":0.8,"d":0.6,"above":0.8}],
+"numbers":[{"id":"no-l","block":"main","side":"front","at":0.19,"y":2.0,"size":0.2},{"id":"no-r","block":"main","side":"front","at":0.81,"y":2.0,"size":0.2}],
+"steps":[{"id":"back-steps","block":"main","side":"right","at":0.8,"w":1.4,"rise":0.4,"treads":2,"out":0.6,"landing":1.2,"railing":true}],
+"walks":[{"id":"walk","from":[0,7.9],"to":[0,14],"w":1.2}],
+"yard":{"shrubs":[{"id":"shrub-l","x":-5.4,"z":7,"size":0.9}]}}

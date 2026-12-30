@@ -111,8 +111,8 @@ test("a plan that names a part or finish the format does not have is refused", (
   withKey.openings[0].awning = true;
   expect(() => readPlan(withKey)).toThrow(/awning/);
   const topKey = plan();
-  topKey.chimneys = [];
-  expect(() => readPlan(topKey)).toThrow(/chimneys/);
+  topKey.balconies = [];
+  expect(() => readPlan(topKey)).toThrow(/balconies/);
   const finish = plan();
   finish.blocks[0].base = "marble";
   expect(() => readPlan(finish)).toThrow();
@@ -167,7 +167,7 @@ test("a roof gable on a flat roof, a garage taller than its cut, or two garages 
   flat.cross_gables[0].block = "wing";
   expect(() => readPlan(flat)).toThrow(/no gable roof/);
   const tall = plan();
-  tall.garages[0].h = 2.3;
+  tall.garages[0].h = 2.7;
   expect(() => compileHouse(tall, desc())).toThrow(/taller than the cut/);
   const two = plan();
   two.garages.push({ ...two.garages[0], id: "garage-2", at: 0.8 });

@@ -1,0 +1,4 @@
+{"v":1,"plan":"gable-front-two","storey_m":2.8,"floor_m":0.4,"roof_pitch_deg":38,
+"finish":{"wall":"#a86fb0","wall2":"#e8d24a","trim":"#f3f1ea","roof":"#4c4d52","door":"#1fa3a8","door2":"#e07b2f","shutter":"#23303a","porch":"#8f8a80","chimney":"#8a4b3c"},
+"pattern":{"wall":"clapboard","wall2":"clapboard","roof":"shingle","chimney":"brick","shutter":"louver","walk":"paver"},
+"numbers":{"no-l":"901A","no-r":"901B"},"estimated":["foundation"],"seen_from_z":-6}

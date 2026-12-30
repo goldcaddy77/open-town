@@ -2,7 +2,7 @@
 // so the page keeps one way to draw a real house. The near version is written: what a walker close by sees, with
 // every part and finish the plan asks for. Pure and deterministic: the same plan and description give the same bytes.
 import type { HouseModelClaim, Method, Pattern } from "@opentown/contracts";
-import { compileHouse, garageDrive, type Palette } from "./compile";
+import { compileHouse, faceAt, garageDrive, type Palette } from "./compile";
 import { assertFinished, FINISHES, type FinishName, type Mesh, triangles } from "./mesh";
 import { tierMesh } from "./pack";
 import { readDescription, readPlan } from "./plan";
@@ -29,10 +29,22 @@ const TITLES: Record<FinishName, string> = {
   walk: "Walk",
   hedge: "Hedge and shrubs",
   drive: "Drive",
+  door2: "Door",
+  chimney: "Chimney",
+  garage2: "Garage door",
+  bed: "Planting bed",
+  metal: "Mailbox",
+  utility: "Meter or air conditioner",
+  leaf2: "Leaves",
 };
 
 /** The pattern a finish takes when the description names none. */
-const DEFAULT_PATTERN: Partial<Record<FinishName, Pattern>> = { glass: "glass", leaf: "leaf", hedge: "leaf" };
+const DEFAULT_PATTERN: Partial<Record<FinishName, Pattern>> = {
+  glass: "glass",
+  leaf: "leaf",
+  leaf2: "leaf",
+  hedge: "leaf",
+};
 
 /** One GLB: a material a finish, each with its triangles welded into an indexed primitive. */
 export function glbOfMesh(m: Mesh): { glb: Uint8Array; finishes: FinishName[] } {
@@ -174,13 +186,15 @@ export function compileModel(planRaw: unknown, descRaw: unknown, place: Place): 
   const { mesh, palette } = compileHouse(plan, d);
   assertFinished(mesh, plan.id);
   const { glb, finishes } = glbOfMesh(tierMesh(mesh, 0));
+  const unknown = d.estimated.filter((f) => !finishes.includes(f as FinishName));
+  if (unknown.length) throw new Error(`estimated names what nothing wears: ${unknown.join(", ")}`);
   const out: Record<string, HouseModelClaim["finishes"][string]> = {};
   for (const f of finishes)
     out[f] = {
       color: (palette as Palette)[f],
       pattern: d.pattern[f as keyof typeof d.pattern] ?? DEFAULT_PATTERN[f] ?? "plain",
       title: TITLES[f],
-      method: place.method,
+      method: d.estimated.includes(f) ? "estimated" : place.method,
     };
   const garage = plan.garages[0];
   const drive = garage && garageDrive(garage, plan);
@@ -191,7 +205,13 @@ export function compileModel(planRaw: unknown, descRaw: unknown, place: Place): 
     finishes: out,
     glb: base64(glb),
     trees: plan.yard.trees.map((t) => [t.x, t.z] as [number, number]),
-    marks: [],
+    marks: plan.numbers.map((n) => {
+      const b = plan.blocks.find((x) => x.id === n.block)!;
+      const face = Math.max(n.out, faceAt(plan, n.block, n.side, b.w, n.at * b.w, n.y - n.size / 2, n.size));
+      const at = [b.x + n.at * b.w, n.y, b.z + b.d + 0.03 + face].map((v) => Math.round(v * 1000) / 1000);
+      return { text: d.numbers[n.id]!, at: at as [number, number, number], size_m: n.size };
+    }),
+    ...(d.seen_from_z === undefined ? {} : { seen_from_z: d.seen_from_z }),
     ...(garage && drive
       ? { drive: { x: drive.x, z: drive.z, drop_m: garage.drop_m, apron_m: garage.apron_m, finish: "drive" } }
       : {}),

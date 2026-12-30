@@ -426,3 +426,10 @@ test("far walls are lit like near walls: only their foot and their eave are dark
     expect(brightest("wall.a")).toBe(255);
   }
 });
+
+test("every invented house the site shows by tier files is inside their limits", async () => {
+  const { houseNames } = await import("../../scripts/make-showcase");
+  expect(houseNames()).toContain("cottage");
+  for (const h of houseNames())
+    expect(() => packHouse(load(`plan-${h}.json`), load(`desc-${h}.json`), h)).not.toThrow();
+});
