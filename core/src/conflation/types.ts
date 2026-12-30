@@ -87,6 +87,8 @@ export interface ExistingEntity {
   size?: number;
   in_row?: boolean;
   coverage_area?: string;
+  /** Hidden under another entity of the same spot: reached by its own source's alias, never by a spatial match. */
+  suppressed?: boolean;
   claims?: ExistingClaim[];
 }
 

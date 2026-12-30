@@ -790,3 +790,11 @@ test("of trees within 1 m only one is drawn: more facts first, then the lower id
     ]),
   ).toEqual([]);
 });
+
+test("a record from another source never lands on a hidden duplicate of a spot", () => {
+  // Two entities of one source share a spot; the hidden one is the one nearer to the incoming record.
+  const shown = ent("z-shown", { geom: { type: "point", x: 0, y: 0 } });
+  const hidden = ent("a-hidden", { geom: { type: "point", x: 0.4, y: 0 }, suppressed: true });
+  const r = conflate([tree("scan", "S1", 0.5, 0, { tree_authority: "refiner" })], [hidden, shown]);
+  expect(r.matches.map((m) => m.entity_id)).toEqual(["z-shown"]);
+});

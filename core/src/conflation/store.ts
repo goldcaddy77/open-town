@@ -120,22 +120,20 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
   const asOf = job.asOf ?? job.claimsAsOf ?? today;
 
   // What the town showed before this version came in. A row from before intervals counts only while
-  // its own version is the active one, and this version already is: so the pack's previous version is
-  // read as standing too, or every tree it wrote would look absent and be written again.
-  const [prev] = await sql<{ id: string }[]>`
-    SELECT v.id FROM pack_versions v
-    WHERE v.pack_id = ${job.packId}::uuid AND v.id <> ${job.versionId}::uuid AND v.status <> 'revoked'
-      AND v.installed_at <= (SELECT installed_at FROM pack_versions WHERE id = ${job.versionId}::uuid)
-    ORDER BY v.installed_at DESC, v.id LIMIT 1`;
-  const prevId = prev?.id ?? null;
+  // its own version is the pack's active one, and the version being ingested already is: so for each
+  // pack whose active version has not finished ingesting here, the version it last finished is read as
+  // standing too, or every tree it wrote would look absent and be written again.
+  const standingBefore = (r: string, tp: string) => sql`(${sql(r)}.asserted_seq IS NULL
+    AND NOT EXISTS (SELECT 1 FROM ingest_runs a WHERE a.town_id = ${sql(tp)}.town_id
+      AND a.pack_version_id = ${sql(tp)}.active_version_id AND a.finished_at IS NOT NULL)
+    AND ${sql(r)}.pack_version_id = (SELECT ir.pack_version_id FROM ingest_runs ir
+      JOIN pack_versions rv ON rv.id = ir.pack_version_id AND rv.status <> 'revoked'
+      WHERE ir.town_id = ${sql(tp)}.town_id AND rv.pack_id = ${sql(tp)}.pack_id AND ir.finished_at IS NOT NULL
+        AND ir.pack_version_id <> ${sql(tp)}.active_version_id
+      ORDER BY ir.finished_at DESC, ir.pack_version_id LIMIT 1))`;
   const geomSeen = (g: string, tp: string) =>
-    prevId
-      ? sql`(${geometryCounts(sql, g, tp)} OR (${sql(g)}.asserted_seq IS NULL AND ${sql(g)}.pack_version_id = ${prevId}::uuid))`
-      : geometryCounts(sql, g, tp);
-  const claimSeen = (c: string, tp: string) =>
-    prevId
-      ? sql`(${claimCounts(sql, c, tp)} OR (${sql(c)}.asserted_seq IS NULL AND ${sql(c)}.pack_version_id = ${prevId}::uuid))`
-      : claimCounts(sql, c, tp);
+    sql`(${geometryCounts(sql, g, tp)} OR ${standingBefore(g, tp)})`;
+  const claimSeen = (c: string, tp: string) => sql`(${claimCounts(sql, c, tp)} OR ${standingBefore(c, tp)})`;
 
   // The staged records, in metres.
   const staged = await sql<{ k: string; h: string; json: string }[]>`
@@ -205,13 +203,15 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       pvid: string | null;
       prec: number | null;
       ext: string | null;
+      suppressed: boolean;
       manifest: {
         layers?: { key: string; fields?: Record<string, { from: string }>; conflate?: ConflateSpec }[];
       } | null;
     }[]
   >`
     SELECT e.id, e.stable_key, e.born_seq::text AS born_seq, lower(e.valid_to_window)::text AS valid_to,
-      g.json, COALESCE(g.as_of, to_char(e.created_at, 'YYYY-MM-DD')) AS as_of, o.ns, o.pvid, o.prec, o.ext, o.manifest
+      g.json, COALESCE(g.as_of, to_char(e.created_at, 'YYYY-MM-DD')) AS as_of, o.ns, o.pvid, o.prec, o.ext, o.manifest,
+      e.suppressed_by IS NOT NULL AS suppressed
     FROM entities e
     LEFT JOIN LATERAL (
       SELECT ST_AsGeoJSON(ST_Transform(${shapeSql(sql, "x.geom", kind)}, t.working_srid), 2) AS json,
@@ -225,22 +225,29 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       -- A closed incarnation keeps its last outline even once a successor retracted it, so aliases and lineage still reach it.
       ORDER BY (${geomSeen("x", "tp")}) DESC, tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) g ON true
     LEFT JOIN LATERAL (
-      SELECT x.source_namespace AS ns, x.pack_version_id::text AS pvid, tp.precedence AS prec,
-        x.external_id AS ext, xv.manifest AS manifest
+      -- A row from before intervals names neither its source nor its record: the source row and the layer say it.
+      SELECT COALESCE(x.source_namespace, xs.key) AS ns, x.pack_version_id::text AS pvid, tp.precedence AS prec,
+        COALESCE(x.external_id, xl.key || '/' || e.stable_key) AS ext, xv.manifest AS manifest
       FROM geometry_claims x JOIN pack_versions xv ON xv.id = x.pack_version_id
+      LEFT JOIN sources xs ON xs.id = x.source_id
+      LEFT JOIN LATERAL (SELECT min(l.key) AS key FROM layers l WHERE l.pack_version_id = x.pack_version_id
+        AND l.entity_kind = e.kind AND l.source_id = x.source_id) xl ON true
       LEFT JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id
       WHERE x.entity_id = e.id
       ORDER BY x.asserted_seq ASC NULLS FIRST, x.id LIMIT 1) o ON true
     WHERE e.town_id = ${job.townId} AND e.kind = ${job.entityKind}
     ORDER BY e.id`;
-  // Entities an earlier version of this pack wrote before intervals existed, that the reading above still
+  // Entities the pack's last finished version wrote before intervals existed, that the reading above still
   // cannot see: matching would call them absent and write every one again, so stop before anything is written.
   const [blind] = await sql<{ n: number }[]>`
     SELECT count(*)::int AS n FROM entities e
     WHERE e.town_id = ${job.townId} AND e.kind = ${job.entityKind} AND e.valid_to_window IS NULL
-      AND EXISTS (SELECT 1 FROM geometry_claims x JOIN pack_versions xv ON xv.id = x.pack_version_id
-        WHERE x.entity_id = e.id AND x.asserted_seq IS NULL AND xv.pack_id = ${job.packId}::uuid
-          AND xv.id <> ${job.versionId}::uuid AND xv.status <> 'revoked')
+      AND EXISTS (SELECT 1 FROM geometry_claims x WHERE x.entity_id = e.id AND x.asserted_seq IS NULL
+        AND x.pack_version_id = (SELECT ir.pack_version_id FROM ingest_runs ir
+          JOIN pack_versions rv ON rv.id = ir.pack_version_id AND rv.status <> 'revoked'
+          WHERE ir.town_id = e.town_id AND rv.pack_id = ${job.packId}::uuid AND ir.finished_at IS NOT NULL
+            AND ir.pack_version_id <> ${job.versionId}::uuid
+          ORDER BY ir.finished_at DESC, ir.pack_version_id LIMIT 1))
       AND NOT EXISTS (SELECT 1 FROM geometry_claims x
         JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
         JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
@@ -271,6 +278,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       as_of: r.as_of,
       born_seq: Number(r.born_seq),
       valid_to: r.valid_to,
+      suppressed: r.suppressed,
       origin: r.ns && r.pvid ? { source_namespace: r.ns, pack_version: r.pvid } : null,
       precedence: r.prec ?? 0,
       claims: [],
@@ -295,10 +303,11 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     }[]
   >`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, tp.precedence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
-      c.source_namespace AS credit,
+      COALESCE(c.source_namespace, cs.key) AS credit,
       EXISTS (SELECT 1 FROM resolution_pins p WHERE p.claim_id = c.id) AS pinned,
       v.pack_id <> ${job.packId}::uuid AS foreign
     FROM claims c
+    LEFT JOIN sources cs ON cs.id = c.source_id
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${job.townId} AND e.kind = ${job.entityKind}
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN town_packs tp ON tp.town_id = ${job.townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${claimSeen("c", "tp")}
@@ -436,12 +445,12 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
 
   // A source the town already has, and a run that would add more new things than it matches: a version
   // that doubles the list. Held before anything is written; replacements of a closed entity are not new.
-  const heirs = new Set(result.lineage.map((l) => l.to));
+  const heirs = new Set(result.lineage.filter((l) => l.kind !== "part_of").map((l) => l.to));
   const matchedHere = result.matches.filter((m) => m.source_namespace === job.namespace).length;
   const mintedHere = result.minted.filter(
     (m) => m.source_namespace === job.namespace && !heirs.has(m.entity_id),
   ).length;
-  if (mintedHere > matchedHere && rows.some((r) => r.ns === job.namespace))
+  if (mintedHere > matchedHere && (aliasRows.length > 0 || rows.some((r) => r.ns === job.namespace)))
     throw new HeldSync(job.prefix.replace(/\/$/, ""), mintedHere, matchedHere);
 
   // New incarnations first, so everything after can name them.

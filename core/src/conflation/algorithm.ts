@@ -519,7 +519,8 @@ function compatible(ent: CEnt, inc: CInc, rules: PointRules): boolean {
 
 function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[]): void {
   const rules = kind === "tree" ? TREE_RULES : FURNITURE_RULES;
-  const pool = sortedEnts(st, (c) => c.e.kind === kind && c.valid_to === null && !!c.pt);
+  // A hidden duplicate is no place for another source's record to land: the one drawn there is.
+  const pool = sortedEnts(st, (c) => c.e.kind === kind && c.valid_to === null && !!c.pt && !c.e.suppressed);
   const index = new GridIndex();
   for (const c of pool) index.insert(c.id, boxOf([c.pt!]));
   const near = (inc: CInc, m: number) => index.query(boxOf([inc.pt!]), cm(m)).map((id) => st.ents.get(id)!);
