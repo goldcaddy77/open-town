@@ -112,6 +112,7 @@ interface LayerRow {
   geometry_type: "point" | "line" | "polygon";
   render: ReleaseLayer["render"];
   inspect: ReleaseLayer["inspect"];
+  pack_version_id: string;
 }
 
 interface SourceRow {
@@ -191,9 +192,18 @@ export async function publishTown(
     WHERE tp.town_id = ${townId} AND tp.enabled AND v.status <> 'revoked' ORDER BY tp.precedence DESC, p.name`;
   const versionIds = versions.map((v) => v.id);
   const layers = await sql<LayerRow[]>`
-    SELECT key, title, entity_kind, geometry_type, render, inspect FROM layers
+    SELECT key, title, entity_kind, geometry_type, render, inspect, pack_version_id FROM layers
     WHERE pack_version_id IN ${sql(versionIds)} ORDER BY key`;
-  const drawn = layers.filter((l) => l.render);
+  // One drawn layer set per entity kind: when two packs both render a kind, only the pack with the
+  // highest precedence draws it, so an entity is never published twice.
+  const versionRank = new Map(versionIds.map((id, i) => [id, i]));
+  const winner = new Map<string, string>();
+  for (const l of layers) {
+    if (!l.render) continue;
+    const cur = winner.get(l.entity_kind);
+    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur)!) winner.set(l.entity_kind, l.pack_version_id);
+  }
+  const drawn = layers.filter((l) => l.render && winner.get(l.entity_kind) === l.pack_version_id);
   // Interval claims stay open across a version bump with the source row of the version that wrote
   // them, so licences and credits are read from every standing version of the town's packs.
   const sources =

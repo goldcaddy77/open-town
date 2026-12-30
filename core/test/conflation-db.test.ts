@@ -489,9 +489,9 @@ async function tableRows(kind: string) {
 
 test("trees written before intervals are matched, not written again, when the pack turns matching on", async () => {
   const feats: Feature[] = [
-    { id: "L1", geometry: point(0, 600), props: { sp: "Acer", h: 9 } },
-    { id: "L2", geometry: point(10, 600), props: { sp: "Quercus", h: 12 } },
-    { id: "L3", geometry: point(20, 600), props: { sp: "Ulmus", h: 15 } },
+    { id: "L1", geometry: point(0, -100), props: { sp: "Acer", h: 9 } },
+    { id: "L2", geometry: point(10, -100), props: { sp: "Quercus", h: 12 } },
+    { id: "L3", geometry: point(20, -100), props: { sp: "Ulmus", h: 15 } },
   ];
   const pack = (version: string, conflate?: Record<string, unknown>): PackDef => ({
     ...stand("ltree", "ltrees"),
@@ -568,7 +568,7 @@ test("two sources and two records of one source on one spot publish no two trees
     ["A3", false],
     ["B2", false],
   ]);
-  expect(countsOf(r, "zz-dtree-dscan").dscan_suppressed_overlap).toBe(1);
+  expect(countsOf(r, "zz-dtree-b-scan").dscan_suppressed_overlap).toBe(1);
   const pairs = (where: string) =>
     db.sql
       .unsafe(
@@ -620,7 +620,7 @@ test("a pack that would double the trees the town has from its source writes not
     version,
     features: Array.from({ length: n }, (_, i) => ({
       id: `H${i + 1}`,
-      geometry: point(10 * i, 800),
+      geometry: point(10 * i, -150),
       props: { sp: "Acer", h: 9 },
     })),
   });
