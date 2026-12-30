@@ -34,6 +34,37 @@ export function meanDiff(a: PNG, b: PNG): number {
   return sum / ((a.data.length / 4) * 3);
 }
 
+/** Side of the square blocks a picture is averaged over before it is compared with the committed one. */
+const BLOCK = 8;
+
+/**
+ * Like meanDiff, but both pictures are first averaged over 8 x 8 pixel blocks (blocks at the right and
+ * bottom edge average the pixels they have). Since three.js 0.188 the grain of a near road texture is drawn
+ * slightly differently on the machine that makes the pictures and on the GitHub runner: about 0.4 per pixel,
+ * but it averages out within a block. A real change (a door, a tree) covers whole blocks and keeps its score.
+ */
+export function blockDiff(a: PNG, b: PNG): number {
+  if (a.width !== b.width || a.height !== b.height) return 255;
+  const { width, height } = a;
+  let sum = 0;
+  for (let by = 0; by < height; by += BLOCK)
+    for (let bx = 0; bx < width; bx += BLOCK) {
+      const y1 = Math.min(by + BLOCK, height);
+      const x1 = Math.min(bx + BLOCK, width);
+      const n = (y1 - by) * (x1 - bx);
+      for (let c = 0; c < 3; c++) {
+        let d = 0;
+        for (let y = by; y < y1; y++)
+          for (let x = bx; x < x1; x++) {
+            const i = (y * width + x) * 4 + c;
+            d += a.data[i]! - b.data[i]!;
+          }
+        sum += Math.abs(d / n) * n;
+      }
+    }
+  return sum / (width * height * 3);
+}
+
 /** True when pictures are being made, not checked. A check on GitHub never makes one. */
 export function making(env: Record<string, string | undefined> = process.env): boolean {
   if (env.OPENTOWN_UPDATE_GOLDEN !== "1") return false;
@@ -48,12 +79,12 @@ const HOW = "On the Mini, run `bun scripts/pictures.ts <pull request number>` an
 export function comparePicture(path: string, rendered: PNG, make: boolean): void {
   if (make) {
     // An unchanged picture keeps its file, so a run that changes nothing commits nothing.
-    if (!existsSync(path) || meanDiff(rendered, PNG.sync.read(readFileSync(path))) > 0)
+    if (!existsSync(path) || blockDiff(rendered, PNG.sync.read(readFileSync(path))) > 0)
       writeFileSync(path, PNG.sync.write(rendered));
     return;
   }
   if (!existsSync(path)) throw new Error(`No committed picture at ${path}. ${HOW}`);
-  const diff = meanDiff(rendered, PNG.sync.read(readFileSync(path)));
+  const diff = blockDiff(rendered, PNG.sync.read(readFileSync(path)));
   console.log(`${basename(path)}: ${diff.toFixed(3)} from the committed picture (limit ${TOLERANCE})`);
   if (diff >= TOLERANCE)
     throw new Error(`${path} differs from the render by ${diff.toFixed(2)} (limit ${TOLERANCE}). ${HOW}`);
