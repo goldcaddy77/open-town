@@ -13,6 +13,10 @@ export const WAY_BLEND_M = 1.5;
 export const WAY_NODE_M = 2;
 /** A way's height is the mean of the ground this far each side along it, metres. */
 const SMOOTH_M = 8;
+/** How high a sidewalk stands above the road, metres: six inches (the 2021 scan read 13 to 15 cm). */
+export const CURB_M = 0.15;
+/** The strips ride this far above the way's surface (their own lift, about), so what stands on them does not sink, metres. */
+const DECK_LIFT_M = 0.01;
 /** Steepest cross slope a way takes from the ground, metres per metre. */
 const MAX_TILT = 0.1;
 
@@ -26,6 +30,8 @@ export interface WayInput {
   right: number;
   /** How much higher the middle of the road is than its edges, metres. */
   crown_m: number;
+  /** How high the curb and the sidewalk stand above the road's edge, metres. */
+  curb_m?: number;
   /** A bridge or a road over another: a straight line between its ends, and the ground below is left alone. */
   straight?: boolean;
 }
@@ -36,6 +42,7 @@ export class Way {
   readonly left: number;
   readonly right: number;
   readonly crown_m: number;
+  readonly curb_m: number;
   readonly straight: boolean;
   /** Arclength at each vertex of the line. */
   readonly cum: number[] = [0];
@@ -56,6 +63,7 @@ export class Way {
     this.left = Math.max(input.left, input.half);
     this.right = Math.max(input.right, input.half);
     this.crown_m = input.crown_m;
+    this.curb_m = input.curb_m ?? CURB_M;
     this.straight = !!input.straight;
     for (let i = 0; i + 1 < this.line.length; i++) {
       const [p, q] = [this.line[i]!, this.line[i + 1]!];
@@ -141,6 +149,25 @@ export class Way {
     return c + tilt * o + crown;
   }
 
+  /**
+   * The fractions of segment `i`, strictly between `t0` and `t1`, where the way's height profile bends: its nodes.
+   * A strip or a face cut at these (and at the ends of its range) lies on the surface, so two pieces that meet
+   * along an edge hold the same vertices there, however their ranges begin and end.
+   */
+  bends(i: number, t0: number, t1: number): number[] {
+    const count = this.nodes.length - 1;
+    if (count < 1 || this.level || this.straight) return [];
+    const spacing = this.total / count;
+    const [s0, s1] = [this.along(i, t0), this.along(i, t1)];
+    const out: number[] = [];
+    for (let k = Math.ceil(s0 / spacing - 1e-9); k <= count; k++) {
+      const s = k * spacing;
+      if (s >= s1 - 1e-9) break;
+      if (s > s0 + 1e-9) out.push((s - this.cum[i]!) / this.seg[i]!.len);
+    }
+    return out;
+  }
+
   /** Arclength of the point `t` along segment `i`. */
   along(i: number, t: number): number {
     return this.cum[i]! + this.seg[i]!.len * t;
@@ -203,10 +230,11 @@ export class Way {
    * How strongly the ground gives way at a point (1 under the strip, falling to 0 over the blend) and the height
    * it is set to. The strip is the mitered quads the strips are drawn in, so a bend has no corner the ground ignores.
    */
-  sample(e: number, n: number): { w: number; target: number } | null {
+  sample(e: number, n: number): { w: number; target: number; top?: number } | null {
     if (this.straight || this.line.length < 2) return null;
     if (e < this.lo[0] || e > this.hi[0] || n < this.lo[1] || n > this.hi[1]) return null;
     let inside: number | null = null;
+    let deck: number | null = null;
     let near: { d: number; s: number; off: number } | null = null;
     // Each corner of a quad in (t, off): along the segment, and across it.
     const cornerTO: [number, number][] = [
@@ -236,14 +264,18 @@ export class Way {
       }
       if (inn) {
         const { t, off } = this.inQuad(i, e, n);
-        const h = this.surface(this.along(i, t), off) - WAY_SINK_M;
+        const face = this.surface(this.along(i, t), off);
+        const h = face - WAY_SINK_M;
         inside = inside === null ? h : Math.min(inside, h);
+        // What stands on the strip stands on its top: the curb and the sidewalk are `curb_m` above the road.
+        const top = face + (Math.abs(off) > this.half ? this.curb_m : 0) + DECK_LIFT_M;
+        deck = deck === null ? top : Math.max(deck, top);
         continue;
       }
       if (d >= WAY_BLEND_M || d >= (near?.d ?? Number.POSITIVE_INFINITY)) continue;
       near = { d, s: this.along(i, edge.t), off: edge.off };
     }
-    if (inside !== null) return { w: 1, target: inside };
+    if (inside !== null) return { w: 1, target: inside, ...(deck !== null ? { top: deck } : {}) };
     if (!near) return null;
     return { w: 1 - near.d / WAY_BLEND_M, target: this.surface(near.s, near.off) - WAY_SINK_M };
   }

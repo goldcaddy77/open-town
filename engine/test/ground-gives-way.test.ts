@@ -287,8 +287,10 @@ test("where the ground is open under a way, curb risers and edge skirts close ev
     }
     return out;
   };
-  // A flat town (no ways given) draws what it always drew: no vertical faces.
-  expect(verticals(flat.object)).toHaveLength(0);
+  // A flat town (no ways given) has the curb's face and nothing else upright: no skirt hangs under the ground.
+  const flatFaces = verticals(flat.object);
+  expect(flatFaces.length).toBeGreaterThan(0);
+  for (const t of flatFaces) for (const i of [1, 4, 7]) expect(t[i]!).toBeGreaterThanOrEqual(0);
   const faces = verticals(open.object);
   expect(faces.length).toBeGreaterThan(0);
   const { cum } = way;

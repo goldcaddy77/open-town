@@ -4,7 +4,7 @@ import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { FOOT_M } from "../adapters/frame";
 import { MIN_SEGMENT_M, splitCurb, vertexNormals } from "../driveway";
-import { WAY_NODE_M, Way } from "../way";
+import { CURB_M, WAY_NODE_M, Way } from "../way";
 import { type Built, defineRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
 
 /** Height of a curb where a driveway crosses it, metres. */
@@ -44,6 +44,7 @@ export function wayOf(
       left: left ? half + CURB_W_M + left : half,
       right: right ? half + CURB_W_M + right : half,
       crown_m: typeof own === "number" && Number.isFinite(own) ? own : Number(spec.crown_m ?? crown),
+      curb_m: Number(spec.curb_height_m ?? CURB_M),
       straight: f.properties["road.bridge"] === true || (typeof layer === "number" && layer > 0),
     },
     base,
@@ -103,11 +104,10 @@ function strip(
     const [lo, hi] = from <= to ? [from, to] : [to, from];
     for (const range of ranges) {
       // Where the land is not level a long quad is cut into steps, each meeting the way's surface at its corners.
-      const steps =
-        way.level || way.straight ? 1 : Math.max(1, Math.ceil((seg * (range.t1 - range.t0)) / WAY_NODE_M));
-      for (let k = 0; k < steps; k++) {
-        const t0 = range.t0 + ((range.t1 - range.t0) * k) / steps;
-        const t1 = range.t0 + ((range.t1 - range.t0) * (k + 1)) / steps;
+      const cuts = [range.t0, ...way.bends(i, range.t0, range.t1), range.t1];
+      for (let k = 0; k + 1 < cuts.length; k++) {
+        const t0 = cuts[k]!;
+        const t1 = cuts[k + 1]!;
         for (let c = 0; c < columns; c++) {
           const o0 = lo + ((hi - lo) * c) / columns;
           const o1 = lo + ((hi - lo) * (c + 1)) / columns;
@@ -131,8 +131,27 @@ function strip(
   }
 }
 
-/** How far a skirt reaches below a strip, metres: more than the ground's sag under a coarse piece beside it. */
+/** The least a skirt reaches below a strip, metres: more than the ground's sag under a coarse piece beside it. */
 const SKIRT_M = 0.5;
+/** A skirt ends this far under the lowest ground it hides, metres. */
+const SKIRT_BELOW_M = 0.1;
+/** Where around a skirt's corner the ground is looked at, metres out: the blend, where the land can fall away. */
+const SKIRT_LOOK_M = [0.75, 1.5];
+
+/**
+ * How far below `y` a skirt must reach to meet the ground, however steep the land falls: the lowest ground within the
+ * blend all round the corner `(e, n)`, less a margin; never less than `SKIRT_M`. Every face that meets at a corner
+ * (a skirt along an edge, the face across an end) reaches the same depth there, so no slit is left between them.
+ */
+function skirtDepth(ground: (e: number, n: number) => number, e: number, n: number, y: number): number {
+  let low = ground(e, n);
+  for (const d of SKIRT_LOOK_M)
+    for (let k = 0; k < 8; k++) {
+      const a = (k * Math.PI) / 4;
+      low = Math.min(low, ground(e + Math.cos(a) * d, n + Math.sin(a) * d));
+    }
+  return Math.max(SKIRT_M, y - low + SKIRT_BELOW_M);
+}
 
 /**
  * A vertical face along the way at offset `off`, from `y0` to `y1` above the way's surface. `inward` faces the
@@ -148,6 +167,8 @@ function wall(
   y1: number,
   inward: boolean,
   only?: readonly { segment: number; t0: number; t1: number }[],
+  /** For a skirt: the ground it hides, so it reaches down to it. */
+  ground?: (e: number, n: number) => number,
 ) {
   const line = way.line;
   if (line.length < 2) return;
@@ -166,16 +187,18 @@ function wall(
       return [ax + (q[0] + nq[0] * off - ax) * t, ay + (q[1] + nq[1] * off - ay) * t];
     };
     for (const range of only ? only.filter((r) => r.segment === i) : [{ segment: i, t0: 0, t1: 1 }]) {
-      const steps =
-        way.level || way.straight ? 1 : Math.max(1, Math.ceil((seg * (range.t1 - range.t0)) / WAY_NODE_M));
-      for (let k = 0; k < steps; k++) {
-        const t0 = range.t0 + ((range.t1 - range.t0) * k) / steps;
-        const t1 = range.t0 + ((range.t1 - range.t0) * (k + 1)) / steps;
+      const cuts = [range.t0, ...way.bends(i, range.t0, range.t1), range.t1];
+      for (let k = 0; k + 1 < cuts.length; k++) {
+        const t0 = cuts[k]!;
+        const t1 = cuts[k + 1]!;
         const [a, b] = [at(t0), at(t1)];
         const [sa, sb] = [way.surface(way.along(i, t0), off), way.surface(way.along(i, t1), off)];
+        // A skirt hangs to the lowest ground beside it, however far down that is.
+        const down = (v: [number, number], sv: number) =>
+          ground ? Math.min(y0, y1 - skirtDepth(ground, v[0], v[1], sv + y1)) : y0;
         const lo: [number, number, number, number][] = [
-          [a[0], sa + y0, -a[1], 0],
-          [b[0], sb + y0, -b[1], 0],
+          [a[0], sa + down(a, sa), -a[1], 0],
+          [b[0], sb + down(b, sb), -b[1], 0],
         ];
         const hi: [number, number, number, number][] = [
           [b[0], sb + y1, -b[1], 0],
@@ -190,8 +213,68 @@ function wall(
   }
 }
 
-/** The face across the way's width at one end of its line, from the strip's top down: no gap shows under its edge. */
-function cap(out: Strip, owner: number, way: Way, atEnd: boolean, top: (off: number) => number) {
+/**
+ * A flat face across a strip's width (offsets `o0` to `o1`) at fraction `t` of segment `i`, from `y0` to `y1` above
+ * the way's surface, looking along the line when `forward`, back along it otherwise. Closes the step where a curb drops.
+ */
+function across(
+  out: Strip,
+  owner: number,
+  way: Way,
+  i: number,
+  t: number,
+  o0: number,
+  o1: number,
+  y0: number,
+  y1: number,
+  forward: boolean,
+) {
+  const line = way.line;
+  const normals = vertexNormals(line as [number, number][]);
+  const [p, q] = [line[i]!, line[i + 1]!];
+  const [np, nq] = [normals[i]!, normals[i + 1]!];
+  const at = (off: number): [number, number] => {
+    const ax = p[0] + np[0] * off;
+    const ay = p[1] + np[1] * off;
+    return [ax + (q[0] + nq[0] * off - ax) * t, ay + (q[1] + nq[1] * off - ay) * t];
+  };
+  const s = way.along(i, t);
+  const [a, b] = [at(o0), at(o1)];
+  const pts: [number, number, number][] = [
+    [a[0], way.surface(s, o0) + y0, -a[1]],
+    [b[0], way.surface(s, o1) + y0, -b[1]],
+    [b[0], way.surface(s, o1) + y1, -b[1]],
+    [a[0], way.surface(s, o0) + y1, -a[1]],
+  ];
+  // Wound by the face's own normal, so it looks the way it is asked to whichever side the offsets are on.
+  const [ux, uy] = [q[0] - p[0], q[1] - p[1]];
+  const n = [
+    (pts[1]![1] - pts[0]![1]) * (pts[2]![2] - pts[0]![2]) -
+      (pts[1]![2] - pts[0]![2]) * (pts[2]![1] - pts[0]![1]),
+    (pts[1]![2] - pts[0]![2]) * (pts[2]![0] - pts[0]![0]) -
+      (pts[1]![0] - pts[0]![0]) * (pts[2]![2] - pts[0]![2]),
+    (pts[1]![0] - pts[0]![0]) * (pts[2]![1] - pts[0]![1]) -
+      (pts[1]![1] - pts[0]![1]) * (pts[2]![0] - pts[0]![0]),
+  ] as const;
+  const looks = n[0] * ux - n[2] * uy > 0 === forward;
+  const quad = looks ? pts : [pts[1]!, pts[0]!, pts[3]!, pts[2]!];
+  for (const j of [0, 1, 2, 0, 2, 3]) out.pos.push(quad[j]![0], quad[j]![1], quad[j]![2]);
+  for (let j = 0; j < 6; j++) out.uv.push(0, 0);
+  out.owners.push(owner, owner);
+}
+
+/**
+ * The face across the way's width at one end of its line, from the strip's top down to the ground beside it:
+ * no gap shows under its edge. `top(mid)` is the height of the strip at an offset above the way's surface.
+ */
+function cap(
+  out: Strip,
+  owner: number,
+  way: Way,
+  atEnd: boolean,
+  top: (off: number) => number,
+  ground: (e: number, n: number) => number,
+) {
   const line = way.line;
   if (line.length < 2) return;
   const normals = vertexNormals(line as [number, number][]);
@@ -206,24 +289,22 @@ function cap(out: Strip, owner: number, way: Way, atEnd: boolean, top: (off: num
     ...Array.from({ length: CROWN_COLUMNS - 1 }, (_, k) => -half + ((k + 1) * 2 * half) / CROWN_COLUMNS),
     half,
     way.left,
+    // The curb and the sidewalk are two bands, for the curb may drop at the end.
+    ...(way.left > half + CURB_W_M ? [half + CURB_W_M] : []),
+    ...(way.right > half + CURB_W_M ? [-(half + CURB_W_M)] : []),
   ];
   const offs = [...new Set(cuts)].sort((a, b) => a - b);
   // The end at the start of the line faces back along it, the end at its finish faces on.
   for (let k = 0; k + 1 < offs.length; k++) {
     const [o0, o1] = [offs[k]!, offs[k + 1]!];
     const mid = (o0 + o1) / 2;
-    const pa: [number, number, number] = [
-      v[0] + nv[0] * o0,
-      way.surface(s, o0) + top(mid),
-      -(v[1] + nv[1] * o0),
-    ];
-    const pb: [number, number, number] = [
-      v[0] + nv[0] * o1,
-      way.surface(s, o1) + top(mid),
-      -(v[1] + nv[1] * o1),
-    ];
-    const la: [number, number, number] = [pa[0], pa[1] - top(mid) - SKIRT_M, pa[2]];
-    const lb: [number, number, number] = [pb[0], pb[1] - top(mid) - SKIRT_M, pb[2]];
+    const [e0, n0] = [v[0] + nv[0] * o0, v[1] + nv[1] * o0];
+    const [e1, n1] = [v[0] + nv[0] * o1, v[1] + nv[1] * o1];
+    const pa: [number, number, number] = [e0, way.surface(s, o0) + top(mid), -n0];
+    const pb: [number, number, number] = [e1, way.surface(s, o1) + top(mid), -n1];
+    const down = (e: number, n: number, y: number) => y - skirtDepth(ground, e, n, y);
+    const la: [number, number, number] = [pa[0], down(e0, n0, pa[1]), pa[2]];
+    const lb: [number, number, number] = [pb[0], down(e1, n1, pb[1]), pb[2]];
     // Going from o0 to o1 is travelling left across the line; wound that way the face looks backwards along it.
     const tri = atEnd ? [la, lb, pb, la, pb, pa] : [lb, la, pa, lb, pa, pb];
     for (const p of tri) out.pos.push(p[0], p[1], p[2]);
@@ -264,7 +345,8 @@ export const ribbon = defineRecipe({
     const walkways: Walkway[] = [];
     // Street, curb and walk follow their own smooth height (`Way`), set from the base ground: a driveway cut's floor is not the street.
     const base = ctx.baseHeight ?? ctx.groundHeight;
-    const curbHeight = Number(spec.curb_height_m ?? 0.12);
+    const curbHeight = Number(spec.curb_height_m ?? CURB_M);
+    const ground = ctx.groundHeight;
     features.forEach((f, i) => {
       // Overlapping strips at junctions: a per-road lift keeps them from fighting for the same pixels.
       const lift = 0.01 + (i % 4) * 0.003;
@@ -276,6 +358,7 @@ export const ribbon = defineRecipe({
         const { half } = way;
         const left = num(f, spec, "sidewalk_left", "road.sidewalk_left_m");
         const right = num(f, spec, "sidewalk_right", "road.sidewalk_right_m");
+        const droppedEnds = { left: [false, false], right: [false, false] };
         strip(road, i, way, -half, half, lift, 6);
         for (const [side, w] of [
           [1, left],
@@ -284,6 +367,7 @@ export const ribbon = defineRecipe({
           if (!w) continue;
           // The curb drops (to a 2 cm lip) only where a driveway outline crosses it.
           const pieces = splitCurb(line, side * (half + 0.075), ctx.driveways ?? []);
+          droppedEnds[side > 0 ? "left" : "right"] = [!!pieces[0]?.dropped, !!pieces.at(-1)?.dropped];
           for (const dropped of [false, true])
             strip(
               curb,
@@ -296,29 +380,62 @@ export const ribbon = defineRecipe({
               pieces.filter((pc) => pc.dropped === dropped),
             );
           strip(walk, i, way, side * (half + CURB_W_M), side * (half + CURB_W_M + w), curbHeight + lift, 1.5);
-          if (open) {
-            for (const dropped of [false, true])
-              wall(
-                riser,
-                i,
-                way,
-                side * half,
-                lift,
-                (dropped ? DROPPED_CURB_M : curbHeight) + lift,
-                true,
-                pieces.filter((pc) => pc.dropped === dropped),
-              );
-            // Where the curb drops, the walk's inner edge stands above it: close that step so no slit shows.
+          // The curb's face: it stands above the road, with or without ground heights.
+          for (const dropped of [false, true])
             wall(
               riser,
               i,
               way,
-              side * (half + CURB_W_M),
-              DROPPED_CURB_M + lift,
-              curbHeight + lift,
+              side * half,
+              lift,
+              (dropped ? DROPPED_CURB_M : curbHeight) + lift,
               true,
-              pieces.filter((pc) => pc.dropped),
+              pieces.filter((pc) => pc.dropped === dropped),
             );
+          // Where the curb drops, the walk's inner edge stands above it.
+          wall(
+            riser,
+            i,
+            way,
+            side * (half + CURB_W_M),
+            DROPPED_CURB_M + lift,
+            curbHeight + lift,
+            true,
+            pieces.filter((pc) => pc.dropped),
+          );
+          // And both ends of the drop: the curb steps up across its width, so no hole shows as tall as the curb.
+          pieces.forEach((pc, j) => {
+            if (!pc.dropped) return;
+            const [before, after] = [pieces[j - 1], pieces[j + 1]];
+            const [o0, o1] = [side * half, side * (half + CURB_W_M)];
+            if (before && !before.dropped)
+              across(
+                riser,
+                i,
+                way,
+                pc.segment,
+                pc.t0,
+                o0,
+                o1,
+                DROPPED_CURB_M + lift,
+                curbHeight + lift,
+                true,
+              );
+            if (after && !after.dropped)
+              across(
+                riser,
+                i,
+                way,
+                pc.segment,
+                pc.t1,
+                o0,
+                o1,
+                DROPPED_CURB_M + lift,
+                curbHeight + lift,
+                false,
+              );
+          });
+          if (open)
             wall(
               riser,
               i,
@@ -327,21 +444,25 @@ export const ribbon = defineRecipe({
               curbHeight + lift - SKIRT_M,
               curbHeight + lift,
               false,
+              undefined,
+              ground,
             );
-          }
         }
         if (open) {
           for (const [side, w] of [
             [1, left],
             [-1, right],
           ] as const)
-            if (!w) wall(riser, i, way, side * half, lift - SKIRT_M, lift, false);
-          const top = (off: number) => {
-            const w = off > 0 ? left : right;
-            return w && Math.abs(off) > half ? curbHeight + lift : lift;
-          };
-          cap(riser, i, way, false, top);
-          cap(riser, i, way, true, top);
+            if (!w) wall(riser, i, way, side * half, lift - SKIRT_M, lift, false, undefined, ground);
+          for (const atEnd of [false, true]) {
+            const top = (off: number) => {
+              const w = off > 0 ? left : right;
+              if (!w || Math.abs(off) <= half) return lift;
+              const dropped = (off > 0 ? droppedEnds.left : droppedEnds.right)[atEnd ? 1 : 0];
+              return dropped && Math.abs(off) < half + CURB_W_M ? DROPPED_CURB_M + lift : curbHeight + lift;
+            };
+            cap(riser, i, way, atEnd, top, ground);
+          }
         }
         if (spec.walkable)
           walkways.push({ id: f.properties._id, name: String(f.properties["road.name"] ?? ""), line });

@@ -2,7 +2,9 @@
 // joined into one mesh a material (two draw calls). See docs/ground.md.
 import * as THREE from "three";
 import type { Ground, Pt } from "./ground";
+import { healSeams } from "./seams";
 import {
+  flatWithin,
   isFlat,
   LEAF_MIN_M,
   type Leaf,
@@ -15,7 +17,6 @@ import {
 /** One piece's vertices: ground (with texture coordinates when the ground is textured) and cut floors and walls. */
 interface Piece {
   grass: number[];
-  uv: number[];
   concrete: number[];
 }
 
@@ -60,15 +61,17 @@ export class Terrain {
 
   /** The pieces now drawn, joined into one mesh a material: the ground is a single draw call, not one per piece. */
   private join(keys: Iterable<string>): void {
-    const grass: number[] = [];
-    const uv: number[] = [];
+    const joined: number[] = [];
     const concrete: number[] = [];
     for (const k of keys) {
       const p = this.pieces.get(k)!;
-      for (const v of p.grass) grass.push(v);
-      for (const v of p.uv) uv.push(v);
+      for (const v of p.grass) joined.push(v);
       for (const v of p.concrete) concrete.push(v);
     }
+    // Where a vertex of one piece lies on an edge of another (a road's opening cuts across pieces), both hold it.
+    const grass = healSeams(joined);
+    const uv: number[] = [];
+    if (this.uv) for (let k = 0; k < grass.length; k += 3) uv.push(...this.uv(grass[k]!, -grass[k + 2]!));
     const geometry = (pos: number[], uvs: number[] | null) => {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
@@ -89,10 +92,7 @@ export class Terrain {
 
   private build(l: Leaf, extra: SideNodes): Piece {
     const m = this.ground.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, extra);
-    const uv: number[] = [];
-    if (this.uv)
-      for (let k = 0; k < m.ground.length; k += 3) uv.push(...this.uv(m.ground[k]!, -m.ground[k + 2]!));
-    return { grass: m.ground, uv, concrete: [...m.floor, ...m.walls] };
+    return { grass: m.ground, concrete: [...m.floor, ...m.walls] };
   }
 
   /** Chooses the pieces for a walker at `(e, n)`; true when the set changed and a frame must be drawn. */
@@ -103,8 +103,9 @@ export class Terrain {
       this.min,
       this.max,
       [e, n],
-      (m, s) =>
-        !this.ground.touches(m, [m[0] + s, m[1] + s]) && isFlat((a, b) => this.ground.landHeight(a, b), m, s),
+      (m, s, d) =>
+        !this.ground.touches(m, [m[0] + s, m[1] + s]) &&
+        isFlat((a, b) => this.ground.landHeight(a, b), m, s, flatWithin(d)),
     );
     const next = new Set<string>();
     // A piece beside a different neighbour holds other nodes on that side, so it is another mesh: the key says so.

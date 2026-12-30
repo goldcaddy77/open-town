@@ -57,15 +57,34 @@ function shoreLevel(ring: readonly P[], ground: (e: number, n: number) => number
   return h[Math.floor((h.length - 1) * 0.1)] ?? 0;
 }
 
+/** How far a water's skirt reaches under its edge at the least, metres. */
+const WATER_SKIRT_M = 0.5;
+/** How far out from its edge the ground is looked at for the skirt, metres. */
+const WATER_LOOK_M = [0, 0.5, 1, 1.5];
+
+/**
+ * A level body of water as the ground and the surface both see it: its outline, as `surfaceTriangles` draws it,
+ * and the height of its low shore on the scan (`scan`, not the land after the water has set it).
+ */
+export function waterOf(
+  ring: readonly [number, number][],
+  scan: (e: number, n: number) => number,
+): { polygon: P[]; level: number } {
+  const polygon = planDriveway(ring, {}).ring;
+  return { polygon, level: shoreLevel(polygon, scan) };
+}
+
 /**
  * Flat triangle list [e, h, -n] for one outline; on sloping ground the triangles are cut to follow it.
  * A `level` outline (water) is not cut: its triangles are the outline's own, all at the one height of its low
- * shore, so a pond of any size is a few triangles and lies level.
+ * shore (`ground` is then the scan), so a pond of any size is a few triangles and lies level. With `land` (the ground
+ * as drawn, which gives way to the water) a skirt hangs under its edge down to that ground, so no gap shows at the shore.
  */
 export function surfaceTriangles(
   ring: readonly [number, number][],
   ground: (e: number, n: number) => number,
   level = false,
+  land?: (e: number, n: number) => number,
 ) {
   const pos: number[] = [];
   const q = planDriveway(ring, {}).ring;
@@ -79,7 +98,58 @@ export function surfaceTriangles(
     for (const piece of split(tri, ground))
       for (const v of piece) pos.push(v[0], ground(v[0], v[1]) + SURFACE_LIFT_M, -v[1]);
   }
+  if (level && land) {
+    const top = flatAt + SURFACE_LIFT_M;
+    // The ring as ccw: outside is on the right of each edge.
+    const hang = (v: P, out: P) => {
+      let low = Number.POSITIVE_INFINITY;
+      for (const d of WATER_LOOK_M) low = Math.min(low, land(v[0] + out[0] * d, v[1] + out[1] * d));
+      return Math.min(top - WATER_SKIRT_M, low - 0.1);
+    };
+    for (let i = 0; i < q.length; i++) {
+      const [a, b] = [q[i]!, q[(i + 1) % q.length]!];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 1e-9) continue;
+      const out: P = [(b[1] - a[1]) / len, -(b[0] - a[0]) / len];
+      const [la, lb] = [hang(a, out), hang(b, out)];
+      for (const [v, y] of [
+        [a, la],
+        [b, lb],
+        [b, top],
+        [a, la],
+        [b, top],
+        [a, top],
+      ] as const)
+        pos.push(v[0], y, -v[1]);
+    }
+  }
   return pos;
+}
+
+/** Whether an outline is a body of water: the layer says `level`, or it is over 2,000 m² and the layer does not say otherwise. */
+export function isWater(ring: readonly [number, number][], spec: RenderSpec): boolean {
+  return spec.level === true || (spec.level !== false && polygonArea(ring) > LEVEL_AREA_M2);
+}
+
+/** The bodies of water a layer of `surface` features draws, as the ground must open and set itself to them. */
+export function watersOf(
+  features: readonly ChunkFeature[],
+  spec: RenderSpec,
+  frame: RecipeContext["frame"],
+  scan: (e: number, n: number) => number,
+): { polygon: P[]; level: number }[] {
+  const out: { polygon: P[]; level: number }[] = [];
+  for (const f of features)
+    for (const ring of ringsOf(f, frame))
+      if (
+        !planDriveway(ring, {
+          kind: f.properties["driveway.kind"],
+          garage_drop_m: f.properties["driveway.garage_drop_m"],
+        }).cut &&
+        isWater(ring, spec)
+      )
+        out.push(waterOf(ring, scan));
+  return out;
 }
 
 export const surface = defineRecipe({
@@ -95,8 +165,12 @@ export const surface = defineRecipe({
           garage_drop_m: f.properties["driveway.garage_drop_m"],
         });
         if (plan.cut) continue;
-        const level = spec.level === true || (spec.level !== false && polygonArea(ring) > LEVEL_AREA_M2);
-        const tri = surfaceTriangles(ring, ctx.groundHeight, level);
+        const level = isWater(ring, spec);
+        // Water is level at its low shore on the scan, and its skirt hangs to the land the ground draws.
+        const scan = ctx.scanHeight ?? ctx.groundHeight;
+        const tri = level
+          ? surfaceTriangles(ring, scan, true, ctx.scanHeight ? ctx.groundHeight : undefined)
+          : surfaceTriangles(ring, ctx.groundHeight, false);
         // A loop, not `push(...tri)`: a spread of a long list overflows the call stack.
         for (const v of tri) pos.push(v);
         for (let k = 0; k < tri.length / 9; k++) owners.push(i);

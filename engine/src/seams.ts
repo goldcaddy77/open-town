@@ -1,0 +1,93 @@
+// Seams: where a vertex of one triangle lies on the edge of another, a screen can show a hairline crack however close
+// the two are, so every such edge is split at the vertex and both sides hold the same points. Pure arrays, no three.js.
+
+/** Distance in the plane within which a vertex counts as on an edge, metres. */
+const ON_EDGE_M = 1e-6;
+/** Cell of the hash the vertices are found by, metres. */
+const CELL_M = 2;
+
+/**
+ * Splits every triangle of a flat list (x, y, z per vertex, three vertices a triangle) at the vertices that lie on its
+ * edges, in the plane of x and z, and returns the new list. The split keeps each triangle's winding. A list with no
+ * such vertex comes back as it was.
+ */
+export function healSeams(pos: readonly number[]): number[] {
+  const count = Math.floor(pos.length / 9);
+  const cells = new Map<string, [number, number, number][]>();
+  const cell = (x: number, z: number) => `${Math.floor(x / CELL_M)},${Math.floor(z / CELL_M)}`;
+  const seen = new Set<string>();
+  for (let k = 0; k < count * 3; k++) {
+    const [x, y, z] = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
+    const id = `${Math.round(x * 1e5)},${Math.round(z * 1e5)}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const c = cell(x, z);
+    const bucket = cells.get(c);
+    if (bucket) bucket.push([x, y, z]);
+    else cells.set(c, [[x, y, z]]);
+  }
+  /** The vertices strictly inside the edge a -> b, nearest a first. */
+  const along = (a: readonly number[], b: readonly number[]): [number, number, number][] => {
+    const [ex, ez] = [b[0]! - a[0]!, b[2]! - a[2]!];
+    const len2 = ex * ex + ez * ez;
+    if (len2 < 1e-12) return [];
+    const found: { s: number; v: [number, number, number] }[] = [];
+    const lo = [Math.min(a[0]!, b[0]!) - ON_EDGE_M, Math.min(a[2]!, b[2]!) - ON_EDGE_M];
+    const hi = [Math.max(a[0]!, b[0]!) + ON_EDGE_M, Math.max(a[2]!, b[2]!) + ON_EDGE_M];
+    for (let cx = Math.floor(lo[0]! / CELL_M); cx <= Math.floor(hi[0]! / CELL_M); cx++)
+      for (let cz = Math.floor(lo[1]! / CELL_M); cz <= Math.floor(hi[1]! / CELL_M); cz++)
+        for (const v of cells.get(`${cx},${cz}`) ?? []) {
+          const s = ((v[0] - a[0]!) * ex + (v[2] - a[2]!) * ez) / len2;
+          if (s <= 0 || s >= 1) continue;
+          // Too near an end is that end.
+          const len = Math.sqrt(len2);
+          if (s * len < ON_EDGE_M || (1 - s) * len < ON_EDGE_M) continue;
+          if (Math.hypot(a[0]! + ex * s - v[0], a[2]! + ez * s - v[2]) > ON_EDGE_M) continue;
+          found.push({ s, v });
+        }
+    found.sort((p, q) => p.s - q.s);
+    return found.filter((f, i) => i === 0 || f.s - found[i - 1]!.s > 1e-9).map((f) => f.v);
+  };
+  const out: number[] = [];
+  let split = false;
+  for (let t = 0; t < count; t++) {
+    const v = [0, 1, 2].map((i) => [pos[t * 9 + i * 3]!, pos[t * 9 + i * 3 + 1]!, pos[t * 9 + i * 3 + 2]!]);
+    const edges = [0, 1, 2].map((i) => along(v[i]!, v[(i + 1) % 3]!));
+    if (!edges.some((e) => e.length)) {
+      for (const p of v) out.push(p[0]!, p[1]!, p[2]!);
+      continue;
+    }
+    split = true;
+    // The outline with the extra vertices in it, going round from the first corner; a fan from that corner fills it.
+    const ring: number[][] = [];
+    for (let i = 0; i < 3; i++) {
+      ring.push(v[i]!);
+      for (const p of edges[i]!) ring.push(p);
+    }
+    const area = (a: number[], b: number[], c: number[]) =>
+      (b[0]! - a[0]!) * (c[2]! - a[2]!) - (b[2]! - a[2]!) * (c[0]! - a[0]!);
+    const push = (a: number[], b: number[], c: number[]) => {
+      for (const p of [a, b, c]) out.push(p[0]!, p[1]!, p[2]!);
+    };
+    // A fan from a corner that no edge with extra vertices runs through; with none, one from the middle.
+    const apex = ring.findIndex((_, k) =>
+      ring.every((__, i) => {
+        const [b, c] = [ring[i]!, ring[(i + 1) % ring.length]!];
+        return b === ring[k] || c === ring[k] || Math.abs(area(ring[k]!, b, c)) > 1e-12;
+      }),
+    );
+    if (apex >= 0) {
+      for (let i = 1; i + 1 < ring.length; i++) {
+        const [a, b, c] = [ring[apex]!, ring[(apex + i) % ring.length]!, ring[(apex + i + 1) % ring.length]!];
+        push(a, b, c);
+      }
+    } else {
+      const mid = [0, 1, 2].map((d) => ring.reduce((sum, p) => sum + p[d]!, 0) / ring.length);
+      for (let i = 0; i < ring.length; i++) {
+        const [b, c] = [ring[i]!, ring[(i + 1) % ring.length]!];
+        if (Math.abs(area(mid, b, c)) > 1e-12) push(mid, b, c);
+      }
+    }
+  }
+  return split ? out : (pos as number[]);
+}

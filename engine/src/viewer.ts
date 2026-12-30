@@ -29,6 +29,7 @@ import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
+import { watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { attachBackdrop } from "./render/backdrop";
@@ -381,6 +382,14 @@ export async function createViewer(opts: ViewerOptions) {
       if (l.render?.recipe === "ribbon")
         for (const [k, w] of roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, field, CROWN_M))
           roadWayMap.set(k, w);
+  // Level water: the ground opens inside its outline and sets itself just below it, as it gives way to a road.
+  const waters = field
+    ? manifest.layers.flatMap((l) =>
+        l.render?.recipe === "surface"
+          ? watersOf(loaded.layers.get(l.key) ?? [], l.render, frame, field)
+          : [],
+      )
+    : [];
   // A model stands to the street as it is drawn: where its front lies on a way, the way's surface, else the scan.
   const standAt = (e: number, n: number) => {
     for (const w of roadWayMap.values()) {
@@ -395,6 +404,7 @@ export async function createViewer(opts: ViewerOptions) {
   const groundModel = new Ground({
     ...(field ? { base: field } : {}),
     ways: [...roadWayMap.values()],
+    waters,
     lots: lots.map(([, l]) => l),
     cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
   });
@@ -466,6 +476,8 @@ export async function createViewer(opts: ViewerOptions) {
     lowPower,
     groundHeight: (e: number, n: number) => groundModel.height(e, n),
     baseHeight: (e: number, n: number) => groundModel.landHeight(e, n),
+    ...(field ? { scanHeight: (e: number, n: number) => groundModel.baseHeight(e, n) } : {}),
+    standHeight: (e: number, n: number) => groundModel.standHeight(e, n),
     ways: roadWayMap,
     modelStands: new Map(lots.map(([id, l]) => [id, l.h])),
     driveways: [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)],
@@ -581,7 +593,8 @@ export async function createViewer(opts: ViewerOptions) {
     clock: { now: () => (det ? 0 : performance.now() / 1000), dt: () => dt },
     input,
     query: {
-      groundHeight: (e, n) => groundModel.height(e, n),
+      // The walker's eye stands on the sidewalk's top where it walks one.
+      groundHeight: (e, n) => groundModel.standHeight(e, n),
       move: (e, n, de, dn) =>
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),

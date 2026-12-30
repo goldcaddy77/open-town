@@ -1,0 +1,37 @@
+# The street on real ground
+
+How the ground, the roads and the water meet when the town has ground heights. It adds to `docs/ground.md`; the code is `engine/src/ground.ts`, `way.ts`, `seams.ts`, `terrain-lod.ts` and the `ribbon` and `surface` recipes. A town with no heights has no ways and no water to set, and draws as it did, except at its curbs.
+
+## Sidewalks stand 15 cm
+
+A curb and the sidewalk beside it stand `CURB_M` = 0.15 m above the road's edge (the 2021 scan read 13 to 15 cm). A layer may say its own `curb_height_m`. Where a drive crosses the curb it drops to a 2 cm lip. The curb's face (the riser between road and curb) is drawn with or without ground heights, and keeps the colour of the curb mesh it is part of.
+
+Both ends of every drop are closed with a face across the curb's width, from the lip up to the curb: for one drive, for two drives close together, and for a drop that runs to the end of the line (the face across the line's end is cut into a curb band and a walk band, so the band that drops ends at the lip). Under the walk's inner edge, where the curb drops, the walk's side is closed as before.
+
+Poles, hydrants and signs, and the walker's eye, stand on the top of the sidewalk where they stand on one: `Ground.standHeight` (and `RecipeContext.standHeight`, used by `prop`) is the strip's top inside a way's strip, else the land. The land under a strip is 3 cm below the way's surface, so `height` alone would bury them.
+
+## Skirts reach the ground
+
+Where the ground is open under a way, a skirt hangs under the strip's open edges and a face closes each end of the line. Each is as deep as the lowest land within 1.5 m all round its corner, less 10 cm, and never less than 0.5 m, so it reaches the ground however far down the land falls (a road on a 2 m bank, a side road meeting a lower road). Every face that meets at a corner reaches the same depth there, so no slit is left between them.
+
+Strips and faces along a way are cut at the way's height nodes (`Way.bends`), whatever range they cover. A piece of curb and the road beside it then hold the same vertices on the edge they share, to the millimetre.
+
+## Water
+
+`Ground` takes `waters`: an outline and a level. The level is the low shore of the **scan** (`shoreLevel`, the 10th percentile of the scan along the outline), found from `RecipeContext.scanHeight` so the water's own lowering of the land does not feed back into it. `watersOf` (in `surface.ts`) lists the outlines of a layer, and the viewer gives them to the ground and to the `surface` recipe, which draw from the same level.
+
+The ground gives way to water as it does to a road: the outline is a hole in the ground mesh (cut into convex pieces by `triangulate`), and within `WATER_BLEND_M` = 1.5 m of it the land is set just below the water (`WATER_SINK_M` = 5 cm) and blended back to the scan. So no ground triangle lies above the water inside the outline, the shore meets it with no gap, and land that the scan puts higher than the water is carved away. A skirt hangs from the water's edge down to the land beside it. No tree or fence is moved: they stand on the land where they are, and near a shore the land has changed a little.
+
+## No cracks
+
+Every edge between two pieces of ground, and between the ground and a way's opening or a pond's, holds the same points:
+
+- A clip point is computed the same way whichever triangle holds the edge (`crossing`): on a grid line it comes from the cut's own edge alone, otherwise from the edge's ends in a fixed order. Two pieces that meet there get the same vertex to the last bit.
+- A cut that does not reach a triangle splits nothing (`subtractConvex`), so no vertex is added to an edge a neighbour does not have.
+- Where the ground meets an opening, its vertex is the land there (not the straight line between two side nodes), so it sits at the strip's or the water's height.
+- `healSeams` (run when the pieces are joined, in `Terrain`) splits any triangle at a vertex of another that lies on its edge. What is left of a seam is a vertex the other piece also holds.
+- At the corner where two ways' openings meet, a weight within a nanometre of full counts as full, so float noise does not pick between two heights.
+
+## Triangles
+
+A real scan is never flat to a centimetre, so a piece counts as flat within `FLAT_M` = 4 cm of the two triangles it would be drawn as, and the allowance grows by 3 mm a metre past `NEAR_M` = 30 m from the walker (`flatWithin`). It is tested on a lattice 2 m apart for pieces up to 16 m. A piece within 30 m that is not flat is drawn with a cell every 2 m, the scan's own lattice, so what stands on it is within the 4 cm of the land; a piece farther than 90 m is drawn in 2 cells, not 4. The test builds the noisy block's town and counts the triangles really built from several views: under 25,000, and flat land is two triangles a piece.
