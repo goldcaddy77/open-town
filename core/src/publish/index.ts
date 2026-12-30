@@ -21,6 +21,7 @@ import { claimOpen, geometryOpen } from "../db/intervals";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { choosePoles } from "./poles";
 import { houseQuality } from "./quality";
 
 export interface PublishResult {
@@ -160,7 +161,14 @@ export async function publishTown(
     if (!geo) throw new Error(`area ${a.slug}: its selector matches nothing`);
     const areaIds = new Set<string>();
     const perLayer: Record<string, number> = {};
-    for (const l of drawn) {
+    // Buildings this area publishes, so poles just outside it can keep the wires that serve them.
+    const areaBuildings = new Set<string>();
+    // Pole layers go last: which poles are published depends on the buildings.
+    const order = [...drawn].sort(
+      (x, y) => Number(x.render?.recipe === "pole") - Number(y.render?.recipe === "pole"),
+    );
+    for (const l of order) {
+      const isPole = l.render?.recipe === "pole";
       // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
       // so a walk ends where the published area ends.
       const rows = await sql<
@@ -172,17 +180,21 @@ export async function publishTown(
           method: string;
           confidence: string;
           source_key: string | null;
+          inside: boolean;
         }[]
       >`
         SELECT e.id, e.stable_key, rg.flags, rg.method, rg.confidence, rg.source_key,
-          ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom
+          ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom,
+          (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
+            ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside
         FROM resolved_geometry rg
         JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind = ${l.entity_kind}
         JOIN coverage_areas ca ON ca.id = ${a.id}
         WHERE CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
           ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END
+          OR (${isPole} AND EXISTS (SELECT 1 FROM resolved w WHERE w.entity_id = e.id AND w.key = 'wire.spans'))
         ORDER BY e.stable_key`;
-      perLayer[l.key] = rows.length;
+      if (!isPole) perLayer[l.key] = rows.length;
       if (!rows.length) continue;
       const ids = rows.map((r) => r.id);
       const vals = await sql<
@@ -211,7 +223,32 @@ export async function publishTown(
         list.push(v);
         byEntity.set(v.entity_id, list);
       }
+      // Poles: inside the area as ever; outside it only when a wire serves a building published here,
+      // and then only the spans to published things.
+      let poleSpans: Map<string, Set<string>> | null = null;
+      if (isPole) {
+        const cands = rows.map((r) => {
+          const v = (byEntity.get(r.id) ?? []).find((x) => x.key === "wire.spans");
+          const ok = v && publicKeys.has("wire.spans") && !capped.has(r.id);
+          const spans = ok
+            ? v.entries
+              ? publicEntries(v.value, v.entries, forbidden).value
+              : v.value
+            : null;
+          return {
+            id: r.id,
+            stableKey: r.stable_key,
+            inside: r.inside,
+            spans: spans && typeof spans === "object" ? (spans as Record<string, unknown>) : {},
+          };
+        });
+        poleSpans = new Map(
+          [...choosePoles(cands, areaBuildings, l.entity_kind)].map(([id, keys]) => [id, new Set(keys)]),
+        );
+        perLayer[l.key] = poleSpans.size;
+      }
       for (const r of rows) {
+        if (poleSpans && !poleSpans.has(r.id)) continue;
         // A house someone has seen is gone: the town's outline stays in the database, not on the map.
         if ((byEntity.get(r.id) ?? []).some((v) => v.key === "building.standing" && v.value === false))
           continue;
@@ -251,6 +288,15 @@ export async function publishTown(
           flags.currency === "possibly_outdated"
             ? ["estimated", "low", r.source_key]
             : [r.method as never, r.confidence as never, r.source_key];
+        if (poleSpans && !r.inside) {
+          // Outside the area: keep only the spans chosen above.
+          const keep = poleSpans.get(r.id)!;
+          const only = (o: unknown) =>
+            Object.fromEntries(Object.entries((o as object) ?? {}).filter(([k]) => keep.has(k)));
+          props["wire.spans"] = only(props["wire.spans"]);
+          const pe = props._pe?.["wire.spans"];
+          if (pe) props._pe!["wire.spans"] = only(pe) as never;
+        }
         if (capped.has(r.id)) flags.detail_cap = true;
         if (Object.keys(flags).length) props._f = flags;
         const feature: ChunkFeature = {
@@ -258,6 +304,7 @@ export async function publishTown(
           geometry: { ...geom, coordinates: roundCoords(geom.coordinates) },
           properties: props,
         };
+        if (l.render?.recipe === "building") areaBuildings.add(r.stable_key);
         // Each entity lands in exactly one chunk, even when two areas overlap.
         const placeKey = `${l.key}\u0000${r.id}`;
         areaIds.add(chunkOf(geom, P, chunkSize));
