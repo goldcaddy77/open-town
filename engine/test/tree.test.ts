@@ -19,7 +19,10 @@ import {
   NEAR_M,
   NEAR_MAX,
   NEAR_MAX_LOW_POWER,
+  TreeLevels,
   tree,
+  TURN_EVERY_MS,
+  VIEW_HALF_DEG,
 } from "../src/recipes/tree";
 import {
   crownGeometry,
@@ -312,6 +315,90 @@ test("level choice: the near edges, their hysteresis, the cap and low power", ()
   // The middle level is capped too.
   const wood = Array.from({ length: 600 }, (_, i) => 40 + i * 0.1);
   expect(chooseTiers(wood, null).filter((x) => x === 1).length).toBe(MID_MAX);
+});
+
+test("leaves go to the nearest trees in view, and a small turn changes nothing", () => {
+  // 20 trees on a ring-ish spread around the walker at the origin, every 18 degrees, distances 10 to 29 m.
+  const n = 20;
+  const dist = Array.from({ length: n }, (_, i) => 10 + i);
+  const angle = (i: number) => i * 18; // bearing of tree i, degrees
+  const offFor = (heading: number) =>
+    dist.map((_, i) => {
+      const d = Math.abs(((((angle(i) - heading) % 360) + 540) % 360) - 180);
+      return d;
+    });
+  const near = (t: Uint8Array) => [...t].flatMap((x, i) => (x === 0 ? [i] : []));
+  const first = chooseTiers(dist, null, false, offFor(0));
+  const inView = (h: number) => offFor(h).flatMap((o, i) => (o <= VIEW_HALF_DEG ? [i] : []));
+  const want = inView(0)
+    .sort((a, b) => dist[a]! - dist[b]!)
+    .slice(0, NEAR_MAX);
+  expect(near(first).filter((i) => want.includes(i)).length).toBe(want.length);
+  expect(near(first).length).toBeLessThanOrEqual(NEAR_MAX);
+  // After a half turn, the trees now in view hold the leaves.
+  const back = chooseTiers(dist, first, false, offFor(180));
+  const wantBack = inView(180);
+  expect(wantBack.every((i) => back[i] === 0)).toBe(true);
+  expect(near(back).length).toBeLessThanOrEqual(NEAR_MAX);
+  // Turning 5 degrees back and forth changes nothing.
+  let prev = first;
+  for (const h of [5, 0, 5, 0, -5, 0, -5, 5, -5, 5]) {
+    const t = chooseTiers(dist, prev, false, offFor(h));
+    expect([...t]).toEqual([...first]);
+    prev = t;
+  }
+  // However many trees, the leafy ones never pass the cap.
+  expect(near(chooseTiers(dist, back, false, offFor(90))).length).toBeLessThanOrEqual(NEAR_MAX);
+  expect(near(chooseTiers(dist, back, true, offFor(90))).length).toBeLessThanOrEqual(NEAR_MAX_LOW_POWER);
+});
+
+test("with more than 12 trees in view, the nearest 12 in view are leafy, not nearer ones behind", () => {
+  // 30 trees, 2 degrees apart from straight ahead; 21 are in view. Four nearer trees stand right behind.
+  const ahead = Array.from({ length: 30 }, (_, i) => ({ d: 20 + i * 0.5, a: i * 2 }));
+  const behind = Array.from({ length: 4 }, (_, i) => ({ d: 5 + i, a: 180 }));
+  const all = [...behind, ...ahead];
+  const t = chooseTiers(
+    all.map((x) => x.d),
+    null,
+    false,
+    all.map((x) => x.a),
+  );
+  const leafy = [...t].flatMap((x, i) => (x === 0 ? [i] : []));
+  expect(leafy).toEqual(Array.from({ length: NEAR_MAX }, (_, i) => 4 + i));
+});
+
+test("TreeLevels re-ranks on a turn, at most every pause, and finishes a held-back turn", () => {
+  // Ten trees ahead (towards -z) and ten nearer behind, the walker at the origin looking at -z.
+  const spots: [number, number][] = [
+    ...Array.from({ length: 10 }, (_, i): [number, number] => [(i % 3) - 1, -(15 + i)]),
+    ...Array.from({ length: 10 }, (_, i): [number, number] => [(i % 3) - 1, 5 + i]),
+  ];
+  const layer = new TreeLevels(spots);
+  let clock = 0;
+  layer.now = () => clock;
+  const cam = new THREE.PerspectiveCamera(60, 1.6, 0.1, 500);
+  cam.position.set(0, 1.6, 0);
+  const leafy = () => spots.flatMap((_, i) => (layer.tierOf(i) === 0 ? [i] : []));
+  expect(layer.refresh(cam)).toBe(true);
+  expect(leafy().length).toBe(NEAR_MAX);
+  expect([0, 1, 2, 3, 4, 5, 6, 7, 8, 9].every((i) => layer.tierOf(i) === 0)).toBe(true);
+  // A small turn changes nothing.
+  cam.rotation.y = (3 * Math.PI) / 180;
+  clock += TURN_EVERY_MS * 2;
+  expect(layer.refresh(cam)).toBe(false);
+  // A real turn after the pause is sorted at once; it changes nothing here, the same trees stay in view.
+  cam.rotation.y = (10 * Math.PI) / 180;
+  clock += TURN_EVERY_MS * 2;
+  expect(layer.refresh(cam)).toBe(false);
+  // A half turn inside the pause is held back, then done once the pause is over, with no further move.
+  cam.rotation.y = Math.PI;
+  clock += 10;
+  expect(layer.refresh(cam)).toBe(false);
+  expect(layer.tierOf(0)).toBe(0);
+  clock += TURN_EVERY_MS;
+  expect(layer.refresh(cam)).toBe(true);
+  expect([10, 11, 12, 13, 14, 15, 16, 17, 18, 19].every((i) => layer.tierOf(i) === 0)).toBe(true);
+  expect(leafy().length).toBeLessThanOrEqual(NEAR_MAX);
 });
 
 test("a tree's colour is its own, stable, and varies between trees", () => {

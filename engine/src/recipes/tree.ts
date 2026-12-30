@@ -3,7 +3,8 @@
 // near (a forking trunk and alpha-tested leaf cards, from a few seeded models), middle (a smooth round
 // crown) and far (a trunk and a four-sided cone). Everything is instanced, so draw calls follow the
 // number of habits in use, never the number of trees. Trees are moved between levels only when the
-// camera has moved, with a wider drop distance than pick-up distance so none flicker at an edge.
+// camera has moved or turned (leaves go to the trees in view first), with a wider drop distance than
+// pick-up distance so none flicker at an edge.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
@@ -34,6 +35,13 @@ export const NEAR_MAX_LOW_POWER = 6;
 export const MID_MAX = 160;
 /** Far trees are drawn at any distance, at least out to 400 m. */
 export const FAR_MIN_M = 400;
+/** Half the width of the view, in degrees: trees within this of straight ahead rank first for leaves. */
+export const VIEW_HALF_DEG = 40;
+/** A tree already near stays "in view" this much further round, so a small turn changes nothing. */
+export const VIEW_MARGIN_DEG = 15;
+/** The camera turning this much (degrees) sorts the levels again, at most every `TURN_EVERY_MS`. */
+export const TURN_DEG = 5;
+export const TURN_EVERY_MS = 250;
 /** How far the camera moves before trees are sorted into levels again. */
 export const MOVE_M = 5;
 
@@ -41,14 +49,23 @@ export const MOVE_M = 5;
 export type Tier = 0 | 1 | 2;
 
 /**
- * The level of every tree from its distance (metres) to the camera. `prev` is the last result, which
+ * The level of every tree from its distance (metres) to the camera, and optionally its angle from the view. `prev` is the last result, which
  * gives the wider drop distances; with none, the pick-up distances apply.
  */
-export function chooseTiers(dist: ArrayLike<number>, prev: Uint8Array | null, lowPower = false): Uint8Array {
+export function chooseTiers(
+  dist: ArrayLike<number>,
+  prev: Uint8Array | null,
+  lowPower = false,
+  off: ArrayLike<number> | null = null,
+  viewHalf = VIEW_HALF_DEG,
+): Uint8Array {
   const n = dist.length;
   const out = new Uint8Array(n).fill(2);
   const cap = lowPower ? NEAR_MAX_LOW_POWER : NEAR_MAX;
-  const rank = (i: number) => dist[i]! - (prev?.[i] === 0 ? 5 : 0);
+  // `off` is each tree's angle (degrees) from straight ahead. Trees in view rank before the rest, and a
+  // tree already near is in view out to a margin further round, so a small turn changes nothing.
+  const seen = (i: number) => !off || off[i]! <= viewHalf + (prev?.[i] === 0 ? VIEW_MARGIN_DEG : 0);
+  const rank = (i: number) => dist[i]! - (prev?.[i] === 0 ? 5 : 0) + (seen(i) ? 0 : 1e4);
   const near: number[] = [];
   for (let i = 0; i < n; i++) if (dist[i]! <= (prev?.[i] === 0 ? NEAR_DROP_M : NEAR_M)) near.push(i);
   near.sort((a, b) => rank(a) - rank(b));
@@ -91,12 +108,15 @@ type Level = {
 
 /**
  * One layer-wide set of instanced meshes for the three levels. Each tree is placed in one level by its
- * own distance to the camera, re-sorted when the camera has moved a little.
+ * own distance to the camera and whether it is in view, re-sorted when the camera has moved a little
+ * or turned.
  */
 export class TreeLevels extends THREE.LOD {
   private levelList: Level[] = [];
   private last: THREE.Vector3 | null = null;
   private tiers: Uint8Array | null = null;
+  private lastHeading: [number, number] | null = null;
+  private lastAt = -Infinity;
   constructor(
     private spots: [number, number][],
     private lowPower = false,
@@ -129,12 +149,24 @@ export class TreeLevels extends THREE.LOD {
     return (this.tiers?.[i] ?? 2) as Tier;
   }
   /** Sorts every tree into a level for a camera at `cam` (null puts them all far). */
-  partition(cam: THREE.Vector3 | null) {
+  partition(cam: THREE.Vector3 | null, heading: [number, number] | null = null, viewHalf = VIEW_HALF_DEG) {
+    const len = heading ? Math.hypot(heading[0], heading[1]) : 0;
+    const off =
+      cam && heading && len > 1e-6
+        ? this.spots.map(([x, z]) => {
+            const d = Math.hypot(x - cam.x, z - cam.z);
+            if (d < 1e-6) return 0;
+            const c = ((x - cam.x) * heading[0] + (z - cam.z) * heading[1]) / (d * len);
+            return (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI;
+          })
+        : null;
     this.tiers = cam
       ? chooseTiers(
           this.spots.map(([x, z]) => Math.hypot(x - cam.x, z - cam.z)),
           this.tiers,
           this.lowPower,
+          off,
+          viewHalf,
         )
       : new Uint8Array(this.spots.length).fill(2);
     const tiers = this.tiers;
@@ -151,12 +183,53 @@ export class TreeLevels extends THREE.LOD {
       l.mesh.boundingSphere = null;
     }
   }
-  override update(camera: THREE.Camera) {
+  /** Bumped whenever a re-sort changes which tree is in which level. */
+  version = 0;
+  /**
+   * Sorts the levels again if the camera has moved, or has turned and the last sort is old enough. A turn
+   * held back by the pause stays owed, so calling this on every frame completes it once the pause ends.
+   * True when any tree changed level.
+   */
+  refresh(camera: THREE.Camera): boolean {
+    camera.updateMatrixWorld();
     const at = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
-    if (this.last && this.last.distanceTo(at) < MOVE_M) return;
+    const dir = camera.getWorldDirection(new THREE.Vector3());
+    const heading: [number, number] = [dir.x, dir.z];
+    const moved = !this.last || this.last.distanceTo(at) >= MOVE_M;
+    let turned = false;
+    if (!moved && this.lastHeading) {
+      const a = Math.hypot(...heading) * Math.hypot(...this.lastHeading);
+      if (a > 1e-6) {
+        const c = (heading[0] * this.lastHeading[0] + heading[1] * this.lastHeading[1]) / a;
+        turned = (Math.acos(Math.max(-1, Math.min(1, c))) * 180) / Math.PI >= TURN_DEG;
+      } else {
+        // Looking straight up or down has no heading; the first real heading after it counts as a turn.
+        turned = Math.hypot(...heading) > 1e-6;
+      }
+    }
+    if (!moved && !turned) return false;
+    const now = this.now();
+    if (!moved && now - this.lastAt < TURN_EVERY_MS) return false;
     this.last = at;
-    this.partition(at);
+    this.lastHeading = heading;
+    this.lastAt = now;
+    const before = this.tiers;
+    const persp = camera as THREE.PerspectiveCamera;
+    const viewHalf = persp.isPerspectiveCamera
+      ? (Math.atan(persp.aspect * Math.tan((persp.fov * Math.PI) / 360)) * 180) / Math.PI
+      : VIEW_HALF_DEG;
+    this.partition(at, heading, viewHalf);
+    const after = this.tiers as Uint8Array | null;
+    const changed =
+      !before || !after || before.length !== after.length || before.some((t, i) => t !== after[i]);
+    if (changed) this.version++;
+    return changed;
   }
+  override update(camera: THREE.Camera) {
+    this.refresh(camera);
+  }
+  /** The clock, in milliseconds; a test replaces it. */
+  now = () => performance.now();
 }
 
 export const tree = defineRecipe({
