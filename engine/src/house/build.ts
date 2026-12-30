@@ -64,6 +64,8 @@ export function builderAt(part: Part, level: Level): ((p: Part, c: PartCtx) => v
     case "door":
     case "garage_door":
       return doorCard as (p: Part, c: PartCtx) => void;
+    case "steps":
+      return (p, c) => full({ ...p, railing: "none" } as Part, c);
     case "porch":
     case "deck":
       // A box porch: floor and roof (or slab) with no posts, rails, skirt or glazing.

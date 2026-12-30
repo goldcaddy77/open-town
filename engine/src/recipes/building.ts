@@ -9,6 +9,7 @@ import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
 import { buildHouse, type HouseBuilt } from "../house/build";
 import { snapBearing } from "../house/frame";
+import { Mesher } from "../house/mesh";
 import { roofOverride } from "../house/roof";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import type { Level } from "../scene/geometry";
@@ -121,7 +122,8 @@ export const building = defineRecipe({
         const foundation = ctx.settings["estimate.foundation_m"];
         const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0);
         const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1);
-        const far = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 2);
+        // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
+        const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
         if (built && near && far) {
           const all = [built, near, far] as LevelledHouse["built"];
           houses.push({

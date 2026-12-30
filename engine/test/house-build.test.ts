@@ -404,3 +404,45 @@ test("a window is one card at level 1 and nothing at level 2, and each level dra
   expect(l2.mesh.size).toBe(0);
   expect(l0.mesh.size).toBeGreaterThan(l1.mesh.size);
 });
+
+test("railed steps draw no railing at level 1, and a below-grade garage door keeps its foundation skirt", () => {
+  const steps = {
+    part: {
+      kind: "steps" as const,
+      id: "front.s1",
+      side: "front" as const,
+      u: 1,
+      v: 0,
+      w: 1.2,
+      h: 1,
+      rise_m: 1,
+      run: "straight",
+      railing: "both",
+      landing_m: 0,
+      finish: "porch_floor",
+    },
+    p,
+  };
+  const at = (parts: unknown[], level: 0 | 1 | 2) =>
+    buildHouse({ ring: RING, bearing_deg: 0, frames, wall_height_m: 5, house: house(parts), level })!;
+  const plain = { part: { ...steps.part, railing: "none" }, p };
+  expect(at([steps], 1).mesh.size).toBe(at([plain], 1).mesh.size);
+  expect(at([steps], 0).mesh.size).toBeGreaterThan(at([steps], 1).mesh.size);
+  const garage = {
+    part: {
+      kind: "garage_door" as const,
+      id: "front.g1",
+      side: "front" as const,
+      u: 2,
+      v: -1,
+      w: 2.4,
+      h: 2.1,
+      panels: 4,
+      glass_row: false,
+      finish: "garage",
+    },
+    p,
+  };
+  // The door's card, and the foundation wall beside it and (the door rises from below grade) none above it.
+  expect(at([garage], 1).mesh.size).toBeGreaterThan(2);
+});

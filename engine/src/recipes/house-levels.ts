@@ -27,6 +27,8 @@ interface Slice {
   drawnTri: number[];
   owners: number[];
   parts: (PickedPart | null)[];
+  /** One index buffer for the slice's life: the drawn triangles fill its front, the draw range says how many. */
+  index: THREE.BufferAttribute;
 }
 
 export class HouseLevels extends THREE.LOD {
@@ -67,7 +69,10 @@ export class HouseLevels extends THREE.LOD {
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
     g.computeVertexNormals();
-    g.setIndex(new THREE.BufferAttribute(new Uint32Array(0), 1));
+    const index = new THREE.BufferAttribute(new Uint32Array(owners.length * 3), 1);
+    index.setUsage(THREE.DynamicDrawUsage);
+    g.setIndex(index);
+    g.setDrawRange(0, 0);
     const mesh = new THREE.Mesh(g, material);
     mesh.name = `house-parts-L${level}`;
     mesh.castShadow = !lowPower;
@@ -75,7 +80,7 @@ export class HouseLevels extends THREE.LOD {
     mesh.frustumCulled = false;
     mesh.visible = false;
     this.add(mesh);
-    return { start, end, mesh, drawnTri: [], owners, parts };
+    return { start, end, mesh, drawnTri: [], owners, parts, index };
   }
 
   /** The meshes to pick on, and which house and part a face of each belongs to. */
@@ -95,27 +100,30 @@ export class HouseLevels extends THREE.LOD {
   /** Sorts every house into its level for an eye at (x, z) in this object's own frame; null puts all at 0. */
   partition(eye: [number, number] | null) {
     const chosen: number[][] = [[], [], []];
+    let changed = false;
     this.houses.forEach((_, i) => {
       const c = this.centres[i]!;
       const d = eye ? Math.hypot(c[0] - eye[0], c[1] - eye[1]) : 0;
-      const level = levelAt(d, this.current[i]!);
+      const before = this.current[i];
+      const level = levelAt(d, before!);
+      if (level !== before) changed = true;
       this.current[i] = level;
       chosen[level]!.push(i);
     });
+    // Nothing moved between levels: the index buffers stay as they are.
+    if (!changed) return;
     this.slices.forEach((s, level) => {
       s.drawnTri = [];
-      for (const i of chosen[level]!)
-        for (let t = s.start[i]!; t < s.end[i]!; t++) {
-          s.drawnTri.push(t);
-        }
-      const index = new Uint32Array(s.drawnTri.length * 3);
+      for (const i of chosen[level]!) for (let t = s.start[i]!; t < s.end[i]!; t++) s.drawnTri.push(t);
+      const index = s.index.array as Uint32Array;
       s.drawnTri.forEach((t, n) => {
         index[n * 3] = t * 3;
         index[n * 3 + 1] = t * 3 + 1;
         index[n * 3 + 2] = t * 3 + 2;
       });
-      s.mesh.geometry.setIndex(new THREE.BufferAttribute(index, 1));
-      s.mesh.visible = index.length > 0;
+      s.index.needsUpdate = true;
+      s.mesh.geometry.setDrawRange(0, s.drawnTri.length * 3);
+      s.mesh.visible = s.drawnTri.length > 0;
     });
   }
 

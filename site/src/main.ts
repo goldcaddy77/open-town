@@ -193,6 +193,11 @@ async function openTown(slug: string) {
   });
   try {
     // From here on: tasks after the first frame, not the page load. A browser without them leaves the row unmeasured.
+    if (
+      typeof PerformanceObserver === "undefined" ||
+      !PerformanceObserver.supportedEntryTypes?.includes("longtask")
+    )
+      throw new Error("no long task entries");
     new PerformanceObserver((l) => {
       longTasks = (longTasks ?? 0) + l.getEntries().length;
     }).observe({ type: "longtask" });

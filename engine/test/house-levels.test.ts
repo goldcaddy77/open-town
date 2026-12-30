@@ -57,7 +57,7 @@ function levels() {
     false,
   );
 }
-const drawn = (l: HouseLevels) => l.pickables().map((x) => x.mesh.geometry.index!.count / 3);
+const drawn = (l: HouseLevels) => l.pickables().map((x) => x.mesh.geometry.drawRange.count / 3);
 
 test("a house is drawn at one level, by distance, with hysteresis", () => {
   const l = levels();

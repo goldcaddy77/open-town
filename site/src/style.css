@@ -266,6 +266,8 @@ button {
   right: 10px;
   bottom: calc(var(--safe-b) + 156px);
   max-width: calc(100vw - 20px);
+  max-height: calc(100vh - var(--safe-b) - 220px);
+  overflow: hidden;
   margin: 0;
   padding: 6px 8px;
   border-radius: 6px;
