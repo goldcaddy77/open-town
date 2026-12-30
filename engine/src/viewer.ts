@@ -22,6 +22,7 @@ import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
+import { lawnMaterial, makeHaze } from "./render/lawn";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
@@ -107,7 +108,7 @@ export async function createViewer(opts: ViewerOptions) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#a9cdea");
-  scene.fog = new THREE.Fog("#cfe0ea", 180, 520);
+  scene.fog = makeHaze(false);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
   camera.rotation.order = "YXZ";
 
@@ -168,7 +169,7 @@ export async function createViewer(opts: ViewerOptions) {
     light.color.set("#b4c6f0");
     light.intensity = 0.9;
     scene.background = new THREE.Color("#18233d");
-    (scene.fog as THREE.Fog).color.set("#18233d");
+    scene.fog = makeHaze(true);
   }
 
   // The carried painted sky, centred on the camera every frame so it never shows an edge.
@@ -224,7 +225,7 @@ export async function createViewer(opts: ViewerOptions) {
     if (!g) return new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
     const m = g.mat.clone() as THREE.MeshLambertMaterial;
     m.vertexColors = false;
-    return m;
+    return lawnMaterial(m, lowPower);
   })();
   const groundMeshes: THREE.Mesh[] = [];
   const addGround = (pos: number[], material: THREE.Material, textured: boolean) => {

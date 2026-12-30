@@ -29,6 +29,7 @@ declare global {
     __opentown?: { ready: boolean; error?: string; stats?: unknown };
     __opentownWhere?: () => [number, number];
     __opentownInside?: (e: number, n: number) => boolean;
+    __opentownLook?: (u: number, pitchDeg: number) => void;
     __opentownShowcase?: () => number[];
   }
 }
@@ -256,6 +257,13 @@ async function openTown(slug: string) {
   window.__opentown = { ready: true, stats: enrich(viewer.stats) };
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
+  // Lifts the camera to a height above the ground and tilts it (down is negative), then draws.
+  window.__opentownLook = (u, pitchDeg) => {
+    const { x, z } = viewer.ctx.camera.position;
+    viewer.ctx.camera.position.y = viewer.ctx.query.groundHeight(x, -z) + u;
+    viewer.ctx.camera.rotation.x = (pitchDeg * Math.PI) / 180;
+    viewer.render();
+  };
   window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
   // The version each compiled house is drawn in, in the order they stand.
   window.__opentownShowcase = () => (showcase ?? []).map((s) => s.house.tier);

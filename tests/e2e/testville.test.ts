@@ -232,6 +232,23 @@ pictureTest("testville-cam1.png", async () => {
   return first;
 });
 
+// Summer lawn and haze at phone size: standing looking at a lawn 3 m ahead, and 45 m up looking down at a slant.
+// The street at eye height is testville-cam1.png above. Up there the camera is lifted after the page is ready.
+async function look(at: { e: number; n: number }, yaw: number, u: number, pitch: number): Promise<PNG> {
+  const cam = { position: { ...at, u: 1.6 }, yaw_deg: yaw, pitch_deg: 0, roll_deg: 0, vfov_deg: 60 };
+  const page = await open(
+    `/testville?render=1&time=2026-06-21T16:00:00Z&camera=${encodeURIComponent(JSON.stringify(cam))}`,
+  );
+  await page.evaluate(([h, p]) => window.__opentownLook!(h!, p!), [u, pitch]);
+  const buf = await page.locator("#scene").screenshot();
+  await page.close();
+  return PNG.sync.read(buf);
+}
+// Ground 3 m ahead at 1.6 m up is a look of about 28 degrees down, from open lawn north of the footpath.
+// The slant starts south of the houses: a start inside one is moved to the road by walk mode.
+pictureTest("testville-lawn-3m.png", () => look({ e: -41, n: 6.5 }, 0, 1.6, -28));
+pictureTest("testville-lawn-slant-45m.png", () => look({ e: -41, n: -35 }, 0, 45, -35));
+
 // Ordered era levels on the invented town: light massing, textured walls with flat roofs, textured walls and shingle roofs.
 for (const level of [1, 2, 3]) pictureTest(`testville-era-${level}.png`, () => render(level));
 
