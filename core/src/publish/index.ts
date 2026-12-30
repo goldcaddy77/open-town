@@ -208,7 +208,10 @@ export async function publishTown(
   const areas: ReleaseArea[] = [];
   const counts: PublishResult["areas"] = [];
   /** Each placed feature; a pole keeps whether it was placed from inside an area, so a later area can complete it. */
-  const placed = new Map<string, { feature: ChunkFeature; inside: boolean }>();
+  const placed = new Map<
+    string,
+    { feature: ChunkFeature; inside: boolean; cid: string; street?: (typeof drawnStreets)[number] }
+  >();
   /** One entry per building the release draws: its published house value, or undefined. */
   const drawnBuildings: unknown[] = [];
   /** The ends of the front walks of every building the release draws, in lon/lat, by building. */
@@ -295,14 +298,21 @@ export async function publishTown(
       // A home's street: the line cut to the area, plus the stretch each walk end asks for, in one geometry.
       const stretched = new Map<string, string>();
       if (zoneIds.length) {
+        // Parts keep the street's digitized direction: the sidewalk sides are drawn from it.
         const more = await sql<{ id: string; geom: string }[]>`
-          SELECT e.id::text AS id, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(
-            ST_Union(ST_Intersection(rg.geom, ca.area), ST_Intersection(rg.geom, zn.z)), 2))) AS geom
+          SELECT e.id::text AS id, ST_AsGeoJSON(ST_Collect(oriented.g)) AS geom
           FROM (SELECT t.id, ST_Union(ST_SetSRID(ST_GeomFromGeoJSON(t.g), 4326)) AS z
             FROM unnest(${zoneIds}::text[], ${zoneGeoms}::text[]) AS t(id, g) GROUP BY t.id) zn
           JOIN entities e ON e.id::text = zn.id
           JOIN resolved_geometry rg ON rg.entity_id = e.id
-          JOIN coverage_areas ca ON ca.id = ${a.id}`;
+          JOIN coverage_areas ca ON ca.id = ${a.id}
+          CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(ST_Union(
+            ST_CollectionExtract(ST_Intersection(rg.geom, ca.area), 2),
+            ST_CollectionExtract(ST_Intersection(rg.geom, zn.z), 2)), 2)))).geom AS g) parts
+          CROSS JOIN LATERAL (SELECT CASE WHEN ST_LineLocatePoint(src.g, ST_StartPoint(parts.g))
+              > ST_LineLocatePoint(src.g, ST_EndPoint(parts.g)) THEN ST_Reverse(parts.g) ELSE parts.g END AS g
+            FROM (SELECT d.geom AS g FROM ST_Dump(rg.geom) d ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src) oriented
+          GROUP BY e.id`;
         for (const m of more) if (m.geom) stretched.set(m.id, m.geom);
       }
       const ids = rows.map((r) => r.id);
@@ -435,9 +445,25 @@ export async function publishTown(
         }
         // Each entity lands in exactly one chunk, even when two areas overlap.
         const placeKey = `${l.key}\u0000${r.id}`;
-        areaIds.add(chunkOf(geom, P, chunkSize));
         const prev = placed.get(placeKey);
+        areaIds.add(prev ? prev.cid : chunkOf(geom, P, chunkSize));
         if (prev) {
+          // A street seen first as an outside stretch keeps the lines a later area adds to it.
+          if (l.geometry_type === "line") {
+            const have = linesOf(prev.feature.geometry as Parameters<typeof linesOf>[0]);
+            const seen = new Set(have.map((ln) => JSON.stringify(ln)));
+            const add = linesOf(feature.geometry as Parameters<typeof linesOf>[0]).filter(
+              (ln) => !seen.has(JSON.stringify(ln)),
+            );
+            if (add.length) {
+              const all = [...have, ...add];
+              prev.feature.geometry = {
+                type: "MultiLineString",
+                coordinates: all,
+              } as ChunkFeature["geometry"];
+              if (prev.street) prev.street.geom = prev.feature.geometry as typeof prev.street.geom;
+            }
+          }
           // A pole seen first from outside one area may stand inside, or serve more, in a later one.
           if (isPole && !prev.inside) {
             if (r.inside) {
@@ -447,13 +473,14 @@ export async function publishTown(
           }
           continue;
         }
-        placed.set(placeKey, { feature, inside: r.inside });
+        const cid = chunkOf(geom, P, chunkSize);
+        const street = l.render?.recipe === "ribbon" ? { props, geom } : undefined;
+        placed.set(placeKey, { feature, inside: r.inside, cid, street });
         if (l.render?.recipe === "building") {
           drawnBuildings.push(props.house);
           walkEndsOf.set(r.id, walkEnds(props));
         }
-        if (l.render?.recipe === "ribbon") drawnStreets.push({ props, geom });
-        const cid = chunkOf(geom, P, chunkSize);
+        if (street) drawnStreets.push(street);
         let c = chunks.get(cid);
         if (!c) chunks.set(cid, (c = new Map()));
         let list = c.get(l.key);

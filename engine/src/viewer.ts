@@ -7,8 +7,8 @@ import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes
 import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
+import { confine, insideArea } from "./bounds";
 import type { HouseLod } from "./compiler/read";
-import { confine } from "./bounds";
 import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
@@ -358,6 +358,8 @@ export async function createViewer(opts: ViewerOptions) {
         const at = nav.nearest(toEngine(e), toEngine(n));
         if (!at) return null;
         const s = nav.sample({ i: at.i, d: at.d, dir: 1 });
+        // A street stretch drawn past the area's edge is not a place to put a visitor.
+        if (areaRings.length && !insideArea([toMetres(s.x), toMetres(s.y)], areaRings)) return null;
         return {
           e: toMetres(s.x),
           n: toMetres(s.y),

@@ -145,7 +145,7 @@ function nearRing(p: [number, number], ring: [number, number][]): boolean {
       0,
       Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / len2),
     );
-    if (Math.hypot(p[0] - (a[0] + t * (b[0] - a[0])), p[1] - (a[1] + t * (b[1] - a[1]))) < 0.01) return true;
+    if (Math.hypot(p[0] - (a[0] + t * (b[0] - a[0])), p[1] - (a[1] + t * (b[1] - a[1]))) < 0.05) return true;
   }
   return false;
 }

@@ -32,7 +32,7 @@ export function confine(
 ): Pt {
   if (!rings.length || !insideArea(from, rings) || insideArea(to, rings)) return to;
   const alongE = step(to[0] - from[0], 0);
-  if (insideArea(alongE, rings)) return alongE;
+  if ((alongE[0] !== from[0] || alongE[1] !== from[1]) && insideArea(alongE, rings)) return alongE;
   const alongN = step(0, to[1] - from[1]);
   if (insideArea(alongN, rings)) return alongN;
   return from;
