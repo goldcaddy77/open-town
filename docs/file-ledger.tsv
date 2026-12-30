@@ -1,6 +1,16 @@
 path	action	where or why
-.claude/skills/model-building/SKILL.md	kept	a skill for the removed kit; this sandbox cannot delete it, so a person removes it
+.claude/skills/model-building/SKILL.md	removed	the building-model kit it described is gone
 .gitattributes	rewritten	only the Open Town entries stay
+.github/ISSUE_TEMPLATE/building-model.md	removed	issue and pull request templates of the old project
+.github/ISSUE_TEMPLATE/config.yml	removed	issue and pull request templates of the old project
+.github/ISSUE_TEMPLATE/evidence.md	removed	issue and pull request templates of the old project
+.github/ISSUE_TEMPLATE/project.md	removed	issue and pull request templates of the old project
+.github/ISSUE_TEMPLATE/proposal-for-project.md	removed	issue and pull request templates of the old project
+.github/ISSUE_TEMPLATE/suggestion.md	removed	issue and pull request templates of the old project
+.github/ISSUE_TEMPLATE/working-on.md	removed	issue and pull request templates of the old project
+.github/pull_request_template.md	removed	issue and pull request templates of the old project
+.github/workflows/addresses.yml	removed	the old atlas build it ran is gone
+.github/workflows/check.yml	rewritten	the checks run Open Town's own tests
 .gitignore	rewritten	only the Open Town entries stay
 .nojekyll	removed	the old atlas build and pages; core/ and site/ replace them
 AGENTS.md	rewritten	describes Open Town only; the credit stays
@@ -10,9 +20,7 @@ CONTRIBUTING.md	removed	the old atlas build and pages; core/ and site/ replace t
 COVERAGE.md	removed	the old atlas build and pages; core/ and site/ replace them
 Cambridge.html	removed	the old atlas build and pages; core/ and site/ replace them
 DESIGN.md	removed	the old atlas build and pages; core/ and site/ replace them
-EXTRACTION.md	removed	the old atlas build and pages; core/ and site/ replace them
 LICENSE	kept	the licence and the credit
-NOTICE.md	kept	the licence and the credit
 PARCELS.md	removed	the old atlas build and pages; core/ and site/ replace them
 PERMITS.md	removed	the old atlas build and pages; core/ and site/ replace them
 PROMPT.txt	removed	the old atlas build and pages; core/ and site/ replace them
@@ -94,8 +102,7 @@ building-models/pack.py	removed	building models and specs for the old viewer; Pa
 building-models/paint.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 building-models/panes.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 building-models/probe.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
-building-models/requirements.txt	kept	the laser roof reader, not yet beaten
-building-models/roof_scan.py	kept	the laser roof reader, not yet beaten
+building-models/requirements.txt	rewritten	only what the kept laser roof reader needs stays
 building-models/section.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 building-models/sheet.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 building-models/shorthand.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
@@ -1854,7 +1861,6 @@ building-models/story.py	removed	building models and specs for the old viewer; P
 building-models/survey.py	kept	the laser roof reader, not yet beaten
 building-models/test_kit.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 building-models/test_records.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
-building-models/test_roof_scan.py	kept	the laser roof reader, not yet beaten
 building-models/walk-parts.json	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 building-models/walk.py	removed	building models and specs for the old viewer; Pascal part code and the house compiler replace them
 buildings.md	removed	the old atlas build and pages; core/ and site/ replace them
@@ -3361,7 +3367,7 @@ viewer/bu-bridge.mjs	removed	the Open Town engine and features/walk draw the mod
 viewer/bu-bridge.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/bu-graffiti.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/bu-tablet.mjs	removed	the Open Town engine and features/walk draw the model from published data
-viewer/building-geometry.mjs	moved	engine/oc/building-geometry.mjs, carried with its history
+viewer/building-geometry.mjs	moved	engine/oc/building-geometry.mjs, carried with its history; a one-line re-export stays at the old path
 viewer/building-geometry.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/building-seats.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/building-worker.js	removed	the Open Town engine and features/walk draw the model from published data
@@ -3502,7 +3508,7 @@ viewer/depth.js	removed	the Open Town engine and features/walk draw the model fr
 viewer/depth.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/details.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/details.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
-viewer/dispose.js	moved	engine/oc/dispose.js, carried with its history
+viewer/dispose.js	moved	engine/oc/dispose.js, carried with its history; a one-line re-export stays at the old path
 viewer/district-alewife.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/district-boat-club.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/district-boat-club.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
@@ -3612,10 +3618,10 @@ viewer/envelope-ground.test.mjs	removed	the Open Town engine and features/walk d
 viewer/envelope.e2e.cjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/envelope.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/envelope.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
-viewer/facades.js	moved	engine/oc/facades.js, carried with its history
+viewer/facades.js	moved	engine/oc/facades.js, carried with its history; a one-line re-export stays at the old path
 viewer/film.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/finish-worker.js	removed	the Open Town engine and features/walk draw the model from published data
-viewer/finishes.js	moved	engine/oc/finishes.js, carried with its history
+viewer/finishes.js	moved	engine/oc/finishes.js, carried with its history; a one-line re-export stays at the old path
 viewer/first-church.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/fleet-detail.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/fleet-detail.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
@@ -3624,7 +3630,8 @@ viewer/foundry.mjs	removed	the Open Town engine and features/walk draw the model
 viewer/foundry.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/frontage.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/furniture.js	removed	the Open Town engine and features/walk draw the model from published data
-viewer/geometry-jobs.mjs	moved	engine/oc/geometry-jobs.mjs, carried with its history
+viewer/geometry-jobs.mjs	moved	engine/oc/geometry-jobs.mjs, carried with its history; a one-line re-export stays at the old path
+viewer/geometry-jobs.test.mjs	moved	engine/oc/geometry-jobs.test.mjs, carried with its history
 viewer/gj-sim.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/gj-story.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/grain.js	removed	the Open Town engine and features/walk draw the model from published data
@@ -3763,7 +3770,8 @@ viewer/midway-fronts.mjs	removed	the Open Town engine and features/walk draw the
 viewer/midway-fronts.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/minisearch.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/music.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
-viewer/navigation.mjs	moved	engine/oc/navigation.mjs, carried with its history
+viewer/navigation.mjs	moved	engine/oc/navigation.mjs, carried with its history; a one-line re-export stays at the old path
+viewer/navigation.test.mjs	moved	engine/oc/navigation.test.mjs, carried with its history
 viewer/neighborhood-arcade.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/neighborhood-avenue.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/neighborhood-bays.mjs	removed	the Open Town engine and features/walk draw the model from published data
@@ -3979,7 +3987,7 @@ viewer/residential-windows.md	removed	the Open Town engine and features/walk dra
 viewer/residential-windows.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/residential-windows.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/residential.md	removed	the Open Town engine and features/walk draw the model from published data
-viewer/residential.mjs	moved	engine/oc/residential.mjs, carried with its history
+viewer/residential.mjs	moved	engine/oc/residential.mjs, carried with its history; a one-line re-export stays at the old path
 viewer/residential.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/review.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/ride-camera.js	removed	the Open Town engine and features/walk draw the model from published data
@@ -4000,7 +4008,7 @@ viewer/river-street.js	removed	the Open Town engine and features/walk draw the m
 viewer/river-street.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/river-utilities.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/river-utilities.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
-viewer/roam.mjs	moved	engine/oc/roam.mjs, carried with its history
+viewer/roam.mjs	moved	engine/oc/roam.mjs, carried with its history; a one-line re-export stays at the old path
 viewer/roam.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/rollplan.js	removed	the Open Town engine and features/walk draw the model from published data
 viewer/rooms.js	removed	the Open Town engine and features/walk draw the model from published data
@@ -4088,7 +4096,8 @@ viewer/sky-position.test.mjs	removed	the Open Town engine and features/walk draw
 viewer/sky-stars.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/sky-stars.py	removed	the Open Town engine and features/walk draw the model from published data
 viewer/sky-stars.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
-viewer/slices.mjs	moved	engine/oc/slices.mjs, carried with its history
+viewer/slices.mjs	moved	engine/oc/slices.mjs, carried with its history; a one-line re-export stays at the old path
+viewer/slices.test.mjs	moved	engine/oc/slices.test.mjs, carried with its history
 viewer/smoots.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/split-peak-geometry.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/stata-worker.js	removed	the Open Town engine and features/walk draw the model from published data
@@ -4192,7 +4201,7 @@ viewer/walk-waterfront.mjs	removed	the Open Town engine and features/walk draw t
 viewer/walk-waterfront.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/walk.html	removed	the Open Town engine and features/walk draw the model from published data
 viewer/walk.js	removed	the Open Town engine and features/walk draw the model from published data
-viewer/walking.mjs	moved	engine/oc/walking.mjs, carried with its history
+viewer/walking.mjs	moved	engine/oc/walking.mjs, carried with its history; a one-line re-export stays at the old path
 viewer/walking.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/wall-coverage.test.mjs	removed	the Open Town engine and features/walk draw the model from published data
 viewer/wall-runs.mjs	removed	the Open Town engine and features/walk draw the model from published data

@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { CREDIT_PHRASES, LEGACY_ALLOWED, LEGACY_ALLOWED_DIRS, LEGACY_WORDS } from "../support/legacy-words";
+import { CREDIT_PHRASES, LEGACY_ALLOWED, LEGACY_WORDS } from "../support/legacy-words";
 
 const ROOT = join(import.meta.dir, "../..");
 const CODE = ["contracts", "core", "engine", "features", "site", "scripts"];
@@ -76,6 +76,16 @@ test("code folders name no town, street or legacy place", () => {
   expect(hits).toEqual([]);
 });
 
+const FALLBACK_SKIP_DIRS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  ".venv",
+  ".opentown",
+  ".worktrees",
+  ".card-cache",
+]);
+
 /** Every file git tracks, or the files on disk when this is not a checkout. */
 function trackedFiles(): string[] {
   const r = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: ROOT });
@@ -87,7 +97,7 @@ function trackedFiles(): string[] {
   const out: string[] = [];
   const walk = (d: string) => {
     for (const e of readdirSync(join(ROOT, d), { withFileTypes: true })) {
-      if (e.name === "node_modules" || e.name === ".git" || e.name === "dist") continue;
+      if (FALLBACK_SKIP_DIRS.has(e.name)) continue;
       const p = d ? `${d}/${e.name}` : e.name;
       if (e.isDirectory()) walk(p);
       else out.push(p);
@@ -102,7 +112,7 @@ test("no file in the repository names a place of the project this one forked fro
   const all = trackedFiles();
   expect(all).toContain("LICENSE");
   for (const rel of all) {
-    if (LEGACY_ALLOWED.has(rel) || LEGACY_ALLOWED_DIRS.some((d) => rel.startsWith(d))) continue;
+    if (LEGACY_ALLOWED.has(rel)) continue;
     const bytes = readFileSync(join(ROOT, rel));
     if (bytes.subarray(0, 8000).includes(0)) continue; // a picture or other binary
     let text = bytes.toString("utf8").toLowerCase();
