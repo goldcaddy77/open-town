@@ -24,6 +24,8 @@ export interface LevelledHouse {
   /** The house built at each level, 0 to 2. */
   built: [HouseBuilt, HouseBuilt, HouseBuilt];
   parts: [PickedPart[], PickedPart[], PickedPart[]];
+  /** Wall and roof triangles of the house's shell, drawn at every level from the merged building mesh. */
+  shellTriangles?: number;
 }
 
 interface Slice {
@@ -121,11 +123,12 @@ export class HouseLevels extends THREE.LOD {
     }));
   }
 
-  /** The most triangles any one house has at each level, 0 to 2. */
+  /** The most triangles any one house has at each level, 0 to 2: its parts plus its shell. */
   worstHome(): [number, number, number] {
     const worst: [number, number, number] = [0, 0, 0];
     for (const h of this.houses)
-      for (const l of [0, 1, 2] as const) worst[l] = Math.max(worst[l], h.built[l].mesh.size);
+      for (const l of [0, 1, 2] as const)
+        worst[l] = Math.max(worst[l], h.built[l].mesh.size + (h.shellTriangles ?? 0));
     return worst;
   }
 

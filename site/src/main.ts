@@ -178,15 +178,17 @@ async function openTown(slug: string) {
     name: /\(([^)]*)\)/.exec(navigator.userAgent)?.[1] ?? navigator.platform,
     pixelRatio: devicePixelRatio,
   });
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   $("perf-copy").addEventListener("click", async (ev) => {
     const b = ev.currentTarget as HTMLButtonElement;
+    clearTimeout(copiedTimer);
     try {
       await navigator.clipboard.writeText(perfText(rows, device()));
       b.textContent = "Copied";
     } catch {
       b.textContent = "Could not copy";
     }
-    setTimeout(() => {
+    copiedTimer = setTimeout(() => {
       b.textContent = "Copy numbers";
     }, 2000);
   });
@@ -215,7 +217,7 @@ async function openTown(slug: string) {
       },
       phone,
     );
-    if (perfOn) perf.textContent = perfText(rows, device());
+    if (perfOn) perf.textContent = perfText(rows, device(), params.get("perfstable") === "1");
     return { ...s, budget: rows };
   };
   $("inspect")

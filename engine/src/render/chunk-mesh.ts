@@ -84,6 +84,8 @@ export interface ChunkUniforms {
 /** three's Lambert material with the version test and the era colour patched in. */
 export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
+  // The patch binds these on the compiled program only, so the speed page finds them here.
+  m.userData.textures = [u.time, u.color, u.facades];
   return addShaderPatch(m, "chunk-building", (sh) => {
     Object.assign(sh.uniforms, {
       uTime: { value: u.time },

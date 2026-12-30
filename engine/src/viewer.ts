@@ -31,6 +31,7 @@ import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
 import {
   type BufferDesc,
+  FPS_WINDOW_MS,
   type FrameSample,
   frameRates,
   geometryMemory,
@@ -114,10 +115,20 @@ function fnv(s: string): number {
 
 /** Bytes a pixel of a texture as three.js uploads it, from its format and type. */
 function pixelBytes(t: THREE.Texture): number {
+  if (t.format === THREE.DepthFormat || t.format === THREE.DepthStencilFormat) return 4;
   const channels =
-    t.format === THREE.RedFormat || t.format === THREE.DepthFormat ? 1 : t.format === THREE.RGFormat ? 2 : 4;
-  const each = t.type === THREE.FloatType ? 4 : t.type === THREE.HalfFloatType ? 2 : 1;
-  return t.format === THREE.DepthFormat ? 4 : channels * each;
+    t.format === THREE.RedFormat || t.format === THREE.RedIntegerFormat
+      ? 1
+      : t.format === THREE.RGFormat || t.format === THREE.RGIntegerFormat
+        ? 2
+        : 4;
+  const each =
+    t.type === THREE.FloatType || t.type === THREE.UnsignedIntType || t.type === THREE.IntType
+      ? 4
+      : t.type === THREE.HalfFloatType || t.type === THREE.UnsignedShortType || t.type === THREE.ShortType
+        ? 2
+        : 1;
+  return channels * each;
 }
 
 /** Every texture and render target the page holds, as what is uploaded; sizes that cannot be read are NaN. */
@@ -129,9 +140,10 @@ function textureDescs(
   const seen = new Set<THREE.Texture>();
   const out: TextureDesc[] = [];
   const add = (t: unknown) => {
-    if (!(t instanceof THREE.Texture) || seen.has(t) || !t.image) return;
+    if (!(t instanceof THREE.Texture) || seen.has(t)) return;
     seen.add(t);
-    const img = t.image as { width?: number; height?: number; depth?: number };
+    const raw = t instanceof THREE.CubeTexture ? (t.image as unknown[])[0] : t.image;
+    const img = (raw ?? {}) as { width?: number; height?: number; depth?: number };
     out.push({
       width: img.width ?? Number.NaN,
       height: img.height ?? Number.NaN,
@@ -140,15 +152,20 @@ function textureDescs(
       layers: t instanceof THREE.CubeTexture ? 6 : (img.depth ?? 1),
     });
   };
+  const addMaterial = (mat: THREE.Material | undefined) => {
+    if (!mat) return;
+    for (const v of Object.values(mat)) add(v);
+    const u = (mat as { uniforms?: Record<string, unknown> }).uniforms;
+    if (u) for (const x of Object.values(u)) add((x as { value?: unknown }).value);
+    const patched = mat.userData?.textures;
+    if (Array.isArray(patched)) for (const x of patched) add(x);
+  };
   add(scene.background);
   add(scene.environment);
   scene.traverse((o) => {
     const m = (o as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
-    for (const mat of Array.isArray(m) ? m : m ? [m] : []) {
-      for (const v of Object.values(mat)) add(v);
-      const u = (mat as { uniforms?: Record<string, unknown> }).uniforms;
-      if (u) for (const x of Object.values(u)) add((x as { value?: unknown }).value);
-    }
+    for (const mat of Array.isArray(m) ? m : m ? [m] : []) addMaterial(mat);
+    addMaterial((o as THREE.Mesh).customDepthMaterial);
   });
   const map = light.shadow.map;
   if (map)
@@ -629,9 +646,12 @@ export async function createViewer(opts: ViewerOptions) {
     });
   const samples: FrameSample[] = [];
   let lastDrawMs: number | null = null;
+  let wasMoving = false;
   let pictureTriangles: number | null = null;
   let shadowTriangles: number | null = null;
   let compileMs: number | null = null;
+  // Per-level house counts are fixed once built, so they are read once.
+  let homeTriangles: [number, number, number] | null | undefined;
   const readPerf = (): ViewerPerf => {
     const rates = frameRates(samples, performance.now());
     const tex = textureMemory(textureDescs(scene, renderer, light));
@@ -644,13 +664,13 @@ export async function createViewer(opts: ViewerOptions) {
       textureMb: tex?.mb ?? null,
       textureNote: tex?.note ?? null,
       geometryMb: geometryMemory(bufferDescs(scene)),
-      homeTriangles: homeLevels.length
+      homeTriangles: (homeTriangles ??= homeLevels.length
         ? (([0, 1, 2] as const).map((l) => Math.max(...homeLevels.map((h) => h.worstHome()[l]))) as [
             number,
             number,
             number,
           ])
-        : null,
+        : null),
     };
   };
   const publish = () => {
@@ -700,24 +720,24 @@ export async function createViewer(opts: ViewerOptions) {
 
   let shadowSeq = sharedUniforms.seq.value;
   let shadowEra = sharedUniforms.era.value;
-  const drawFrame = () => {
+  const drawFrame = (afterFirstRender?: () => void) => {
     skyDome.position.copy(camera.position);
     const redrewShadow = renderer.shadowMap.needsUpdate;
     renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
+    afterFirstRender?.();
     stats.drawCalls = renderer.info.render.calls;
     stats.triangles = renderer.info.render.triangles;
-    if (perf) {
-      // The renderer counts the shadow pass in; the picture alone is what a frame without one drew.
-      const split = splitTriangles(stats.triangles, redrewShadow, pictureTriangles);
-      if (split.picture !== null) pictureTriangles = split.picture;
-      if (split.shadow !== null) shadowTriangles = split.shadow;
-      if (redrewShadow && split.picture === null) {
-        renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
-        pictureTriangles = renderer.info.render.triangles;
-        shadowTriangles = Math.max(0, stats.triangles - pictureTriangles);
-        stats.drawCalls = renderer.info.render.calls;
-      }
+    if (perf && redrewShadow) {
+      // The renderer counts the shadow pass in; a second draw with the shadow map left alone is the picture
+      // alone, taken fresh each time so a changed view or scene never leaves an old picture count behind.
+      renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
+      const split = splitTriangles(stats.triangles, true, renderer.info.render.triangles);
+      pictureTriangles = split.picture;
+      shadowTriangles = split.shadow;
+      stats.drawCalls = renderer.info.render.calls;
       stats.triangles = pictureTriangles ?? stats.triangles;
+    } else if (perf) {
+      pictureTriangles = stats.triangles;
     }
   };
   // Two ways to move: street level (the mode feature) and a map. Each keeps its own camera.
@@ -846,12 +866,13 @@ export async function createViewer(opts: ViewerOptions) {
       frames++;
       if (perf) {
         // Frame times count only while moving, and not across a pause where nothing was drawn.
-        if (moving && lastDrawMs !== null && now - lastDrawMs < 1000)
-          samples.push({ at: now, ms: now - lastDrawMs });
+        // A sample needs the tick before to have been drawn while moving too, so a stop or a start never counts.
+        if (moving && wasMoving && lastDrawMs !== null) samples.push({ at: now, ms: now - lastDrawMs });
         lastDrawMs = now;
-        while (samples.length && samples[0]!.at < now - 10_000) samples.shift();
+        while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
       }
     }
+    if (perf) wasMoving = moving;
     if (now - fpsT > 1000) {
       stats.fps = (frames * 1000) / (now - fpsT);
       frames = 0;
@@ -874,10 +895,11 @@ export async function createViewer(opts: ViewerOptions) {
   // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.
   const compileFrom = performance.now();
   await precompile(renderer, scene, camera);
-  drawFrame();
-  if (perf) compileMs = performance.now() - compileFrom;
+  drawFrame(() => {
+    if (perf) compileMs = performance.now() - compileFrom;
+    stats.buildMs = performance.now() - t0;
+  });
   dirty = false;
-  stats.buildMs = performance.now() - t0;
   publish();
 
   // The photographed sky is asked for only now, with the street ready. The painted sky stays until it

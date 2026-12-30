@@ -231,3 +231,31 @@ test("the copied text names the device and pixel ratio, and says not measured fo
   expect(lines).toContain("geometry memory (MB): not measured of 48");
   expect(lines.length).toBe(1 + budgetRows({}, true).length);
 });
+
+test("a stable table says measured for timing rows and keeps scene counts", () => {
+  const rows = budgetRows(
+    {
+      compileMs: 812.4,
+      fpsMiddle: 41,
+      fpsSlow: 22,
+      triangles: 1000,
+      shadowTriangles: 40,
+      textureMb: 20,
+      textureNote: "images only",
+    },
+    true,
+  );
+  const lines = perfText(rows, { name: "Some phone", pixelRatio: 2 }, true).split("\n");
+  expect(lines[0]).toBe("device, pixel ratio 2");
+  expect(lines).toContain("first frame shader compile (ms): measured of 1000");
+  expect(lines.some((l) => l.startsWith("frame rate") && l.includes("measured"))).toBe(true);
+  expect(lines).toContain("triangles, phone: 1000 of 350000 (picture, without shadows)");
+  expect(lines).toContain("geometry memory (MB): not measured of 48");
+});
+
+test("the picture note is only said where the shadow pass was left out", () => {
+  const note = (m: Parameters<typeof budgetRows>[0]) =>
+    budgetRows(m, true).find((r) => r.row === "triangles, phone")!.note;
+  expect(note({ triangles: 10 })).toBeUndefined();
+  expect(note({ triangles: 10, shadowTriangles: 3 })).toBe("picture, without shadows");
+});

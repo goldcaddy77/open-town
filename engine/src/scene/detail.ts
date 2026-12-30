@@ -137,7 +137,13 @@ export function budgetRows(m: Measured, phone: boolean): BudgetRow[] {
     row("full detail, everything (s)", m.detailAllS, BUDGET.detail_all_s),
     row("tasks over 50 ms", m.longTasksOver50, 0),
     row(`draw calls, ${side}`, m.drawCalls, BUDGET.draw_calls[side]),
-    row(`triangles, ${side}`, m.triangles, BUDGET.triangles[side], "max", "picture, without shadows"),
+    row(
+      `triangles, ${side}`,
+      m.triangles,
+      BUDGET.triangles[side],
+      "max",
+      m.shadowTriangles === undefined ? undefined : "picture, without shadows",
+    ),
     row("triangles, shadow pass", m.shadowTriangles, null),
     ...([0, 1, 2] as const).map((l) =>
       row(`triangles per home, L${l}`, m.homeTriangles?.[l], BUDGET.home_triangles[l]),
@@ -248,10 +254,25 @@ export function splitTriangles(
   return { picture, shadow: Math.max(0, total - picture) };
 }
 
-/** The text the copy button puts on the clipboard: the device, then every row. */
-export function perfText(rows: readonly BudgetRow[], device: { name: string; pixelRatio: number }): string {
+/** Rows whose value depends on how fast the machine ran, not on the scene. */
+const TIMED = /\((s|ms)\)|frame rate|tasks over|transfer|shell script/;
+
+/**
+ * The text the copy button puts on the clipboard: the device, then every row. With `stable` a row that
+ * depends on timing says "measured" in place of its number and the device is left unnamed, so a picture of the
+ * table repeats from one machine to the next.
+ */
+export function perfText(
+  rows: readonly BudgetRow[],
+  device: { name: string; pixelRatio: number },
+  stable = false,
+): string {
   const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
+  const shown = (r: BudgetRow) =>
+    r.value === null ? "not measured" : stable && TIMED.test(r.row) ? "measured" : fmt(r.value);
   const line = (r: BudgetRow) =>
-    `${r.row}: ${r.value === null ? "not measured" : fmt(r.value)}${r.limit === null ? "" : ` of ${r.limit}`}${r.note ? ` (${r.note})` : ""}`;
-  return [`${device.name}, pixel ratio ${device.pixelRatio}`, ...rows.map(line)].join("\n");
+    `${r.row}: ${shown(r)}${r.limit === null ? "" : ` of ${r.limit}`}${r.note ? ` (${r.note})` : ""}`;
+  return [`${stable ? "device" : device.name}, pixel ratio ${device.pixelRatio}`, ...rows.map(line)].join(
+    "\n",
+  );
 }

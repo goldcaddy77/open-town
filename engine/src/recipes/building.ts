@@ -120,6 +120,8 @@ export const building = defineRecipe({
     const owners: number[] = [];
     const solids: Solid[] = [];
     const houses: LevelledHouse[] = [];
+    /** The shell input row of each entry of `houses`. */
+    const houseRows: number[] = [];
     const models: PlacedModel[] = [];
     // Each building stands at the ground under its front door; a foundation reaches down to the ground round it.
     const stand = ctx.baseHeight ?? ctx.groundHeight;
@@ -183,6 +185,7 @@ export const building = defineRecipe({
         const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
         if (built && near && far) {
           const all = [built, near, far] as LevelledHouse["built"];
+          houseRows.push(inputs.length);
           houses.push({
             owner: i,
             lift: fp.y,
@@ -230,6 +233,11 @@ export const building = defineRecipe({
       for (let t = r.start; t < r.end; t++) if (!tiled(row, shells.surfaces[t] as number)) c++;
       return n + c;
     }, 0);
+    // A house's wall and roof triangles are drawn at every level, so the speed page counts them in each.
+    const shellOf = new Map(rows.map(([row, r]) => [row, r.end - r.start]));
+    houses.forEach((h, k) => {
+      h.shellTriangles = shellOf.get(houseRows[k]!) ?? 0;
+    });
     const tris = {
       position: new Float32Array(count * 9),
       uv: new Float32Array(count * 6),
