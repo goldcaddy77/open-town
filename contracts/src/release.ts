@@ -89,7 +89,8 @@ export type HouseQuality = z.infer<typeof HouseQuality>;
  * and the trees, poles and hydrants the pavement is drawn under: those standing on it in the release, those moved
  * off it, and those left out (listed by key) because they stood too far in to move; `on_sidewalk` counts those
  * standing on a sidewalk, and `unwired` the houses (listed by key) that got no service drop because nothing
- * drawn of them lay within reach of its end.
+ * drawn of them lay within reach of its end; `too_far` counts the houses (listed by key) whose nearest pole that
+ * carries wires was past the farthest a drop may run.
  */
 export const StreetQuality = z.object({
   walks: z.number().int().min(0),
@@ -101,6 +102,8 @@ export const StreetQuality = z.object({
   left_out_keys: z.array(z.string()).default([]),
   unwired: z.number().int().min(0).default(0),
   unwired_keys: z.array(z.string()).default([]),
+  too_far: z.number().int().min(0).default(0),
+  too_far_keys: z.array(z.string()).default([]),
 });
 export type StreetQuality = z.infer<typeof StreetQuality>;
 

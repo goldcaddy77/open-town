@@ -54,7 +54,9 @@ the recorded one.
 `quality.street` carries `on_pavement` (things in the release that stand on a published pavement),
 `on_sidewalk` (those on a published sidewalk), `moved`, `left_out` and `left_out_keys`. After placing, both
 counts are zero; a number above zero is the next case to look at. It also carries `unwired` and `unwired_keys`
-(see below).
+(see below), and `too_far` with `too_far_keys`: the published houses with no wire because their nearest pole that
+carries wires is past `far_max_m` (60 m unless the town sets it; inside `max_m` as ever, up to it a wire is still
+estimated from the nearest one).
 
 ## Where a wire ends
 

@@ -58,3 +58,26 @@ export function endDropsOnModels(
   }
   return [...unwired].sort();
 }
+
+/**
+ * The houses (by building key) that carry no service drop in the features and are not already listed as `unwired`:
+ * those whose nearest pole that carries wires was past the farthest a drop may run, or that had no such pole.
+ * `removed` are the houses whose drop a person removed: not counted. Sorted.
+ */
+export function housesWithoutDrop(
+  features: readonly ChunkFeature[],
+  houses: Iterable<string>,
+  unwired: readonly string[],
+  removed: Iterable<string> = [],
+): string[] {
+  const served = new Set<string>([...unwired, ...removed]);
+  for (const f of features) {
+    const spans = f.properties["wire.spans"] as Record<string, unknown> | undefined;
+    if (!spans || typeof spans !== "object") continue;
+    for (const key of Object.keys(spans)) {
+      const building = DROP.exec(key)?.[1];
+      if (building !== undefined) served.add(building);
+    }
+  }
+  return [...new Set(houses)].filter((h) => !served.has(h)).sort();
+}

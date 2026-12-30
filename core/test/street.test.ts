@@ -137,6 +137,8 @@ test("the quality counts what stands on the pavement, what was moved and what wa
     left_out_keys: ["a", "b"],
     unwired: 0,
     unwired_keys: [],
+    too_far: 0,
+    too_far_keys: [],
   });
   // What stands on a sidewalk is counted beside what stands on the pavement; unwired houses are listed.
   const walked = { ...paved, surface_m: 7.8, walk_left_m: 1.8 };
@@ -255,4 +257,16 @@ test("an apron follows the street at the drive's end, not the one nearest the ho
       [0, 15],
     ),
   ).toBe(3.1);
+});
+
+import { housesWithoutDrop } from "../src/publish/drops";
+
+test("houses with no service drop and not already listed as unwired are the too-far ones", () => {
+  const f = (spans: Record<string, unknown>) => ({ properties: { "wire.spans": spans } }) as never;
+  const feats = [f({ "building:a:service_drop": {}, "pole:x:primary": {} })];
+  expect(housesWithoutDrop(feats, ["a", "b", "c"], ["c"])).toEqual(["b"]);
+});
+
+test("a house whose drop a person removed is not counted as too far", () => {
+  expect(housesWithoutDrop([], ["r", "z"], [], ["r"])).toEqual(["z"]);
 });

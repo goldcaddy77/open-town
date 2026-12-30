@@ -97,6 +97,7 @@ export function streetQuality(
     placed: { moved: 0, left_out_keys: [] },
   },
   unwired: readonly string[] = [],
+  tooFar: readonly string[] = [],
 ): StreetQuality {
   return {
     walks: ends.length,
@@ -108,6 +109,8 @@ export function streetQuality(
     left_out_keys: [...things.placed.left_out_keys],
     unwired: unwired.length,
     unwired_keys: [...unwired],
+    too_far: tooFar.length,
+    too_far_keys: [...tooFar],
   };
 }
 
