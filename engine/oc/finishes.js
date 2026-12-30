@@ -225,7 +225,7 @@ export function sky(scene) {
   tex.wrapT = T.ClampToEdgeWrapping;
   const s = new T.Mesh(
     new T.SphereGeometry(840, 48, 32),
-    new T.MeshBasicMaterial({ map: tex, side: T.BackSide, fog: false, depthWrite: false }),
+    new T.MeshBasicMaterial({ map: tex, side: T.BackSide, fog: false, depthWrite: false, toneMapped: false }),
   );
   s.material.map.repeat.y = 2;
   s.material.map.offset.y = -0.85;
