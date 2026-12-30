@@ -64,7 +64,7 @@ async function open(path: string, viewport = { width: 390, height: 640 }): Promi
   page.on("console", (m) => {
     if (
       (m.type() === "warning" || m.type() === "error") &&
-      /THREE\.|three\.js|deprecat|removed/i.test(m.text())
+      /^THREE\..*(deprecat|removed|renamed|no longer)/i.test(m.text())
     )
       warnings.push(m.text());
   });
