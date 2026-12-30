@@ -217,11 +217,16 @@ test("every home has estimated parts, an estimated door and a walk to the sidewa
     r.reduce((t, q) => t + q[1], 0) / r.length,
   ];
   for (const f of houses) {
-    const p = f.properties as Record<string, any>;
+    const p = f.properties as Record<string, unknown> & {
+      homes?: { homes?: unknown[] };
+      house?: { parts?: { part: { kind: string }; p: string[] }[] };
+      _id: string;
+      _p: Record<string, string[]>;
+    };
     const homes = p.homes?.homes?.length ?? 1;
     expect(p["door.positions"]).toHaveLength(homes);
     expect(p["front_walk.paths"]).toHaveLength(homes);
-    expect(p._p["door.positions"][0]).toBe("estimated");
+    expect(p._p["door.positions"]?.[0]).toBe("estimated");
     // Every house has parts of its own: a door and windows nobody photographed, each marked estimated.
     const parts = (p.house?.parts ?? []).filter((q: { part: { kind: string } }) => q.part.kind !== "finish");
     expect(
@@ -229,7 +234,7 @@ test("every home has estimated parts, an estimated door and a walk to the sidewa
     ).toBeGreaterThanOrEqual(homes);
     expect(parts.some((q: { part: { kind: string } }) => q.part.kind === "window")).toBe(true);
     for (const q of parts) expect(q.p[0]).toBe("estimated");
-    expect(p._p["front_walk.paths"][0]).toBe("estimated");
+    expect(p._p["front_walk.paths"]?.[0]).toBe("estimated");
     for (const w of p["front_walk.paths"] as { path: number[][]; reaches_sidewalk: boolean }[]) {
       expect(w.reaches_sidewalk).toBe(true);
       const pts = w.path.map(local);

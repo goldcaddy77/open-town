@@ -1,0 +1,613 @@
+// Interval claims on a database: Testville ingests and resolves without writing a row twice, a dropped
+// fact closes instead of vanishing, "absent" beats a guess, the derivation walk ends on a loop, and
+// the backfill turns legacy duplicates into intervals without losing a release beat.
+import { afterEach, expect, test } from "bun:test";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { backfillIntervals } from "../src/backfill";
+import { allocateSeq, downstreamClaims } from "../src/db/intervals";
+import { resolveTown } from "../src/resolve";
+import { revokePackVersion, syncPacks } from "../src/sync";
+
+const ROOT = join(import.meta.dir, "../..");
+const CORE = join(ROOT, "packs/core");
+const TV = join(ROOT, "tests/fixtures/packs");
+const TOWN = "zz-qq-testville";
+const dbs: TestDb[] = [];
+const dirs: string[] = [];
+afterEach(async () => {
+  while (dbs.length) await dbs.pop()!.drop();
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true });
+});
+const fresh = async (label: string) => {
+  const d = await freshDatabase(label);
+  dbs.push(d);
+  return d;
+};
+const scratch = () => {
+  const d = mkdtempSync(join(tmpdir(), "opentown-iv-"));
+  dirs.push(d);
+  return d;
+};
+
+/** A copy of the Testville pack at a new version, with a hook to edit its manifest or data. */
+function bumped(version: string, edit: (dir: string, m: Record<string, unknown>) => void = () => {}): string {
+  const root = scratch();
+  const dir = join(root, "zz-testville");
+  cpSync(join(TV, "zz-testville"), dir, { recursive: true });
+  const f = join(dir, "pack.json");
+  const m = JSON.parse(readFileSync(f, "utf8"));
+  m.version = version;
+  edit(dir, m);
+  writeFileSync(f, JSON.stringify(m));
+  return root;
+}
+
+async function rowCounts(db: TestDb) {
+  const [r] = await db.sql`SELECT
+    (SELECT count(*)::int FROM claims) AS claims,
+    (SELECT count(*)::int FROM geometry_claims) AS geometry,
+    (SELECT count(*)::int FROM entity_links) AS links,
+    (SELECT count(*)::int FROM claim_retractions) AS claim_retractions,
+    (SELECT count(*)::int FROM geometry_claim_retractions) AS geometry_retractions,
+    (SELECT count(*)::int FROM entity_link_retractions) AS link_retractions,
+    (SELECT count(*)::int FROM claim_derivations) AS derivations`;
+  return r as Record<string, number> & {
+    claims: number;
+    geometry: number;
+    links: number;
+    claim_retractions: number;
+    geometry_retractions: number;
+    link_retractions: number;
+    derivations: number;
+  };
+}
+
+test("a pack version bump with nothing changed, and a resolve rerun, write no duplicate rows", async () => {
+  const db = await fresh("iv_same");
+  await syncPacks(db.sql, [CORE, TV]);
+  await resolveTown(db.sql, TOWN);
+  const before = await rowCounts(db);
+  expect(before.claims).toBeGreaterThan(0);
+  expect(before.geometry).toBeGreaterThan(0);
+  expect(before.links).toBeGreaterThan(0);
+  expect(before.derivations).toBeGreaterThan(0);
+  expect(before.claim_retractions + before.geometry_retractions + before.link_retractions).toBe(0);
+
+  // Same pack, new version, same data: ingest and links repeat everything and write nothing.
+  await syncPacks(db.sql, [CORE, bumped("1.0.1")]);
+  const [ingested] = await db.sql`SELECT count(*)::int AS n FROM ingest_runs`;
+  expect(ingested!.n).toBeGreaterThan(1);
+  await resolveTown(db.sql, TOWN);
+  await resolveTown(db.sql, TOWN);
+  expect(await rowCounts(db)).toEqual(before);
+
+  // Every row is an open interval of the first version's event; the bump only added events.
+  const [open] =
+    await db.sql`SELECT count(*)::int AS n FROM claims WHERE asserted_seq IS NULL AND source_namespace IS NOT NULL`;
+  expect(open!.n).toBe(0);
+  const events = await db.sql`SELECT kind, title FROM world_events WHERE town_id = ${TOWN}`;
+  expect(events.some((e) => e.title === "zz-testville 1.0.1")).toBe(true);
+  expect(events.every((e) => ["pack_ingest", "correction", "estimator_update"].includes(e.kind))).toBe(true);
+});
+
+test("a dropped fact is retracted and the claim it closed stays", async () => {
+  const db = await fresh("iv_drop");
+  await syncPacks(db.sql, [CORE, TV]);
+  const find =
+    () => db.sql`SELECT c.id, c.asserted_seq::text AS opened FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'built.year'`;
+  const [was] = await find();
+  expect(was).toBeTruthy();
+  const before = await rowCounts(db);
+
+  const dropped = bumped("1.0.2", (dir) => {
+    const f = join(dir, "data/structures.geojson");
+    const gj = JSON.parse(readFileSync(f, "utf8"));
+    for (const ft of gj.features) if (ft.properties.ref === "TV-100") ft.properties.built = null;
+    writeFileSync(f, JSON.stringify(gj));
+  });
+  await syncPacks(db.sql, [CORE, dropped]);
+
+  const after = await rowCounts(db);
+  expect(after.claims).toBe(before.claims);
+  expect(after.geometry).toBe(before.geometry);
+  expect(after.claim_retractions).toBe(1);
+  const rows = await find();
+  expect(rows.map((r) => r.id)).toEqual([was!.id]);
+  const [r] = await db.sql`SELECT r.reason, r.retracted_seq::text AS closed, w.title FROM claim_retractions r
+    JOIN world_events w ON w.seq = r.retracted_seq WHERE r.claim_id = ${was!.id}`;
+  expect(r!.reason).toBe("dropped");
+  expect(BigInt(r!.closed)).toBeGreaterThan(BigInt(was!.opened));
+  expect(r!.title).toBe("zz-testville 1.0.2");
+
+  // It no longer counts: no recorded or measured built.year survives for that building.
+  await resolveTown(db.sql, TOWN);
+  const [now] = await db.sql`SELECT r.method FROM resolved r JOIN entities e ON e.id = r.entity_id
+    WHERE e.stable_key = 'TV-100' AND r.key = 'built.year'`;
+  expect(["measured", "recorded"]).not.toContain(now?.method);
+
+  // Putting the fact back opens a new interval beside the closed one.
+  await syncPacks(db.sql, [CORE, bumped("1.0.3")]);
+  expect((await find()).length).toBe(2);
+});
+
+test("a fact moved to a renamed layer stays open under the new layer", async () => {
+  const db = await fresh("iv_move");
+  await syncPacks(db.sql, [CORE, TV]);
+  const moved = bumped("1.0.4", (_dir, m) => {
+    const layers = m.layers as { key: string }[];
+    layers.find((l) => l.key === "structures")!.key = "buildings";
+  });
+  await syncPacks(db.sql, [CORE, moved]);
+  const open = await db.sql`SELECT c.external_id FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'built.year'
+      AND NOT EXISTS (SELECT 1 FROM claim_retractions r WHERE r.claim_id = c.id)`;
+  expect(open.length).toBe(1);
+  expect(String(open[0]!.external_id).startsWith("buildings/")).toBe(true);
+});
+
+test("an absent claim overrides a weaker guess and leaves the key empty", async () => {
+  const db = await fresh("iv_absent");
+  await syncPacks(db.sql, [CORE, TV]);
+  await resolveTown(db.sql, TOWN);
+  const roof = () => db.sql`SELECT r.method FROM resolved r JOIN entities e ON e.id = r.entity_id
+    WHERE e.stable_key = 'TV-100' AND r.key = 'roof.form'`;
+  expect((await roof())[0]!.method).toBe("estimated");
+
+  const root = scratch();
+  mkdirSync(join(root, "zz-no-roof"));
+  writeFileSync(
+    join(root, "zz-no-roof", "pack.json"),
+    JSON.stringify({
+      name: "zz-no-roof",
+      version: "1.0.0",
+      kind: "corrections",
+      title: "No roof there",
+      applies_to: { towns: [TOWN] },
+      precedence: 50,
+      claims: [
+        {
+          entity: { kind: "building", stable_key: "TV-100" },
+          key: "roof.form",
+          value: null,
+          absent: true,
+          method: "surveyed",
+        },
+      ],
+    }),
+  );
+  await syncPacks(db.sql, [CORE, TV, root]);
+  const [c] =
+    await db.sql`SELECT asserted_absent, value FROM claims WHERE key = 'roof.form' AND asserted_absent`;
+  expect(c).toMatchObject({ asserted_absent: true, value: null });
+  await resolveTown(db.sql, TOWN);
+  expect(await roof()).toHaveLength(0);
+  // The guess is still on record; the other buildings keep theirs.
+  const [est] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'roof.form' AND c.method = 'estimated'`;
+  expect(est!.n).toBeGreaterThan(0);
+  const [others] = await db.sql`SELECT count(*)::int AS n FROM resolved WHERE key = 'roof.form'`;
+  expect(others!.n).toBeGreaterThan(0);
+});
+
+test("the derivation walk in SQL follows a chain and ends on a cycle", async () => {
+  const db = await fresh("iv_walk");
+  await syncPacks(db.sql, [CORE, TV]);
+  const ids = (await db.sql`SELECT id FROM claims ORDER BY id LIMIT 6`).map((r) => r.id as string);
+  const [a, b, c, d, x, y] = ids as [string, string, string, string, string, string];
+  const edge = (p: string, ch: string) =>
+    db.sql`INSERT INTO claim_derivations (parent_claim_id, child_claim_id) VALUES (${p}, ${ch}) ON CONFLICT DO NOTHING`;
+  // a -> b -> c -> d, and a loop x -> y -> x hanging off c.
+  for (const [p, ch] of [
+    [a, b],
+    [b, c],
+    [c, d],
+    [c, x],
+    [x, y],
+    [y, x],
+  ] as const)
+    await edge(p, ch);
+  const out = await downstreamClaims(db.sql, [a]);
+  expect(out.map((o) => o.id).sort()).toEqual([b, c, d, x, y].sort());
+  expect(out.find((o) => o.id === b)!.depth).toBe(1);
+  expect(out.find((o) => o.id === d)!.depth).toBe(3);
+  expect(await downstreamClaims(db.sql, [])).toEqual([]);
+  // Deleting a claim takes its edges with it (the foreign keys cascade).
+  expect(db.sql`INSERT INTO claim_derivations (parent_claim_id, child_claim_id)
+    VALUES (${a}, '00000000-0000-0000-0000-000000000001')`).rejects.toThrow();
+});
+
+test("backfill-intervals collapses legacy duplicates into intervals and keeps every release beat", async () => {
+  const db = await fresh("iv_backfill");
+  const sql = db.sql;
+  await sql`INSERT INTO licenses (id, name, redistribution) VALUES ('l', 'L', 'allowed')`;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES ('zz-bf', 'bf', 'BF', 'R', 'ZZ', 32760, 'none')`;
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES ('bf-layer', 'layer', 'BF') RETURNING id`;
+  const T = (n: number) => new Date(Date.UTC(2026, 0, n));
+  const ver: string[] = [];
+  const src: string[] = [];
+  for (const [i, v] of ["1.0.0", "1.0.1", "1.0.2"].entries()) {
+    const [r] =
+      await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status, installed_at)
+      VALUES (${p!.id}, ${v}, '{}', ${`m${i}`}, ${`c${i}`}, ${i === 2 ? "active" : "installed"}, ${T(i + 1)}) RETURNING id`;
+    ver.push(r!.id);
+    const [s] =
+      await sql`INSERT INTO sources (pack_version_id, key, title, publisher, connector, license_id, attribution, field_allowlist)
+      VALUES (${r!.id}, 'legacy-key', 'S', 'P', 'geojson-file', 'l', 'A', '{}') RETURNING id`;
+    src.push(s!.id);
+    await sql`INSERT INTO ingest_runs (town_id, pack_version_id, started_at, finished_at) VALUES ('zz-bf', ${r!.id}, ${T(i + 1)}, ${T(i + 1)})`;
+  }
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES ('zz-bf', ${p!.id}, ${ver[2]!}, 10)`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id) VALUES ('name', 'string', 'Name', ${p!.id}), ('stories', 'integer', 'Stories', ${p!.id})`;
+  const ent: string[] = [];
+  for (const k of ["e1", "e2"]) {
+    const [e] =
+      await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id) VALUES ('zz-bf', 'thing', ${k}, ${ver[0]!}) RETURNING id`;
+    ent.push(e!.id);
+  }
+  const claim = (v: number, e: number, key: string, value: unknown) =>
+    sql`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence)
+      VALUES (${ent[e]!}, ${key}, ${sql.json(value as never)}, ${ver[v]!}, ${src[v]!}, 'recorded', 'high') RETURNING id`;
+  const A: string[] = [];
+  for (const v of [0, 1, 2]) A.push((await claim(v, 0, "name", "Oak"))[0]!.id);
+  for (const v of [0, 1]) await claim(v, 0, "stories", 2); // gone in 1.0.2
+  await claim(0, 1, "name", "X"); // changes in 1.0.1
+  for (const v of [1, 2]) await claim(v, 1, "name", "Y");
+  // The same outline each version, re-exported with the ring started elsewhere and wound the other way.
+  const sq = [
+    [174.1, -41.1],
+    [174.1004, -41.1],
+    [174.1004, -41.0997],
+    [174.1, -41.0997],
+  ];
+  const ring = (pts: number[][]) => JSON.stringify({ type: "Polygon", coordinates: [[...pts, pts[0]]] });
+  const outlines = [ring(sq), ring([...sq.slice(2), ...sq.slice(0, 2)].reverse()), ring(sq)];
+  const G: string[] = [];
+  for (const v of [0, 1, 2])
+    G.push(
+      (
+        await sql`INSERT INTO geometry_claims (entity_id, role, geom, pack_version_id, source_id, method, confidence)
+        VALUES (${ent[0]!}, 'footprint', ST_SetSRID(ST_GeomFromGeoJSON(${outlines[v]!}), 4326), ${ver[v]!}, ${src[v]!}, 'measured', 'high') RETURNING id`
+      )[0]!.id,
+    );
+  for (const v of [0, 1, 2])
+    await sql`INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
+      VALUES (${ent[0]!}, ${ent[1]!}, 'near', ${ver[v]!}, 'recorded', 'medium')`;
+  // What resolve last picked points at the newest duplicates; two releases were published.
+  const [run] =
+    await sql`INSERT INTO resolve_runs (town_id, inputs_fingerprint, code_fingerprint) VALUES ('zz-bf', 'i', 'c') RETURNING id`;
+  await sql`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, resolve_run_id)
+    VALUES (${ent[0]!}, 'name', ${A[2]!}, '"Oak"', 'recorded', 'high', ${run!.id})`;
+  await sql`INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, resolve_run_id)
+    SELECT ${ent[0]!}::uuid, 'footprint', id, geom, 'measured', 'high', ${run!.id}::uuid FROM geometry_claims WHERE id = ${G[2]!}`;
+  for (const [n, day] of [
+    [1, 2],
+    [2, 3],
+  ] as const)
+    await sql`INSERT INTO releases (town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, created_at)
+      VALUES ('zz-bf', ${n}, ${run!.id}, 1, 'sha', 'file:///m', ${T(day)})`;
+
+  const count = async (t: string) =>
+    (await sql.unsafe(`SELECT count(*)::int AS n FROM ${t}`))[0]!.n as number;
+  expect([await count("claims"), await count("geometry_claims"), await count("entity_links")]).toEqual([
+    8, 3, 3,
+  ]);
+
+  // A dry run reports and changes nothing.
+  const dry = await backfillIntervals(sql, { dryRun: true });
+  expect(dry.claims).toMatchObject({ before: 8, kept: 4, dropped: 4, retracted: 2 });
+  expect([await count("claims"), await count("world_events")]).toEqual([8, 0]);
+
+  const r = await backfillIntervals(sql, { remap: { "legacy-key": "survey" } });
+  expect(r.claims).toMatchObject({ before: 8, kept: 4, dropped: 4, retracted: 2 });
+  expect(r.geometry_claims).toMatchObject({ before: 3, kept: 1, dropped: 2, retracted: 0 });
+  expect(r.entity_links).toMatchObject({ before: 3, kept: 1, dropped: 2, retracted: 0 });
+  expect([await count("claims"), await count("geometry_claims"), await count("entity_links")]).toEqual([
+    4, 1, 1,
+  ]);
+
+  // The story: one event per ingest and one per release, in time order; no release beat is lost.
+  const events =
+    await sql`SELECT seq::text, kind, title, release_id FROM world_events w WHERE town_id = 'zz-bf' ORDER BY w.seq`;
+  expect(events).toHaveLength(5);
+  expect(events.filter((e) => e.kind === "era_upgrade").map((e) => e.title)).toEqual([
+    "release 1",
+    "release 2",
+  ]);
+  const [lost] =
+    await sql`SELECT count(*)::int AS n FROM releases r WHERE NOT EXISTS (SELECT 1 FROM world_events w WHERE w.release_id = r.id)`;
+  expect(lost!.n).toBe(0);
+  expect(events.filter((e) => e.kind === "pack_ingest").map((e) => e.title)).toEqual([
+    "bf-layer 1.0.0",
+    "bf-layer 1.0.1",
+    "bf-layer 1.0.2",
+  ]);
+
+  // Intervals: the three-version fact opens at 1.0.0 and stays open; one dropped in 1.0.2 and one replaced in 1.0.1 close.
+  const at = (title: string) => events.find((e) => e.title === title)!.seq;
+  const [oak] =
+    await sql`SELECT asserted_seq::text AS s, source_namespace AS ns, value_hash FROM claims WHERE value = '"Oak"'`;
+  expect(oak!.s).toBe(at("bf-layer 1.0.0"));
+  expect(oak!.ns).toBe("survey");
+  expect(oak!.value_hash).toBeTruthy();
+  const closed =
+    await sql`SELECT c.key, r.retracted_seq::text AS s FROM claim_retractions r JOIN claims c ON c.id = r.claim_id ORDER BY c.key`;
+  expect([...closed].map((c) => ({ key: c.key, s: c.s }))).toEqual([
+    { key: "name", s: at("bf-layer 1.0.1") },
+    { key: "stories", s: at("bf-layer 1.0.2") },
+  ]);
+  const [{ n: open }] = (await sql`SELECT count(*)::int AS n FROM claims WHERE asserted_seq IS NULL`) as [
+    { n: number },
+  ];
+  expect(open).toBe(0);
+  const [geo] = await sql`SELECT canonical_geom_hash, source_namespace FROM geometry_claims`;
+  expect(geo!.canonical_geom_hash).toBeTruthy();
+  expect(geo!.source_namespace).toBe("survey");
+
+  // What pointed at a duplicate points at the row that stands for it.
+  const [res] =
+    await sql`SELECT c.asserted_seq::text AS s FROM resolved r JOIN claims c ON c.id = r.claim_id`;
+  expect(res!.s).toBe(at("bf-layer 1.0.0"));
+  expect(
+    (await sql`SELECT 1 FROM resolved_geometry rg JOIN geometry_claims g ON g.id = rg.geometry_claim_id`)
+      .length,
+  ).toBe(1);
+
+  // Idempotent, and the append-only guards are back on.
+  const again = await backfillIntervals(sql);
+  expect(again).toMatchObject({ events: 0, releases: 0, claims: { before: 0 } });
+  expect(sql`DELETE FROM claims`).rejects.toThrow(/append-only/);
+  expect(sql`UPDATE geometry_claims SET role = 'x'`).rejects.toThrow(/append-only/);
+});
+
+test("seq allocation climbs above a floor and never goes backwards", async () => {
+  const db = await fresh("iv_floor");
+  const a = BigInt(await allocateSeq(db.sql));
+  const b = BigInt(await allocateSeq(db.sql, String(a + 1000n)));
+  expect(b).toBeGreaterThan(a + 1000n);
+  const c = BigInt(await allocateSeq(db.sql, "1"));
+  expect(c).toBeGreaterThan(b);
+});
+
+test("a revoked version's rows do not hide the fact when a later version states it again", async () => {
+  const db = await fresh("iv_revoke");
+  await syncPacks(db.sql, [CORE, TV]);
+  await resolveTown(db.sql, TOWN);
+  const edit = (dir: string) => {
+    const f = join(dir, "data/structures.geojson");
+    const gj = JSON.parse(readFileSync(f, "utf8"));
+    for (const ft of gj.features) if (ft.properties.ref === "TV-100") ft.properties.built = 1777;
+    writeFileSync(f, JSON.stringify(gj));
+  };
+  await syncPacks(db.sql, [CORE, bumped("1.0.4", edit)]);
+  await revokePackVersion(db.sql, "zz-testville", "1.0.4", "test");
+  await syncPacks(db.sql, [CORE, bumped("1.0.5", edit)]);
+  await resolveTown(db.sql, TOWN);
+  const rows = await db.sql`SELECT c.id FROM claims c JOIN entities e ON e.id = c.entity_id
+    JOIN pack_versions v ON v.id = c.pack_version_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'built.year' AND c.value = '1777'::jsonb AND v.version = '1.0.5'`;
+  expect(rows.length).toBe(1);
+});
+
+test("estimates name derived and source claims as parents, and the walk reaches them from a source", async () => {
+  const db = await fresh("iv_edges");
+  await syncPacks(db.sql, [CORE, TV]);
+  await resolveTown(db.sql, TOWN);
+  const parents = await db.sql`SELECT DISTINCT p.id FROM claim_derivations d
+    JOIN claims p ON p.id = d.parent_claim_id JOIN claims c ON c.id = d.child_claim_id
+    WHERE c.method = 'estimated'`;
+  expect(parents.length).toBeGreaterThan(0);
+  const [root] =
+    await db.sql`SELECT d.parent_claim_id AS id FROM claim_derivations d JOIN claims c ON c.id = d.child_claim_id
+    WHERE c.method = 'estimated' LIMIT 1`;
+  const down = await downstreamClaims(db.sql, [root!.id]);
+  expect(down.length).toBeGreaterThan(0);
+});
+
+test("backfill-intervals on a database already holding post-migration rows never inverts an interval", async () => {
+  const db = await fresh("iv_mixed");
+  const sql = db.sql;
+  await sql`INSERT INTO licenses (id, name, redistribution) VALUES ('l', 'L', 'allowed')`;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES ('zz-mx', 'mx', 'MX', 'R', 'ZZ', 32760, 'none')`;
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES ('mx-layer', 'layer', 'MX') RETURNING id`;
+  const T = (n: number) => new Date(Date.UTC(2026, 0, n));
+  const ver: string[] = [];
+  for (const [i, v] of ["1.0.0", "1.0.1", "1.0.2"].entries()) {
+    const [r] =
+      await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status, installed_at)
+      VALUES (${p!.id}, ${v}, '{}', ${`m${i}`}, ${`c${i}`}, ${i === 2 ? "active" : "installed"}, ${T(i + 1)}) RETURNING id`;
+    ver.push(r!.id);
+  }
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES ('zz-mx', ${p!.id}, ${ver[2]!}, 10)`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id) VALUES ('name', 'string', 'Name', ${p!.id})`;
+  const [e] =
+    await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id) VALUES ('zz-mx', 'thing', 'e1', ${ver[0]!}) RETURNING id`;
+  // The newest version was synced after the migration: it has an event and an open interval already.
+  const early = await allocateSeq(sql);
+  await sql`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, pack_version_id)
+    VALUES (${early}::bigint, 'zz-mx', ${T(3)}, 'pack_ingest', 'mx-layer 1.0.2', ${ver[2]!})`;
+  await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, source_namespace, external_id, value_hash, asserted_seq)
+    VALUES (${e!.id}, 'name', '"Oak"', ${ver[2]!}, 'recorded', 'high', 'pack:mx-layer', 'manifest/thing/e1', opentown_value_hash('"Oak"'::jsonb), ${early}::bigint)`;
+  // Older versions are legacy rows, one of which the newest no longer repeats.
+  for (const v of [0, 1])
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+      VALUES (${e!.id}, 'name', '"Elm"', ${ver[v]!}, 'recorded', 'high')`;
+  await backfillIntervals(sql);
+  const bad = await sql`SELECT c.id FROM claims c JOIN claim_retractions r ON r.claim_id = c.id
+    WHERE c.asserted_seq IS NOT NULL AND r.retracted_seq <= c.asserted_seq`;
+  expect(bad.length).toBe(0);
+  const open = await sql`SELECT count(*)::int AS n FROM claims c WHERE c.asserted_seq IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM claim_retractions r WHERE r.claim_id = c.id)`;
+  expect(open[0]!.n).toBe(1);
+});
+
+async function mixedTown(name: string, slug: string) {
+  const db = await fresh(name);
+  const sql = db.sql;
+  const town = `zz-${slug}`;
+  await sql`INSERT INTO licenses (id, name, redistribution) VALUES ('l', 'L', 'allowed')`;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES (${town}, ${slug}, 'MX', 'R', 'ZZ', 32760, 'none')`;
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES (${`${slug}-layer`}, 'layer', 'MX') RETURNING id`;
+  const T = (n: number) => new Date(Date.UTC(2026, 0, n));
+  const ver: string[] = [];
+  for (const [i, v] of ["1.0.0", "1.0.1", "1.0.2"].entries()) {
+    const [r] =
+      await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status, installed_at)
+      VALUES (${p!.id}, ${v}, '{}', ${`m${i}`}, ${`c${i}`}, ${i === 2 ? "active" : "installed"}, ${T(i + 1)}) RETURNING id`;
+    ver.push(r!.id);
+  }
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES (${town}, ${p!.id}, ${ver[2]!}, 10)`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id) VALUES ('name', 'string', 'Name', ${p!.id})`;
+  const [e] =
+    await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id) VALUES (${town}, 'thing', 'e1', ${ver[0]!}) RETURNING id`;
+  const early = await allocateSeq(sql);
+  await sql`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, pack_version_id)
+    VALUES (${early}::bigint, ${town}, ${T(3)}, 'pack_ingest', ${`${slug}-layer 1.0.2`}, ${ver[2]!})`;
+  return { sql, ver, entity: e!.id as string, early, slug };
+}
+
+test("backfill-intervals folds a fact held by legacy versions and a synced one into one interval", async () => {
+  const { sql, ver, entity, early, slug } = await mixedTown("iv_span", "sp");
+  await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, source_namespace, external_id, value_hash, asserted_seq)
+    VALUES (${entity}, 'name', '"Oak"', ${ver[2]!}, 'recorded', 'high', ${`pack:${slug}-layer`}, 'manifest/thing/e1', opentown_value_hash('"Oak"'::jsonb), ${early}::bigint)`;
+  for (const v of [0, 1])
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+      VALUES (${entity}, 'name', '"Oak"', ${ver[v]!}, 'recorded', 'high')`;
+  await backfillIntervals(sql);
+  const rows = await sql`SELECT c.id, c.asserted_seq, r.claim_id AS closed FROM claims c
+    LEFT JOIN claim_retractions r ON r.claim_id = c.id`;
+  expect(rows.length).toBe(1);
+  expect(rows[0]!.closed).toBeNull();
+  const first = await sql`SELECT min(seq) AS s FROM world_events`;
+  expect(String(rows[0]!.asserted_seq)).toBe(String(first[0]!.s));
+});
+
+test("--remap-source closes the old row only where the same open fact already carries the new key", async () => {
+  const { sql, ver, entity, early } = await mixedTown("iv_remap", "rm");
+  const row = (ns: string, ext: string, value: string, v: number) =>
+    sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, source_namespace, external_id, value_hash, asserted_seq)
+      VALUES (${entity}, 'name', ${value}::text::jsonb, ${ver[v]!}, 'recorded', 'high', ${ns}, ${ext}, opentown_value_hash(${value}::text::jsonb), ${early}::bigint)`;
+  await row("old", "a", '"Same"', 2);
+  await row("new", "b", '"Same"', 2);
+  await row("old", "c", '"Other"', 2);
+  await backfillIntervals(sql, { remap: { old: "new" } });
+  const open = await sql`SELECT c.value #>> '{}' AS v, c.source_namespace AS ns FROM claims c
+    WHERE NOT EXISTS (SELECT 1 FROM claim_retractions r WHERE r.claim_id = c.id) ORDER BY 1`;
+  expect(open.map((r) => `${r.v}:${r.ns}`)).toEqual(["Other:new", "Same:new"]);
+});
+
+test("backfill-intervals moves every event of a synced version, so an inherited end never precedes the start", async () => {
+  const { sql, ver, entity, early, slug } = await mixedTown("iv_secondary", "sc");
+  // The synced version also has a second event (the one a link or retraction step writes), and ends the fact there.
+  const second = await allocateSeq(sql);
+  await sql`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, pack_version_id)
+    VALUES (${second}::bigint, ${`zz-sc`}, ${new Date(Date.UTC(2026, 0, 3))}, 'pack_ingest', 'sc-layer links removed', ${ver[2]!})`;
+  const [c] =
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, source_namespace, external_id, value_hash, asserted_seq)
+    VALUES (${entity}, 'name', '"Oak"', ${ver[2]!}, 'recorded', 'high', ${`pack:${slug}-layer`}, 'manifest/thing/e1', opentown_value_hash('"Oak"'::jsonb), ${early}::bigint) RETURNING id`;
+  await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+    VALUES (${c!.id}, ${second}::bigint, 'superseded', ${ver[2]!})`;
+  for (const v of [0, 1])
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+      VALUES (${entity}, 'name', '"Oak"', ${ver[v]!}, 'recorded', 'high')`;
+  await backfillIntervals(sql);
+  const rows = await sql`SELECT c.asserted_seq AS a, r.retracted_seq AS r FROM claims c
+    JOIN claim_retractions r ON r.claim_id = c.id`;
+  expect(rows.length).toBe(1);
+  expect(BigInt(rows[0]!.r)).toBeGreaterThan(BigInt(rows[0]!.a));
+  const events = await sql`SELECT pack_version_id AS v FROM world_events w ORDER BY w.seq`;
+  expect(events.map((x) => x.v)).toEqual([ver[0], ver[1], ver[2], ver[2]]);
+});
+
+/** A post-migration claim of the town's one entity, open unless a retraction is given. */
+async function postClaim(
+  t: Awaited<ReturnType<typeof mixedTown>>,
+  version: string,
+  value: string,
+  retractVersion?: string,
+) {
+  const seq = await allocateSeq(t.sql);
+  const [c] =
+    await t.sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, source_namespace, external_id, value_hash, asserted_seq)
+    VALUES (${t.entity}, 'name', ${t.sql.json(value)}, ${version}, 'recorded', 'high', ${`pack:${t.slug}-layer`}, 'manifest/thing/e1',
+      opentown_value_hash(${t.sql.json(value)}), ${seq}::bigint) RETURNING id`;
+  if (retractVersion)
+    await t.sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+      VALUES (${c!.id}, ${await allocateSeq(t.sql)}::bigint, 'dropped', ${retractVersion})`;
+  return c!.id as string;
+}
+
+const legacyClaim = (t: Awaited<ReturnType<typeof mixedTown>>, version: string, value: string) =>
+  t.sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+    VALUES (${t.entity}, 'name', ${t.sql.json(value)}, ${version}, 'recorded', 'high')`;
+
+test("backfill-intervals never folds across a retracted post-migration row or deletes an open one", async () => {
+  const t = await mixedTown("iv_fold", "fo");
+  await legacyClaim(t, t.ver[0]!, "Oak");
+  const gone = await postClaim(t, t.ver[1]!, "Oak", t.ver[2]!);
+  const open = await postClaim(t, t.ver[2]!, "Oak");
+  await backfillIntervals(t.sql);
+  const rows = await t.sql`SELECT id FROM claims WHERE id IN (${gone}, ${open})`;
+  expect(rows.length).toBe(2);
+  const [r] = await t.sql`SELECT count(*)::int AS n FROM claim_retractions WHERE claim_id = ${open}`;
+  expect(r!.n).toBe(0);
+  const [g] = await t.sql`SELECT count(*)::int AS n FROM claim_retractions WHERE claim_id = ${gone}`;
+  expect(g!.n).toBe(1);
+});
+
+test("backfill-intervals keeps a retracted and an open post-migration row of one version after a legacy row", async () => {
+  const t = await mixedTown("iv_same", "sv");
+  await legacyClaim(t, t.ver[0]!, "Oak");
+  const gone = await postClaim(t, t.ver[1]!, "Oak", t.ver[1]!);
+  const open = await postClaim(t, t.ver[1]!, "Oak");
+  await backfillIntervals(t.sql);
+  const rows = await t.sql`SELECT id FROM claims WHERE id IN (${gone}, ${open})`;
+  expect(rows.length).toBe(2);
+  const [r] = await t.sql`SELECT count(*)::int AS n FROM claim_retractions WHERE claim_id = ${open}`;
+  expect(r!.n).toBe(0);
+  const [g] = await t.sql`SELECT count(*)::int AS n FROM claim_retractions WHERE claim_id = ${gone}`;
+  expect(g!.n).toBe(1);
+});
+
+test("backfill-intervals never leaves a post-migration row as the keeper of a run that drops another", async () => {
+  const t = await mixedTown("iv_keeper", "kp");
+  const first = await postClaim(t, t.ver[0]!, "Oak", t.ver[1]!);
+  await legacyClaim(t, t.ver[1]!, "Oak");
+  const open = await postClaim(t, t.ver[2]!, "Oak");
+  await backfillIntervals(t.sql);
+  const rows = await t.sql`SELECT id FROM claims WHERE id IN (${first}, ${open})`;
+  expect(rows.length).toBe(2);
+  const [r] = await t.sql`SELECT count(*)::int AS n FROM claim_retractions WHERE claim_id = ${open}`;
+  expect(r!.n).toBe(0);
+  const live = await t.sql`SELECT count(*)::int AS n FROM claims WHERE asserted_seq IS NULL`;
+  expect(live[0]!.n).toBe(0);
+});
+
+test("backfill-intervals leaves rows of a revoked version alone, and a second run writes nothing", async () => {
+  const t = await mixedTown("iv_twice", "tw");
+  await legacyClaim(t, t.ver[0]!, "Oak");
+  await legacyClaim(t, t.ver[1]!, "Oak");
+  await legacyClaim(t, t.ver[1]!, "Elm");
+  await t.sql`UPDATE pack_versions SET status = 'revoked' WHERE id = ${t.ver[1]!}`;
+  const first = await backfillIntervals(t.sql);
+  expect(first.claims.before).toBe(first.claims.kept + first.claims.dropped);
+  const snap = async () => ({
+    claims: await t.sql`SELECT id, asserted_seq::text FROM claims ORDER BY id`,
+    ret: await t.sql`SELECT claim_id, retracted_seq::text FROM claim_retractions ORDER BY claim_id`,
+    events: await t.sql`SELECT seq::text, kind, title FROM world_events w ORDER BY w.seq`,
+  });
+  const before = await snap();
+  const again = await backfillIntervals(t.sql);
+  expect(again.claims.before).toBe(0);
+  expect(again.events).toBe(0);
+  expect(await snap()).toEqual(before);
+});

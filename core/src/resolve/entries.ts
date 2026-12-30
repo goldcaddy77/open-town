@@ -29,8 +29,11 @@ const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
 
 /** Null when no claim carries a map: the caller then resolves the key as a whole. */
 export function mergeEntries(cands: Candidate[]): EntriesWinner | null {
-  const maps = cands.filter((c) => isMap(c.value));
+  const maps = cands.filter((c) => !c.asserted_absent && isMap(c.value));
   if (!maps.length) return null;
+  // A winning "absent" claim settles the key as empty: it is not merged under weaker entries.
+  const top = [...cands].sort(compare)[0]!;
+  if (top.asserted_absent && compare(top, [...maps].sort(compare)[0]!) <= 0) return null;
   // The lead is the best-ranked claim; whether the key is disputed comes only from entries that disagree.
   const lead = [...maps].sort(compare)[0]!;
   const byEntry = new Map<string, Candidate[]>();
