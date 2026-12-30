@@ -8,6 +8,9 @@
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown clean-estimates [--dry-run]      delete estimate rows nothing refers to; prints the claims table size before and after
+//   opentown backfill-intervals [--dry-run] [--remap-source OLD=NEW]... [--vacuum-full]
+//                                             collapse duplicate claim, outline and link rows into intervals and
+//                                             backfill the world events; back the database up first
 //   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
 //   opentown card-accounts --town ID --out FILE   the property-card accounts of the published areas
 //   opentown build-site --out DIR             all of the above into DIR, plus the site shell
@@ -17,6 +20,7 @@
 // of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site).
 import { writeFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
+import { parseRemaps, runBackfill } from "./backfill";
 import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
 import { connect, provision } from "./db";
 import { cleanEstimates } from "./estimate-cleanup";
@@ -163,6 +167,17 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "backfill-intervals": {
+      // Rows carrying a legacy source key get the new one, so rerun a pack under the new key afterwards.
+      const r = await runBackfill(databaseUrl(), {
+        remap: parseRemaps(args_(all, "--remap-source")),
+        dryRun: all.includes("--dry-run"),
+        vacuumFull: all.includes("--vacuum-full"),
+        log,
+      });
+      console.log(JSON.stringify(r, null, 2));
+      return;
+    }
     case "revoke": {
       const [name, version] = (sub ?? "").split("@");
       const reason = arg(rest, "--reason");
@@ -210,7 +225,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | sync | resolve | flagged | publish | clean-estimates | revoke | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | sync | resolve | flagged | publish | clean-estimates | backfill-intervals | revoke | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

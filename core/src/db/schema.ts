@@ -3,6 +3,7 @@
 // are plain text checked in code (contracts/src/vocab.ts), never database enums.
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
   customType,
@@ -259,6 +260,13 @@ export const geometry_claims = pgTable(
     confidence: text("confidence").notNull(),
     as_of: date("as_of"),
     created_at: created(),
+    /** The source (its key) and the record in it this outline came from; a legacy row has neither. */
+    source_namespace: text("source_namespace"),
+    external_id: text("external_id"),
+    /** Hash of the outline after `canonicalizeGeometry`: re-exports of the same shape share it. */
+    canonical_geom_hash: text("canonical_geom_hash"),
+    /** The world event that opened this row's interval; null on a row that predates intervals. */
+    asserted_seq: bigint("asserted_seq", { mode: "bigint" }),
   },
   (t) => [
     index("geometry_claims_entity").on(t.entity_id, t.role),
@@ -288,6 +296,16 @@ export const claims = pgTable(
     as_of: date("as_of"),
     note: text("note"),
     created_at: created(),
+    source_namespace: text("source_namespace"),
+    external_id: text("external_id"),
+    /** `opentown_value_hash(value)`: what makes two claims the same fact. */
+    value_hash: text("value_hash"),
+    /** The source says there is no such thing; ranks like any claim and, when it wins, leaves the key empty. */
+    asserted_absent: boolean("asserted_absent").notNull().default(false),
+    asserted_seq: bigint("asserted_seq", { mode: "bigint" }),
+    /** Hash of the parent values a derived or estimated claim was computed from. */
+    base_value_hash: text("base_value_hash"),
+    recipe_version: text("recipe_version"),
   },
   (t) => [
     index("claims_entity_key").on(t.entity_id, t.key),
@@ -312,6 +330,8 @@ export const entity_links = pgTable(
       .references(() => pack_versions.id),
     method: text("method").notNull(),
     confidence: text("confidence").notNull(),
+    as_of: date("as_of"),
+    asserted_seq: bigint("asserted_seq", { mode: "bigint" }),
   },
   (t) => [
     index("entity_links_from").on(t.from_entity_id, t.rel),
@@ -457,4 +477,71 @@ export const ingest_runs = pgTable(
     counts: jsonb("counts"),
   },
   (t) => [unique().on(t.town_id, t.pack_version_id)],
+);
+
+/** Clock 1: one row per beat of a town's story. `seq` orders every interval's start and end. */
+export const world_events = pgTable(
+  "world_events",
+  {
+    seq: bigint("seq", { mode: "bigint" }).primaryKey(),
+    town_id: text("town_id")
+      .notNull()
+      .references(() => towns.id),
+    occurred_at: timestamp("occurred_at", { withTimezone: true }).notNull().defaultNow(),
+    /** pack_ingest, correction, estimator_update, historical_correction or era_upgrade. */
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    pack_version_id: uuid("pack_version_id").references(() => pack_versions.id),
+    release_id: uuid("release_id").references(() => releases.id),
+    era_level: integer("era_level").notNull().default(1),
+    era_extras: jsonb("era_extras"),
+    order_hint: integer("order_hint").notNull().default(0),
+    visible: boolean("visible").notNull().default(true),
+  },
+  (t) => [index("world_events_town").on(t.town_id, t.occurred_at, t.order_hint)],
+);
+
+/** The only write that closes a claim's interval. Absent row: still open. */
+export const claim_retractions = pgTable("claim_retractions", {
+  claim_id: uuid("claim_id")
+    .primaryKey()
+    .references(() => claims.id, { onDelete: "cascade" }),
+  retracted_seq: bigint("retracted_seq", { mode: "bigint" }).notNull(),
+  reason: text("reason").notNull(),
+  pack_version_id: uuid("pack_version_id").references(() => pack_versions.id),
+});
+
+export const geometry_claim_retractions = pgTable("geometry_claim_retractions", {
+  geometry_claim_id: uuid("geometry_claim_id")
+    .primaryKey()
+    .references(() => geometry_claims.id, { onDelete: "cascade" }),
+  retracted_seq: bigint("retracted_seq", { mode: "bigint" }).notNull(),
+  reason: text("reason").notNull(),
+  pack_version_id: uuid("pack_version_id").references(() => pack_versions.id),
+});
+
+export const entity_link_retractions = pgTable("entity_link_retractions", {
+  entity_link_id: uuid("entity_link_id")
+    .primaryKey()
+    .references(() => entity_links.id, { onDelete: "cascade" }),
+  retracted_seq: bigint("retracted_seq", { mode: "bigint" }).notNull(),
+  reason: text("reason").notNull(),
+  pack_version_id: uuid("pack_version_id").references(() => pack_versions.id),
+});
+
+/** Which claims a derived or estimated claim came from: the edges an erasure cascade follows. */
+export const claim_derivations = pgTable(
+  "claim_derivations",
+  {
+    parent_claim_id: uuid("parent_claim_id")
+      .notNull()
+      .references(() => claims.id, { onDelete: "cascade" }),
+    child_claim_id: uuid("child_claim_id")
+      .notNull()
+      .references(() => claims.id, { onDelete: "cascade" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.parent_claim_id, t.child_claim_id] }),
+    index("claim_derivations_child").on(t.child_claim_id),
+  ],
 );

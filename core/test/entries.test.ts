@@ -77,7 +77,7 @@ test("migration 0005 is in the journal and adds the merge and entries columns", 
   const journal = JSON.parse(readFileSync(join(dir, "meta/_journal.json"), "utf8")) as {
     entries: { idx: number; tag: string }[];
   };
-  const last = journal.entries.at(-1)!;
+  const last = journal.entries.find((e) => e.tag === "0005_merge_entries")!;
   expect(last).toMatchObject({ idx: 5, tag: "0005_merge_entries" });
   const sql = readFileSync(join(dir, `${last.tag}.sql`), "utf8");
   expect(sql).toMatch(/ALTER TABLE "attribute_defs" ADD COLUMN "merge" text DEFAULT 'whole' NOT NULL/);

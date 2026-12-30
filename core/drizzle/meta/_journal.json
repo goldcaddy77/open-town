@@ -43,6 +43,13 @@
       "when": 1798600000000,
       "tag": "0005_merge_entries",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798700000000,
+      "tag": "0006_story_spine",
+      "breakpoints": true
     }
   ]
 }

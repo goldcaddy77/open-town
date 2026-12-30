@@ -3,7 +3,7 @@
 // Derive and estimate output are derived data: written as claims of a seeder pack version keyed by
 // a fingerprint of their inputs and code, so a rule fix re-derives everywhere and nothing is edited.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -18,6 +18,15 @@ import {
 import { cutArea } from "../areas";
 import { HOUSE_CLAIM_KEYS, type HouseClaimRow, type PlanSource } from "../compose/estimate-house";
 import type { Sql } from "../db";
+import {
+  claimCounts,
+  claimOpen,
+  GEOMETRY_COUNTS_TEXT,
+  lazyEvent,
+  linkCounts,
+  sha256Hex,
+  stableStringify,
+} from "../db/intervals";
 import { type EstimateInput, estimate, type PoleInput } from "../estimators";
 import { diffEstimates, type EstimateState, estimateId } from "../estimators/diff";
 import { type NearRoad, pointInRing } from "../estimators/entrances";
@@ -85,6 +94,8 @@ interface ClaimRow {
   source_key: string | null;
   source_id: string | null;
   pack: string;
+  /** The source says there is no such thing. */
+  asserted_absent: boolean;
 }
 
 async function activeVersions(sql: Sql, townId: string) {
@@ -106,11 +117,11 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   return sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
-      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind
+      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
-    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = c.pack_version_id AND tp.enabled
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${claimCounts(sql, "c", "tp")}
     JOIN packs p ON p.id = v.pack_id
     LEFT JOIN sources s ON s.id = c.source_id
     WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND (p.name = ${SEEDER_DERIVED} OR p.name = ${SEEDER_ESTIMATES}))
@@ -210,6 +221,25 @@ async function seederVersion(
 }
 
 /**
+ * The town's derived values: the version the town has active is reused while its fingerprint holds;
+ * any other fingerprint (a new one, or one seen before) is fresh, so the open rows are reconciled
+ * against what this fingerprint derives and a return to an earlier state restores it.
+ */
+async function derivedVersion(
+  sql: Sql,
+  townId: string,
+  fingerprint: string,
+): Promise<{ id: string; fresh: boolean }> {
+  const [current] = await sql<{ id: string; content_sha256: string }[]>`
+    SELECT v.id, v.content_sha256 FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+    JOIN pack_versions v ON v.id = tp.active_version_id
+    WHERE tp.town_id = ${townId} AND p.name = ${SEEDER_DERIVED} AND v.status = 'active'`;
+  if (current?.content_sha256 === fingerprint) return { id: current.id, fresh: false };
+  const v = await seederVersion(sql, townId, SEEDER_DERIVED, fingerprint);
+  return { id: v.id, fresh: true };
+}
+
+/**
  * The town's estimates live in one pack version that outlasts code and input changes: a run writes
  * only the differences into it. The fingerprint it last ran with is kept on the version, and a new
  * town (or a town still on a fingerprint-named version) keeps using the version it has.
@@ -229,29 +259,149 @@ async function estimatesVersion(
   return { id: current.id, fresh: true };
 }
 
+interface ClaimOut {
+  entity_id: string;
+  key: string;
+  value: unknown;
+  method: Method;
+  confidence: Confidence;
+  note?: string;
+  source_id?: string | null;
+  as_of?: string | null;
+  parents?: string[];
+  base_hash?: string;
+}
+
+/**
+ * Writes derived or estimated claims, each with the edges to the claims it came from. Returns the ids
+ * written, in order. `recipe` names the code that produced them.
+ */
 async function writeClaims(
   sql: Sql,
   versionId: string,
-  rows: {
-    entity_id: string;
-    key: string;
-    value: unknown;
-    method: Method;
-    confidence: Confidence;
-    note?: string;
-    source_id?: string | null;
-    as_of?: string | null;
-  }[],
+  rows: ClaimOut[],
+  recipe: string,
+  seq?: () => Promise<string>,
 ) {
+  const ids = rows.map(() => randomUUID());
   for (let i = 0; i < rows.length; i += 5000) {
     const b = rows.slice(i, i + 5000);
-    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, note, source_id, as_of)
-      SELECT e, k, v::jsonb, ${versionId}::uuid, m, c, n, src, d
-      FROM unnest(${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
+    const at = seq ? await seq() : null;
+    await sql`INSERT INTO claims (id, entity_id, key, value, pack_version_id, method, confidence, note, source_id, as_of,
+        value_hash, base_value_hash, recipe_version, asserted_seq, source_namespace, external_id)
+      SELECT id, e, k, v::jsonb, ${versionId}::uuid, m, c, n, src, d, opentown_value_hash(v::jsonb), bh, ${recipe}, ${at}::bigint,
+        ${seq ? "resolve" : null}, ${seq ? "resolve" : null}
+      FROM unnest(${ids.slice(i, i + 5000)}::uuid[], ${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
         ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[],
-        ${b.map((r) => r.source_id ?? null)}::uuid[], ${b.map((r) => r.as_of ?? null)}::date[])
-        AS t(e, k, v, m, c, n, src, d)`;
+        ${b.map((r) => r.source_id ?? null)}::uuid[], ${b.map((r) => r.as_of ?? null)}::date[], ${b.map((r) => r.base_hash ?? null)}::text[])
+        AS t(id, e, k, v, m, c, n, src, d, bh)`;
   }
+  const edges = rows.flatMap((r, i) => (r.parents ?? []).map((p) => [p, ids[i]!] as const));
+  for (let i = 0; i < edges.length; i += 10000) {
+    const b = edges.slice(i, i + 10000);
+    await sql`INSERT INTO claim_derivations (parent_claim_id, child_claim_id)
+      SELECT p, c FROM unnest(${b.map((e) => e[0])}::uuid[], ${b.map((e) => e[1])}::uuid[]) AS t(p, c)
+      ON CONFLICT DO NOTHING`;
+  }
+  return ids;
+}
+
+/**
+ * Writes the derived values of a new fingerprint as intervals. A value the town's derived pack already
+ * holds open (same entity, key, value, method and confidence) is not written again; one it holds that
+ * the new run no longer derives is closed by a retraction row at the same seq.
+ */
+async function writeDerived(
+  sql: Sql,
+  townId: string,
+  versionId: string,
+  all: ClaimOut[],
+  recipe: string,
+): Promise<{ written: number; retracted: number; ids: (string | null)[] }> {
+  // Two rules may derive the same fact for one entity: it is one row.
+  const seen = new Map<string, number>();
+  const rows: ClaimOut[] = [];
+  const slot = all.map((r) => {
+    const k = stableStringify([r.entity_id, r.key, r.value, r.method, r.confidence]);
+    let at = seen.get(k);
+    if (at === undefined) {
+      at = rows.push(r) - 1;
+      seen.set(k, at);
+    } else if (r.parents?.length) {
+      const have = rows[at]!;
+      rows[at] = { ...have, parents: [...new Set([...(have.parents ?? []), ...r.parents])] };
+    }
+    return at;
+  });
+  await sql`DROP TABLE IF EXISTS pg_temp.stage_derived`;
+  await sql`CREATE TEMP TABLE stage_derived (i int, vh text, e uuid, k text, m text, c text) ON COMMIT DROP`;
+  for (let i = 0; i < rows.length; i += 5000) {
+    const b = rows.slice(i, i + 5000);
+    await sql`INSERT INTO stage_derived (i, vh, e, k, m, c)
+      SELECT i, opentown_value_hash(v::jsonb), e, k, m, c
+      FROM unnest(${b.map((_, j) => i + j)}::int[], ${b.map((r) => JSON.stringify(r.value))}::text[], ${b.map((r) => r.entity_id)}::uuid[],
+        ${b.map((r) => r.key)}::text[], ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[]) AS t(i, v, e, k, m, c)`;
+  }
+  await sql`CREATE INDEX ON stage_derived (e, k, vh)`;
+  const open = sql`
+    SELECT x.id FROM claims x
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
+    JOIN pack_versions nv ON nv.id = ${versionId}::uuid AND nv.pack_id = xv.pack_id
+    JOIN entities ex ON ex.id = x.entity_id AND ex.town_id = ${townId}
+    WHERE x.asserted_seq IS NOT NULL AND x.source_namespace = 'resolve'
+      AND ${claimOpen(sql, "x")}`;
+  const seq = lazyEvent(sql, {
+    townId,
+    kind: "estimator_update",
+    title: "derived values",
+    packVersionId: versionId,
+  });
+  // Rows already open that the new run repeats are kept; the others are retracted.
+  const keep = await sql<{ i: number }[]>`
+    SELECT s.i FROM stage_derived s WHERE EXISTS (
+      SELECT 1 FROM claims x WHERE x.id IN (${open}) AND x.entity_id = s.e AND x.key = s.k
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c)`;
+  const kept = new Set(keep.map((r) => r.i));
+  const closing = await sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM claims x WHERE x.id IN (${open}) AND NOT EXISTS (
+      SELECT 1 FROM stage_derived s WHERE x.entity_id = s.e AND x.key = s.k
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c)`;
+  const fresh = rows.filter((_, i) => !kept.has(i));
+  // The real id of the open claim for each value, whether kept or just written: estimates and
+  // corrections name these as parents.
+  const idsOf = async () => {
+    const found = await sql<{ i: number; id: string }[]>`
+      SELECT DISTINCT ON (s.i) s.i, x.id FROM stage_derived s
+      JOIN claims x ON x.entity_id = s.e AND x.key = s.k AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c
+      WHERE x.id IN (${open})`;
+    const byRow = new Map(found.map((f) => [f.i, f.id]));
+    return { byRow, ids: slot.map((i) => byRow.get(i) ?? null) };
+  };
+  // A kept claim whose winning parents changed gets the new edges too, so an erasure cascade finds it.
+  const linkKept = async () => {
+    const { byRow, ids } = await idsOf();
+    const edges = [...kept].flatMap((i) => {
+      const id = byRow.get(i);
+      return id ? (rows[i]!.parents ?? []).map((p) => [p, id] as const) : [];
+    });
+    for (let i = 0; i < edges.length; i += 10000) {
+      const b = edges.slice(i, i + 10000);
+      await sql`INSERT INTO claim_derivations (parent_claim_id, child_claim_id)
+        SELECT p, c FROM unnest(${b.map((e) => e[0])}::uuid[], ${b.map((e) => e[1])}::uuid[]) AS t(p, c)
+        ON CONFLICT DO NOTHING`;
+    }
+    return ids;
+  };
+  if (!fresh.length && !closing[0]!.n) return { written: 0, retracted: 0, ids: await linkKept() };
+  const at = await seq();
+  const r = await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+    SELECT x.id, ${at}::bigint, 'no longer derived', ${versionId}::uuid FROM claims x WHERE x.id IN (${open}) AND NOT EXISTS (
+      SELECT 1 FROM stage_derived s WHERE x.entity_id = s.e AND x.key = s.k
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c)
+    ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
+  await writeClaims(sql, versionId, fresh, recipe, seq);
+  return { written: fresh.length, retracted: r.count, ids: await linkKept() };
 }
 
 const STREET_KEY = "address.street";
@@ -311,6 +461,13 @@ async function facingStreets(
   return out;
 }
 
+/** What the estimators see: values that exist. A key settled as absent is simply not there. */
+function withoutAbsent(base: Map<string, Map<string, Winner>>): Map<string, Map<string, Winner>> {
+  return new Map(
+    [...base].map(([e, m]) => [e, new Map([...m].filter(([, w]) => !w.asserted_absent))] as const),
+  );
+}
+
 export function applyDerive(
   rules: DeriveRule[],
   kinds: Map<string, string>,
@@ -328,6 +485,9 @@ export function applyDerive(
     note?: string;
     source_id?: string | null;
     as_of?: string | null;
+    /** The claims this value was copied or joined from, and a hash of their values. */
+    parents?: string[];
+    base_hash?: string;
   }[] = [];
   for (const rule of rules) {
     const targets = new Map<string, string[]>();
@@ -350,7 +510,7 @@ export function applyDerive(
       if (!strong && base.get(from)?.has(rule.key)) continue;
       let cands = tos
         .map((t) => ({ t, w: base.get(t)?.get(rule.from_key) }))
-        .filter((c): c is { t: string; w: Winner } => !!c.w);
+        .filter((c): c is { t: string; w: Winner } => !!c.w && !c.w.asserted_absent);
       // A corner building joins only the points on the street it faces (when any are).
       const front = rule.rule === "join_distinct" ? facing.get(from) : undefined;
       if (front) {
@@ -379,6 +539,8 @@ export function applyDerive(
         source_id: vals[0]!.source_id ?? null,
         // ...and its date, so a newer town record can be told from an older one.
         as_of: vals[0]!.as_of ?? null,
+        parents: [...new Set(vals.map((w) => w.id).filter(Boolean))],
+        base_hash: sha256Hex(stableStringify(vals.map((w) => [w.id, w.value]))),
       });
     }
   }
@@ -436,7 +598,7 @@ export async function resolveTown(
   // version that looks current with no claims, and its values would never be written.
   await sql.begin(async (txRaw) => {
     const tx = txRaw as unknown as Sql;
-    const derived = await seederVersion(tx, townId, SEEDER_DERIVED, fp);
+    const derived = await derivedVersion(tx, townId, fp);
     const estimates = await estimatesVersion(tx, townId, fp);
     if (derived.fresh || estimates.fresh) {
       const rows = await loadClaims(tx, townId, true);
@@ -451,11 +613,14 @@ export async function resolveTown(
       const corners = cornerBuildings(rules, kinds, links, base);
       const facing = await facingStreets(tx, townId, roadKindsOf(versions), base, corners);
       const d = applyDerive(rules, kinds, links, base, facing);
-      if (derived.fresh) await writeClaims(tx, derived.id, d);
+      // Reconciling is a no-op when nothing changed, and yields the real id of every derived claim.
+      const w = await writeDerived(tx, townId, derived.id, d, code.slice(0, 16));
+      if (derived.fresh) log?.(`derived: ${w.written} written, ${w.retracted} retracted`);
+      const dIds = w.ids;
       // A seen value the town has caught up with is retired; the rest still count for the estimates.
       const derivedRows: ReviewClaim[] = d.map((r, i) => ({
         ...r,
-        id: `derived-${i}`,
+        id: dIds[i] ?? "",
         pack: SEEDER_DERIVED,
         as_of: r.as_of ?? null,
       }));
@@ -467,12 +632,12 @@ export async function resolveTown(
         const seenCopy: Winner = { ...r, disputed: false };
         m.set(r.key, overlay(own, seenCopy));
       }
-      for (const r of d) {
+      for (const [di, r] of d.entries()) {
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));
         const copy: Winner = {
-          id: "",
           ...r,
+          id: dIds[di] ?? "",
           as_of: r.as_of ?? null,
           precedence: 0,
           source_key: null,
@@ -488,12 +653,13 @@ export async function resolveTown(
           ...withoutRetired(rows, review),
           ...d.map((r, i) => ({
             ...r,
-            id: `derived-${i}`,
+            id: dIds[i] ?? "",
             as_of: r.as_of ?? null,
             precedence: 0,
             source_key: null,
-            source_id: null,
+            source_id: r.source_id ?? null,
             pack: SEEDER_DERIVED,
+            asserted_absent: false,
           })),
         ].filter((r) => byEntry.has(r.key));
         for (const [e, em] of resolveAll(raw, pins, byEntry)) {
@@ -510,7 +676,15 @@ export async function resolveTown(
             (HOUSE_CLAIM_KEYS as readonly string[]).includes(r.key) &&
             !(r.source_id && forbidden.has(r.source_id)),
         );
-        const input = await estimateInput(tx, townId, versions, base, settings, houseClaims, forbidden);
+        const input = await estimateInput(
+          tx,
+          townId,
+          versions,
+          withoutAbsent(base),
+          settings,
+          houseClaims,
+          forbidden,
+        );
         // A town whose packs do not define a key (the house keys, say) has nothing to write it under.
         const defined = new Set(
           (await tx<{ key: string }[]>`SELECT key FROM attribute_defs`).map((r) => r.key),
@@ -518,6 +692,16 @@ export async function resolveTown(
         const e = estimate(input).filter((c) => defined.has(c.key));
         // Only what changed since the last run is written; the rest still counts from earlier rows.
         const { write, unchanged } = diffEstimates(await currentEstimates(tx, estimates.id), e);
+        // An estimate came from what its entity's other claims say: those are its parents.
+        const parents = (entity: string, key: string) => {
+          const won = [...(base.get(entity) ?? [])]
+            .filter(([k, w]) => k !== key && w.id)
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+          return {
+            parents: won.map(([, w]) => w.id),
+            base_hash: sha256Hex(stableStringify(won.map(([, w]) => [w.id, w.value]))),
+          };
+        };
         await writeClaims(
           tx,
           estimates.id,
@@ -525,7 +709,9 @@ export async function resolveTown(
             ...c,
             method: ("method" in c && c.method) || ("estimated" as const),
             confidence: ("confidence" in c && c.confidence) || ("low" as const),
+            ...(c.value === null ? {} : parents(c.entity_id, c.key)),
           })),
+          code.slice(0, 16),
         );
         log?.(
           `estimates: ${e.length} values for ${input.buildings.length} buildings, ${write.length} written, ${unchanged} unchanged`,
@@ -542,7 +728,8 @@ export async function resolveTown(
   await sql.begin(async (tx) => {
     await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
     const flat: { e: string; k: string; w: Winner }[] = [];
-    for (const [e, m] of winners) for (const [k, w] of m) flat.push({ e, k, w });
+    // A winning "absent" claim settles the key as empty: nothing is resolved for it.
+    for (const [e, m] of winners) for (const [k, w] of m) if (!w.asserted_absent) flat.push({ e, k, w });
     values = flat.length;
     for (let i = 0; i < flat.length; i += 5000) {
       const b = flat.slice(i, i + 5000);
@@ -582,8 +769,8 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
        SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, s.key, $2::uuid
        FROM geometry_claims g
        JOIN entities e ON e.id = g.entity_id AND e.town_id = $1
-       JOIN town_packs tp ON tp.town_id = $1 AND tp.active_version_id = g.pack_version_id AND tp.enabled
        JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
+       JOIN town_packs tp ON tp.town_id = $1 AND tp.pack_id = v.pack_id AND tp.enabled AND ${GEOMETRY_COUNTS_TEXT("g", "tp")}
        LEFT JOIN sources s ON s.id = g.source_id
        ORDER BY g.entity_id, g.role, ${rank}, tp.precedence DESC, g.as_of DESC NULLS LAST, g.id`,
       [townId, runId],
@@ -621,10 +808,10 @@ export async function cardPhotoCheck(sql: Sql, townId: string, log?: (m: string)
     JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId}
     JOIN claims rec ON rec.entity_id = r.entity_id AND rec.key = r.key AND rec.method = 'recorded'
     JOIN claims ph ON ph.entity_id = r.entity_id AND ph.key = r.key AND ph.method = 'observed_photo'
-    JOIN town_packs tp1 ON tp1.town_id = ${townId} AND tp1.active_version_id = rec.pack_version_id AND tp1.enabled
-    JOIN town_packs tp2 ON tp2.town_id = ${townId} AND tp2.active_version_id = ph.pack_version_id AND tp2.enabled
     JOIN pack_versions v1 ON v1.id = rec.pack_version_id AND v1.status <> 'revoked'
     JOIN pack_versions v2 ON v2.id = ph.pack_version_id AND v2.status <> 'revoked'
+    JOIN town_packs tp1 ON tp1.town_id = ${townId} AND tp1.pack_id = v1.pack_id AND tp1.enabled AND ${claimCounts(sql, "rec", "tp1")}
+    JOIN town_packs tp2 ON tp2.town_id = ${townId} AND tp2.pack_id = v2.pack_id AND tp2.enabled AND ${claimCounts(sql, "ph", "tp2")}
     WHERE r.key IN ('wall.color', 'wall.material') AND lower(rec.value #>> '{}') IS DISTINCT FROM lower(ph.value #>> '{}')
     ORDER BY e.stable_key, r.key`;
   for (const x of rows)
@@ -640,12 +827,19 @@ function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
   return [...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind))];
 }
 
-/** Sources of the town's active packs whose licence forbids redistribution. */
+/**
+ * Every standing source of the town's enabled packs whose key has a licence forbidding redistribution
+ * in any standing version of that pack: unchanged claims keep the source row of the version that wrote them.
+ */
 async function forbiddenSources(sql: Sql, townId: string): Promise<Set<string>> {
   const rows = await sql<{ id: string }[]>`
-    SELECT s.id FROM sources s JOIN licenses li ON li.id = s.license_id
-    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = s.pack_version_id AND tp.enabled
-    WHERE li.redistribution = 'forbidden'`;
+    SELECT s.id FROM sources s
+    JOIN pack_versions pv ON pv.id = s.pack_version_id AND pv.status <> 'revoked'
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = pv.pack_id AND tp.enabled
+    WHERE EXISTS (
+      SELECT 1 FROM sources f JOIN licenses li ON li.id = f.license_id AND li.redistribution = 'forbidden'
+      JOIN pack_versions fv ON fv.id = f.pack_version_id AND fv.status <> 'revoked' AND fv.pack_id = pv.pack_id
+      WHERE f.key = s.key)`;
   return new Set(rows.map((r) => r.id));
 }
 
@@ -716,7 +910,7 @@ async function estimateInput(
           ST_ClosestPoint(r.geom, ST_Centroid(fp.geom))::geography))
         FROM roads r ORDER BY r.geom <-> fp.geom LIMIT 1) AS front
     FROM fp`;
-  const homes = await homesInput(sql, townId, layers, base, P);
+  const homes = await homesInput(sql, townId, layers, base, P, forbiddenIds);
   const inside = await publishedBuildings(
     sql,
     townId,
@@ -1004,20 +1198,13 @@ async function homesInput(
   layers: PackManifest["layers"],
   base: Map<string, Map<string, Winner>>,
   P: ReturnType<typeof projector>,
+  forbidden: Set<string>,
 ) {
   const links = (await currentLinks(sql, townId)).filter(
     (l) => l.rel === "contains" || l.rel === "has_record",
   );
   // Values from a source whose licence forbids redistribution, or under a key that is not public,
   // never reach the published homes (publish's own filters cannot see inside a composed value).
-  const forbidden = new Set(
-    (
-      await sql<{ id: string }[]>`
-      SELECT s.id FROM sources s JOIN licenses li ON li.id = s.license_id
-      JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = s.pack_version_id AND tp.enabled
-      WHERE li.redistribution = 'forbidden'`
-    ).map((r) => r.id),
-  );
   const hidden = new Set(
     (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE NOT public`).map((r) => r.key),
   );
@@ -1116,7 +1303,8 @@ async function homesInput(
 async function currentLinks(sql: Sql, townId: string) {
   return sql<{ from: string; to: string; rel: string }[]>`
     SELECT l.from_entity_id AS from, l.to_entity_id AS to, l.rel FROM entity_links l
-    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+    JOIN pack_versions lv ON lv.id = l.pack_version_id AND lv.status <> 'revoked'
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = lv.pack_id AND tp.enabled AND ${linkCounts(sql, "l", "tp")}
     JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}
     WHERE l.rel <> 'contains' OR EXISTS (
       SELECT 1 FROM resolved_geometry ga JOIN resolved_geometry gb ON ST_Contains(ga.geom, gb.geom)
@@ -1128,7 +1316,8 @@ async function linksFingerprint(sql: Sql, townId: string): Promise<string> {
   const [r] = await sql<{ h: string | null }[]>`
     SELECT md5(string_agg(l.from_entity_id::text || l.to_entity_id::text || l.rel, ',' ORDER BY l.from_entity_id, l.to_entity_id, l.rel)) AS h
     FROM entity_links l
-    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.active_version_id = l.pack_version_id AND tp.enabled
+    JOIN pack_versions lv ON lv.id = l.pack_version_id AND lv.status <> 'revoked'
+    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = lv.pack_id AND tp.enabled AND ${linkCounts(sql, "l", "tp")}
     JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}`;
   return r?.h ?? "";
 }

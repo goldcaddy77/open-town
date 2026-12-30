@@ -62,7 +62,8 @@ export async function syncPacks(
     // Fresh rows leave the planner blind; without this the link join on a new database picks a
     // plan that takes minutes instead of a fraction of a second.
     if (ingested.some((i) => i.town === t.id))
-      await sql`ANALYZE claims, entities, entity_links, geometry_claims`;
+      await sql`ANALYZE claims, entities, entity_links, geometry_claims, claim_retractions,
+        geometry_claim_retractions, entity_link_retractions`;
     links += await linkTown(sql, t.id);
   }
   return { installed, ingested, links };

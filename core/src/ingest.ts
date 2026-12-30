@@ -1,6 +1,8 @@
 // Ingest: a pack version's sources become entities, geometry claims and attribute claims for one
-// town, clipped to the town's boundary. Append-only: a new pack version adds claims beside the old
-// ones and resolve decides which count.
+// town, clipped to the town's boundary. Append-only, by interval: a fact a new pack version repeats
+// (same value, same canonical outline) writes nothing, a new or changed one opens a row at this
+// ingest's world event, and one the version no longer carries gets a retraction row at the same seq.
+// Resolve decides which open rows count.
 import {
   type Condition,
   type FieldMapping,
@@ -13,6 +15,16 @@ import {
 } from "@opentown/contracts";
 import { connectors, type FetchResult, type SourceRecord } from "./connectors";
 import type { Sql } from "./db";
+import {
+  canonicalGeomHash,
+  claimCounts,
+  claimOpen,
+  createWorldEvent,
+  geometryCounts,
+  geometryOpen,
+  linkOpen,
+  type Seq,
+} from "./db/intervals";
 import { sourceFieldsOf } from "./packs";
 
 export interface IngestContext {
@@ -113,6 +125,14 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     await sql`SELECT finished_at FROM ingest_runs WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
   if (done?.finished_at) return {};
   await sql`INSERT INTO ingest_runs (town_id, pack_version_id) VALUES (${townId}, ${versionId}) ON CONFLICT DO NOTHING`;
+  const [pv] = await sql<{ pack_id: string }[]>`SELECT pack_id FROM pack_versions WHERE id = ${versionId}`;
+  const packId = pv!.pack_id;
+  const seq = await createWorldEvent(sql, {
+    townId,
+    kind: manifest.kind === "corrections" ? "correction" : "pack_ingest",
+    title: `${manifest.name} ${manifest.version}`,
+    packVersionId: versionId,
+  });
   const fetched = new Map<string, FetchResult>();
   const missing: Record<string, number> = {};
   const sourceIds = new Map(
@@ -165,6 +185,8 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     ),
   );
   const counts: Record<string, number> = missing;
+  // Close removed layers first, so a fact moved to a new layer opens a fresh row under its own id.
+  await retractRemovedLayers(sql, { townId, versionId, packId, seq, manifest });
   for (const layer of manifest.layers) {
     const s = source(layer.from);
     const r = await fetchSource(s);
@@ -176,12 +198,16 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     counts[layer.key] = await ingestLayer(sql, {
       townId,
       versionId,
+      packId,
+      seq,
+      namespace: s.key,
       sourceId: sourceIds.get(s.key)!,
       layer,
       records: kept,
       asOf,
       claimsAsOf: asOf ?? r.editedAt?.toISOString().slice(0, 10) ?? null,
       attrTypes,
+      log: ctx.log,
     });
     ctx.log?.(`layer ${layer.key}: ${counts[layer.key]} entities in town of ${kept.length} records`);
   }
@@ -192,25 +218,15 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
   if (manifest.entities.length) counts.declared_entities = manifest.entities.length;
   // Corrections and contributions carry claims about entities that already exist.
-  if (manifest.claims.length) {
-    let n = 0;
-    const unmatched: string[] = [];
-    for (const c of manifest.claims) {
-      const r =
-        await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note, source_id)
-        SELECT e.id, ${c.key}, ${sql.json(c.value as never)}, ${versionId}, ${c.method}, ${c.confidence}, ${c.as_of ?? null},
-          ${c.note ?? null}, ${c.source ? (sourceIds.get(c.source) ?? null) : null}
-        FROM entities e WHERE e.town_id = ${townId} AND e.kind = ${c.entity.kind} AND e.stable_key = ${c.entity.stable_key}`;
-      n += r.count;
-      if (!r.count) unmatched.push(`${c.entity.kind}/${c.entity.stable_key}`);
-    }
-    // A claim that names nothing is a mistake in the pack, not data to skip: the sync fails with its name.
-    if (unmatched.length)
-      throw new Error(
-        `pack ${manifest.name} has ${unmatched.length} claim(s) naming no entity in town ${townId}: ${[...new Set(unmatched)].join(", ")}`,
-      );
-    counts.claims = n;
-  }
+  const manifestCount = await ingestManifestClaims(sql, {
+    townId,
+    versionId,
+    packId,
+    seq,
+    manifest,
+    sourceIds,
+  });
+  if (manifestCount !== null) counts.claims = manifestCount;
   await sql`UPDATE ingest_runs SET finished_at = clock_timestamp(), counts = ${sql.json(counts)}
     WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
   return counts;
@@ -219,6 +235,11 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
 interface LayerJob {
   townId: string;
   versionId: string;
+  packId: string;
+  /** The world event of this ingest: where new rows open and dropped ones close. */
+  seq: Seq;
+  /** The source's key: what a row says it came from, apart from any pack version. */
+  namespace: string;
   sourceId: string;
   layer: LayerSpec;
   records: SourceRecord[];
@@ -226,107 +247,337 @@ interface LayerJob {
   /** When the values were last edited at the source: what a `seen` correction is dated against. */
   claimsAsOf: string | null;
   attrTypes: Map<string, string>;
+  log?: (msg: string) => void;
 }
 
 async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   const { layer } = job;
-  const rows: { k: string; g: string }[] = [];
+  const role = roleOf(layer);
+  const prefix = `${layer.key}/`;
+  const rows: { k: string; g: string; h: string }[] = [];
   const claimRows: { k: string; key: string; v: string; m: string }[] = [];
   for (const rec of job.records) {
     const id = rec.props[layer.id];
     if (id === null || id === undefined || String(id).trim() === "") continue;
     const k = String(id).replaceAll("\u0000", "").trim();
-    rows.push({ k, g: JSON.stringify(rec.geometry) });
+    rows.push({ k, g: JSON.stringify(rec.geometry), h: canonicalGeomHash(rec.geometry as never) });
     for (const [key, f] of Object.entries(layer.fields)) {
       const v = convertValue(rec.props[f.from], f, job.attrTypes.get(key) ?? "string");
       if (v !== undefined) claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method });
     }
   }
-  if (!rows.length) return 0;
-  {
-    const tx = sql;
-    await tx`DROP TABLE IF EXISTS pg_temp.stage`;
-    await tx`DROP TABLE IF EXISTS pg_temp.stage_claims`;
-    await tx`CREATE TEMP TABLE stage (k text, g geometry) ON COMMIT DROP`;
-    await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, m text) ON COMMIT DROP`;
-    for (let i = 0; i < rows.length; i += 2000) {
-      const batch = rows.slice(i, i + 2000);
-      await tx`INSERT INTO stage (k, g)
-        SELECT k, ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326))
-        FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.g)}::text[]) AS t(k, g)`;
-    }
-    for (let i = 0; i < claimRows.length; i += 5000) {
-      const batch = claimRows.slice(i, i + 5000);
-      await tx`INSERT INTO stage_claims (k, key, v, m)
-        SELECT k, key, v::jsonb, m FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
-          ${batch.map((r) => r.v)}::text[], ${batch.map((r) => r.m)}::text[]) AS t(k, key, v, m)`;
-    }
-    // Without these, the claim insert below compares every claim with every staged row
-    // (minutes for a whole town); with them it is a few seconds.
-    await tx`CREATE INDEX ON stage (k)`;
-    await tx`CREATE INDEX ON stage_claims (k)`;
-    await tx`ANALYZE stage`;
-    await tx`ANALYZE stage_claims`;
-    if (layer.clip_to_town)
-      await tx`DELETE FROM stage s USING towns t WHERE t.id = ${job.townId}
-        AND (t.boundary IS NULL OR NOT ST_Intersects(s.g, t.boundary))`;
-    await tx`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
-      SELECT DISTINCT ${job.townId}, ${layer.entity_kind}, k, ${job.versionId}::uuid FROM stage
-      ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
-    await tx`INSERT INTO geometry_claims (entity_id, role, geom, pack_version_id, source_id, method, confidence, as_of)
-      SELECT e.id, ${roleOf(layer)}, s.g, ${job.versionId}::uuid, ${job.sourceId}::uuid, ${layer.method}, ${layer.confidence},
-        ${job.asOf}::date
-      FROM stage s JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
-    await tx`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence, as_of)
-      SELECT e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence}, ${job.claimsAsOf}::date
-      FROM stage_claims c JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = c.k
-      WHERE EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
-    const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;
-    return n!.n as number;
+  const tx = sql;
+  await tx`DROP TABLE IF EXISTS pg_temp.stage`;
+  await tx`DROP TABLE IF EXISTS pg_temp.stage_claims`;
+  await tx`CREATE TEMP TABLE stage (k text, g geometry, h text) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, vh text, m text) ON COMMIT DROP`;
+  for (let i = 0; i < rows.length; i += 2000) {
+    const batch = rows.slice(i, i + 2000);
+    await tx`INSERT INTO stage (k, g, h)
+      SELECT k, ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326)), h
+      FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.g)}::text[], ${batch.map((r) => r.h)}::text[]) AS t(k, g, h)`;
   }
+  for (let i = 0; i < claimRows.length; i += 5000) {
+    const batch = claimRows.slice(i, i + 5000);
+    await tx`INSERT INTO stage_claims (k, key, v, vh, m)
+      SELECT k, key, v::jsonb, opentown_value_hash(v::jsonb), m FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
+        ${batch.map((r) => r.v)}::text[], ${batch.map((r) => r.m)}::text[]) AS t(k, key, v, m)`;
+  }
+  // Without these, the claim insert below compares every claim with every staged row
+  // (minutes for a whole town); with them it is a few seconds.
+  await tx`CREATE INDEX ON stage (k)`;
+  await tx`CREATE INDEX ON stage_claims (k)`;
+  await tx`ANALYZE stage`;
+  await tx`ANALYZE stage_claims`;
+  if (layer.clip_to_town)
+    await tx`DELETE FROM stage s USING towns t WHERE t.id = ${job.townId}
+      AND (t.boundary IS NULL OR NOT ST_Intersects(s.g, t.boundary))`;
+  // A clipped entity states nothing here: its claims are dropped with its outline.
+  await tx`DELETE FROM stage_claims c WHERE NOT EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)`;
+  await tx`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
+    SELECT DISTINCT ${job.townId}, ${layer.entity_kind}, k, ${job.versionId}::uuid FROM stage
+    ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
+
+  // Close what this layer no longer says: an open row of this pack and source, in this layer, that
+  // the staged records do not repeat.
+  const gone =
+    await tx`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
+    SELECT x.id, ${job.seq}::bigint, 'dropped', ${job.versionId}::uuid
+    FROM geometry_claims x
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+    JOIN entities e ON e.id = x.entity_id AND e.town_id = ${job.townId}
+    WHERE x.asserted_seq IS NOT NULL AND starts_with(x.external_id, ${prefix})
+      AND ${geometryOpen(sql, "x")}
+      AND NOT (x.source_namespace = ${job.namespace} AND x.role = ${role} AND x.method = ${layer.method} AND x.confidence = ${layer.confidence}
+        AND EXISTS (SELECT 1 FROM stage s WHERE e.kind = ${layer.entity_kind} AND s.k = e.stable_key AND s.h = x.canonical_geom_hash))
+    ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
+  const goneClaims = await tx`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+    SELECT x.id, ${job.seq}::bigint, 'dropped', ${job.versionId}::uuid
+    FROM claims x
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+    JOIN entities e ON e.id = x.entity_id AND e.town_id = ${job.townId}
+    WHERE x.asserted_seq IS NOT NULL AND starts_with(x.external_id, ${prefix})
+      AND ${claimOpen(sql, "x")}
+      AND NOT (x.source_namespace = ${job.namespace} AND x.confidence = ${layer.confidence} AND NOT x.asserted_absent AND EXISTS (
+        SELECT 1 FROM stage_claims c WHERE e.kind = ${layer.entity_kind} AND c.k = e.stable_key AND c.key = x.key
+          AND c.vh = x.value_hash AND c.m = x.method))
+    ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
+  if (gone.count || goneClaims.count)
+    job.log?.(`layer ${layer.key}: ${goneClaims.count} claims and ${gone.count} outlines retracted`);
+
+  // Open what is new: the same outline or value from the same source, still open, is not written again.
+  await tx`INSERT INTO geometry_claims (entity_id, role, geom, pack_version_id, source_id, method, confidence, as_of,
+      source_namespace, external_id, canonical_geom_hash, asserted_seq)
+    SELECT DISTINCT ON (e.id, s.h) e.id, ${role}, s.g, ${job.versionId}::uuid, ${job.sourceId}::uuid, ${layer.method}, ${layer.confidence},
+      ${job.asOf}::date, ${job.namespace}, ${prefix} || s.k, s.h, ${job.seq}::bigint
+    FROM stage s JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k
+    WHERE NOT EXISTS (
+      SELECT 1 FROM geometry_claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+      WHERE x.entity_id = e.id AND x.role = ${role} AND x.canonical_geom_hash = s.h AND x.asserted_seq IS NOT NULL
+        AND x.source_namespace = ${job.namespace} AND x.method = ${layer.method} AND x.confidence = ${layer.confidence}
+        AND ${geometryOpen(sql, "x")})`;
+  await tx`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence, as_of,
+      source_namespace, external_id, value_hash, asserted_seq)
+    SELECT DISTINCT ON (e.id, c.key, c.vh, c.m) e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence},
+      ${job.claimsAsOf}::date, ${job.namespace}, ${prefix} || c.k, c.vh, ${job.seq}::bigint
+    FROM stage_claims c JOIN entities e ON e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = c.k
+    WHERE EXISTS (SELECT 1 FROM stage s WHERE s.k = c.k)
+      AND NOT EXISTS (
+        SELECT 1 FROM claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+        WHERE x.entity_id = e.id AND x.key = c.key AND x.value_hash = c.vh AND x.asserted_seq IS NOT NULL
+          AND x.source_namespace = ${job.namespace} AND x.method = c.m AND x.confidence = ${layer.confidence}
+          AND NOT x.asserted_absent AND ${claimOpen(sql, "x")})`;
+  const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;
+  return n!.n as number;
+}
+
+interface ManifestJob {
+  townId: string;
+  versionId: string;
+  packId: string;
+  seq: Seq;
+  manifest: PackManifest;
+  sourceIds: Map<string, string>;
+}
+
+const manifestNamespace = (m: PackManifest, source?: string) => source ?? `pack:${m.name}`;
+
+/**
+ * A pack's own claims (corrections, contributions) about entities that already exist. Returns how many
+ * it now states, or null when it has none and never did. A claim naming no entity fails the sync.
+ */
+async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number | null> {
+  const { manifest } = job;
+  await sql`DROP TABLE IF EXISTS pg_temp.stage_manifest`;
+  await sql`CREATE TEMP TABLE stage_manifest (entity_id uuid, key text, v jsonb, vh text, m text, c text, d date,
+    n text, src uuid, ns text, absent boolean, ext text) ON COMMIT DROP`;
+  const unmatched: string[] = [];
+  for (const c of manifest.claims) {
+    const absent = c.absent === true;
+    // Sent as text and cast: `sql.json(null)` binds an SQL null, and a jsonb parameter would encode the text twice.
+    const json = JSON.stringify(absent ? null : (c.value ?? null));
+    const r = await sql`INSERT INTO stage_manifest
+      SELECT e.id, ${c.key}, ${json}::text::jsonb, opentown_value_hash(${json}::text::jsonb),
+        ${c.method}, ${c.confidence}, ${c.as_of ?? null}, ${c.note ?? null}, ${c.source ? (job.sourceIds.get(c.source) ?? null) : null}::uuid,
+        ${manifestNamespace(manifest, c.source)}, ${absent}, ${`manifest/${c.entity.kind}/${c.entity.stable_key}`}
+      FROM entities e WHERE e.town_id = ${job.townId} AND e.kind = ${c.entity.kind} AND e.stable_key = ${c.entity.stable_key}`;
+    if (!r.count) unmatched.push(`${c.entity.kind}/${c.entity.stable_key}`);
+  }
+  // A claim that names nothing is a mistake in the pack, not data to skip: the sync fails with its name.
+  if (unmatched.length)
+    throw new Error(
+      `pack ${manifest.name} has ${unmatched.length} claim(s) naming no entity in town ${job.townId}: ${[...new Set(unmatched)].join(", ")}`,
+    );
+  await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+    SELECT x.id, ${job.seq}::bigint, 'dropped', ${job.versionId}::uuid
+    FROM claims x
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+    JOIN entities e ON e.id = x.entity_id AND e.town_id = ${job.townId}
+    WHERE x.asserted_seq IS NOT NULL AND starts_with(x.external_id, 'manifest/') AND ${claimOpen(sql, "x")}
+      AND NOT EXISTS (SELECT 1 FROM stage_manifest m WHERE m.entity_id = x.entity_id AND m.key = x.key AND m.vh = x.value_hash
+        AND m.m = x.method AND m.c = x.confidence AND m.ns = x.source_namespace AND m.absent = x.asserted_absent)
+    ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
+  await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note, source_id,
+      source_namespace, external_id, value_hash, asserted_absent, asserted_seq)
+    SELECT DISTINCT ON (m.entity_id, m.key, m.vh, m.m, m.c, m.ns, m.absent)
+      m.entity_id, m.key, m.v, ${job.versionId}::uuid, m.m, m.c, m.d, m.n, m.src, m.ns, m.ext, m.vh, m.absent, ${job.seq}::bigint
+    FROM stage_manifest m
+    WHERE NOT EXISTS (
+      SELECT 1 FROM claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+      WHERE x.entity_id = m.entity_id AND x.key = m.key AND x.value_hash = m.vh AND x.asserted_seq IS NOT NULL
+        AND x.method = m.m AND x.confidence = m.c AND x.source_namespace = m.ns AND x.asserted_absent = m.absent
+        AND ${claimOpen(sql, "x")})`;
+  return manifest.claims.length || null;
+}
+
+/**
+ * A layer a new version no longer lists never reaches `ingestLayer`, so its open rows are closed
+ * here: every open row of this pack in this town whose external id belongs to no layer of the manifest.
+ */
+async function retractRemovedLayers(
+  sql: Sql,
+  job: { townId: string; versionId: string; packId: string; seq: Seq; manifest: PackManifest },
+) {
+  const prefixes = [...job.manifest.layers.map((l) => `${l.key}/`), "manifest/"];
+  await sql`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
+    SELECT x.id, ${job.seq}::bigint, 'layer removed', ${job.versionId}::uuid
+    FROM geometry_claims x
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+    JOIN entities e ON e.id = x.entity_id AND e.town_id = ${job.townId}
+    WHERE x.asserted_seq IS NOT NULL AND x.external_id IS NOT NULL
+      AND ${geometryOpen(sql, "x")}
+      AND NOT EXISTS (SELECT 1 FROM unnest(${prefixes}::text[]) AS p(p) WHERE starts_with(x.external_id, p.p))
+    ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
+  await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+    SELECT x.id, ${job.seq}::bigint, 'layer removed', ${job.versionId}::uuid
+    FROM claims x
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+    JOIN entities e ON e.id = x.entity_id AND e.town_id = ${job.townId}
+    WHERE x.asserted_seq IS NOT NULL AND x.external_id IS NOT NULL AND ${claimOpen(sql, "x")}
+      AND NOT EXISTS (SELECT 1 FROM unnest(${prefixes}::text[]) AS p(p) WHERE starts_with(x.external_id, p.p))
+    ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
 }
 
 /**
  * Links between entities that share a match attribute, or where one's outline contains the other.
- * Idempotent; runs after every ingest.
+ * Idempotent; runs after every ingest. A link already open is not written again; one no longer
+ * found is closed by a retraction row; a run that changes nothing records nothing.
  */
 export async function linkTown(sql: Sql, townId: string): Promise<number> {
   const layers = await sql<
-    { version_id: string; entity_kind: string; mapping: { links: LayerSpec["links"] } }[]
+    { version_id: string; pack_id: string; entity_kind: string; mapping: { links: LayerSpec["links"] } }[]
   >`
-    SELECT l.pack_version_id AS version_id, l.entity_kind, l.mapping
-    FROM layers l JOIN town_packs tp ON tp.active_version_id = l.pack_version_id AND tp.town_id = ${townId} AND tp.enabled`;
+    SELECT l.pack_version_id AS version_id, pv.pack_id, l.entity_kind, l.mapping
+    FROM layers l JOIN pack_versions pv ON pv.id = l.pack_version_id
+    JOIN town_packs tp ON tp.active_version_id = l.pack_version_id AND tp.town_id = ${townId} AND tp.enabled`;
   let total = 0;
   for (const l of layers)
     for (const link of l.mapping.links ?? []) {
-      if (link.contains) {
-        // This layer's own outlines against the targets' geometry from any active pack version.
-        const r = await sql`
-          INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
-          SELECT DISTINCT a.entity_id, b.entity_id, ${link.rel}, ${l.version_id}::uuid, 'measured', 'high'
-          FROM geometry_claims a
-          JOIN entities ea ON ea.id = a.entity_id AND ea.kind = ${l.entity_kind} AND ea.town_id = ${townId}
-          JOIN geometry_claims b ON ST_Contains(a.geom, b.geom) AND b.entity_id <> a.entity_id
-          JOIN entities eb ON eb.id = b.entity_id AND eb.kind = ${link.to_kind} AND eb.town_id = ${townId}
-          JOIN town_packs tb ON tb.town_id = ${townId} AND tb.active_version_id = b.pack_version_id AND tb.enabled
-          WHERE a.pack_version_id = ${l.version_id}
-            AND NOT EXISTS (SELECT 1 FROM entity_links x WHERE x.from_entity_id = a.entity_id
-              AND x.to_entity_id = b.entity_id AND x.rel = ${link.rel} AND x.pack_version_id = ${l.version_id})`;
-        total += r.count;
-        continue;
-      }
-      const r = await sql`
-        INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
-        SELECT DISTINCT a.entity_id, b.entity_id, ${link.rel}, ${l.version_id}::uuid, 'recorded', 'medium'
-        FROM claims a
-        JOIN entities ea ON ea.id = a.entity_id AND ea.kind = ${l.entity_kind} AND ea.town_id = ${townId}
-        JOIN claims b ON b.key = a.key AND b.value = a.value AND b.entity_id <> a.entity_id
-        JOIN entities eb ON eb.id = b.entity_id AND eb.kind = ${link.to_kind} AND eb.town_id = ${townId}
-        JOIN town_packs tb ON tb.town_id = ${townId} AND tb.active_version_id = b.pack_version_id AND tb.enabled
-        WHERE a.key = ${link.match!} AND a.pack_version_id = ${l.version_id}
-          AND NOT EXISTS (SELECT 1 FROM entity_links x WHERE x.from_entity_id = a.entity_id
-            AND x.to_entity_id = b.entity_id AND x.rel = ${link.rel} AND x.pack_version_id = ${l.version_id})`;
-      total += r.count;
+      const method = link.contains ? "measured" : "recorded";
+      const confidence = link.contains ? "high" : "medium";
+      total += await sql.begin(async (txRaw) => {
+        const tx = txRaw as unknown as Sql;
+        await tx`CREATE TEMP TABLE wanted_links (from_id uuid, to_id uuid) ON COMMIT DROP`;
+        if (link.contains) {
+          // This layer's own outlines against the targets' geometry from any active pack version.
+          await tx`INSERT INTO wanted_links
+            SELECT DISTINCT a.entity_id, b.entity_id
+            FROM geometry_claims a
+            JOIN pack_versions av ON av.id = a.pack_version_id AND av.pack_id = ${l.pack_id}::uuid AND av.status <> 'revoked'
+            JOIN town_packs ta ON ta.town_id = ${townId} AND ta.pack_id = av.pack_id AND ta.active_version_id = ${l.version_id}
+            JOIN entities ea ON ea.id = a.entity_id AND ea.kind = ${l.entity_kind} AND ea.town_id = ${townId}
+            JOIN geometry_claims b ON ST_Contains(a.geom, b.geom) AND b.entity_id <> a.entity_id
+            JOIN entities eb ON eb.id = b.entity_id AND eb.kind = ${link.to_kind} AND eb.town_id = ${townId}
+            JOIN pack_versions bv ON bv.id = b.pack_version_id AND bv.status <> 'revoked'
+            JOIN town_packs tb ON tb.town_id = ${townId} AND tb.pack_id = bv.pack_id AND tb.enabled
+            WHERE ${geometryCounts(tx, "a", "ta")} AND ${geometryCounts(tx, "b", "tb")}`;
+        } else {
+          await tx`INSERT INTO wanted_links
+            SELECT DISTINCT a.entity_id, b.entity_id
+            FROM claims a
+            JOIN pack_versions av ON av.id = a.pack_version_id AND av.pack_id = ${l.pack_id}::uuid AND av.status <> 'revoked'
+            JOIN town_packs ta ON ta.town_id = ${townId} AND ta.pack_id = av.pack_id AND ta.active_version_id = ${l.version_id}
+            JOIN entities ea ON ea.id = a.entity_id AND ea.kind = ${l.entity_kind} AND ea.town_id = ${townId}
+            JOIN claims b ON b.key = a.key AND b.value = a.value AND b.entity_id <> a.entity_id AND NOT b.asserted_absent
+            JOIN entities eb ON eb.id = b.entity_id AND eb.kind = ${link.to_kind} AND eb.town_id = ${townId}
+            JOIN pack_versions bv ON bv.id = b.pack_version_id AND bv.status <> 'revoked'
+            JOIN town_packs tb ON tb.town_id = ${townId} AND tb.pack_id = bv.pack_id AND tb.enabled
+            WHERE a.key = ${link.match!} AND NOT a.asserted_absent AND ${claimCounts(tx, "a", "ta")} AND ${claimCounts(tx, "b", "tb")}`;
+        }
+        // Open links of this pack and relation that the outlines or records no longer support.
+        const stale = tx`
+          SELECT x.id FROM entity_links x
+          JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${l.pack_id}::uuid AND xv.status <> 'revoked'
+          JOIN entities ex ON ex.id = x.from_entity_id AND ex.kind = ${l.entity_kind} AND ex.town_id = ${townId}
+          JOIN entities et ON et.id = x.to_entity_id AND et.kind = ${link.to_kind}
+          WHERE x.asserted_seq IS NOT NULL AND x.rel = ${link.rel} AND x.method = ${method}
+            AND ${linkOpen(tx, "x")}
+            AND NOT EXISTS (SELECT 1 FROM wanted_links w WHERE w.from_id = x.from_entity_id AND w.to_id = x.to_entity_id)`;
+        const fresh = tx`
+          SELECT w.from_id, w.to_id FROM wanted_links w
+          WHERE NOT EXISTS (
+            SELECT 1 FROM entity_links x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${l.pack_id}::uuid AND xv.status <> 'revoked'
+            WHERE x.from_entity_id = w.from_id AND x.to_entity_id = w.to_id AND x.rel = ${link.rel}
+              AND ((x.asserted_seq IS NULL AND x.pack_version_id = ${l.version_id}::uuid)
+                OR (x.asserted_seq IS NOT NULL AND x.method = ${method} AND ${linkOpen(tx, "x")})))`;
+        const [pending] = await tx<{ closing: number; opening: number }[]>`
+          SELECT (SELECT count(*) FROM (${stale}) s)::int AS closing, (SELECT count(*) FROM (${fresh}) f)::int AS opening`;
+        if (!pending!.closing && !pending!.opening) return 0;
+        const seq = await createWorldEvent(tx, {
+          townId,
+          kind: "pack_ingest",
+          title: `links ${link.rel}`,
+          packVersionId: l.version_id,
+        });
+        if (pending!.closing)
+          await tx`INSERT INTO entity_link_retractions (entity_link_id, retracted_seq, reason, pack_version_id)
+            SELECT s.id, ${seq}::bigint, 'dropped', ${l.version_id}::uuid FROM (${stale}) s
+    ON CONFLICT (entity_link_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+      pack_version_id = EXCLUDED.pack_version_id`;
+        const r = await tx`
+          INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence, asserted_seq)
+          SELECT f.from_id, f.to_id, ${link.rel}, ${l.version_id}::uuid, ${method}, ${confidence}, ${seq}::bigint
+          FROM (${fresh}) f`;
+        return r.count;
+      });
     }
+  await retractUndeclaredLinks(sql, townId, layers);
   return total;
+}
+
+/**
+ * A new pack version can drop a link spec, change its relation or kinds, or drop a whole layer. Open
+ * links of an enabled pack whose (from kind, to kind, relation, method) no active layer declares any
+ * more are closed here, so they stop feeding derivations and cards.
+ */
+async function retractUndeclaredLinks(
+  sql: Sql,
+  townId: string,
+  layers: { pack_id: string; entity_kind: string; mapping: { links: LayerSpec["links"] } }[],
+): Promise<void> {
+  const declared = new Map<string, Set<string>>();
+  for (const l of layers)
+    for (const link of l.mapping.links ?? []) {
+      const set = declared.get(l.pack_id) ?? new Set<string>();
+      set.add(
+        [l.entity_kind, link.to_kind, link.rel, link.contains ? "measured" : "recorded"].join("\u0000"),
+      );
+      declared.set(l.pack_id, set);
+    }
+  const packs = await sql<{ pack_id: string; version_id: string }[]>`
+    SELECT tp.pack_id, tp.active_version_id AS version_id FROM town_packs tp
+    JOIN pack_versions v ON v.id = tp.active_version_id AND v.status <> 'revoked'
+    WHERE tp.town_id = ${townId} AND tp.enabled`;
+  for (const p of packs) {
+    const keep = [...(declared.get(p.pack_id) ?? [])].map((s) => s.split("\u0000"));
+    const stale = sql`
+      SELECT x.id FROM entity_links x
+      JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${p.pack_id}::uuid AND xv.status <> 'revoked'
+      JOIN entities ex ON ex.id = x.from_entity_id AND ex.town_id = ${townId}
+      JOIN entities et ON et.id = x.to_entity_id
+      WHERE x.asserted_seq IS NOT NULL AND ${linkOpen(sql, "x")}
+        AND NOT EXISTS (SELECT 1 FROM unnest(${keep.map((k) => k[0]!)}::text[], ${keep.map((k) => k[1]!)}::text[],
+            ${keep.map((k) => k[2]!)}::text[], ${keep.map((k) => k[3]!)}::text[]) AS d(fk, tk, rel, method)
+          WHERE d.fk = ex.kind AND d.tk = et.kind AND d.rel = x.rel AND d.method = x.method)`;
+    await sql.begin(async (txRaw) => {
+      const tx = txRaw as unknown as Sql;
+      const [n] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM (${stale}) s`;
+      if (!n!.n) return;
+      const seq = await createWorldEvent(tx, {
+        townId,
+        kind: "pack_ingest",
+        title: "links removed",
+        packVersionId: p.version_id,
+      });
+      await tx`INSERT INTO entity_link_retractions (entity_link_id, retracted_seq, reason, pack_version_id)
+        SELECT s.id, ${seq}::bigint, 'link spec removed', ${p.version_id}::uuid FROM (${stale}) s
+        ON CONFLICT (entity_link_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+          pack_version_id = EXCLUDED.pack_version_id`;
+    });
+  }
 }

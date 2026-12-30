@@ -252,6 +252,8 @@ export const ClaimSpec = z.object({
   entity: z.object({ kind: z.string(), stable_key: z.string() }),
   key: attributeKey,
   value: z.unknown(),
+  /** The pack asserts there is no such thing (the value is ignored): it outranks a weaker guess and leaves the key empty. */
+  absent: z.boolean().optional(),
   method: z.enum(METHODS),
   confidence: z.enum(CONFIDENCE).default("medium"),
   as_of: isoDate.optional(),

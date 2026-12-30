@@ -12,6 +12,8 @@ export interface Candidate {
   /** The source the claim rests on, carried onto anything derived from it. */
   source_id?: string | null;
   pinned?: boolean;
+  /** The claim says the thing is not there: ranked like any other, and when it wins the key stays empty. */
+  asserted_absent?: boolean;
 }
 
 export interface Winner extends Candidate {
@@ -35,7 +37,7 @@ export function pick(cands: Candidate[]): Winner | null {
       methodRank(c.method) === methodRank(w.method) &&
       c.precedence === w.precedence,
   );
-  const values = new Set(tied.map((c) => JSON.stringify(c.value)));
+  const values = new Set(tied.map((c) => (c.asserted_absent ? "absent" : JSON.stringify(c.value))));
   const disputed = values.size > 1;
   return { ...w, disputed, confidence: disputed ? "disputed" : w.confidence };
 }
@@ -51,8 +53,8 @@ export function compare(a: Candidate, b: Candidate): number {
     return a.as_of < b.as_of ? 1 : -1;
   }
   // Same strength and date: decide by the value itself, so rebuilding the same data gives the same answer.
-  const va = JSON.stringify(a.value);
-  const vb = JSON.stringify(b.value);
+  const va = a.asserted_absent ? "absent" : JSON.stringify(a.value);
+  const vb = b.asserted_absent ? "absent" : JSON.stringify(b.value);
   if (va !== vb) return va < vb ? -1 : 1;
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }

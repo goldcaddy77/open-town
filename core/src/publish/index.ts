@@ -17,6 +17,7 @@ import {
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import type { Sql } from "../db";
+import { claimOpen, geometryOpen } from "../db/intervals";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
@@ -112,10 +113,20 @@ export async function publishTown(
     SELECT key, title, entity_kind, geometry_type, render, inspect FROM layers
     WHERE pack_version_id IN ${sql(versionIds)} ORDER BY key`;
   const drawn = layers.filter((l) => l.render);
+  // Interval claims stay open across a version bump with the source row of the version that wrote
+  // them, so licences and credits are read from every standing version of the town's packs.
   const sources =
     await sql`SELECT s.key, s.title, s.publisher, s.url, s.attribution, l.id AS license, l.url AS license_url,
-      l.redistribution
-    FROM sources s JOIN licenses l ON l.id = s.license_id WHERE s.pack_version_id IN ${sql(versionIds)} ORDER BY s.key, s.pack_version_id`;
+      l.redistribution, (sv.id = stp.active_version_id OR EXISTS (
+        SELECT 1 FROM claims c JOIN entities ce ON ce.id = c.entity_id AND ce.town_id = ${townId}
+          WHERE c.source_id = s.id AND c.asserted_seq IS NOT NULL AND ${claimOpen(sql, "c")}
+        UNION ALL SELECT 1 FROM geometry_claims g JOIN entities ge ON ge.id = g.entity_id AND ge.town_id = ${townId}
+          WHERE g.source_id = s.id AND g.asserted_seq IS NOT NULL AND ${geometryOpen(sql, "g")}
+      )) AS current
+    FROM sources s JOIN licenses l ON l.id = s.license_id
+    JOIN pack_versions sv ON sv.id = s.pack_version_id AND sv.status <> 'revoked'
+    JOIN town_packs stp ON stp.town_id = ${townId} AND stp.pack_id = sv.pack_id AND stp.enabled
+    ORDER BY s.key, (sv.id = stp.active_version_id) DESC, sv.installed_at DESC, s.pack_version_id`;
   const forbidden = new Set(
     sources.filter((s) => s.redistribution === "forbidden").map((s) => s.key as string),
   );
@@ -333,7 +344,10 @@ export async function publishTown(
     chunks: index,
     features: features.map((f) => ({ id: f.feature_id, settings: f.settings })),
     settings: Object.fromEntries(Object.entries(settings).filter(([k]) => !k.startsWith("estimate."))),
-    attribution: attributionOf(sources as unknown as SourceRow[], forbidden),
+    attribution: attributionOf(
+      (sources as unknown as (SourceRow & { current: boolean })[]).filter((s) => s.current),
+      forbidden,
+    ),
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
     quality: { house: houseQuality(drawnBuildings) },
   });
