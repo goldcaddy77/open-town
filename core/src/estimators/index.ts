@@ -14,6 +14,7 @@ import {
   type PlanSource,
 } from "../compose/estimate-house";
 import { buildingFrame, wallAt } from "../compose/frame";
+import { publishedRing } from "../compose/published";
 import {
   type Door,
   type DoorStyle,
@@ -341,6 +342,8 @@ type Add = (
 export interface HouseContext {
   byEntity: Map<string, HouseClaimRow[]>;
   plans: Record<string, { claims: HouseClaimRow[]; size?: PlanSource["size"] }>;
+  /** The town's projection: with it the outline is judged as publishing will round it. */
+  frame?: Projector;
 }
 
 export function houseContext(input: EstimateInput): HouseContext {
@@ -353,7 +356,7 @@ export function houseContext(input: EstimateInput): HouseContext {
   const plans: HouseContext["plans"] = {};
   for (const p of input.plans ?? [])
     plans[p.stable_key] = { claims: byEntity.get(p.entity_id) ?? [], size: p.size ?? null };
-  return { byEntity, plans };
+  return { byEntity, plans, ...(input.frame ? { frame: input.frame } : {}) };
 }
 
 /** A composed house and the home ids its doors are indexed by. */
@@ -396,6 +399,7 @@ export function houseStepInput(
     implicit,
     input: {
       ring: b.ring,
+      ...(ctx.frame ? { published_ring: publishedRing(b.ring, ctx.frame) } : {}),
       front_bearing_deg: front,
       homes,
       claims,

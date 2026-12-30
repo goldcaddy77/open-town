@@ -153,6 +153,8 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
 
 export interface HouseStepInput {
   ring: [number, number][];
+  /** The outline as publishing writes it: the estimator judges its parts on this, every other part on `ring`. */
+  published_ring?: [number, number][];
   /** The snapped front bearing, degrees. */
   front_bearing_deg: number;
   homes: HomesValue;
@@ -279,7 +281,7 @@ export function houseParts(input: HouseStepInput): HouseParts {
         width_m: f.W,
         depth_m: f.D,
         described,
-        footprint: f,
+        footprint: input.published_ring ? buildingFrame(input.published_ring, input.front_bearing_deg) : f,
         ...input.guess,
       })
     : [];

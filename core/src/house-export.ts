@@ -98,6 +98,7 @@ export async function exportHouse(sql: Sql, townId: string, label: string): Prom
     buildings: [],
     house_claims: await houseClaimsOf(sql, townId),
     plans,
+    frame: P,
   });
   // The palette's finishes are not stored: the estimate step guesses them from the key, so the export does too.
   const settings = await townSettings(sql, townId);
