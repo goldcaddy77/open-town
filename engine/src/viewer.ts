@@ -7,6 +7,7 @@ import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes
 import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
+import type { HouseLod } from "./compiler/read";
 import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
@@ -32,6 +33,10 @@ export interface ViewerOptions {
   /** Where to start instead of the area's start camera (a share link). */
   start?: CameraSpec | null;
   onStats?: (s: ViewerStats) => void;
+  /** Daylight (the default) or a dim night, for the same scene. */
+  lighting?: "light" | "dark";
+  /** Compiled houses to stand on the town, at local metres (east, north). A null tier follows the walker's distance. */
+  showcase?: { house: HouseLod; e: number; n: number; yaw_deg: number; tier: number | null }[];
 }
 
 export interface ViewerStats {
@@ -81,6 +86,13 @@ export async function createViewer(opts: ViewerOptions) {
 
   // The area's extent in local metres.
   const pts = area.outline.flat().map(([lon, lat]) => frame.toLocal(lon, lat, 0));
+  // A showcase house stands outside the outline: its yard (up to 15 m round the origin) is in the extent too.
+  for (const s of opts.showcase ?? [])
+    for (const [de, dn] of [
+      [-15, -15],
+      [15, 15],
+    ] as const)
+      pts.push([s.e + de, s.n + dn, 0]);
   const minE = Math.min(...pts.map((p) => p[0]));
   const maxE = Math.max(...pts.map((p) => p[0]));
   const minN = Math.min(...pts.map((p) => p[1]));
@@ -117,10 +129,23 @@ export async function createViewer(opts: ViewerOptions) {
   light.shadow.bias = -0.0004;
   light.shadow.normalBias = 0.04;
   scene.add(light, light.target);
+  const dark = opts.lighting === "dark";
+  if (dark) {
+    // The same scene at night: a dim blue sky light and a faint moon from the sun's side.
+    // Dim, but bright enough that walls, roofs and ground still separate into distinct tones.
+    hemi.color.set("#7e94c4");
+    hemi.groundColor.set("#343a4a");
+    hemi.intensity = 1.2;
+    light.color.set("#b4c6f0");
+    light.intensity = 0.9;
+    scene.background = new THREE.Color("#18233d");
+    (scene.fog as THREE.Fog).color.set("#18233d");
+  }
 
   // The carried painted sky, centred on the camera every frame so it never shows an edge.
   const skyDome = carriedSky(scene) as THREE.Mesh;
   skyDome.scale.setScalar(1.6);
+  skyDome.visible = !dark;
   const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
   // The ground is one height function with local cuts; everything stands on it.
   const roadLines = manifest.layers
@@ -200,6 +225,26 @@ export async function createViewer(opts: ViewerOptions) {
     solids.push(...(result.solids ?? []));
     walkways.push(...(result.walkways ?? []));
   }
+  // Compiled houses, each standing on the ground where it is put.
+  const standing = (opts.showcase ?? []).map((s) => {
+    const h = s.house;
+    h.position.set(s.e, groundModel.height(s.e, s.n), -s.n);
+    h.rotation.y = (s.yaw_deg * Math.PI) / 180;
+    scene.add(h);
+    return s;
+  });
+  /** Show each compiled house in its tier; true when any changed, so a frame is drawn. */
+  const pickTiers = () => {
+    let changed = false;
+    for (const s of standing) {
+      const before = s.house.tier;
+      if (s.tier === null) s.house.update(camera.position);
+      else s.house.show(s.tier);
+      changed ||= s.house.tier !== before;
+    }
+    return changed;
+  };
+  pickTiers();
   renderer.shadowMap.needsUpdate = true;
 
   // Collision and the street graph, through the carried modules in engine units.
@@ -362,12 +407,39 @@ export async function createViewer(opts: ViewerOptions) {
   let frames = 0;
   let fpsT = performance.now();
 
+  // Along a long street the one area-wide shadow map is too coarse: a walker's shadows follow them instead,
+  // a frustum 120 m across moved in whole texels so the edges do not crawl.
+  const FOLLOW_HALF = 60;
+  let followed = false;
+  const followShadow = () => {
+    if (det) return;
+    const size = light.shadow.mapSize.x;
+    const texel = (2 * FOLLOW_HALF) / size;
+    const snap = (v: number) => Math.round(v / texel) * texel;
+    const tx = snap(camera.position.x);
+    const tz = snap(camera.position.z);
+    if (followed && tx === light.target.position.x && tz === light.target.position.z) return;
+    followed = true;
+    const off = light.position.clone().sub(light.target.position).normalize().multiplyScalar(dist);
+    light.target.position.set(tx, 0, tz);
+    light.position.set(tx + off.x, off.y, tz + off.z);
+    light.target.updateMatrixWorld();
+    Object.assign(sc, { left: -FOLLOW_HALF, right: FOLLOW_HALF, top: FOLLOW_HALF, bottom: -FOLLOW_HALF });
+    sc.updateProjectionMatrix();
+    renderer.shadowMap.needsUpdate = true;
+  };
+
   const frameOnce = () => {
     const now = performance.now();
     dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     const moving = mode.update(dt) === true || input.active();
+    if (pickTiers()) {
+      dirty = true;
+      renderer.shadowMap.needsUpdate = true;
+    }
     if (dirty || moving) {
+      followShadow();
       skyDome.position.copy(camera.position);
       renderer.render(scene, camera);
       stats.drawCalls = renderer.info.render.calls;
@@ -383,6 +455,8 @@ export async function createViewer(opts: ViewerOptions) {
     }
   };
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
+  pickTiers();
+  followShadow();
   skyDome.position.copy(camera.position);
   renderer.render(scene, camera);
   stats.drawCalls = renderer.info.render.calls;

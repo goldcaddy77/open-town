@@ -1,4 +1,6 @@
 export * as THREE from "three";
+export { tierFor } from "./compiler/mesh";
+export { decode, HouseLod, type HouseManifest, loadHouse } from "./compiler/read";
 export * from "./feature";
 export { type Cut, Ground, type Pt as GroundPt } from "./ground";
 export { WALK_INTENT } from "./input";
