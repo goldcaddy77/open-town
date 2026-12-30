@@ -231,7 +231,7 @@ export async function publishTown(
             SELECT 1 FROM resolved w, jsonb_object_keys(w.value) k
             WHERE w.entity_id = e.id AND w.key = 'wire.spans' AND jsonb_typeof(w.value) = 'object'
               AND k LIKE 'building:%'
-              AND regexp_replace(k, '^building:(.*):[^:]*$', '\1') = ANY(${[...areaBuildings]}::text[])))
+              AND substring(k from '^building:(.*):[^:]*$') = ANY(${[...areaBuildings]}::text[])))
         ORDER BY e.stable_key`;
       perLayer[l.key] = rows.length;
       if (!rows.length) continue;
