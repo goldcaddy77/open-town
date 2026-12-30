@@ -358,3 +358,37 @@ export const HouseFile = z.object({
   previous_plans: z.record(z.string(), filePlan).default({}),
 });
 export type HouseFile = z.infer<typeof HouseFile>;
+
+/**
+ * A house made from data: a pack claims a plan (`house.plan`, the shape) and a description (`house.description`, this
+ * house on that shape, with where it stands). Publishing makes the finished house from them (`house.model`).
+ * Both stay in the pack: the release carries only the finished file.
+ */
+export const HouseMade = z
+  .object({
+    v: z.literal(1),
+    /** Where the plan's origin stands: longitude, latitude; and the bearing its front faces, degrees. */
+    at: z.tuple([m, m]),
+    front_bearing_deg: m,
+    /**
+     * The pack's word that a side by side with the finished house shows no loss. Until then the description is
+     * only checked when read, and never replaces a finished house.
+     */
+    approved: z.boolean().default(false),
+    /** The description as the engine's house compiler reads it (`engine/src/compiler/plan.ts`). */
+    description: z.record(z.string(), z.unknown()),
+  })
+  .strict();
+export type HouseMade = z.infer<typeof HouseMade>;
+
+/** What draws a building: the finished file, a made house, or the estimate. */
+export type HouseSource = "model" | "made" | "estimate";
+
+/**
+ * The order a building's house is taken in: a made house the pack has approved, else a finished file, else today's
+ * estimate. A made house that is not approved never takes the place of a finished file (and is not drawn at all).
+ */
+export function houseSource(has: { model: boolean; made: boolean; approved: boolean }): HouseSource {
+  if (has.made && has.approved) return "made";
+  return has.model ? "model" : "estimate";
+}

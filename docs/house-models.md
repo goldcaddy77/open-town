@@ -27,4 +27,7 @@ In the browser a model replaces the building's shell, doors, walks and described
 walker. When a model cannot be loaded or read, the building is drawn from its estimates as before. Houses share one
 mesh a pattern, so more houses add triangles but no draw calls: keep a model under about 20,000 triangles.
 
-Tests: `engine/test/house-model.test.ts`, `engine/test/loader.test.ts`, `core/test/house-model-db.test.ts`.
+A model can be made from data: a pack claims a plan and a description instead of a mesh, and publishing writes the
+model (see `docs/house-compiler.md`). An approved description replaces a finished file; one that is not approved never does.
+
+Tests: `engine/test/house-data.test.ts`, `core/test/house-made.test.ts`, `engine/test/house-model.test.ts`, `engine/test/loader.test.ts`, `core/test/house-model-db.test.ts`.

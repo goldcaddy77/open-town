@@ -24,6 +24,7 @@ import { claimOpen, geometryOpen } from "../db/intervals";
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { choosePoles } from "./poles";
 import { houseQuality } from "./quality";
 import {
@@ -198,6 +199,7 @@ export async function publishTown(
     { key: string; label: string; value_type: string; unit: string | null; public: boolean }[]
   >`
     SELECT key, label, value_type, unit, public FROM attribute_defs`;
+  // The plan and description claims are read here too: makeHouse takes them out before anything is written.
   const publicKeys = new Set(attrs.filter((a) => a.public).map((a) => a.key));
 
   const areaRows = await sql`SELECT * FROM coverage_areas WHERE town_id = ${townId} AND published
@@ -552,6 +554,8 @@ export async function publishTown(
   // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
   for (const byLayer of chunks.values())
     for (const f of [...byLayer.values()].flat()) {
+      // A house made from data becomes its finished file here; its plan and description stay with the pack.
+      makeHouse(f.properties);
       if (!f.properties["house.model"]) continue;
       try {
         const { glb, ...rest } = readModelClaim(f.properties["house.model"]);
@@ -611,7 +615,9 @@ export async function publishTown(
       inspect: l.inspect,
     })),
     attributes: Object.fromEntries(
-      attrs.filter((a) => a.public).map((a) => [a.key, { label: a.label, type: a.value_type, unit: a.unit }]),
+      attrs
+        .filter((a) => a.public && a.key !== PLAN_KEY && a.key !== MADE_KEY)
+        .map((a) => [a.key, { label: a.label, type: a.value_type, unit: a.unit }]),
     ),
     areas,
     chunks: index,

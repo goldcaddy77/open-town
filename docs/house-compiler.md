@@ -24,9 +24,45 @@ naming the node, on anything it cannot draw, and the compiler lets it.
   Near must stay under 20,000 triangles and far under 600, or the build fails.
 - Soft darkening is baked per vertex: at the ground, under eaves, in porches.
 - Same inputs, same bytes: no clock, no random, millimetre rounding.
-- No bundled texture or model is used: finishes are flat colours from the description.
+- No bundled texture or model is used: a finish is a colour from the description, and (when the description names
+  one) a pattern the page draws by code, from `engine/src/house/model-finishes.ts`.
 - Pascal's trees are drawn at its light detail (the full ones are about 10,000 triangles each, more than a near
   house may have), and a far stand-in of two boxes takes over in the far tier.
+
+## What a plan can say
+
+A plan names every part it wants, and `readPlan` refuses a key or a finish it does not know (the objects are
+closed). Beyond blocks, openings, porches, a fence and trees it can say:
+
+- finishes by storey and gable end (`base`, `upper`, `gable`: `wall`, `wall2`, `stone`, `block`), corner and eave trim;
+- windows with a grid of lights, casings and shutters (louvred, panel, board and batten); doors with raised panels
+  and casings; fixtures (a lamp, a louvred vent); cross gables (`cross_gables`: a gable on a gable);
+- steps with treads and a rail that follows them, walks, a garage under the house (`garages`: the door in a wall below
+  the ground, the sloping drive, a retaining wall each side), picket fences with gates, hedges and round shrubs.
+
+A description gives each finish a colour and a `pattern` (`clapboard`, `shake`, `shingle`, `louver`, `fieldstone`,
+`block`, `paver`, `asphalt` ...). Detail a plan cannot say yet is added to this format, never dropped.
+
+Nothing is dropped without an error: after drawing, `assertDrawn` (`compile.ts`) fails the build, naming the item,
+when a part the plan asks for has no triangle, when a finish it asks for is worn by none, or when a pattern is given
+to a finish nothing wears. `tests/fixtures/houses/plan-duplex.json` is an invented two family house that uses all of it.
+
+## A finished house from data
+
+`compileModel` (`engine/src/compiler/model.ts`) writes the near version of a made house in the `house.model` form
+(`contracts/src/model.ts`): one GLB, a material a finish, with each finish's colour, pattern and tap title, the drive
+of a garage and the trees. The page keeps one way to draw a real house. The soft darkening baked into the tier files is
+not in a model: the page lights it. Same input, same bytes.
+
+A pack claims `house.plan` and `house.description` (`contracts/src/house.ts`, `HouseMade`: the description, where it
+stands, and `approved`). Publishing (`core/src/publish/made.ts`) takes a building's house in this order:
+
+1. a description the pack has marked approved (it replaces a finished file only after a side by side shows no loss),
+2. the finished file (`house.model`), which stays the top choice until then,
+3. today's estimate.
+
+A description that is not approved is checked when read and set aside: it never replaces a finished file and is not
+drawn. Neither the plan nor the description reaches the release.
 
 ## Seen, packed, drawn
 
