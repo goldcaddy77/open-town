@@ -118,6 +118,7 @@ export function chunkDepthMaterial(shared: {
   era: { value: number };
 }) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
+  m.userData.textures = [shared.time];
   return addShaderPatch(m, "chunk-building-depth", (sh) => {
     sh.uniforms.uTime = { value: shared.time };
     sh.uniforms.uSeq = shared.seq;

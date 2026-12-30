@@ -142,7 +142,8 @@ function textureDescs(
   const add = (t: unknown) => {
     if (!(t instanceof THREE.Texture) || seen.has(t)) return;
     seen.add(t);
-    const raw = t instanceof THREE.CubeTexture ? (t.image as unknown[])[0] : t.image;
+    const raw =
+      t instanceof THREE.CubeTexture ? (Array.isArray(t.image) ? (t.image as unknown[])[0] : undefined) : t.image;
     const img = (raw ?? {}) as { width?: number; height?: number; depth?: number };
     out.push({
       width: img.width ?? Number.NaN,
@@ -648,6 +649,10 @@ export async function createViewer(opts: ViewerOptions) {
   let lastDrawMs: number | null = null;
   let wasMoving = false;
   let pictureTriangles: number | null = null;
+  let pictureCalls: number | null = null;
+  // Set while a walking frame is drawn, and when a frame ran two draws (its time is not a frame time).
+  let drawingWhileMoving = false;
+  let drewTwice = false;
   let shadowTriangles: number | null = null;
   let compileMs: number | null = null;
   // Per-level house counts are fixed once built, so they are read once.
@@ -727,17 +732,28 @@ export async function createViewer(opts: ViewerOptions) {
     afterFirstRender?.();
     stats.drawCalls = renderer.info.render.calls;
     stats.triangles = renderer.info.render.triangles;
-    if (perf && redrewShadow) {
+    drewTwice = false;
+    if (perf && redrewShadow && drawingWhileMoving && pictureTriangles !== null) {
+      // While walking a second draw would double that frame's time and skew the frame rate: the picture's
+      // counts come from the walking frames either side, and only the shadow pass is taken off the total.
+      const split = splitTriangles(stats.triangles, true, pictureTriangles);
+      shadowTriangles = split.shadow;
+      stats.drawCalls = pictureCalls ?? stats.drawCalls;
+      stats.triangles = pictureTriangles;
+    } else if (perf && redrewShadow) {
       // The renderer counts the shadow pass in; a second draw with the shadow map left alone is the picture
       // alone, taken fresh each time so a changed view or scene never leaves an old picture count behind.
+      drewTwice = true;
       renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
       const split = splitTriangles(stats.triangles, true, renderer.info.render.triangles);
       pictureTriangles = split.picture;
       shadowTriangles = split.shadow;
-      stats.drawCalls = renderer.info.render.calls;
+      pictureCalls = renderer.info.render.calls;
+      stats.drawCalls = pictureCalls;
       stats.triangles = pictureTriangles ?? stats.triangles;
     } else if (perf) {
       pictureTriangles = stats.triangles;
+      pictureCalls = stats.drawCalls;
     }
   };
   // Two ways to move: street level (the mode feature) and a map. Each keeps its own camera.
@@ -776,6 +792,7 @@ export async function createViewer(opts: ViewerOptions) {
   const setView = async (to: "street" | "map") => {
     if (to === view || switching) return view;
     switching = true;
+    pictureTriangles = null;
     try {
       if (to === "map") {
         map ??= await createMapMode({
@@ -861,13 +878,15 @@ export async function createViewer(opts: ViewerOptions) {
     if (shadowPending && mayRedraw(lastFollowMs, now)) dirty = true;
     if (dirty || moving) {
       followShadow();
+      drawingWhileMoving = moving;
       drawFrame();
+      drawingWhileMoving = false;
       dirty = false;
       frames++;
       if (perf) {
         // Frame times count only while moving, and not across a pause where nothing was drawn.
         // A sample needs the tick before to have been drawn while moving too, so a stop or a start never counts.
-        if (moving && wasMoving && lastDrawMs !== null) samples.push({ at: now, ms: now - lastDrawMs });
+        if (moving && wasMoving && lastDrawMs !== null && !drewTwice) samples.push({ at: now, ms: now - lastDrawMs });
         lastDrawMs = now;
         while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
       }
@@ -930,7 +949,11 @@ export async function createViewer(opts: ViewerOptions) {
           );
           renderer.shadowMap.needsUpdate = true;
           dirty = true;
-          if (det) drawFrame();
+          pictureTriangles = null;
+          if (det) {
+            drawFrame();
+            publish();
+          }
           return { credit: dome.credit };
         },
         (e) => {
@@ -1039,6 +1062,17 @@ export async function createViewer(opts: ViewerOptions) {
     sky,
     render() {
       drawFrame();
+    },
+    /** For browser tests: puts the camera back, redraws the shadow box under it and the picture once, and publishes the counts. */
+    settle(position: THREE.Vector3, quaternion: THREE.Quaternion) {
+      camera.position.copy(position);
+      camera.quaternion.copy(quaternion);
+      camera.updateMatrixWorld(true);
+      shadowFollowDirty();
+      shadowPending = false;
+      followShadow();
+      drawFrame();
+      publish();
     },
     /** Street level or map; resolves to the one now showing. */
     setView,

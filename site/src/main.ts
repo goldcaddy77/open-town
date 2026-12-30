@@ -43,6 +43,7 @@ declare global {
     __opentownAim?: () => [number, number, number];
     __opentownInside?: (e: number, n: number) => boolean;
     __opentownLook?: (u: number, pitchDeg: number) => void;
+    __opentownSettle?: () => void;
     __opentownShowcase?: () => number[];
   }
 }
@@ -336,6 +337,10 @@ async function openTown(slug: string) {
     viewer.ctx.camera.rotation.x = (pitchDeg * Math.PI) / 180;
     viewer.render();
   };
+  // Back to the pose the page opened in, drawn once with the table published, so a picture repeats after a walk.
+  const startPos = viewer.ctx.camera.position.clone();
+  const startQuat = viewer.ctx.camera.quaternion.clone();
+  window.__opentownSettle = () => viewer.settle(startPos, startQuat);
   window.__opentownCameraY = () => viewer.ctx.camera.position.y;
   window.__opentownAim = () => {
     viewer.ctx.camera.updateMatrixWorld(true);

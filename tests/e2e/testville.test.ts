@@ -281,7 +281,7 @@ pictureTest("scene-street.png", async () => {
 });
 
 // The speed page at phone size: every row the ticket added is filled after a walk, and the copy button shows.
-// Timing rows print "measured" under perfstable, so the picture of the table repeats; the scene moves with the walk, so the table is what is pictured.
+// Timing rows print "measured" under perfstable, and the walk is undone before the picture, so the whole phone screen repeats.
 const PERF_PATH = `/testville?perf=1&perfstable=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`;
 const PERF_ROWS = [
   "texture memory (MB)",
@@ -317,6 +317,20 @@ async function perfTable(): Promise<Page> {
   } finally {
     await page.keyboard.up("w");
   }
+  // Let the walk come to rest, then put the camera and shadow box back on the opening pose and draw once,
+  // so the street behind the table and every count in it repeat from one run to the next.
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __rest?: string };
+      const now = JSON.stringify(window.__opentownWhere!());
+      const still = w.__rest === now;
+      w.__rest = now;
+      return still;
+    },
+    null,
+    { polling: 400, timeout: 30_000 },
+  );
+  await page.evaluate(() => window.__opentownSettle!());
   return page;
 }
 
@@ -337,7 +351,7 @@ pictureTest(
       };
     });
     expect(fit).toEqual({ right: true, bottom: true, wide: true });
-    const buf = await box.screenshot();
+    const buf = await page.screenshot();
     await page.close();
     return PNG.sync.read(buf);
   },
