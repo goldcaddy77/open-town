@@ -44,6 +44,7 @@ test("a claim is refused when its mesh is not a whole GLB, or names a finish it 
 
 interface Doc {
   scenes?: object[];
+  nodes: object[];
   meshes: { primitives: { mode?: number; attributes: { NORMAL?: number } }[] }[];
   materials: { name: string }[];
   buffers: { byteLength: number; uri?: string }[];
@@ -96,6 +97,18 @@ test("a model that draws nothing is no model, so the building keeps its estimate
     ),
   );
   await expect(readModel(spec, empty.buffer)).rejects.toThrow("draws nothing");
+  const moved = [
+    { translation: [1000, 0, 0] },
+    { translation: [0, -1000, 0] },
+    { scale: [0.001, 0.001, 0.001] },
+    { scale: [1000, 1000, 1000] },
+    { scale: [0, 0, 0] },
+  ];
+  for (const m of moved) {
+    const text = withDoc((d) => (d.nodes = d.nodes.map((n) => ({ ...n, ...m }))));
+    const file = Uint8Array.from(Buffer.from(text, "base64"));
+    await expect(readModel(spec, file.buffer)).rejects.toThrow("not a house");
+  }
 });
 
 test("the front faces its bearing: +z runs that way, +x along the front", () => {

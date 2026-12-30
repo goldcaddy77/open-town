@@ -53,7 +53,24 @@ export async function readModel(spec: HouseModel, glb: ArrayBuffer): Promise<Loa
     meshes.push({ finish, pos, nor, index });
   });
   if (!meshes.some((m) => m.index.length)) throw new Error("a model draws nothing");
+  if (!standsLikeAHouse(meshes))
+    throw new Error("a model is not a house standing at its own origin, in metres");
   return { spec, meshes };
+}
+
+/** False for a mesh in the wrong units or left where it was made: the building it replaces would seem to vanish. */
+function standsLikeAHouse(meshes: ModelMesh[]): boolean {
+  const lo = [0, 1, 2].map(() => Number.POSITIVE_INFINITY);
+  const hi = [0, 1, 2].map(() => Number.NEGATIVE_INFINITY);
+  for (const { pos, index } of meshes)
+    for (const i of index)
+      for (const k of [0, 1, 2]) {
+        lo[k] = Math.min(lo[k]!, pos[i * 3 + k]!);
+        hi[k] = Math.max(hi[k]!, pos[i * 3 + k]!);
+      }
+  const near = (k: number) => lo[k]! <= 10 && hi[k]! >= -10 && hi[k]! - lo[k]! <= 300;
+  const wide = Math.max(hi[0]! - lo[0]!, hi[2]! - lo[2]!) >= 2;
+  return near(0) && near(2) && wide && lo[1]! <= 2 && lo[1]! >= -20 && hi[1]! >= 2 && hi[1]! <= 300;
 }
 
 /** From the model's frame (x along the front, z out of it) to local metres, east and north. */
