@@ -1,4 +1,4 @@
-// The details a two family house needs that one paint, one roof kind and one text a house could not say: a second
+// The details a duplex may need that one paint, one roof kind and one text a house could not say: a second
 // door paint, glass in a door, dormers, a chimney, a hip roof, a landing, house numbers, and which finishes and
 // which walls nobody saw. The house is invented.
 import { expect, setDefaultTimeout, test } from "bun:test";
