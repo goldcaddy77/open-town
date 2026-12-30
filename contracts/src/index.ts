@@ -1,3 +1,4 @@
+export * from "./backdrop";
 export * from "./binary";
 export * from "./frame";
 export * from "./ground";

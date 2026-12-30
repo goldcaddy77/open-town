@@ -23,6 +23,7 @@ import { type Built, recipes } from "./recipes";
 import { HouseLevels } from "./recipes/house-levels";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
+import { attachBackdrop } from "./render/backdrop";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
 import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
@@ -974,6 +975,19 @@ export async function createViewer(opts: ViewerOptions) {
     : Promise.resolve(null);
   if (det) await sky;
   if (!det) renderer.setAnimationLoop(frameOnce);
+  // The town past the area, after the page has had its turn to say the street is ready; it changes nothing else.
+  const backdrop = attachBackdrop({
+    scene,
+    camera,
+    dataBase: opts.dataBase,
+    ref: area.backdrop,
+    // Standing on the town's own ground heights when it has them.
+    ...(field ? { groundHeight: (e: number, n: number) => groundModel.baseHeight(e, n) } : {}),
+    // After the sky settles too: the background bakes the fog color in, and the sky sets it.
+    ready: sky.then(() => new Promise((r) => setTimeout(r, 0))),
+    disposed: () => disposed,
+    onLoaded: () => (det ? drawFrame() : invalidate()),
+  });
 
   // The view report, built the first time anything asks for it: a page that never asks pays nothing,
   // and nothing here is called from the frame loop.
@@ -1067,6 +1081,7 @@ export async function createViewer(opts: ViewerOptions) {
     manifest,
     area,
     stats,
+    backdrop: backdrop.then(() => undefined),
     ctx,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,

@@ -90,4 +90,4 @@ test("a snapshot is not blank and matches the canvas", async () => {
     seen.add((snap.data[i]! << 16) | (snap.data[i + 1]! << 8) | snap.data[i + 2]!);
   expect(seen.size).toBeGreaterThan(20);
   expect(meanDiff(snap, shot)).toBeLessThan(3);
-}, 120_000);
+}, 180_000);

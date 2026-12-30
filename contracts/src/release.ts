@@ -51,6 +51,8 @@ export const ReleaseArea = z.object({
   outline: z.array(z.array(z.tuple([z.number(), z.number()]))),
   start_camera: CameraSpec,
   chunks: z.array(z.string()),
+  /** The town past this area's edge, one small file the page loads after the street is drawn. */
+  backdrop: BlobRef.optional(),
   default: z.boolean(),
   listed: z.boolean(),
 });
