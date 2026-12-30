@@ -244,6 +244,12 @@ async function openTown(slug: string) {
       return li;
     }),
   );
+  void viewer.sky.then((sky) => {
+    if (!sky) return;
+    const li = document.createElement("li");
+    li.textContent = sky.credit;
+    list.append(li);
+  });
   const dialog = $("credits") as HTMLDialogElement;
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;

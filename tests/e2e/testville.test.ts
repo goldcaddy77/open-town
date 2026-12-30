@@ -103,6 +103,110 @@ async function render(era?: number): Promise<PNG> {
   return PNG.sync.read(buf);
 }
 
+/**
+ * A generated equirectangular sky, exactly 512 x 256 so the browser scales nothing: flat bands of color (no
+ * gradient, so no machine rounds it differently), a few flat clouds, and one clearly brightest patch.
+ */
+function generatedSky(w = 512, h = 256): Buffer {
+  const png = new PNG({ width: w, height: h });
+  // Flat bands, each 8 rows of the 128-row upper half, stepping a few levels so no seam shows.
+  const lerp = (t: number) => [100 + 100 * t, 140 + 80 * t, 210 + 26 * t].map((v) => Math.round(v / 4) * 4);
+  // Flat clouds placed so the street camera (looking east, 32 degrees up) sees them.
+  const clouds = [
+    [208, 86, 96, 12],
+    [236, 100, 60, 8],
+    [20, 40, 100, 12],
+    [380, 56, 110, 14],
+  ];
+  for (let y = 0; y < h; y++)
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4;
+      let rgb = y >= h / 2 ? [60, 90, 50] : lerp((y >> 3) / 15);
+      if (clouds.some(([cx, cy, cw, ch]) => x >= cx! && x < cx! + cw! && y >= cy! && y < cy! + ch!))
+        rgb = [232, 238, 244];
+      if (y < h / 4 && x >= w / 4 - 16 && x < w / 4 + 16) rgb = [255, 255, 245];
+      png.data.set([...rgb, 255], i);
+    }
+  return PNG.sync.write(png);
+}
+
+const SKY_URL = "/__test-sky.png";
+
+/** Opens the invented town with a `sky` setting added to its manifest and the generated picture served. */
+async function openWithSky(
+  query: string,
+  onSkyRequest?: (page: Page) => Promise<void>,
+  failSky = false,
+): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  await page.route("**/data/**", async (route) => {
+    const res = await route.fetch();
+    const text = await res.text();
+    try {
+      const m = JSON.parse(text);
+      if (m && typeof m === "object" && m.town && m.settings) {
+        m.settings.sky = { image: `${base()}${SKY_URL}`, credit: "Sky: generated test" };
+        return route.fulfill({ response: res, body: JSON.stringify(m) });
+      }
+    } catch {
+      // Not a manifest.
+    }
+    return route.fulfill({ response: res, body: text });
+  });
+  await page.route(`**${SKY_URL}`, async (route) => {
+    await onSkyRequest?.(page);
+    if (failSky) return route.abort();
+    return route.fulfill({
+      status: 200,
+      contentType: "image/png",
+      headers: { "access-control-allow-origin": "*" },
+      body: generatedSky(),
+    });
+  });
+  await page.goto(`${base()}${query}`);
+  await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
+    timeout: 60_000,
+  });
+  expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
+  return page;
+}
+
+// The invented town under a generated test sky: the land fades into the sky with no line at the horizon.
+pictureTest("testville-sky.png", async () => {
+  const page = await openWithSky(
+    `/testville?render=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`,
+  );
+  const buf = await page.locator("#scene").screenshot();
+  await page.close();
+  return PNG.sync.read(buf);
+});
+
+test("the street is ready before the sky picture is asked for, and the credit is listed once it draws", async () => {
+  let ready = -1;
+  const page = await openWithSky(`/testville`, async (p) => {
+    ready = await p.evaluate(() => performance.getEntriesByName("opentown:street-ready").length);
+  });
+  await page.waitForFunction(
+    () => document.getElementById("credits-list")?.textContent?.includes("Sky: generated test"),
+    null,
+    {
+      timeout: 30_000,
+    },
+  );
+  expect(ready).toBe(1);
+  await page.close();
+}, 60_000);
+
+test("a sky picture that fails to load keeps the painted sky and adds no sky credit", async () => {
+  const page = await openWithSky(`/testville`, undefined, true);
+  expect(await page.evaluate(() => window.__opentown?.ready)).toBe(true);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => document.getElementById("credits-list")?.textContent ?? "")).not.toContain(
+    "Sky:",
+  );
+  await page.close();
+}, 60_000);
+
 let first: PNG;
 
 test("an empty database becomes a served site with a valid release", () => {

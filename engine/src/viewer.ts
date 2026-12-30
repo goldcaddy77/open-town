@@ -1,7 +1,7 @@
 // The viewer: loads a town's live release, builds every published layer with its recipe, lights it
 // with the sun for the town's place and time, and runs the enabled mode feature (walk, for now).
 // Nothing here knows about any particular town; everything comes from the release manifest.
-import { type CameraSpec, projector } from "@opentown/contracts";
+import { type CameraSpec, projector, readSkySetting } from "@opentown/contracts";
 import * as THREE from "three";
 import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes.js";
 import { createNavigator } from "../oc/navigation.mjs";
@@ -21,6 +21,7 @@ import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { ERA_MAX, precompile } from "./render/eras";
 import { renderFrame } from "./render/frame";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
+import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
 import { sunPosition } from "./sun";
 
@@ -47,6 +48,8 @@ export interface ViewerOptions {
   showcase?: { house: HouseLod; e: number; n: number; yaw_deg: number; tier: number | null }[];
   /** Ordered visual era level: 1 light massing, 2 textured walls with flat roofs, 3 textured walls and shingle roofs (default). */
   eraLevel?: number;
+  /** Fetches the sky picture; the browser loader by default. For proof. */
+  skyLoader?: ImageLoader;
 }
 
 export interface ViewerStats {
@@ -166,7 +169,7 @@ export async function createViewer(opts: ViewerOptions) {
   }
 
   // The carried painted sky, centred on the camera every frame so it never shows an edge.
-  const skyDome = carriedSky(scene) as THREE.Mesh;
+  let skyDome = carriedSky(scene) as THREE.Mesh;
   skyDome.scale.setScalar(1.6);
   skyDome.visible = !dark;
   const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
@@ -523,6 +526,45 @@ export async function createViewer(opts: ViewerOptions) {
   dirty = false;
   stats.buildMs = performance.now() - t0;
   opts.onStats?.(stats);
+
+  // The photographed sky is asked for only now, with the street ready. The painted sky stays until it
+  // arrives, and for good when it fails, when the town has no setting, or at night.
+  let disposed = false;
+  performance.mark("opentown:street-ready");
+  const skySetting = dark ? null : readSkySetting(manifest.settings);
+  const sky: Promise<{ credit: string } | null> = skySetting
+    ? loadSky(skySetting, opts.skyLoader).then(
+        (dome) => {
+          if (disposed) {
+            dome.dispose();
+            return null;
+          }
+          scene.add(dome.mesh);
+          skyDome.visible = false;
+          skyDome = dome.mesh;
+          scene.background = new THREE.Color(dome.horizon);
+          (scene.fog as THREE.Fog).color.set(dome.horizon);
+          // The sun comes from the bright side of the picture, at the same height as before.
+          const dir = light.position.clone().sub(light.target.position);
+          const h = Math.hypot(dir.x, dir.z);
+          const a = (dome.sunAzimuth * Math.PI) / 180;
+          light.position.set(
+            light.target.position.x + Math.sin(a) * h,
+            light.position.y,
+            light.target.position.z - Math.cos(a) * h,
+          );
+          renderer.shadowMap.needsUpdate = true;
+          dirty = true;
+          if (det) drawFrame();
+          return { credit: dome.credit };
+        },
+        (e) => {
+          console.warn("the sky picture could not be loaded, so the painted sky stays", e);
+          return null;
+        },
+      )
+    : Promise.resolve(null);
+  if (det) await sky;
   if (!det) renderer.setAnimationLoop(frameOnce);
 
   return {
@@ -530,10 +572,13 @@ export async function createViewer(opts: ViewerOptions) {
     area,
     stats,
     ctx,
+    /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
+    sky,
     render() {
       drawFrame();
     },
     dispose() {
+      disposed = true;
       renderer.setAnimationLoop(null);
       input.dispose();
       mode.exit();
