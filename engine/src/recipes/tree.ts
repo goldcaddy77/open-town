@@ -144,6 +144,13 @@ export class TreeLevels extends THREE.LOD {
     this.add(mesh);
     return level;
   }
+  /** Forgets the last sort, so the next refresh sorts afresh with no hysteresis. */
+  reset() {
+    this.last = null;
+    this.tiers = null;
+    this.lastHeading = null;
+    this.lastAt = -Infinity;
+  }
   /** The level of every tree now. */
   tierOf(i: number): Tier {
     return (this.tiers?.[i] ?? 2) as Tier;

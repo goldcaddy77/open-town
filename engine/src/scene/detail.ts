@@ -174,7 +174,9 @@ export interface TextureDesc {
 
 /** Bytes of one texture; null when its size could not be read. A full mip chain adds a third. */
 export function textureBytes(t: TextureDesc): number | null {
-  const ok = [t.width, t.height, t.bytesPerPixel].every((n) => Number.isFinite(n) && n > 0);
+  const ok = [t.width, t.height, t.bytesPerPixel, t.layers ?? 1, t.samples ?? 1].every(
+    (n) => Number.isFinite(n) && n > 0,
+  );
   if (!ok) return null;
   const base = t.width * t.height * t.bytesPerPixel * (t.layers ?? 1) * (t.samples ?? 1);
   return t.mips ? Math.ceil((base * 4) / 3) : base;
@@ -206,8 +208,8 @@ export interface BufferDesc {
 export function geometryMemory(buffers: readonly BufferDesc[]): number | null {
   let bytes = 0;
   for (const b of buffers) {
+    if (![b.count, b.itemSize, b.bytesPer].every((v) => Number.isFinite(v) && v >= 0)) return null;
     const n = b.count * b.itemSize * b.bytesPer;
-    if (!Number.isFinite(n) || n < 0) return null;
     bytes += n;
   }
   return bytes / MB;

@@ -59,6 +59,8 @@ export interface ViewerOptions {
   time?: string | null;
   /** Fixed time (the default summer afternoon when absent) and camera, device pixel ratio 1, no animation: for proof and golden renders. */
   deterministic?: { time?: string | null; camera?: CameraSpec } | null;
+  /** For browser tests that walk: pins the phone quality, pixel ratio 1 and a kept drawing buffer, whatever the host is. */
+  stable?: boolean;
   /** Where to start instead of the area's start camera (a share link). */
   start?: CameraSpec | null;
   /** Put the camera exactly at `start` (height and roll too), as a link made by `report()` asks. */
@@ -243,15 +245,18 @@ export async function createViewer(opts: ViewerOptions) {
   const { manifest, area } = loaded;
   const frame = projector(manifest.frame.origin);
   const det = opts.deterministic ?? null;
-  const lowPower = !det && (matchMedia("(pointer: coarse)").matches || navigator.hardwareConcurrency <= 4);
+  // `stable` is for browser tests that walk: the host's cores and pointer never pick the quality, the phone's is used.
+  const stable = opts.stable === true;
+  const lowPower =
+    stable || (!det && (matchMedia("(pointer: coarse)").matches || navigator.hardwareConcurrency <= 4));
 
   const renderer = new THREE.WebGLRenderer({
     canvas: opts.canvas,
     antialias: !lowPower,
-    preserveDrawingBuffer: !!det,
+    preserveDrawingBuffer: !!det || stable,
     powerPreference: "high-performance",
   });
-  renderer.setPixelRatio(det ? 1 : Math.min(devicePixelRatio, lowPower ? 1.5 : 2));
+  renderer.setPixelRatio(det || stable ? 1 : Math.min(devicePixelRatio, lowPower ? 1.5 : 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1;
@@ -890,9 +895,9 @@ export async function createViewer(opts: ViewerOptions) {
       if (perf) {
         // Frame times count only while moving, and not across a pause where nothing was drawn.
         // A sample needs the tick before to have been drawn while moving too, so a stop or a start never counts.
-        if (moving && wasMoving && lastDrawMs !== null && !drewTwice)
-          samples.push({ at: now, ms: now - lastDrawMs });
-        lastDrawMs = now;
+        // `now` was taken before this draw, so a frame that ran two draws shows up as the next tick's gap: skip that one.
+        if (moving && wasMoving && lastDrawMs !== null) samples.push({ at: now, ms: now - lastDrawMs });
+        lastDrawMs = drewTwice ? null : now;
         while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
       }
     }
@@ -1073,6 +1078,18 @@ export async function createViewer(opts: ViewerOptions) {
       camera.position.copy(position);
       camera.quaternion.copy(quaternion);
       camera.updateMatrixWorld(true);
+      // No walking frame may run after this: stop the loop, and sort houses and trees afresh from the pose.
+      renderer.setAnimationLoop(null);
+      scene.traverse((o) => {
+        if (o instanceof HouseLevels) o.reset();
+      });
+      for (const lv of treeLevels) {
+        lv.reset();
+        lv.refresh(camera);
+      }
+      pickTiers();
+      terrain?.update(camera.position.x, -camera.position.z, true);
+      renderer.shadowMap.needsUpdate = true;
       shadowFollowDirty();
       shadowPending = false;
       followShadow();

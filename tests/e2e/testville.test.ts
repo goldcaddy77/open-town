@@ -348,9 +348,10 @@ pictureTest(
         right: r.right <= innerWidth,
         bottom: r.bottom <= innerHeight,
         wide: pre.scrollWidth <= pre.clientWidth,
+        tall: pre.scrollHeight <= pre.clientHeight,
       };
     });
-    expect(fit).toEqual({ right: true, bottom: true, wide: true });
+    expect(fit).toEqual({ right: true, bottom: true, wide: true, tall: true });
     const buf = await page.screenshot();
     await page.close();
     return PNG.sync.read(buf);

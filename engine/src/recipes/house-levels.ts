@@ -167,6 +167,12 @@ export class HouseLevels extends THREE.LOD {
     });
   }
 
+  /** Forgets where the eye was and each house's level, so the next update sorts afresh with no hysteresis. */
+  reset() {
+    this.last = null;
+    this.current = this.houses.map(() => null);
+  }
+
   override update(camera: THREE.Camera) {
     const at = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     this.worldToLocal(at);

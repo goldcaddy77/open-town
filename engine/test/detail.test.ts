@@ -133,6 +133,7 @@ test("texture memory counts uploaded bytes, says whether render targets are in, 
   ])!;
   near(all.mb, 16 + (390 * 780 * 8 * 4) / 1048576);
   expect(all.note).toBe("images and render targets");
+  expect(textureMemory([{ width: 64, height: 64, bytesPerPixel: 4, samples: 0 }])).toBeNull();
   expect(textureMemory([{ width: 64, height: 64, bytesPerPixel: 4, layers: 6 }])!.mb).toBe(
     (64 * 64 * 4 * 6) / 1048576,
   );
@@ -166,6 +167,7 @@ test("geometry memory adds every buffer, and is null when one cannot be read", (
   );
   expect(geometryMemory([])).toBe(0);
   expect(geometryMemory([{ count: Number.NaN, itemSize: 3, bytesPer: 4 }])).toBeNull();
+  expect(geometryMemory([{ count: -1, itemSize: -1, bytesPer: 4 }])).toBeNull();
 });
 
 test("the shadow pass is split out of the triangle count", () => {

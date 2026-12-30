@@ -230,6 +230,7 @@ async function openTown(slug: string) {
     showcase,
     canvas: $("scene") as HTMLCanvasElement,
     perf: perfOn,
+    stable: perfOn && params.get("perfstable") === "1",
     dataBase: DATA,
     town: slug,
     area: areaSlug ?? null,
