@@ -21,6 +21,10 @@ export const JOIN_TAPER_M = 15;
 export const FADE_M = 30;
 /** Land wider than this between its two sides is not one street's land (a side street opens there). */
 export const MAX_LAND_M = 30;
+/** Land wider than this many road widths is not the street's own (a parking area, a yard): it says nothing of the pavement. */
+export const MAX_LAND_WIDTHS = 2.5;
+/** A road needs this share of its stations well measured before the land is trusted at all. */
+export const MIN_GOOD_SHARE = 0.3;
 /** A shift smaller than this leaves the line as it was recorded. */
 export const MIN_SHIFT_M = 0.05;
 /** How far a tree, pole or hydrant may be moved to clear the pavement; farther is left out. */
@@ -123,8 +127,10 @@ function middleAt(st: Station, segs: readonly [Pt, Pt][], width: number): number
   const right = rayHit(st.at, [-st.n[0], -st.n[1]], segs, PLACE_RAY_M);
   if (left === null || right === null) return null;
   const land = left + right;
-  if (land > MAX_LAND_M || land < width * 0.9) return null;
-  return (left - right) / 2;
+  if (land > MAX_LAND_M || land > width * MAX_LAND_WIDTHS || land < width * 0.9) return null;
+  const off = (left - right) / 2;
+  // An offset past the limit means the land is not the street's own: drop it, never cut it to the limit.
+  return Math.abs(off) > MAX_SHIFT_M ? null : off;
 }
 
 /** True when the point lies inside the rings by the even-odd rule: a ring inside another is a hole. */
@@ -262,7 +268,7 @@ export function placeRoad(input: PlaceInput): PlacedRoad {
   const kept: PlacedRoad = { line, source: "line", shift_m: 0 };
   if (line.length < 2) return kept;
   const st = stationsOf(line, PLACE_STEP_M);
-  const tries: { source: PlaceSource; measure: (s: Station) => number | null }[] = [];
+  const tries: { source: PlaceSource; measure: (s: Station) => number | null; minShare?: number }[] = [];
   if (input.outlines?.length) {
     const segs = segmentsOf(input.outlines, true);
     tries.push({ source: "outline", measure: (s) => outlineMiddleAt(s, segs, width_m, input.outlines) });
@@ -273,11 +279,12 @@ export function placeRoad(input: PlaceInput): PlacedRoad {
   }
   if (input.lots?.length) {
     const segs = segmentsOf(input.lots, true);
-    tries.push({ source: "land", measure: (s) => middleAt(s, segs, width_m) });
+    tries.push({ source: "land", measure: (s) => middleAt(s, segs, width_m), minShare: MIN_GOOD_SHARE });
   }
   for (const t of tries) {
     const raw = st.map(t.measure);
-    if (!raw.some((v) => v !== null)) continue;
+    const good = raw.filter((v) => v !== null).length;
+    if (!good || good < (t.minShare ?? 0) * st.length) continue;
     const off = smoothOffsets(st, raw);
     const joins = input.joins ?? [];
     const at = (s: number) => {

@@ -16,7 +16,10 @@ Stations are measured every 5 m across the road. The shift is limited to 3 m, sm
 (a median of the nearby stations, then an average), and fades to nothing within 15 m of every junction
 or crossing, so roads that meet still meet. A station with no parcel on one side, or with land too wide
 to be one street's (a side street opens there), measures nothing; the gap is bridged from its
-neighbours and fades out over 30 m. A road with nothing measured stays where it was recorded.
+neighbours and fades out over 30 m. Land wider than 2.5 road widths is a parking area or a yard, not the
+street's own, and measures nothing. A land measure that puts the pavement more than 3 m from the line is
+dropped, not cut to 3 m. A road with nothing measured, or with fewer than 30% of its stations measured by
+the land, stays where it was recorded. A recorded outline or edge still wins and is not held to these.
 
 The recorded line stays in the claim. The resolved geometry of a placed road is the drawn line, method
 `estimated` (or `derived` from a recorded pavement), with `flags.road_place` carrying the source and the
