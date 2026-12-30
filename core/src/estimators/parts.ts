@@ -3,6 +3,7 @@
 // Each home is estimated on its own, from its own box and its own exposed sides; nothing is copied or mirrored
 // from a neighbour. Every part is written as an `estimated` claim, so a tap on it says so.
 import { type HomeFrame, mergePatches, mirrorSide, SIDES, type Side } from "@opentown/contracts";
+import { type BuildingFrame, cornerUs, fitsWall, wallAt } from "../compose/frame";
 import type { PartsClaimIn } from "../compose/merge";
 import { type Candidate, pick } from "../resolve/pick";
 
@@ -21,6 +22,11 @@ export interface PartsInput {
   door: { width_m: number; height_m: number };
   /** Sides another source marks as described, per home id. */
   described: ReadonlyMap<string, ReadonlySet<Side>>;
+  /**
+   * The real footprint, framed as the engine frames it. With it, a part the engine would refuse (across a corner
+   * or jog) slides along its side to the nearest straight stretch that holds it; without it, boxes only.
+   */
+  footprint?: BuildingFrame;
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
@@ -30,6 +36,13 @@ const MIN_WINDOW_H_M = 0.8;
 const DOOR_CLEAR_M = 0.1;
 /** The least distance between two front doors, as `entrances` keeps it. */
 const MIN_DOOR_GAP_M = 1.8;
+/** Steps a part is tried at along its side, and the margin kept from a corner it is set against. */
+const SLIDE_STEP_M = 0.05;
+const CORNER_MARGIN_M = 0.05;
+/** A window that cannot keep its width tries these shares of it, and is left out under the least width. */
+const NARROW = [1, 0.85, 0.7, 0.55] as const;
+const MIN_WINDOW_W_M = 0.45;
+const WINDOW_GAP_M = 0.1;
 
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -174,6 +187,60 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
   const sameBox = (a: HomeFrame, b: HomeFrame) =>
     Math.abs(a.u0_m - b.u0_m) < 0.01 && Math.abs(a.width_m - b.width_m) < 0.01;
   const stack = (f: HomeFrame) => input.ids.filter((o) => input.frames[o] && sameBox(input.frames[o]!, f));
+  const fp = input.footprint;
+  const offsetOf = (f: HomeFrame, side: Side) =>
+    side === "front" ? f.u0_m : side === "back" ? input.width_m - f.u0_m - f.width_m : 0;
+  /** Whether the engine takes a part of width `w` at `u` (in the home's box) on `side`. */
+  const holds = (f: HomeFrame, side: Side, len: number, u: number, w: number) => {
+    if (!fp) return true;
+    // Judged on the interval the claim will carry: rounding may move an end onto a jog.
+    const ru = round(u);
+    const rw = round(w);
+    if (ru < -1e-9 || ru + rw > len + 1e-9) return false;
+    const o = offsetOf(f, side);
+    if (!fitsWall(fp, side, ru + o, ru + rw + o)) return false;
+    if (side === "left" || side === "right") {
+      // As the engine's `ownsPoint`: the wall must lie in this home's share of the front axis.
+      const hit = wallAt(fp, side, ru + rw / 2);
+      if (!hit) return false;
+      const x = hit.p[0] - hit.normal[0] * 0.05;
+      const y = hit.p[1] - hit.normal[1] * 0.05;
+      const fu = fp.amax - (x * fp.a[0] + y * fp.a[1]);
+      if (fu < f.u0_m - 0.01 || fu > f.u0_m + f.width_m + 0.01) return false;
+    }
+    return true;
+  };
+  /**
+   * Where a part of width `w` goes: `want` when the wall holds it there and `ok` agrees, else the nearest spot
+   * (set against a corner, or on a step along the side) where both do; null when there is none.
+   */
+  const fit = (
+    f: HomeFrame,
+    side: Side,
+    len: number,
+    want: number,
+    w: number,
+    ok: (u: number, w: number) => boolean,
+  ): number | null => {
+    if (holds(f, side, len, want, w) && ok(want, w)) return want;
+    if (!fp) return null;
+    w = round(w);
+    const o = offsetOf(f, side);
+    const raw = [0, len - w];
+    for (let u = 0; u <= len - w; u += SLIDE_STEP_M) raw.push(u);
+    for (const c of cornerUs(fp, side).map((x) => x - o))
+      raw.push(c + CORNER_MARGIN_M, c - w - CORNER_MARGIN_M);
+    // Any straight stretch wide enough for the part is tried, at its middle.
+    const stops = [0, len, ...cornerUs(fp, side).map((x) => Math.min(len, Math.max(0, x - o)))].sort(
+      (a, b) => a - b,
+    );
+    for (let i = 1; i < stops.length; i++)
+      if (stops[i]! - stops[i - 1]! >= w) raw.push((stops[i]! + stops[i - 1]! - w) / 2);
+    const cands = [...new Set(raw.map(round).filter((u) => u >= 0 && u <= len - w + 1e-9))].sort(
+      (a, b) => Math.abs(a - want) - Math.abs(b - want) || a - b,
+    );
+    return cands.find((u) => holds(f, side, len, u, w) && ok(u, w)) ?? null;
+  };
   // Each home's front door in its own box, so every window of a stack can keep clear of all of them.
   const doors = new Map<string, [number, number]>();
   const doorsOf = new Map<string, [number, number][]>();
@@ -187,8 +254,15 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     if (rank >= k) continue;
     const w = Math.min(input.door.width_m, f.width_m);
     // Along the street axis the entrance estimator runs right to left, so the first home takes the right slot.
-    const u = Math.max(0, Math.min(f.width_m - w, (f.width_m * (k - 1 - rank + 0.5)) / k - w / 2));
-    doors.set(home, [u, u + w]);
+    const want = Math.max(0, Math.min(f.width_m - w, (f.width_m * (k - 1 - rank + 0.5)) / k - w / 2));
+    // Doors of one stack keep their gap from each other wherever they slide to.
+    const others = group.flatMap((o) => (doors.has(o) ? [doors.get(o)!] : []));
+    const apart = (u: number, ww: number) =>
+      others.every(
+        (d) => Math.abs(u + ww / 2 - (d[0] + d[1]) / 2) >= Math.min(MIN_DOOR_GAP_M, f.width_m) - 1e-9,
+      );
+    const u = fit(f, "front", f.width_m, want, w, apart);
+    if (u !== null) doors.set(home, [u, u + w]);
   }
   for (const home of input.ids) {
     const f = input.frames[home];
@@ -228,28 +302,53 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
       const w = Math.min(1, (len / bays) * 0.6);
       const h = Math.min(WINDOW_H_M, storey_m - SILL_M - 0.2);
       if (!(w > 0) || !(h > 0)) continue;
-      for (const s of levels)
+      for (const s of levels) {
+        const doorsHere =
+          side === "front" && s * storey_m + SILL_M < input.door.height_m + DOOR_CLEAR_M
+            ? (doorsOf.get(home) ?? [])
+            : [];
+        const clearOfDoors = (u: number, ww: number) =>
+          !doorsHere.some((d) => u + ww > d[0] - DOOR_CLEAR_M && u < d[1] + DOOR_CLEAR_M);
+        const placed: ([number, number] | null)[] = Array.from({ length: bays }, () => null);
+        // Windows the wall already holds where the bay puts them stay; a door never covers part of a window.
+        const moved: number[] = [];
         for (let b = 0; b < bays; b++) {
           const u = ((b + 0.5) * len) / bays - w / 2;
-          // A door never covers part of a window.
-          if (
-            side === "front" &&
-            s * storey_m + SILL_M < input.door.height_m + DOOR_CLEAR_M &&
-            (doorsOf.get(home) ?? []).some((d) => u + w > d[0] - DOOR_CLEAR_M && u < d[1] + DOOR_CLEAR_M)
-          )
-            continue;
+          if (holds(f, side, len, u, w)) {
+            if (clearOfDoors(u, w)) placed[b] = [u, w];
+          } else moved.push(b);
+        }
+        // The rest slide to the nearest straight stretch that holds them, narrowing if they must.
+        for (const b of moved) {
+          const want = ((b + 0.5) * len) / bays;
+          const clear = (u: number, ww: number) =>
+            clearOfDoors(u, ww) &&
+            placed.every((p) => !p || u + ww + WINDOW_GAP_M <= p[0] || u >= p[0] + p[1] + WINDOW_GAP_M);
+          for (const share of NARROW) {
+            const ww = w * share;
+            if (ww < MIN_WINDOW_W_M) break;
+            const u = fit(f, side, len, want - ww / 2, ww, clear);
+            if (u !== null) {
+              placed[b] = [u, ww];
+              break;
+            }
+          }
+        }
+        placed.forEach((p, b) => {
+          if (!p) return;
           const id = `${home}.${side}.f${s + 1}.w${b + 1}`;
           value[`${home}/${id}`] = {
             kind: "window",
             id,
             side,
-            u: round(u),
+            u: round(p[0]),
             v: round(s * storey_m + SILL_M),
-            w: round(w),
+            w: round(p[1]),
             h: round(h),
             type: "double_hung",
           };
-        }
+        });
+      }
     }
   });
   if (!Object.keys(value).length) return [];
