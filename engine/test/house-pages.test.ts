@@ -34,7 +34,9 @@ test("two branches from one commit, each adding a part kind and its page, merge 
       const file = join(dir, "engine/src/house/parts/index.ts");
       const src = readFileSync(file, "utf8")
         .replace('import type { Builder } from "./types";', `import { ${kind} } from "./${kind}";\nimport type { Builder } from "./types";`)
-        .replace("  vent,\n};", `  vent,\n  ${kind},\n};`);
+        .replace(/\n\};\s*$/, `\n  ${kind},\n};\n`);
+      expect(src).toContain(`  ${kind},\n};`);
+      expect(src).toContain(`import { ${kind} } from`);
       writeFileSync(file, src);
       mkdirSync(join(dir, "docs/house"), { recursive: true });
       writeFileSync(join(dir, "docs/house", `${kind}.md`), `# ${kind}\n`);

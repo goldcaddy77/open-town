@@ -30,5 +30,11 @@
   },
   "assist": {
     "enabled": true
-  }
+  },
+  "overrides": [
+    {
+      "includes": ["engine/src/house/parts/index.ts"],
+      "assist": { "actions": { "source": { "organizeImports": "off" } } }
+    }
+  ]
 }
