@@ -9,7 +9,8 @@ const ROOT = join(import.meta.dir, "../..");
 const CODE = ["contracts", "core", "engine", "features", "site", "scripts"];
 /** The two places allowed to name source units: the units table and the engine's one adapter. */
 const UNIT_FILES = new Set(["contracts/src/units.ts", "engine/src/adapters/frame.ts"]);
-const SKIP_DIRS = new Set(["node_modules", "oc", "drizzle", "dist"]);
+/** `oc` and `pascal` are other projects' code, carried as it is. */
+const SKIP_DIRS = new Set(["node_modules", "oc", "pascal", "drizzle", "dist"]);
 
 function files(dir: string): string[] {
   const out: string[] = [];

@@ -58,6 +58,11 @@ tour/index.html linguist-generated=true
 tour/traffic/*.glb binary
 tour/photos/*.webp binary
 
+# Pascal's part code, copied by scripts/copy-pascal.ts.
+engine/pascal/core/** linguist-vendored
+engine/pascal/nodes/** linguist-vendored
+engine/pascal/viewer/** linguist-vendored
+
 # Website film, separate from downloadable software archives.
 film/*.mp4 binary export-ignore
 

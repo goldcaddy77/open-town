@@ -1,0 +1,108 @@
+{
+  "repo": "https://github.com/pascalorg/editor",
+  "commit": "f9b91c4043ebdff2baf126b2ea7cb30523acd3d7",
+  "entry": {
+    "nodes/src/geometry.ts": [
+      "createBuiltinGeometryBuilder"
+    ],
+    "core/src/schema/types.ts": [
+      "AnyNode"
+    ],
+    "core/src/schema/nodes/beam.ts": [
+      "BeamNode"
+    ],
+    "core/src/schema/nodes/block.ts": [
+      "BlockNode"
+    ],
+    "core/src/schema/nodes/building.ts": [
+      "BuildingNode"
+    ],
+    "core/src/schema/nodes/ceiling.ts": [
+      "CeilingNode"
+    ],
+    "core/src/schema/nodes/chimney.ts": [
+      "ChimneyNode"
+    ],
+    "core/src/schema/nodes/column.ts": [
+      "ColumnNode"
+    ],
+    "core/src/schema/nodes/cupola.ts": [
+      "CupolaNode"
+    ],
+    "core/src/schema/nodes/door.ts": [
+      "DoorNode"
+    ],
+    "core/src/schema/nodes/dormer.ts": [
+      "DormerNode"
+    ],
+    "core/src/schema/nodes/downspout.ts": [
+      "DownspoutNode"
+    ],
+    "core/src/schema/nodes/fence.ts": [
+      "FenceNode"
+    ],
+    "core/src/schema/nodes/fence-feature.ts": [
+      "FenceGateNode",
+      "FenceOpeningNode"
+    ],
+    "core/src/schema/nodes/gutter.ts": [
+      "GutterNode"
+    ],
+    "core/src/schema/nodes/hedge.ts": [
+      "HedgeNode"
+    ],
+    "core/src/schema/nodes/level.ts": [
+      "LevelNode"
+    ],
+    "core/src/schema/nodes/rock.ts": [
+      "RockNode"
+    ],
+    "core/src/schema/nodes/roof.ts": [
+      "RoofNode"
+    ],
+    "core/src/schema/nodes/roof-segment.ts": [
+      "RoofSegmentNode"
+    ],
+    "core/src/schema/nodes/site.ts": [
+      "SiteNode"
+    ],
+    "core/src/schema/nodes/skylight.ts": [
+      "SkylightNode"
+    ],
+    "core/src/schema/nodes/slab.ts": [
+      "SlabNode"
+    ],
+    "core/src/schema/nodes/solar-panel.ts": [
+      "SolarPanelNode"
+    ],
+    "core/src/schema/nodes/stair.ts": [
+      "StairNode"
+    ],
+    "core/src/schema/nodes/stair-segment.ts": [
+      "StairSegmentNode"
+    ],
+    "core/src/schema/nodes/tree.ts": [
+      "TreeNode"
+    ],
+    "core/src/schema/nodes/wall.ts": [
+      "WallNode"
+    ],
+    "core/src/schema/nodes/window.ts": [
+      "WindowNode"
+    ],
+    "core/src/schema/nodes/zone.ts": [
+      "ZoneNode"
+    ],
+    "core/src/procedural-items/world-pose.ts": [
+      "worldPoses"
+    ],
+    "nodes/src/tree/plain-geometry.ts": [
+      "buildPlainTreeGeometry",
+      "resolveTreeGeometryDependenciesForNodes"
+    ],
+    "nodes/src/hedge/plain-geometry.ts": [
+      "buildPlainHedgeGeometry",
+      "resolveHedgeGeometryDependenciesForNodes"
+    ]
+  }
+}

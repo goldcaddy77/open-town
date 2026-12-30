@@ -40,6 +40,7 @@ contracts/   Zod schemas, the single source for every contract: pack, release, c
 core/        database schema and migrations, connectors, install, ingest, resolve, estimators, publish, store, CLI
 engine/      the renderer: loader, recipes, viewer, input, inspect, sun
 engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
+engine/pascal/ Pascal's part code (walls, openings, roofs, fences, plants), copied from one pinned commit; see docs/pascal-parts.md
 features/    code features, one folder each (walk)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site

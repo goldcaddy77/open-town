@@ -18,5 +18,5 @@
     "noEmit": true
   },
   "include": ["contracts", "core", "engine", "features", "site", "tests", "scripts"],
-  "exclude": ["**/node_modules", "dist", "engine/oc"]
+  "exclude": ["**/node_modules", "dist", "engine/oc", "engine/pascal"]
 }
