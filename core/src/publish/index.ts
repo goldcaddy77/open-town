@@ -296,7 +296,8 @@ export async function publishTown(
       const stretched = new Map<string, string>();
       if (zoneIds.length) {
         const more = await sql<{ id: string; geom: string }[]>`
-          SELECT e.id::text AS id, ST_AsGeoJSON(ST_Intersection(rg.geom, ST_Union(ca.area, zn.z))) AS geom
+          SELECT e.id::text AS id, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(
+            ST_Union(ST_Intersection(rg.geom, ca.area), ST_Intersection(rg.geom, zn.z)), 2))) AS geom
           FROM (SELECT t.id, ST_Union(ST_SetSRID(ST_GeomFromGeoJSON(t.g), 4326)) AS z
             FROM unnest(${zoneIds}::text[], ${zoneGeoms}::text[]) AS t(id, g) GROUP BY t.id) zn
           JOIN entities e ON e.id::text = zn.id
@@ -372,7 +373,10 @@ export async function publishTown(
           continue;
         // An outline from a source whose licence forbids redistribution is never published.
         if (r.source_key && forbidden.has(r.source_key)) continue;
+        // The stretch only ever adds to the road cut to the area: if it leaves no line, the cut stands.
         let geom = JSON.parse(stretched.get(r.id) ?? r.geom);
+        if (stretched.has(r.id) && !linesOf(geom ?? { type: "" }).some((ln) => ln.length >= 2))
+          geom = JSON.parse(r.geom);
         if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) continue;
         if (l.geometry_type === "line") {
           // A line cut to the area keeps its lines only; a touch at one point leaves nothing to publish.
