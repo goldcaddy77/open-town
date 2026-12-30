@@ -27,30 +27,10 @@ interface SceneFile {
   snapshot: { bounds: { min: [number, number, number]; max: [number, number, number] } };
 }
 
-/** One colour per kind of part, so every part reads on a straight-on elevation. */
-const KIND_COLOURS: Record<string, string> = {
-  wall: "#e4dccb",
-  roof: "#6b5f58",
-  window: "#4f7391",
-  door: "#7a3e2e",
-  garage_door: "#a9a79e",
-  porch: "#c9b28a",
-  deck: "#b89a72",
-  steps: "#9d9a93",
-  bay: "#d6cbb4",
-  overhang: "#cfc3ab",
-  cross_gable: "#5d524c",
-  dormer: "#d0c3a8",
-  gable: "#d0c3a8",
-  chimney: "#9a5b49",
-  vent: "#7d7d7d",
-  light: "#f2d675",
-  number_plate: "#2e4a7a",
-  fixture: "#6f8a62",
-};
+/** The shell has no colours of its own; every part builder gives its own, so only these two are chosen here. */
+const SHELL_COLOURS: Record<string, string> = { wall: "#e8e4da", roof: "#4b4d52" };
 /** How far a garage cut runs out from the door, so its floor ramps up to the street. */
 const CUT_LENGTH_M = 7;
-const FALLBACK_COLOUR = "#b0aaa0";
 
 function sky(): THREE.CanvasTexture {
   const c = document.createElement("canvas");
@@ -134,9 +114,15 @@ export async function openScene(name: string, cameraName: string | null): Promis
   // and under a garage door that sits below grade.
   const parts = scene.houses.flatMap((h) => h.house.parts.map(({ part }) => ({ h, part })));
   const vOf = (p: object) => ("v" in p && typeof p.v === "number" ? p.v : 0);
+  // A part reaches `first_floor_m` above the house's base, which a home's frame can raise above grade.
+  const floorOf = (h: SceneFile["houses"][number]) => h.house.homes[0]?.frame?.first_floor_m ?? 0;
   const groundY =
-    Math.min(0, ...parts.filter(({ part }) => part.kind !== "garage_door").map(({ part }) => partLow(part))) -
-    0.01;
+    Math.min(
+      0,
+      ...parts
+        .filter(({ part }) => part.kind !== "garage_door")
+        .map(({ h, part }) => floorOf(h) + partLow(part)),
+    ) - 0.01;
   const cuts: Cut[] = [];
   for (const { h, part } of parts) {
     if (part.kind !== "garage_door" || vOf(part) >= groundY) continue;
@@ -217,19 +203,30 @@ export async function openScene(name: string, cameraName: string | null): Promis
           groundY + (low - groundY) / 2,
           -h.box.depth_m / 2,
         ),
-        new THREE.MeshLambertMaterial({ color: KIND_COLOURS.wall }),
+        new THREE.MeshLambertMaterial({ color: SHELL_COLOURS.wall }),
       );
       plinth.rotation.y = (h.placed.yaw_deg * Math.PI) / 180;
       plinth.position.set(h.placed.at[0], 0, h.placed.at[1]);
       plinth.castShadow = plinth.receiveShadow = true;
       three.add(plinth);
     }
-    for (const { kind, tris } of groups) {
+    for (const { kind, tris, col } of groups) {
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
+      // A part carries the colour its builder gave each corner; the shell takes the scene's wall and roof colour.
+      if (col) g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col.flat()), 3));
       g.computeVertexNormals();
-      const color = KIND_COLOURS[kind] ?? FALLBACK_COLOUR;
-      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color }));
+      const material = col
+        ? new THREE.MeshLambertMaterial({
+            vertexColors: true,
+            side: THREE.DoubleSide,
+            // Parts sit a few millimetres off the shell: pull them toward the camera so they never fight it.
+            polygonOffset: true,
+            polygonOffsetFactor: -2,
+            polygonOffsetUnits: -2,
+          })
+        : new THREE.MeshLambertMaterial({ color: SHELL_COLOURS[kind] ?? SHELL_COLOURS.wall });
+      const mesh = new THREE.Mesh(g, material);
       mesh.castShadow = mesh.receiveShadow = true;
       three.add(mesh);
     }

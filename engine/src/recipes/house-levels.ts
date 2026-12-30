@@ -6,7 +6,7 @@ import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { HouseBuilt } from "../house/build";
 import { levelAt } from "../scene/detail";
-import type { Level } from "../scene/geometry";
+import type { Level } from "../scene/level";
 
 /** How far the camera moves before houses are sorted into levels again, metres. */
 export const MOVE_M = 2;

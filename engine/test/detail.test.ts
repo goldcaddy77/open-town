@@ -83,8 +83,12 @@ test("level 1 draws a window, door and garage door as one card each, and drops s
   expect(withKinds.length).toBeGreaterThan(0);
   for (const h of withKinds) {
     const g = houseGroups(h.house, h.box, h.placed, 1);
-    for (const group of g.filter((x) => ["window", "door", "garage_door"].includes(x.kind)))
+    for (const group of g.filter((x) => ["window", "door"].includes(x.kind)))
       expect(group.tris.length).toBe(6);
+    // A garage door card drops its panel lines and keeps the foundation skirt, so it is lighter than the door drawn in full.
+    const tris = (gs: typeof g) =>
+      gs.filter((x) => x.kind === "garage_door").reduce((n, x) => n + x.tris.length, 0);
+    expect(tris(g)).toBeLessThanOrEqual(tris(houseGroups(h.house, h.box, h.placed, 0)));
     expect(g.some((x) => SMALL.has(x.kind))).toBe(false);
   }
   for (const h of houses) {

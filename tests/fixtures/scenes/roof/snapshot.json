@@ -1,14 +1,14 @@
 {
- "triangles": 56,
+ "triangles": 68,
  "bounds": {
   "min": [
-   -0.6,
+   -0.4,
    0,
    -8.4
   ],
   "max": [
-   11.2,
-   7.5,
+   10.4,
+   8.6,
    0.8
   ]
  },
@@ -20,5 +20,6 @@
  },
  "estimated": 1,
  "issues": 0,
- "hash": "05473819d330a6"
+ "not_drawn": [],
+ "hash": "119ffffecba090"
 }

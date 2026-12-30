@@ -11,7 +11,12 @@
     "right",
     "back",
     "left"
-   ]
+   ],
+   "frame": {
+    "u0_m": 0,
+    "width_m": 10,
+    "first_floor_m": 0.8
+   }
   }
  ],
  "parts": [

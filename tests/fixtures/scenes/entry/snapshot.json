@@ -1,9 +1,9 @@
 {
- "triangles": 308,
+ "triangles": 1882,
  "bounds": {
   "min": [
    -0.4,
-   -0.8,
+   0,
    -11
   ],
   "max": [
@@ -23,5 +23,6 @@
  },
  "estimated": 3,
  "issues": 0,
- "hash": "01f537229d0b34"
+ "not_drawn": [],
+ "hash": "0fb335174e6c2e"
 }

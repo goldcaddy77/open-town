@@ -37,9 +37,9 @@
     "id": "front.cg1",
     "side": "front",
     "u": 3,
-    "v": 3,
+    "v": 5.5,
     "w": 4,
-    "h": 2,
+    "h": 1.8,
     "depth_m": 0.8,
     "ridge": "across"
    },
@@ -53,14 +53,14 @@
   {
    "part": {
     "kind": "dormer",
-    "id": "right.dm1",
-    "side": "right",
+    "id": "back.dm1",
+    "side": "back",
     "u": 2.5,
-    "v": 3.2,
+    "v": 5.7,
     "w": 1.6,
-    "h": 1.4,
+    "h": 1.0,
     "form": "gable",
-    "depth_m": 1.2
+    "depth_m": 4
    },
    "p": [
     "measured",
@@ -77,7 +77,7 @@
     "u": 3.5,
     "v": 3,
     "w": 0.8,
-    "h": 3.5,
+    "h": 1.1,
     "material": "brick"
    },
    "p": [
