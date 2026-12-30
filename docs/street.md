@@ -63,3 +63,7 @@ trees, hedges, railings, drives, walks) is never an end, and a wire does not end
 saw is left as it is. A model whose triangles cannot be read (a mesh that is not plain triangles in plain or meshopt-packed buffers)
 gives no point: that house
 gets no wire and is listed in `quality.street.unwired_keys`.
+
+## What a move leaves behind
+
+The street pass saves `road_place` (on a placed road) and `moved_from` with `by_m` (on a moved tree or pole) as JSON objects in the row's `flags`. They are sent as text and cast with `::text::jsonb`, so the driver does not encode them twice. A row whose `flags` is not an object (the old text form) is replaced by an object when the next resolve writes it, so the quality report, the taps and the finished houses' driveway ends read the moves.
