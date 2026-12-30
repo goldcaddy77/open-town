@@ -27,6 +27,7 @@ import {
   type Where,
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
+import { round7 } from "../compose/published";
 import type { Sql } from "../db";
 import { claimOpen, envHighWaterSeq, geometryOpen } from "../db/intervals";
 import { isStreetThing } from "../estimators/road-place";
@@ -85,7 +86,6 @@ export interface PublishResult {
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
-const round7 = (n: number) => Math.round(n * 1e7) / 1e7;
 
 type Props = ChunkFeature["properties"];
 

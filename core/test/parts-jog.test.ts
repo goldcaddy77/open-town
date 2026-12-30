@@ -1,12 +1,16 @@
 // Estimated parts on a jogged footprint: every one must hang where the engine's `placeOnWall` accepts it.
 import { expect, test } from "bun:test";
+import { projector } from "@opentown/contracts";
 import { buildHouse } from "../../engine/src/house/build";
 import {
   buildingFrame as engineFrame,
   straightWall as engineStraight,
   placeOnWall,
 } from "../../engine/src/house/frame";
+import { doorsFromHouse, houseStep } from "../src/compose/estimate-house";
 import { buildingFrame, straightWall as coreStraight, fitsWall } from "../src/compose/frame";
+import { publishedRing, round7 } from "../src/compose/published";
+import { houseContext, houseStepInput } from "../src/estimators";
 import { estimateParts } from "../src/estimators/parts";
 
 type Pt = [number, number];
@@ -402,4 +406,88 @@ test("a part set flush to a jog just under a rounding boundary fails when judged
       expect(issues.filter((i) => /spans_corner|off_wall/.test(i.code))).toEqual([]);
     }
   }
+});
+
+// The whole step as the estimate runs it: the outline is rounded as publishing rounds it, the house is
+// composed on that, and the engine then judges the same outline.
+const P = projector({ lon: 0.5, lat: 50, h_m: 0 });
+/** A 12 x 10 box with a small jog in the middle of its front and of its back, turned to face `bearing`. */
+function jogged(jog: number, at: number, bearing: number): Pt[] {
+  const flat: Pt[] = [
+    [0, 0],
+    [at, 0],
+    [at, -jog],
+    [12, -jog],
+    [12, 10],
+    [12 - at, 10],
+    [12 - at, 10 + jog],
+    [0, 10 + jog],
+    [0, 0],
+  ];
+  const a = (bearing * Math.PI) / 180;
+  return flat.map(([x, y]) => [
+    137.31 + x * Math.cos(a) + y * Math.sin(a),
+    -84.77 - x * Math.sin(a) + y * Math.cos(a),
+  ]);
+}
+const REFUSALS = ["window_spans_corner", "window_off_wall", "door_spans_corner"];
+
+for (const jog of [0.002, 0.005, 0.01, 0.015, 0.02])
+  test(`estimated parts survive publishing's rounding of a ${jog * 1000} mm jog mid-wall, on many bearings`, () => {
+    for (const bearing of [0, 12.3, 45, 77.7, 90, 133.4, 180, 211.1, 270, 301.9, 359.9])
+      for (const at of [3.1, 4.7, 6, 7.3, 8.9]) {
+        const ring = jogged(jog, at, bearing);
+        const b = { entity_id: "e", stable_key: "k", ring, front_bearing_deg: bearing, values: {} };
+        const values = { stories: 2, "frame.front_bearing_deg": bearing };
+        const ctx = houseContext({ settings: {}, buildings: [], frame: P } as never);
+        const prepared = houseStepInput(b as never, ctx, values, new Set(), 0.6, {
+          storey_m: 3,
+          bay_m: 2.6,
+          door: { width_m: 1, height_m: 2.1 },
+        });
+        const r = houseStep(prepared!.input);
+        expect(r.house).not.toBeNull();
+        const published = publishedRing(ring, P);
+        const built = buildHouse({
+          ring: published,
+          bearing_deg: bearing,
+          house: r.house!,
+          wall_height_m: 6,
+          foundation_m: 0.6,
+        })!;
+        const label = `${jog} ${at} ${bearing}`;
+        expect([label, built.issues.filter((i) => REFUSALS.includes(i.code))]).toEqual([label, []]);
+        // Every estimated door with steps is drawn: the door is placed and no step leads to a blank wall.
+        const doors = doorsFromHouse(r.house!, published, bearing, prepared!.ids, 0.18);
+        expect(doors.length).toBeGreaterThan(0);
+        expect(r.doorless).toEqual([]);
+        expect(doors.every((d) => d.steps > 0)).toBe(true);
+        expect(built.drawn.some((d) => d.part.kind === "door")).toBe(true);
+        expect(built.issues.filter((i) => /^door_|part_outside_home/.test(i.code))).toEqual([]);
+      }
+  });
+
+test("the published outline matches rounding the database longitude and latitude directly, kilometres from the origin", () => {
+  // The database holds longitude and latitude; the estimator sees them as local metres with the height dropped.
+  for (const dlon of [0.04, -0.05, 0.06, -0.045])
+    for (const dlat of [0.03, -0.04, 0.045, -0.035])
+      for (let k = 0; k < 20; k++) {
+        const lonlat: [number, number][] = [0, 1, 2, 3].map((i) => [
+          0.5 +
+            dlon +
+            (Math.round(k * 7.3 + i * 1.1) + (k % 2 ? 0.7 : 0.3) + (k % 3) * 0.05) * 1e-7 +
+            i * 3e-5,
+          50 +
+            dlat +
+            (Math.round(k * 5.1 + i * 2.3) + (k % 2 ? 0.25 : 0.75) + (k % 3) * 0.05) * 1e-7 +
+            (i % 2) * 2e-5,
+        ]);
+        const ring = lonlat.map(([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as Pt);
+        const direct = lonlat.map(([lon, lat]) => P.toLocal(round7(lon), round7(lat), 0).slice(0, 2));
+        // Inputs sit well inside a rounding step. Micrometres of round-trip error are fine; one rounding step (a centimetre) is not.
+        publishedRing(ring, P).forEach((p, i) => {
+          expect(Math.abs(p[0] - direct[i]![0]!)).toBeLessThan(1e-4);
+          expect(Math.abs(p[1] - direct[i]![1]!)).toBeLessThan(1e-4);
+        });
+      }
 });
