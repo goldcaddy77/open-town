@@ -1,7 +1,8 @@
 // Touch first, mouse and keys too. One finger dragging on the scene looks around; a short tap
 // selects or walks to a spot; the thumb stick (or WASD and the arrows) walks, and Shift runs.
-const TAP_MS = 300;
-const TAP_PX = 10;
+/** A press shorter than this, that moves less than `TAP_PX`, is a tap. */
+export const TAP_MS = 300;
+export const TAP_PX = 10;
 
 /**
  * The movement intent keys alone ask for: a walk. Keys with Shift, or the stick at its rim, ask for

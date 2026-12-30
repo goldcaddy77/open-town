@@ -1,7 +1,7 @@
 // The viewer: loads a town's live release, builds every published layer with its recipe, lights it
 // with the sun for the town's place and time, and runs the enabled mode feature (walk, for now).
 // Nothing here knows about any particular town; everything comes from the release manifest.
-import { type CameraSpec, projector, readSkySetting } from "@opentown/contracts";
+import { type CameraSpec, projector, readSkySetting, type ViewPick, type ViewTap } from "@opentown/contracts";
 import * as THREE from "three";
 import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes.js";
 import { createNavigator } from "../oc/navigation.mjs";
@@ -14,7 +14,7 @@ import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspectio
 import { Ground } from "./ground";
 import { heightfield } from "./heightfield";
 import { forgetUndrawn, type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
-import { createInput } from "./input";
+import { createInput, TAP_MS, TAP_PX } from "./input";
 import { inspectFeature } from "./inspect";
 import { mayRedraw, resolveMoment, SHADOW_BOX_M, shadowBoxCentre, shadowMapSize } from "./lighting";
 import { type LoadedArea, loadTown } from "./loader";
@@ -30,6 +30,7 @@ import { type ImageLoader, loadSky } from "./render/sky";
 import { setWireView } from "./render/wire";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
+import { applyPose, createReporter, lazy } from "./view-report";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
 const SHADOW_RADIUS = 1.5;
@@ -49,6 +50,12 @@ export interface ViewerOptions {
   deterministic?: { time?: string | null; camera?: CameraSpec } | null;
   /** Where to start instead of the area's start camera (a share link). */
   start?: CameraSpec | null;
+  /** Put the camera exactly at `start` (height and roll too), as a link made by `report()` asks. */
+  startExact?: boolean;
+  /** The mode a link opens in; street level when absent. */
+  startView?: "street" | "map";
+  /** The year a year slider shows, when one is set; only reported. */
+  year?: number | null;
   onStats?: (s: ViewerStats) => void;
   /** Daylight (the default) or a dim night, for the same scene. */
   lighting?: "light" | "dark";
@@ -678,6 +685,14 @@ export async function createViewer(opts: ViewerOptions) {
       opts.onStats?.(stats);
     }
   };
+  // A link made by `report()` opens at exactly its view, in the mode it was made in.
+  if (opts.start && opts.startExact && !det) {
+    if (opts.startView === "map") await setView("map");
+    applyPose(camera, opts.start);
+    // The map must not treat the linked place as a move to settle on the first frame.
+    if (opts.startView === "map") (map as MapMode | null)?.sync();
+    shadowFollowDirty();
+  }
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
   terrain?.update(camera.position.x, -camera.position.z, true);
   pickTiers();
@@ -729,6 +744,94 @@ export async function createViewer(opts: ViewerOptions) {
   if (det) await sky;
   if (!det) renderer.setAnimationLoop(frameOnce);
 
+  // The view report, built the first time anything asks for it: a page that never asks pays nothing,
+  // and nothing here is called from the frame loop.
+  const reporter = lazy(() =>
+    createReporter({
+      camera,
+      size: () => ({
+        w: opts.canvas.clientWidth || opts.canvas.width,
+        h: opts.canvas.clientHeight || opts.canvas.height,
+      }),
+      pixelRatio: () => renderer.getPixelRatio(),
+      frame,
+      manifest,
+      areaTitle: area.title,
+      groundHeight: (e, n) => groundModel.height(e, n),
+      groundMeshes: () => groundMeshes,
+      groundKind: (m) => (m.material === concrete ? "paving" : "lawn"),
+      pickables,
+      mode: () => view,
+      sun: () => {
+        const v = light.position.clone().sub(light.target.position);
+        return {
+          azimuth_deg:
+            (Math.round((((((Math.atan2(v.x, -v.z) * 180) / Math.PI) % 360) + 360) % 360) * 100) / 100) % 360,
+          elevation_deg: Math.round(((Math.atan2(v.y, Math.hypot(v.x, v.z)) * 180) / Math.PI) * 100) / 100,
+        };
+      },
+      lighting: dark ? "dark" : "light",
+      year: opts.year ?? null,
+      href: () => location.href,
+    }),
+  );
+  const tapListeners = new Set<(t: ViewTap) => void>();
+  let stopTaps: (() => void) | null = null;
+  /** Watches taps on the canvas, only while someone listens. A tap here is what the walk calls one. */
+  const watchTaps = () => {
+    const held = new Map<
+      number,
+      { x: number; y: number; sx: number; sy: number; t: number; moved: boolean }
+    >();
+    const down = (e: PointerEvent) => {
+      if (e.target !== opts.canvas) return;
+      for (const h of held.values()) h.moved = true;
+      held.set(e.pointerId, {
+        x: e.clientX,
+        y: e.clientY,
+        sx: e.clientX,
+        sy: e.clientY,
+        t: performance.now(),
+        moved: held.size > (held.has(e.pointerId) ? 1 : 0),
+      });
+    };
+    const move = (e: PointerEvent) => {
+      const h = held.get(e.pointerId);
+      if (h && Math.hypot(e.clientX - h.sx, e.clientY - h.sy) > TAP_PX) h.moved = true;
+    };
+    const up = (e: PointerEvent) => {
+      const h = held.get(e.pointerId);
+      held.delete(e.pointerId);
+      if (!h || h.moved || performance.now() - h.t >= TAP_MS) return;
+      const r = opts.canvas.getBoundingClientRect();
+      const tap: ViewTap = {
+        time: new Date().toISOString(),
+        pick: reporter().pick(e.clientX - r.left, e.clientY - r.top),
+      };
+      for (const fn of [...tapListeners]) fn(tap);
+    };
+    const cancel = (e: PointerEvent) => void held.delete(e.pointerId);
+    opts.canvas.addEventListener("pointerdown", down);
+    opts.canvas.addEventListener("pointermove", move);
+    // On the window, so a drag released over other page chrome still ends.
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    return () => {
+      opts.canvas.removeEventListener("pointerdown", down);
+      opts.canvas.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+    };
+  };
+  let outline: THREE.Box3Helper | null = null;
+  const clearOutline = () => {
+    if (!outline) return;
+    scene.remove(outline);
+    outline.geometry.dispose();
+    (outline.material as THREE.Material).dispose();
+    outline = null;
+  };
+
   return {
     manifest,
     area,
@@ -744,8 +847,53 @@ export async function createViewer(opts: ViewerOptions) {
     get view() {
       return view;
     },
+    /** Everything about where the viewer stands and what is on screen, as plain JSON (see docs/view-report.md). */
+    report: () => reporter().report(),
+    /** What is at one screen point (CSS pixels from the canvas's top left). */
+    pick: (x: number, y: number): ViewPick => reporter().pick(x, y),
+    /** Told of every tap with its time and pick result; returns the way to stop. A tap does what it did. */
+    onPick(listener: (t: ViewTap) => void): () => void {
+      tapListeners.add(listener);
+      stopTaps ??= watchTaps();
+      return () => {
+        tapListeners.delete(listener);
+        if (!tapListeners.size) {
+          stopTaps?.();
+          stopTaps = null;
+        }
+      };
+    },
+    /** The current frame as a PNG, drawn and read in the same task so the drawing buffer is never blank. */
+    snapshot(): Promise<Blob> {
+      drawFrame();
+      return new Promise((resolve, reject) =>
+        opts.canvas.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error("the frame could not be read"))),
+          "image/png",
+        ),
+      );
+    },
+    /** Outlines one thing by its id, or clears the outline with null; false for an id not drawn now. */
+    highlight(id: string | null): boolean {
+      clearOutline();
+      const box = id === null ? null : reporter().boxOf(id);
+      if (box) {
+        outline = new THREE.Box3Helper(box.clone().expandByScalar(0.05), new THREE.Color("#ff2d95"));
+        const m = outline.material as THREE.LineBasicMaterial;
+        m.depthTest = false;
+        m.toneMapped = false;
+        outline.renderOrder = 999;
+        // The map controls ray-cast the scene: an outline is not a surface.
+        outline.raycast = () => {};
+        scene.add(outline);
+      }
+      invalidate();
+      return id === null || box !== null;
+    },
     dispose() {
       disposed = true;
+      stopTaps?.();
+      clearOutline();
       renderer.setAnimationLoop(null);
       input.dispose();
       map?.dispose();
