@@ -2,7 +2,17 @@
 import { expect, test } from "bun:test";
 import { type ChunkFeature, projector } from "@opentown/contracts";
 import * as THREE from "three";
-import { barrier, finishColor, planBarrier } from "../src/recipes/barrier";
+import {
+  type BarrierLevels,
+  barrier,
+  chooseNear,
+  finishColor,
+  MOVE_M,
+  NEAR_DROP_M,
+  NEAR_M,
+  PIECE_M,
+  planBarrier,
+} from "../src/recipes/barrier";
 import type { RecipeContext } from "../src/recipes/types";
 
 const P = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
@@ -27,7 +37,12 @@ const ctx = {
   lowPower: false,
   groundHeight: () => 0,
 } as RecipeContext;
-const build = (props: Record<string, unknown>) => barrier.build([feature(props)], {} as never, ctx);
+/** Builds, then picks the posts and pickets near a camera at the origin of the fence. */
+const build = (props: Record<string, unknown>, c: RecipeContext = ctx) => {
+  const built = barrier.build([feature(props)], {} as never, c);
+  (built.object as BarrierLevels).partition(new THREE.Vector3(5, 0, -3));
+  return built;
+};
 
 const near = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-9;
 
@@ -70,8 +85,8 @@ test("a stone wall is solid with a block at each bend and no instances", () => {
 
 test("barriers stand on the ground height", () => {
   const raised = { ...ctx, groundHeight: () => 2 } as RecipeContext;
-  const base = barrier.build([feature({ "barrier.kind": "picket" })], {} as never, ctx);
-  const up = barrier.build([feature({ "barrier.kind": "picket" })], {} as never, raised);
+  const base = build({ "barrier.kind": "picket" });
+  const up = build({ "barrier.kind": "picket" }, raised);
   const ys = (o: THREE.Object3D) => {
     const out: number[] = [];
     for (const c of o.children) {
@@ -89,7 +104,7 @@ test("barriers stand on the ground height", () => {
   const a = ys(base.object);
   const b = ys(up.object);
   expect(b.length).toBe(a.length);
-  a.forEach((y, i) => expect(b[i]!).toBeCloseTo(y + 2, 5));
+  for (const [i, y] of a.entries()) expect(b[i]!).toBeCloseTo(y + 2, 5);
   const wall = barrier.build([feature({ "barrier.kind": "stone_wall" })], {} as never, raised);
   const box = new THREE.Box3().setFromObject(wall.object);
   expect(box.min.y).toBeCloseTo(2, 5);
@@ -142,6 +157,7 @@ test("runs and pickets follow the line on a diagonal, ends meeting the posts", (
     {} as never,
     ctx,
   );
+  (fence.object as BarrierLevels).partition(new THREE.Vector3(5, 0, -5));
   const im = fence.object.children
     .filter((c) => c instanceof THREE.InstancedMesh)
     .pop() as THREE.InstancedMesh;
@@ -187,4 +203,220 @@ test("over a crest a run is cut into bays that stay on the ground; on a straight
   // Three runs and two bend blocks: 12 triangles a box.
   expect(rails(slope)).toBe((3 + 2) * 12);
   expect(rails(crest)).toBeGreaterThan((3 + 2) * 12);
+});
+
+test("posts and pickets are drawn only near the camera, held out to a wider distance", () => {
+  const far = Array.from({ length: 4 }, (_, i) => (i < 2 ? NEAR_M - 1 : NEAR_M + 1));
+  expect(chooseNear(far, null, 10)).toEqual([0, 1]);
+  // one already near holds until the drop distance, one new is not picked up there
+  expect(chooseNear([NEAR_M + 1, NEAR_M + 1], Uint8Array.of(1, 0), 10)).toEqual([0]);
+  expect(chooseNear([NEAR_DROP_M + 1], Uint8Array.of(1), 10)).toEqual([]);
+  expect(chooseNear([1, 2, 3, 4], null, 2)).toEqual([0, 1]);
+
+  const built = build({ "barrier.kind": "picket" });
+  const levels = built.object as BarrierLevels;
+  const counts = () =>
+    levels.children
+      .filter((c): c is THREE.InstancedMesh => c instanceof THREE.InstancedMesh)
+      .map((c) => c.count);
+  expect(counts().every((n) => n > 0)).toBe(true);
+  levels.partition(new THREE.Vector3(500, 0, 500));
+  expect(counts()).toEqual([0, 0]);
+  const rails = levels.children.filter((c) => !(c instanceof THREE.InstancedMesh));
+  expect(rails.length).toBe(1);
+  levels.partition(null);
+  expect(counts()).toEqual([0, 0]);
+});
+
+test("the camera must move 10 m before posts are chosen again", () => {
+  const levels = build({ "barrier.kind": "picket" }).object as BarrierLevels;
+  const cam = new THREE.PerspectiveCamera();
+  cam.position.set(5, 1.6, -3);
+  cam.updateMatrixWorld(true);
+  levels.update(cam);
+  const posts = levels.children.find((c) => c instanceof THREE.InstancedMesh) as THREE.InstancedMesh;
+  expect(posts.count).toBeGreaterThan(0);
+  // outside NEAR_DROP_M of the fence end at x = 10
+  cam.position.set(10 + NEAR_DROP_M + 5, 1.6, -3);
+  cam.updateMatrixWorld(true);
+  levels.update(cam);
+  expect(posts.count).toBe(0);
+  // a step under MOVE_M brings the fence inside NEAR_M but picks nothing new
+  cam.position.set(10 + NEAR_DROP_M + 5 - (MOVE_M - 1), 1.6, -3);
+  cam.updateMatrixWorld(true);
+  levels.update(cam);
+  expect(posts.count).toBe(0);
+  // a step past MOVE_M picks again
+  cam.position.set(10 + NEAR_M - 5, 1.6, -3);
+  cam.updateMatrixWorld(true);
+  levels.update(cam);
+  expect(posts.count).toBeGreaterThan(0);
+  cam.position.set(5, 1.6, -3);
+  cam.updateMatrixWorld(true);
+  levels.update(cam);
+  expect(posts.count).toBeGreaterThan(0);
+});
+
+test("a long fence is cut into pieces of at most 100 m, each owned by its fence", () => {
+  const f = (id: number): ChunkFeature =>
+    ({
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: [at(0, id * 50), at(450, id * 50)] },
+      properties: { _id: `long-${id}`, "barrier.kind": "stone_wall" },
+    }) as unknown as ChunkFeature;
+  const { object, pickables } = barrier.build([f(0), f(1)], {} as never, ctx);
+  // 450 m is five pieces of 90 m, 12 triangles each, for each of the two fences
+  const tris = (object.children as THREE.Mesh[]).reduce(
+    (n, m) => n + m.geometry.getAttribute("position").count / 3,
+    0,
+  );
+  expect(tris).toBe(2 * 5 * 12);
+  const owned = new Set<number>();
+  for (const p of pickables) {
+    const n = (p.mesh as THREE.Mesh).geometry.getAttribute("position").count / 3;
+    for (let k = 0; k < n; k++) owned.add(p.owner(k));
+  }
+  expect(owned).toEqual(new Set([0, 1]));
+  // a wide area is cut into several meshes, so the ones out of view are not drawn
+  expect(object.children.length).toBeGreaterThan(1);
+  expect(PIECE_M).toBe(100);
+});
+
+test("a tap on a panel, a near post or a near picket names its fence", () => {
+  const mk = (id: number, e: number): ChunkFeature =>
+    ({
+      type: "Feature",
+      geometry: { type: "LineString", coordinates: [at(e, 0), at(e + 10, 0)] },
+      properties: { _id: `f-${id}`, "barrier.kind": "picket" },
+    }) as unknown as ChunkFeature;
+  const built = barrier.build([mk(0, 0), mk(1, 20)], {} as never, ctx);
+  (built.object as BarrierLevels).partition(new THREE.Vector3(15, 0, 0));
+  const owners = new Set<number>();
+  for (const p of built.pickables) {
+    const n = p.mesh instanceof THREE.InstancedMesh ? p.mesh.count : 1;
+    for (let k = 0; k < n; k++) owners.add(p.owner(k));
+  }
+  expect(owners).toEqual(new Set([0, 1]));
+  // every triangle of each panel mesh maps to a fence, and both fences are named
+  const panelOwners = new Set<number>();
+  for (const p of built.pickables.filter((q) => !(q.mesh instanceof THREE.InstancedMesh))) {
+    const n = (p.mesh as THREE.Mesh).geometry.getAttribute("position").count / 3;
+    for (let k = 0; k < n; k++) panelOwners.add(p.owner(k));
+  }
+  expect(panelOwners).toEqual(new Set([0, 1]));
+  const inst = built.pickables.filter((p) => p.mesh instanceof THREE.InstancedMesh);
+  for (const p of inst) {
+    const m = p.mesh as THREE.InstancedMesh;
+    const mat = new THREE.Matrix4();
+    for (let k = 0; k < m.count; k++) {
+      m.getMatrixAt(k, mat);
+      const x = new THREE.Vector3().setFromMatrixPosition(mat).x;
+      expect(p.owner(k)).toBe(x < 15 ? 0 : 1);
+    }
+  }
+});
+
+test("a white board fence has a cap rail and a wider post; a natural one does not", () => {
+  const tris = (props: Record<string, unknown>) =>
+    build(props)
+      .object.children.filter((c) => !(c instanceof THREE.InstancedMesh))
+      .reduce((n, c) => n + (c as THREE.Mesh).geometry.getAttribute("position").count / 3, 0);
+  const postW = (props: Record<string, unknown>) => {
+    const im = build(props).object.children.find(
+      (c) => c instanceof THREE.InstancedMesh,
+    ) as THREE.InstancedMesh;
+    const m = new THREE.Matrix4();
+    im.getMatrixAt(0, m);
+    return new THREE.Vector3().setFromMatrixColumn(m, 0).length();
+  };
+  expect(tris({ "barrier.kind": "board", "barrier.finish": "white" })).toBe(3 * 12 * 2);
+  expect(tris({ "barrier.kind": "board", "barrier.finish": "natural" })).toBe(3 * 12);
+  expect(postW({ "barrier.kind": "board", "barrier.finish": "white" })).toBeGreaterThan(
+    postW({ "barrier.kind": "board", "barrier.finish": "natural" }),
+  );
+});
+
+test("450 seeded fences over 700 by 700 m stay inside 12 draw calls and 12,000 triangles at eye height", () => {
+  let s = 12345;
+  const rnd = () => {
+    s = (s * 1664525 + 1013904223) >>> 0;
+    return s / 2 ** 32;
+  };
+  const kinds = ["picket", "board", "chain_link", "post_rail", "stone_wall"];
+  const fences: ChunkFeature[] = Array.from({ length: 450 }, (_, i) => {
+    const e = rnd() * 700;
+    const n = rnd() * 700;
+    const len = 6 + rnd() * 34;
+    const a = rnd() * Math.PI * 2;
+    return {
+      type: "Feature",
+      geometry: {
+        type: "LineString",
+        coordinates: [at(e, n), at(e + Math.cos(a) * len, n + Math.sin(a) * len)],
+      },
+      properties: {
+        _id: `s-${i}`,
+        "barrier.kind": kinds[i % kinds.length],
+        "barrier.finish": i % 2 ? "white" : "natural",
+      },
+    } as unknown as ChunkFeature;
+  });
+  const { object } = barrier.build(fences, {} as never, ctx);
+  const levels = object as BarrierLevels;
+  const frustum = new THREE.Frustum();
+  const view = new THREE.Matrix4();
+  let worstCalls = 0;
+  let worstTris = 0;
+  for (const aspect of [9 / 19.5, 16 / 9])
+    for (const [x, z] of [
+      [350, -350],
+      [20, -20],
+      [680, -100],
+      [100, -600],
+      [0, -700],
+      [700, 0],
+      [700, -700],
+    ] as const) {
+      for (let k = 0; k < 8; k++) {
+        const cam = new THREE.PerspectiveCamera(60, aspect, 0.1, 2000);
+        cam.position.set(x, 1.6, z);
+        cam.rotation.set(0, (k * Math.PI) / 4, 0);
+        cam.updateMatrixWorld(true);
+        levels.partition(cam.position);
+        view.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+        frustum.setFromProjectionMatrix(view);
+        let calls = 0;
+        let tris = 0;
+        for (const c of levels.children as THREE.Mesh[]) {
+          if (!c.visible || !frustum.intersectsObject(c)) continue;
+          calls++;
+          tris +=
+            c instanceof THREE.InstancedMesh
+              ? c.count * ((c.geometry.index?.count ?? c.geometry.getAttribute("position").count) / 3)
+              : c.geometry.getAttribute("position").count / 3;
+        }
+        worstCalls = Math.max(worstCalls, calls);
+        worstTris = Math.max(worstTris, tris);
+      }
+    }
+  expect(worstCalls).toBeLessThanOrEqual(12);
+  expect(worstTris).toBeLessThanOrEqual(12000);
+  expect(levels.children.length).toBeGreaterThan(2);
+});
+
+test("panel cells never exceed three across, whatever the span", () => {
+  for (const span of [300, 600, 699, 720]) {
+    const fences = [0, span].flatMap((e) =>
+      [0, span].map(
+        (n, i) =>
+          ({
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: [at(e, n), at(e + 6, n)] },
+            properties: { _id: `c-${e}-${i}`, "barrier.kind": "stone_wall" },
+          }) as unknown as ChunkFeature,
+      ),
+    );
+    const { object } = barrier.build(fences, {} as never, ctx);
+    expect(object.children.length).toBeLessThanOrEqual(9);
+  }
 });
