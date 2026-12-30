@@ -1,5 +1,7 @@
 // An overhanging floor: the band from `v` up by `h` stands `depth_m` out from the wall, over `u` to `u + w`.
 // Front, the two returns, the underside (trim colour) and the top are drawn.
+
+import { vertexShade } from "../../materials";
 import { placeOnWall, type V2 } from "../frame";
 import { rgb } from "../materials";
 import type { P3 } from "../mesh";
@@ -19,7 +21,9 @@ export const overhang: Builder<"overhang"> = (part, ctx) => {
   const { normal, tangent, y0, y1 } = placed;
   const half = part.w / 2;
   const wall = rgb(ctx.finishes.wall.color);
-  const soffit = rgb(ctx.finishes.trim.color);
+  // The underside is in shade, as every surface under an overhang is.
+  const under = vertexShade({ underEave: 0 });
+  const soffit = rgb(ctx.finishes.trim.color).map((c) => c * under) as [number, number, number];
   const at: V2 = [placed.centre[0], placed.centre[2]];
   const p = (s: number, d: number, y: number): P3 => [
     at[0] + tangent[0] * s + normal[0] * d,

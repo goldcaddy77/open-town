@@ -204,7 +204,7 @@ test("a house with no roof part builds as before", () => {
   const bare = buildHouse({ ring: RING, bearing_deg: 0, frames, wall_height_m: 5, house: house([win]) })!;
   const withRoof = build([win]);
   expect(withRoof.mesh.pos).toEqual(bare.mesh.pos);
-  expect(withRoof.mesh.size).toBe(12);
+  expect(withRoof.mesh.size).toBe(16);
   expect(roofOverride(house([win]), 0)).toBeNull();
 });
 

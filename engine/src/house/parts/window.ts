@@ -2,14 +2,16 @@
 // `placeHosted`, so it sits on the real wall wherever the footprint turns, or on a bay's face when it lies
 // on a bay. `lites` is the glass pattern as "upper/lower" lites per sash (`6/6`), or one number for a
 // window of one pane field; shutters sit outside the trim (see `shutters.ts`).
-import { rgb } from "../materials";
+import { vertexShade } from "../../materials";
+import { glassAt, rgb } from "../materials";
 import { placeHosted } from "./place";
 import { drawShutters } from "./shutters";
 import type { Builder } from "./types";
 import { WALL_OFFSET_M } from "./wall";
 
-const GLASS = rgb("#34414f");
 const FRAME_M = 0.07;
+/** Width of the shaded band inside the frame, metres. */
+const REVEAL_M = 0.04;
 const SILL_M = 0.04;
 const MUNTIN_HALF_M = 0.008;
 const RAIL_HALF_M = 0.02;
@@ -51,7 +53,26 @@ export const window: Builder<"window"> = (part, ctx) => {
     mk(-(half - inset / 2), inset / 2, y0 + inset, y1 - inset);
     mk(half - inset / 2, inset / 2, y0 + inset, y1 - inset);
   }
-  ctx.mesh.rect(at, tangent, normal, off, half - inset, y0 + inset, y1 - inset, GLASS);
+  // Opaque sky glass: lighter toward the head. Nothing is ever seen through a window.
+  const gy0 = y0 + inset;
+  const gy1 = y1 - inset;
+  const gh = half - inset;
+  const reveal = Math.min(REVEAL_M, (gy1 - gy0) / 4, gh / 2);
+  const dark = vertexShade({ intoReveal: reveal });
+  const deep = (t: number): [number, number, number] => {
+    const c = glassAt(t);
+    return [c[0] * dark, c[1] * dark, c[2] * dark];
+  };
+  const head = (gy1 - gy0 - reveal) / (gy1 - gy0);
+  const strip = (s: number, hw: number, a: number, b: number, lo: number, hi: number, shaded: boolean) => {
+    const c: [number, number] = [at[0] + tangent[0] * s, at[1] + tangent[1] * s];
+    const col = (t: number) => (shaded ? deep(t) : glassAt(t));
+    ctx.mesh.rectGradient(c, tangent, normal, off, hw, a, b, col(lo), col(hi));
+  };
+  // The reveal: a shaded band inside the frame along the head and the left jamb, in the plane of the glass.
+  strip(0, gh, gy1 - reveal, gy1, head, 1, true);
+  strip(-gh + reveal / 2, reveal / 2, gy0, gy1 - reveal, 0, head, true);
+  strip(reveal / 2, gh - reveal / 2, gy0, gy1 - reveal, 0, head, false);
   const bar = (s: number, hw: number, a: number, b: number) => {
     const c: [number, number] = [at[0] + tangent[0] * s, at[1] + tangent[1] * s];
     ctx.mesh.rect(c, tangent, normal, off * 2, hw, a, b, trim);

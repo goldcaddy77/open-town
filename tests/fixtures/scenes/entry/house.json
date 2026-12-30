@@ -76,7 +76,7 @@
     "depth_m": 1.8,
     "posts": 3,
     "railing": false,
-    "skirt": false,
+    "skirt": true,
     "finish": "porch_floor",
     "roof_form": "gable",
     "enclosed": true

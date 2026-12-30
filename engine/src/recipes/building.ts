@@ -18,6 +18,7 @@ import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
 import type { Level } from "../scene/level";
+import { surfaceMaterial } from "../surface";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
@@ -242,7 +243,7 @@ export const building = defineRecipe({
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
     if (houses.length) {
-      const levels = new HouseLevels(houses, houseMaterial(), ctx.lowPower);
+      const levels = new HouseLevels(houses, surfaceMaterial(ctx.lowPower), ctx.lowPower);
       root.add(levels);
       pickables.push(...levels.pickables());
     }
@@ -296,15 +297,4 @@ function pickedParts(built: HouseBuilt): PickedPart[] {
       estimated: partEstimated(d.how),
     }),
   );
-}
-
-function houseMaterial(): THREE.Material {
-  return new THREE.MeshLambertMaterial({
-    vertexColors: true,
-    side: THREE.DoubleSide,
-    // Parts sit a few millimetres off the shell: pull them toward the camera so they never fight it.
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
 }

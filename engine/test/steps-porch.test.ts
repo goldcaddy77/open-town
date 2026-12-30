@@ -190,7 +190,7 @@ test("a wide gable porch keeps its roof above the floor, and an enclosed one is 
   const front = run([porch({ roof_form: "gable", enclosed: true, posts: 0 })]);
   const flat = run([porch({ roof_form: "flat", enclosed: true, posts: 0 })]);
   // The gable splits the front glazing in two: one more quad, two triangles, and a longer roof (two boxes of 12).
-  expect(front.mesh.size - flat.mesh.size).toBe(2 + 12);
+  expect(front.mesh.size - flat.mesh.size).toBe(12 + 2);
 });
 
 test("porch posts are evenly spaced, inside the porch", () => {

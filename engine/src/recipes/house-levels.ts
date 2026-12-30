@@ -7,6 +7,7 @@ import type { PickedPart } from "../feature";
 import type { HouseBuilt } from "../house/build";
 import { levelAt } from "../scene/detail";
 import type { Level } from "../scene/level";
+import { surfaceTileSize, surfaceUVs } from "../surface";
 
 /** How far the camera moves before houses are sorted into levels again, metres. */
 export const MOVE_M = 2;
@@ -68,6 +69,7 @@ export class HouseLevels extends THREE.LOD {
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(surfaceUVs(pos, ...surfaceTileSize()), 2));
     g.computeVertexNormals();
     const index = new THREE.BufferAttribute(new Uint32Array(owners.length * 3), 1);
     index.setUsage(THREE.DynamicDrawUsage);

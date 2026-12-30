@@ -68,8 +68,8 @@ test("a home's window is never placed on its neighbour's wall", () => {
     ["part_outside_home", "a.far"],
     ["part_on_party_wall", "a.party"],
   ]);
-  // Two windows drawn: each is four trim strips, glass and a sill.
-  expect(built.mesh.size).toBe(2 * 6 * 2);
+  // Two windows drawn: each is four trim strips, glass in three shaded parts and a sill.
+  expect(built.mesh.size).toBe(2 * 8 * 2);
 });
 
 test("a part with no home goes to the home whose share it is in", () => {
@@ -81,7 +81,7 @@ test("a part with no home goes to the home whose share it is in", () => {
     house: house([win("w", "front", 7)]),
   })!;
   expect(built.issues).toEqual([]);
-  expect(built.mesh.size).toBe(12);
+  expect(built.mesh.size).toBe(16);
 });
 
 test("an un-homed part on a side goes to the home at that end", () => {
@@ -94,7 +94,7 @@ test("an un-homed part on a side goes to the home at that end", () => {
   })!;
   // Left belongs to a (exposes left); right to b (exposes right): neither is on a party wall.
   expect(built.issues).toEqual([]);
-  expect(built.mesh.size).toBe(24);
+  expect(built.mesh.size).toBe(32);
 });
 
 test("a published house carries each home's box, so it needs no form.frame", () => {
@@ -139,7 +139,8 @@ test("a wall part covers only its own home's share", () => {
     wall_height_m: 5,
     house: house([wallOf("a")]),
   })!;
-  expect(built.mesh.size).toBe(2);
+  // A wall is its shaded base strip and the rest.
+  expect(built.mesh.size).toBe(4);
   // East half of a north-facing front: x from 6 to 12.
   const xs = built.mesh.pos.filter((_, i) => i % 3 === 0);
   expect(Math.min(...xs)).toBeCloseTo(6, 6);
@@ -230,8 +231,8 @@ test("a wall part leaves the occluded inner returns of a front recess bare", () 
   const run = (side: "left" | "right") =>
     buildHouse({ ring, bearing_deg: 0, wall_height_m: 5, house: house([wallPart(side)]) })!.mesh.size;
   // Only the outer end wall is covered, not the recess returns (one rect each side).
-  expect(run("left")).toBe(2);
-  expect(run("right")).toBe(2);
+  expect(run("left")).toBe(4);
+  expect(run("right")).toBe(4);
 });
 
 // An L-shaped pair: b's half (x 0..6) has a wing out to y = 8; a's half (x 6..12) stops at y = 5.
@@ -262,7 +263,7 @@ test("on an L-shaped pair a home's left wall does not paint its neighbour's wing
   };
   const built = lHouse([{ part, p, home: "a" }]);
   // Only a's own end wall is covered, not b's wing.
-  expect(built.mesh.size).toBe(2);
+  expect(built.mesh.size).toBe(4);
 });
 
 test("a front window near the corner of a tapered footprint does not land on the side wall", () => {

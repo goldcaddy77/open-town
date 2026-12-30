@@ -1,6 +1,10 @@
-// Finishes. A part names a role; a home's `finish` entries give each role its colour. For now a finish is a
-// plain colour: `pattern` is carried so textures can come later without changing a call.
+// Finishes. A part names a role; a home's `finish` entries give each role its colour. The colour is checked and the
+// pattern defaulted by role in `../materials`, which also draws the surface tiles.
 import { FINISH_ROLES, type FinishRole } from "@opentown/contracts";
+import { resolveSurface, skyGlass } from "../materials";
+
+/** Glass is opaque with a sky gradient, so nothing is ever seen through a window. */
+export const glassAt = (t: number): [number, number, number] => skyGlass(t);
 
 export interface Finish {
   role: FinishRole;
@@ -9,21 +13,9 @@ export interface Finish {
   color: string;
 }
 
-const HEX = /^#[0-9a-f]{6}$/i;
-const FALLBACK: Record<FinishRole, string> = {
-  wall: "#e8e4da",
-  trim: "#f4f2ec",
-  door: "#6b3b2e",
-  shutter: "#2f4a3a",
-  roof: "#4b4d52",
-  foundation: "#8d8a84",
-  porch_floor: "#7b6a58",
-  railing: "#f4f2ec",
-  garage: "#e8e4da",
-};
-
 export function finish(role: FinishRole, pattern: string | null, colour: string): Finish {
-  return { role, pattern, color: HEX.test(colour) ? colour.toLowerCase() : FALLBACK[role] };
+  const f = resolveSurface(role, pattern, colour);
+  return { role, pattern: f.pattern, color: f.color };
 }
 
 const linear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
