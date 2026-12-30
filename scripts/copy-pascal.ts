@@ -372,7 +372,8 @@ for (const [file, set] of [...kept].sort(([a], [b]) => (a < b ? -1 : 1))) {
     if (named.length) lines.push(`import { ${named.join(", ")} } from '${from}'`);
   }
   // A kept statement brings the comment above it: everything back to the end of the one before.
-  const ends = [...parseSync(file, mod.text).program.body].map((s: Node) => s.end as number);
+  const parsed = parseSync(file, mod.text);
+  const ends = [...parsed.program.body].map((s: Node) => s.end as number);
   const body = [...set]
     .sort((a, b) => a.start - b.start)
     .map((s) => mod.text.slice(Math.max(0, ...ends.filter((e) => e <= s.start)), s.end).trim());
@@ -384,9 +385,14 @@ for (const [file, set] of [...kept].sort(([a], [b]) => (a < b ? -1 : 1))) {
     "local" in e && !direct.has(e.local) && [...set].some((s) => s.names.includes(e.local)) ? [e.local] : [],
   );
   if (listed.length) body.push(`export { ${[...new Set(listed)].sort().join(", ")} }`);
+  // A notice stays with its code even when the lines it stood above were left behind.
+  const notices = parsed.comments
+    .filter((c) => /copyright|@license/i.test(c.value))
+    .map((c) => mod.text.slice(c.start, c.end))
+    .filter((c) => !body.some((b) => b.includes(c)));
   outputs.set(
     outPath(file),
-    `${[`// @ts-nocheck\n// Copied from Pascal by scripts/copy-pascal.ts. Do not edit.`, lines.join("\n"), ...body].filter(Boolean).join("\n\n")}\n`,
+    `${[`// @ts-nocheck\n// Copied from Pascal by scripts/copy-pascal.ts. Do not edit.`, ...notices, lines.join("\n"), ...body].filter(Boolean).join("\n\n")}\n`,
   );
   written.push(file);
 }
@@ -404,5 +410,8 @@ for (const [path, text] of outputs) {
   writeFileSync(join(OUT, path), text);
 }
 writeFileSync(join(OUT, "LICENSE"), readFileSync(join(source, "LICENSE")));
+// Each package's own licence too: two of them credit authors the root one does not.
+for (const dir of ["core", "nodes", "viewer"])
+  writeFileSync(join(OUT, dir, "LICENSE"), readFileSync(join(packages, dir, "LICENSE")));
 writeFileSync(PINNED, `${JSON.stringify({ repo: REPO, commit, entry: ENTRY }, null, 2)}\n`);
 if (scratch) rmSync(scratch, { recursive: true, force: true });

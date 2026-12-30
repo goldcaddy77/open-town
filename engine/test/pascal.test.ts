@@ -158,6 +158,7 @@ test("a finish is the name its slot was given, and an unpainted slot says so", (
   const finish = (node: string, slot: string) =>
     built.parts.find((p) => p.node === node && p.slot === slot)?.finish;
   expect(finish("wall_front", "a")).toBe("siding");
+  expect(finish("wall_front", "edge")).toBe("siding");
   expect(finish("window_1", "glass")).toBe("glass");
   expect(finish("door_1", "panel")).toBe("panel");
   expect(finish("tree_1", "bark")).toBe("trunk");
@@ -272,6 +273,8 @@ test("every other drawn kind builds too", () => {
   expect(Math.abs(spout[4]! - gutter[1]!)).toBeLessThan(0.3);
   expect(spout[0]!).toBeGreaterThan(gutter[0]!);
   expect(spout[3]!).toBeLessThan(gutter[3]!);
+  // The editor's click target over a gate is not a surface.
+  expect(all.parts.filter((p) => p.slot.includes("pick"))).toEqual([]);
   // A kind added to the entry point has to be added here.
   const covered = new Set([...HOUSE, ...more].map((n) => n.type));
   expect(DRAWN_KINDS.filter((k) => !covered.has(k))).toEqual([]);

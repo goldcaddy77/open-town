@@ -1,6 +1,12 @@
 // @ts-nocheck
 // Copied from Pascal by scripts/copy-pascal.ts. Do not edit.
 
+/*!
+ * Plane-hull, joint weathering and geology adaptation of loverocks (Fjord Stone).
+ * @license MIT Copyright (c) 2026 wrong-nebula. See this package's LICENSE.
+ * No erosion maps, sky shaders, Wasm or other assets are included.
+ */
+
 import { triangulatePlanPolygon } from './earcut'
 import { ROCK_MAX_FAR_TRIANGLES, ROCK_MAX_NEAR_TRIANGLES, type RockForm, type RockFormInput, type RockLevel, type RockMesh, type RockPoint, type RockShapeInput } from './rock-form'
 import { rockInputProblem } from './rock-outline'

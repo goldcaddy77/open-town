@@ -5,6 +5,7 @@
       "**",
       "!**/node_modules",
       "!engine/oc",
+      "!engine/pascal",
       "!dist",
       "!**/*.json"
     ]

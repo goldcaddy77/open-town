@@ -260,7 +260,8 @@ export function buildPascal(
     const slots = new Map(result.materialSlots.map((s) => [s.slotId, s]));
     const ids = new Map<string, number>();
     for (const p of result.parts) {
-      if (p.visible === false) continue;
+      // Click targets in Pascal's editor: a gate or an opening has one filling its gap.
+      if (p.visible === false || slots.get(p.materialSlot)?.parameters?.visible === false) continue;
       let id = ids.get(p.materialSlot);
       if (id === undefined) {
         const s = slots.get(p.materialSlot);
