@@ -151,6 +151,14 @@ pictureTest("scene-openings.png", async () => {
   return PNG.sync.read(buf);
 });
 
+// The street scene of the scene book, drawn from files: every house on it, three-quarter view.
+pictureTest("scene-street.png", async () => {
+  const page = await open("/scenes/street?camera=three-quarter", { width: 800, height: 600 });
+  const buf = await page.locator("#scene-book").screenshot();
+  await page.close();
+  return PNG.sync.read(buf);
+});
+
 test("walking moves along the street and never enters a house", async () => {
   const page = await open("/testville");
   const hold = async (key: string, ms: number) => {

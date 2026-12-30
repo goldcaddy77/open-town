@@ -3,11 +3,11 @@
 // the first floor.
 import type { Part } from "@opentown/contracts";
 import { placeOnWall, sideAxes, straightWall } from "../frame";
-import { rgb } from "../materials";
+import { glassAt, rgb } from "../materials";
 import type { Builder, PartCtx } from "./types";
 import { WALL_OFFSET_M } from "./wall";
 
-const GLASS = rgb("#34414f");
+const GLASS = glassAt(0.6);
 const FRAME_M = 0.08;
 const GROOVE_M = 0.02;
 /** How far the foundation wall reaches past each jamb, down to the sill. */

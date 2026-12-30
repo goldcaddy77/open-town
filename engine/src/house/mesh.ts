@@ -72,6 +72,30 @@ export class Mesher {
     this.quad(p(-half, y0), p(half, y0), p(half, y1), p(-half, y1), [normal[0], 0, normal[1]], color);
   }
 
+  /** Like `rect`, with one colour along the bottom edge and another along the top: a gradient up the face. */
+  rectGradient(
+    at: V2,
+    tangent: V2,
+    normal: V2,
+    off: number,
+    half: number,
+    y0: number,
+    y1: number,
+    bottom: [number, number, number],
+    top: [number, number, number],
+  ) {
+    const from = this.pos.length;
+    this.rect(at, tangent, normal, off, half, y0, y1, bottom);
+    // Corners at the top edge are the ones at `y1`.
+    for (let i = from; i < this.pos.length; i += 3) {
+      if (this.pos[i + 1] === y1) {
+        this.col[i] = top[0];
+        this.col[i + 1] = top[1];
+        this.col[i + 2] = top[2];
+      }
+    }
+  }
+
   get size() {
     return this.pos.length / 9;
   }

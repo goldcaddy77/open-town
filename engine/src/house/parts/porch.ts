@@ -1,8 +1,9 @@
 // Porches and decks: a floor out from the wall, posts, a railing or an enclosing wall, a skirt, and for a
 // porch a roof that meets the wall at its stated height. Posts stand evenly along the outer edge.
 // A porch's `h` is the roof's upper surface at the wall, above the porch floor; a deck's `h` is its railing height.
+import { vertexShade } from "../../materials";
 import { placeOnWall, sideAxes } from "../frame";
-import { rgb } from "../materials";
+import { glassAt, rgb } from "../materials";
 import type { P3 } from "../mesh";
 import { bar, box, type Color, type Local, localOf, railLine, solid, world } from "./solid";
 import type { Builder, PartCtx } from "./types";
@@ -59,7 +60,7 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
   const rail = rgb(ctx.finishes.railing.color) as Color;
   const foundation = rgb(ctx.finishes.foundation.color) as Color;
   const roofColor = rgb(ctx.finishes.roof.color) as Color;
-  const glass = rgb("#34414f") as Color;
+  const glass = glassAt(0.6) as Color;
   const y0 = placed.y0;
   const hw = part.w / 2;
   const d = part.depth_m;
@@ -116,8 +117,19 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
               [[0, e.a[1]], e.b],
             ]
           : [[e.a, e.b]];
-      for (const [a, b] of cuts as [[number, number], [number, number]][])
+      for (const [a, b] of cuts as [[number, number], [number, number]][]) {
+        const from = ctx.mesh.col.length;
         ctx.mesh.quad(lo(a), lo(b), hi(b), hi(a), [o[0] - o0[0], 0, o[2] - o0[2]], glass);
+        // Sky glass, lighter toward the head: each corner takes its height up the pane.
+        const y0g = y0 + KNEE_M;
+        const span = Math.max(0.01, Math.max(hi(a)[1], hi(b)[1]) - y0g);
+        for (let i = from; i < ctx.mesh.col.length; i += 3) {
+          const c = glassAt((ctx.mesh.pos[i + 1]! - y0g) / span);
+          ctx.mesh.col[i] = c[0];
+          ctx.mesh.col[i + 1] = c[1];
+          ctx.mesh.col[i + 2] = c[2];
+        }
+      }
     }
   } else if (part.railing) {
     railLine(
@@ -134,6 +146,18 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
   }
   if (!roofOk) return;
   const zs = [0, d + ROOF_OVERHANG_M] as const;
+  // The slab's own underside is the ceiling, darker where it meets the wall's top, so a porch reads as roofed.
+  // `solid` emits the underside as its third face, six corners of three floats each.
+  const slab = (c: P3[]) => {
+    const from = ctx.mesh.col.length;
+    solid(ctx.mesh, l, c, roofColor);
+    const k = vertexShade({ underEave: 0 });
+    for (let i = from + 36; i < from + 54; i += 3) {
+      ctx.mesh.col[i] = roofColor[0] * k;
+      ctx.mesh.col[i + 1] = roofColor[1] * k;
+      ctx.mesh.col[i + 2] = roofColor[2] * k;
+    }
+  };
   if (form === "gable") {
     for (const sgn of [-1, 1]) {
       const xe = sgn * (hw + SIDE_OVERHANG_M);
@@ -145,7 +169,7 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
         const t = roof(x, z);
         c.push([x, i & 2 ? t : t - ROOF_M, z]);
       }
-      solid(ctx.mesh, l, c, roofColor);
+      slab(c);
     }
   } else {
     const xr = [-hw - SIDE_OVERHANG_M, hw + SIDE_OVERHANG_M] as const;
@@ -156,7 +180,7 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
       const t = roof(x, z);
       c.push([x, i & 2 ? t : t - ROOF_M, z]);
     }
-    solid(ctx.mesh, l, c, roofColor);
+    slab(c);
   }
 }
 

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
 import { refreshPictures } from "../../scripts/pictures";
-import { comparePicture, making } from "./picture";
+import { blockDiff, comparePicture, making, meanDiff } from "./picture";
 
 let tmp: string;
 beforeEach(() => {
@@ -111,4 +111,46 @@ test("a conflict in code stops the command, and a failed render pushes nothing",
   r.commit("main", { "code.txt": "theirs" });
   await expect(r.refresh(() => {})).rejects.toThrow("does not merge with main");
   expect(git(r.origin, "rev-parse", "look")).toBe(before);
+});
+
+/** A 64 x 64 grey picture with `paint` applied to each pixel's value. */
+function grey(paint: (x: number, y: number) => number): PNG {
+  const png = new PNG({ width: 64, height: 64 });
+  for (let y = 0; y < 64; y++)
+    for (let x = 0; x < 64; x++) {
+      const i = (y * 64 + x) * 4;
+      png.data[i] = png.data[i + 1] = png.data[i + 2] = paint(x, y);
+      png.data[i + 3] = 255;
+    }
+  return png;
+}
+
+test("grain that averages out within a block passes", () => {
+  const base = grey(() => 100);
+  const grainy = grey((x, y) => 100 + ((x + y) % 2 === 0 ? 3 : -3));
+  expect(meanDiff(base, grainy)).toBe(3);
+  expect(blockDiff(base, grainy)).toBeLessThan(0.1);
+  const path = join(tmp, "g.png");
+  writeFileSync(path, PNG.sync.write(base));
+  comparePicture(path, grainy, false);
+});
+
+test("a door-size patch keeps its score, and a tree-size patch fails", () => {
+  const base = grey(() => 100);
+  const patch = (w: number, h: number, v: number) => grey((x, y) => (x < w && y < h ? v : 100));
+  const door = patch(8, 16, 140);
+  expect(blockDiff(base, door)).toBeGreaterThan(meanDiff(base, door) * 0.9);
+  expect(blockDiff(base, door)).toBeLessThan(meanDiff(base, door) * 1.1);
+  const tree = patch(24, 32, 140);
+  expect(blockDiff(base, tree)).toBeGreaterThan(0.1);
+  const path = join(tmp, "t.png");
+  writeFileSync(path, PNG.sync.write(base));
+  expect(() => comparePicture(path, tree, false)).toThrow("differs from the render");
+});
+
+test("blocks at the right and bottom edge average what they have", () => {
+  const a = new PNG({ width: 10, height: 10 });
+  const b = new PNG({ width: 10, height: 10 });
+  b.data.fill(10);
+  expect(blockDiff(a, b)).toBe(10);
 });

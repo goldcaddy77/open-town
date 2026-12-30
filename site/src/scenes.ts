@@ -7,8 +7,15 @@ import {
   type GroundPt,
   houseGroups,
   partLow,
+  patternOf,
   type SceneCamera,
+  shellColours,
+  splitAtHeights,
+  surfaceMaterial,
+  surfaceTileSize,
+  surfaceUVs,
   THREE,
+  type TilePattern,
 } from "@opentown/engine";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1.5 texel radius keeps edges close to the old soft look. */
@@ -192,43 +199,66 @@ export async function openScene(name: string, cameraName: string | null): Promis
   addGround(gm.floor, concrete, false);
   addGround(gm.walls, concrete, false);
 
+  // The scene book is drawn the same everywhere, so its pictures hold: the phone material, not the desktop one.
+  const lowPower = true;
   for (const h of scene.houses) {
     const groups = houseGroups(h.house, h.box, h.placed);
+    const shellRgb = (kind: string): [number, number, number] => {
+      const c = new THREE.Color(SHELL_COLOURS[kind] ?? SHELL_COLOURS.wall);
+      return [c.r, c.g, c.b];
+    };
+    // The lowest wall corner and the roof's lowest corner: where the base shade and the eave shade are measured from.
+    const ys = (kind: string) => (groups.find((g) => g.kind === kind && !g.col)?.tris ?? []).map((v) => v[1]);
+    const wallLow0 = Math.min(...ys("wall"));
+    const eaveLow = Math.min(...ys("roof"));
+    const overhangs = h.house.parts.some(
+      (p) => p.part.kind === "roof" && p.part.form !== "flat" && p.part.overhang_m > 0,
+    );
+    const addSurface = (
+      pos: Float32Array,
+      colour: Float32Array,
+      pattern: TilePattern,
+      offset = true,
+      shadows = true,
+      doubleSided = true,
+    ) => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      g.setAttribute("color", new THREE.BufferAttribute(colour, 3));
+      g.setAttribute("uv", new THREE.BufferAttribute(surfaceUVs(pos, ...surfaceTileSize(pattern)), 2));
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, surfaceMaterial(lowPower, pattern, offset, doubleSided));
+      mesh.castShadow = mesh.receiveShadow = shadows;
+      three.add(mesh);
+    };
     // A house whose body stops above the lowered ground stands on a plinth down to it.
     const low = Math.min(...(groups[0]?.tris ?? []).map((v) => v[1]));
-    if (Number.isFinite(low) && low - groundY > 0.001) {
-      const plinth = new THREE.Mesh(
-        new THREE.BoxGeometry(h.box.width_m, low - groundY, h.box.depth_m).translate(
-          h.box.width_m / 2,
-          groundY + (low - groundY) / 2,
-          -h.box.depth_m / 2,
-        ),
-        new THREE.MeshLambertMaterial({ color: SHELL_COLOURS.wall }),
-      );
-      plinth.rotation.y = (h.placed.yaw_deg * Math.PI) / 180;
-      plinth.position.set(h.placed.at[0], 0, h.placed.at[1]);
-      plinth.castShadow = plinth.receiveShadow = true;
-      three.add(plinth);
+    const plinth = Number.isFinite(low) && low - groundY > 0.001;
+    // One base for plinth and wall, so the base shade does not step where they meet.
+    const wallLow = plinth ? groundY : wallLow0;
+    if (plinth) {
+      const box = new THREE.BoxGeometry(h.box.width_m, low - groundY, h.box.depth_m)
+        .translate(h.box.width_m / 2, groundY + (low - groundY) / 2, -h.box.depth_m / 2)
+        .toNonIndexed();
+      box.rotateY((h.placed.yaw_deg * Math.PI) / 180);
+      box.translate(h.placed.at[0], 0, h.placed.at[1]);
+      const pos = splitAtHeights(box.getAttribute("position").array, [groundY + 0.4]);
+      addSurface(pos, shellColours(pos, shellRgb("wall"), groundY, null), "stucco", false, true, false);
     }
     for (const { kind, tris, col } of groups) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(tris.flat()), 3));
-      // A part carries the colour its builder gave each corner; the shell takes the scene's wall and roof colour.
-      if (col) g.setAttribute("color", new THREE.BufferAttribute(new Float32Array(col.flat()), 3));
-      g.computeVertexNormals();
-      const material = col
-        ? new THREE.MeshLambertMaterial({
-            vertexColors: true,
-            side: THREE.DoubleSide,
-            // Parts sit a few millimetres off the shell: pull them toward the camera so they never fight it.
-            polygonOffset: true,
-            polygonOffsetFactor: -2,
-            polygonOffsetUnits: -2,
-          })
-        : new THREE.MeshLambertMaterial({ color: SHELL_COLOURS[kind] ?? SHELL_COLOURS.wall });
-      const mesh = new THREE.Mesh(g, material);
-      mesh.castShadow = mesh.receiveShadow = true;
-      three.add(mesh);
+      const pos = new Float32Array(tris.flat());
+      if (col) {
+        // A part carries the colour its builder gave each corner.
+        addSurface(pos, new Float32Array(col.flat()), patternOf(kind));
+      } else if (kind === "roof") {
+        addSurface(pos, shellColours(pos, shellRgb(kind), -Infinity, null), "asphalt_shingle", false);
+      } else {
+        // The eave shade only where a roof overhangs, and the walls cut at the edges of each band.
+        const eave = overhangs && Number.isFinite(eaveLow) ? eaveLow : null;
+        const cuts = [wallLow + 0.4, ...(eave === null ? [] : [eave - 0.6])];
+        const wall = splitAtHeights(pos, cuts);
+        addSurface(wall, shellColours(wall, shellRgb("wall"), wallLow, eave), "stucco", false, true, false);
+      }
     }
   }
 
