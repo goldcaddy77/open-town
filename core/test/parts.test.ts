@@ -250,7 +250,18 @@ test("a wall at or below the floor level gets no estimated window", () => {
 test("a weak own guess does not outrank a confirmed plan patch when counting described sides", () => {
   const planned = {
     id: "p1",
-    value: { "front.w1": { kind: "window", id: "front.w1", side: "front", u: 1, w: 1 } },
+    value: {
+      "front.w1": {
+        kind: "window",
+        id: "front.w1",
+        side: "front",
+        u: 1,
+        v: 0.9,
+        w: 1,
+        h: 1.3,
+        type: "double_hung",
+      },
+    },
     method: "seen",
     cap: 0,
   };
