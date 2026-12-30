@@ -1,6 +1,6 @@
 // The site shell. `/` lists towns with a listed area; `/<town>` and `/<town>/<area>` open the walk.
 // Feature folders are found by a build-time glob, so a new feature needs no edit here.
-import { CameraSpec } from "@opentown/contracts";
+import { CameraSpec, type ViewPick, type ViewReport, type ViewTap } from "@opentown/contracts";
 import {
   type BudgetRow,
   budgetRows,
@@ -26,7 +26,17 @@ const [townSlug, areaSlug] = location.pathname.split("/").filter(Boolean);
 
 declare global {
   interface Window {
-    __opentown?: { ready: boolean; error?: string; stats?: unknown };
+    __opentown?: {
+      ready: boolean;
+      error?: string;
+      stats?: unknown;
+      /** Where the viewer stands and what is on screen, as JSON (docs/view-report.md). */
+      report?: () => ViewReport;
+      pick?: (x: number, y: number) => ViewPick;
+      onPick?: (listener: (t: ViewTap) => void) => () => void;
+      snapshot?: () => Promise<Blob>;
+      highlight?: (id: string | null) => boolean;
+    };
     __opentownWhere?: () => [number, number];
     __opentownCameraY?: () => number;
     __opentownAim?: () => [number, number, number];
@@ -202,6 +212,8 @@ async function openTown(slug: string) {
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     start: det ? null : parseCamera(camera),
+    startExact: !det && params.get("exact") === "1",
+    startView: params.get("view") === "map" ? "map" : "street",
     time: params.get("time"),
     deterministic: det
       ? {
@@ -217,7 +229,11 @@ async function openTown(slug: string) {
       },
     },
     onStats(s) {
-      window.__opentown = { ready: window.__opentown?.ready ?? false, stats: enrich(s) };
+      window.__opentown = {
+        ...window.__opentown,
+        ready: window.__opentown?.ready ?? false,
+        stats: enrich(s),
+      };
     },
   });
   try {
@@ -241,13 +257,17 @@ async function openTown(slug: string) {
   if (det) for (const id of ["stick", "hint", "view-switch"]) $(id).hidden = true;
   // One tap switches between street level and the map; each keeps its place.
   const sw = $<HTMLButtonElement>("view-switch");
+  const showView = (now: "street" | "map") => {
+    sw.classList.toggle("map", now === "map");
+    sw.setAttribute("aria-label", now === "map" ? "Switch to street level" : "Switch to map view");
+    $("stick").hidden = now === "map";
+  };
+  if (viewer.view === "map") showView("map");
   sw.addEventListener("click", async () => {
     sw.disabled = true;
     try {
       const now = await viewer.setView(viewer.view === "street" ? "map" : "street");
-      sw.classList.toggle("map", now === "map");
-      sw.setAttribute("aria-label", now === "map" ? "Switch to street level" : "Switch to map view");
-      $("stick").hidden = now === "map";
+      showView(now);
     } catch (e) {
       console.error(e);
     } finally {
@@ -272,7 +292,17 @@ async function openTown(slug: string) {
   const dialog = $("credits") as HTMLDialogElement;
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
-  window.__opentown = { ready: true, stats: enrich(viewer.stats) };
+  window.__opentown = {
+    ...window.__opentown,
+    ready: true,
+    stats: enrich(viewer.stats),
+    // For tools laid over the page: nothing runs until one of these is called.
+    report: () => viewer.report(),
+    pick: (x, y) => viewer.pick(x, y),
+    onPick: (listener) => viewer.onPick(listener),
+    snapshot: () => viewer.snapshot(),
+    highlight: (id) => viewer.highlight(id),
+  };
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
   // Lifts the camera to a height above the ground and tilts it (down is negative), then draws.

@@ -7,4 +7,5 @@ export * from "./pack";
 export * from "./release";
 export * from "./sky";
 export * from "./units";
+export * from "./view-report";
 export * from "./vocab";

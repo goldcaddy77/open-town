@@ -82,7 +82,13 @@ function strip(
   }
 }
 
-function meshOf(s: Strip, material: THREE.Material, pickables: Built["pickables"], group: THREE.Group) {
+function meshOf(
+  s: Strip,
+  material: THREE.Material,
+  pickables: Built["pickables"],
+  group: THREE.Group,
+  surface: string,
+) {
   if (!s.pos.length) return;
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.Float32BufferAttribute(s.pos, 3));
@@ -94,7 +100,7 @@ function meshOf(s: Strip, material: THREE.Material, pickables: Built["pickables"
   mesh.receiveShadow = true;
   group.add(mesh);
   const own = s.owners;
-  pickables.push({ mesh, owner: (f) => own[f] ?? -1 });
+  pickables.push({ mesh, owner: (f) => own[f] ?? -1, surface });
 }
 
 export const ribbon = defineRecipe({
@@ -158,9 +164,15 @@ export const ribbon = defineRecipe({
       }
       return mat;
     };
-    meshOf(road, scaled("pave", "#5d5f61", 6), pickables, group);
-    meshOf(walk, scaled("walk", "#c2bbae", 1.5), pickables, group);
-    meshOf(curb, new THREE.MeshLambertMaterial({ color: "#b9b3a8", vertexColors: true }), pickables, group);
+    meshOf(road, scaled("pave", "#5d5f61", 6), pickables, group, "road");
+    meshOf(walk, scaled("walk", "#c2bbae", 1.5), pickables, group, "sidewalk");
+    meshOf(
+      curb,
+      new THREE.MeshLambertMaterial({ color: "#b9b3a8", vertexColors: true }),
+      pickables,
+      group,
+      "curb",
+    );
     return { object: group, pickables, features, walkways };
   },
 });

@@ -46,6 +46,8 @@ export interface Built {
     owner(faceIndex: number): number;
     /** The part of a described house a triangle belongs to, when it belongs to one. */
     part?(faceIndex: number): PickedPart | null;
+    /** What bare ground this mesh is (road, sidewalk, curb), when it is a surface rather than a thing. */
+    surface?: string;
   }[];
   features: ChunkFeature[];
   solids?: Solid[];

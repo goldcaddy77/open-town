@@ -26,6 +26,8 @@ export interface MapMode {
   enter(): void;
   /** Stops listening and keeps the map camera for the next time. */
   exit(): void;
+  /** Takes the camera where it now stands as already settled, so the next frame does not move it. */
+  sync(): void;
   /** Runs one frame; true while a finger is down, so the loop keeps rendering. */
   update(dt: number): boolean;
   dispose(): void;
@@ -229,6 +231,10 @@ export async function createMapMode(opts: MapModeOptions): Promise<MapMode> {
   let last: { x: number; y: number; z: number } | null = null;
 
   return {
+    sync() {
+      camera.updateMatrixWorld(true);
+      last = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
+    },
     enter() {
       if (saved) {
         camera.position.copy(saved.position);
