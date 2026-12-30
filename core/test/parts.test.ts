@@ -246,3 +246,18 @@ test("a wall at or below the floor level gets no estimated window", () => {
   const e = entries(estimateParts(input({ storeys: 2, above_floor_m: 0 })));
   expect(e.filter((p) => p.kind === "window")).toHaveLength(0);
 });
+
+test("a weak own guess does not outrank a confirmed plan patch when counting described sides", () => {
+  const planned = {
+    id: "p1",
+    value: { "front.w1": { kind: "window", id: "front.w1", side: "front", u: 1, w: 1 } },
+    method: "seen",
+    cap: 0,
+  };
+  const guess = { id: "o1", value: { "7/front.w1": null }, method: "estimated" };
+  const sure = { id: "o2", value: { "7/front.w1": null }, method: "seen" };
+  expect([...describedSides([guess] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([
+    "front",
+  ]);
+  expect([...describedSides([sure] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([]);
+});

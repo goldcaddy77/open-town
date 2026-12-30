@@ -4,7 +4,7 @@
 // from a neighbour. Every part is written as an `estimated` claim, so a tap on it says so.
 import { type HomeFrame, mergePatches, mirrorSide, SIDES, type Side } from "@opentown/contracts";
 import { type BuildingFrame, cornerUs, fitsWall, wallAt } from "../compose/frame";
-import type { PartsClaimIn } from "../compose/merge";
+import { type PartsClaimIn, rung, type Tier } from "../compose/merge";
 import { type Candidate, pick } from "../resolve/pick";
 
 export interface PartsInput {
@@ -44,6 +44,12 @@ const NARROW = [1, 0.85, 0.7, 0.55] as const;
 const MIN_WINDOW_W_M = 0.45;
 const WINDOW_GAP_M = 0.1;
 
+/** A patch and the rung of the claim it came from. */
+interface Ranked {
+  v: unknown;
+  rung: number;
+}
+
 const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /**
@@ -81,10 +87,15 @@ export function describedSides(
     return v.side === "front" || v.side === "back" ? hit : ids;
   };
   // Per entry key, the claim that wins it: an entry another source removed with `null` describes nothing.
-  const ranked = (list: readonly Pick<PartsClaimIn, "value">[]): Map<string, unknown[]> => {
+  const ranked = (
+    list: readonly Pick<PartsClaimIn, "value">[],
+    origin: "own" | "plan",
+  ): Map<string, Ranked[]> => {
     const by = new Map<string, Candidate[]>();
+    const caps = new Map<string, Tier>();
     list.forEach((c, i) => {
       const full = c as Partial<PartsClaimIn>;
+      if (full.cap !== undefined) caps.set(full.id ?? `c${i}`, full.cap);
       for (const [k, v] of Object.entries(c.value)) {
         const l = by.get(k) ?? [];
         by.set(k, l);
@@ -100,12 +111,20 @@ export function describedSides(
       }
     });
     // Strongest first. An `{ agrees }` claim only confirms a plan part and adds nothing to merge.
-    const order = (l: Candidate[]): unknown[] => {
+    const order = (l: Candidate[]): Ranked[] => {
       const rest = [...l];
-      const out: unknown[] = [];
+      const out: Ranked[] = [];
       while (rest.length) {
         const w = pick(rest)!;
-        if (!(isMap(w.value) && "agrees" in w.value)) out.push(w.value);
+        if (!(isMap(w.value) && "agrees" in w.value))
+          out.push({
+            v: w.value,
+            rung: rung({
+              method: w.method,
+              origin,
+              ...(caps.get(w.id) !== undefined ? { cap: caps.get(w.id)! } : {}),
+            }),
+          });
         rest.splice(
           rest.findIndex((c) => c.id === w.id),
           1,
@@ -121,8 +140,8 @@ export function describedSides(
     if (!patches.length || patches[0] === null) return null;
     return mergePatches(patches as never).part;
   };
-  const ownPatches = ranked(claims);
-  const own = new Map([...ownPatches].map(([k, p]) => [k, fold(p)] as const));
+  const ownPatches = ranked(claims, "own");
+  const own = new Map([...ownPatches].map(([k, p]) => [k, fold(p.map((x) => x.v))] as const));
   for (const [k, v] of own) {
     const i = k.indexOf("/");
     if (i < 0) continue;
@@ -130,22 +149,25 @@ export function describedSides(
     for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
   }
   for (const [home, list] of Object.entries(planClaims))
-    for (const [k, planned] of ranked(list)) {
-      // The home's own patches go on top of its plan's: only a removed entry, or a side marked not
-      // described, takes the plan's part out of the count.
+    for (const [k, planned] of ranked(list, "plan")) {
+      // Own and plan patches are ranked by rung, as `mergeParts` ranks them: a weak own guess does not
+      // outrank a confirmed plan patch. Only a removed entry, or a side marked not described, that holds
+      // its rung takes the plan's part out of the count.
       const mine = ownPatches.get(`${home}/${k}`) ?? [];
       // Own patches are already in the home's space: only the plan's patches turn with a mirrored copy.
-      const base =
+      const base: Ranked[] =
         mirrored[home] === true
           ? planned.map((q) =>
-              isMap(q) && (SIDES as readonly unknown[]).includes(q.side)
-                ? { ...q, side: mirrorSide(q.side as Side) }
+              isMap(q.v) && (SIDES as readonly unknown[]).includes(q.v.side)
+                ? { ...q, v: { ...q.v, side: mirrorSide(q.v.side as Side) } }
                 : q,
             )
           : planned;
-      const v = fold([...mine, ...base]);
-      const m = fold(mine);
-      if (mine[0] === null || (isMap(m) && m.kind === "side" && m.described === false)) continue;
+      const top = base[0]?.rung ?? Number.POSITIVE_INFINITY;
+      const held = mine.filter((x) => x.rung <= top).map((x) => x.v);
+      const v = fold([...held, ...base.map((x) => x.v)]);
+      const m = fold(held);
+      if (held[0] === null || (isMap(m) && m.kind === "side" && m.described === false)) continue;
       mark(home, v);
     }
   return out;

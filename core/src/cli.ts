@@ -3,7 +3,7 @@
 //
 //   opentown db provision                     create the database if missing, enable PostGIS, migrate
 //   opentown sync [--packs DIR]...            install every pack found, ingest what is new, link
-//   opentown house check|compose|elevation FILE   the house composer on a JSON file, no database
+//   opentown house check|compose|elevation|review FILE   the house composer on a JSON file, no database
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
 //   opentown publish [--town ID]              write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house

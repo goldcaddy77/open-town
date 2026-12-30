@@ -9,6 +9,7 @@ import {
   type HomeFrame,
   type House,
   type Method,
+  methodRank,
   mirrorPart,
   type Part,
   type PartialPart,
@@ -277,7 +278,12 @@ export function composeBuilding(
         ? agreed
             .get(k)!
             .filter((a) => a.hash === partHash(now))
-            .sort((a, b) => cmp(b.claim.as_of ?? "", a.claim.as_of ?? ""))[0]
+            .sort(
+              (a, b) =>
+                methodRank(a.claim.method) - methodRank(b.claim.method) ||
+                b.claim.precedence - a.claim.precedence ||
+                cmp(b.claim.as_of ?? "", a.claim.as_of ?? ""),
+            )[0]
         : undefined;
       if (hit) {
         checked.push(k);
@@ -285,7 +291,9 @@ export function composeBuilding(
         const mp = r.parts.find((x) => x.key === k);
         if (mp && mp.p[3] === "plan") {
           const c = hit.claim;
-          const placed = mp.p[4] ?? (mirror && mc && tierOf(mc.method) === 2 ? "estimated" : undefined);
+          // Placement stays only where it is weaker than the check that now leads the part.
+          const carried = mp.p[4] ?? (mirror && mc && tierOf(mc.method) === 2 ? "estimated" : undefined);
+          const placed = carried && methodRank(carried) > methodRank(c.method) ? carried : undefined;
           mp.p = [
             c.method,
             c.confidence,
@@ -390,4 +398,157 @@ export function checkPlanVersion(previous: PlanIn | undefined, next: PlanIn): Is
         });
   }
   return issues;
+}
+
+/** A plan merged on its own, in plan space: entry key to part. */
+export function planParts(plan: PlanIn): Map<string, Part> {
+  const r = mergeParts(sortClaims(plan.claims).map((c) => ({ ...c, origin: "plan" as const })));
+  return new Map(r.parts.map((p) => [p.key, p.part]));
+}
+
+export type FixRoute =
+  | { to: "plan" }
+  | { to: "exception"; home: string; part: string; pairs: [string, string][] };
+
+/**
+ * Where a "wrong" tap on an inherited part goes. `plan` is the plan the tapped home points at, `home` the
+ * tapped home. If no other copy of the plan has checked the part with the value now in the plan, the fix goes
+ * to the plan and every copy gets it. If another copy has, the fix is an exception on this home and each
+ * pair (this home, the copy that checked the old value) is listed, because the two now disagree.
+ */
+export function routeFix(
+  home: string,
+  part: string,
+  plan: PlanIn,
+  own: readonly PartsClaimIn[],
+  refs: Readonly<Record<string, { plan: string }>>,
+  planId: string,
+): FixRoute {
+  const now = planParts(plan).get(part);
+  const checkers = new Set<string>();
+  if (now) {
+    const hash = partHash(now);
+    for (const c of own) {
+      if (tierOf(c.method) !== 0) continue;
+      for (const [k, v] of Object.entries(c.value)) {
+        const i = k.indexOf("/");
+        if (i < 0 || k.slice(i + 1) !== part || !isAgrees(v) || v.agrees !== hash) continue;
+        const other = k.slice(0, i);
+        if (other !== home && refs[other]?.plan === planId) checkers.add(other);
+      }
+    }
+  }
+  if (!checkers.size) return { to: "plan" };
+  return {
+    to: "exception",
+    home,
+    part,
+    pairs: [...checkers].sort().map((o) => [home, o] as [string, string]),
+  };
+}
+
+export interface Promoted {
+  /** The plan: size and one claim per source claim, in plan space. */
+  plan: PlanIn;
+  /** The home's own claims with the promoted entries replaced by `agrees`. */
+  own: PartsClaimIn[];
+  ref: PlanRef;
+  mirror: MirrorClaim;
+}
+
+/**
+ * Promote a checked home to a plan. The home's confirmed part entries become the plan's claims (same method,
+ * confidence, source and day), and the home keeps an `agrees` entry for each with the hash of the plan part,
+ * carrying the check's own evidence. The home points at the new plan, not mirrored, on the given evidence.
+ * Entries that are not confirmed, are `null`, are finishes or are already `agrees` stay on the home.
+ */
+export function promoteToPlan(
+  home: string,
+  own: readonly PartsClaimIn[],
+  size: PlanSize,
+  evidence: Evidence,
+  planId: string,
+): Promoted {
+  const prefix = `${home}/`;
+  const promoted = new Set<string>();
+  const planClaims: PartsClaimIn[] = [];
+  const kept: PartsClaimIn[] = [];
+  for (const c of sortClaims([...own])) {
+    const rest: Record<string, unknown> = {};
+    const lift: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(c.value)) {
+      const key = k.startsWith(prefix) ? k.slice(prefix.length) : null;
+      const part = v && typeof v === "object" && !isAgrees(v) ? (v as { kind?: string }) : null;
+      if (key && tierOf(c.method) === 0 && part && part.kind !== "finish") {
+        lift[key] = v;
+        promoted.add(key);
+      } else rest[k] = v;
+    }
+    if (Object.keys(lift).length)
+      planClaims.push({ ...c, id: `${planId}:${c.id}`, value: lift, origin: "plan" });
+    if (Object.keys(rest).length) kept.push({ ...c, value: rest });
+  }
+  const plan: PlanIn = { claims: planClaims, size };
+  const merged = mergeParts(planClaims);
+  const parts = new Map(merged.parts.map((p) => [p.key, p]));
+  // One `agrees` claim per distinct check, so each key keeps the method and day of the claim that leads it.
+  const groups = new Map<string, PartsClaimIn>();
+  for (const key of [...promoted].sort()) {
+    const mp = parts.get(key);
+    if (!mp) continue;
+    const [method, confidence, source_key] = mp.p;
+    const as_of = mp.as_of ?? null;
+    const gk = JSON.stringify([method, confidence, source_key, as_of]);
+    let g = groups.get(gk);
+    if (!g)
+      groups.set(
+        gk,
+        (g = {
+          id: `${planId}:agrees:${groups.size}`,
+          value: {},
+          method,
+          confidence,
+          precedence: 100,
+          as_of,
+          source_key,
+          origin: "own",
+        }),
+      );
+    g.value[`${prefix}${key}`] = { agrees: partHash(mp.part) };
+  }
+  return {
+    plan,
+    own: [...kept, ...groups.values()],
+    ref: { plan: planId, ...evidence },
+    mirror: { mirror: false, ...evidence },
+  };
+}
+
+export interface Looking {
+  home: string;
+  /** Codes in this order: `plan_changed_after_check`, then `fit_poor`. */
+  concerns: { code: "plan_changed_after_check" | "fit_poor"; parts: string[] }[];
+}
+
+/**
+ * The homes that need looking at again: a plan part changed after a copy checked it, or the copy's width is
+ * off its plan. Each lists the parts concerned: the changed ones, or for a poor fit the parts the home inherits.
+ */
+export function needsLooking(house: House): Looking[] {
+  const codes = ["plan_changed_after_check", "fit_poor"] as const;
+  const out: Looking[] = [];
+  for (const home of [...new Set(house.issues.flatMap((i) => (i.home ? [i.home] : [])))].sort()) {
+    const concerns: Looking["concerns"] = [];
+    for (const code of codes) {
+      const hits = house.issues.filter((i) => i.home === home && i.code === code);
+      if (!hits.length) continue;
+      const parts =
+        code === "fit_poor"
+          ? house.parts.filter((x) => x.home === home && x.p[3] === "plan").map((x) => x.part.id)
+          : hits.flatMap((i) => (i.id ? [i.id] : []));
+      concerns.push({ code, parts: [...new Set(parts)].sort() });
+    }
+    if (concerns.length) out.push({ home, concerns });
+  }
+  return out;
 }
