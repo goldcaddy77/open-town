@@ -12,7 +12,7 @@ import {
   spanToU,
 } from "@opentown/contracts";
 import { FOOT_M } from "../adapters/frame";
-import { type Level, SMALL } from "../scene/geometry";
+import { type Level, SMALL } from "../scene/level";
 import { type BuildingFrame, buildingFrame, FACING, sideAxes, type V2, wallAt } from "./frame";
 import { resolveFinishes } from "./materials";
 import { Mesher } from "./mesh";

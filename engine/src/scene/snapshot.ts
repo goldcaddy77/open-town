@@ -1,7 +1,7 @@
 // The geometry snapshot of a scene: triangle count, bounds, parts per kind and a hash of the positions
 // (already rounded to a millimetre). Two builds of the same files give the same snapshot.
 import type { House } from "@opentown/contracts";
-import { type HouseBox, houseTriangles, type Placed, type Vec3 } from "./geometry";
+import { type HouseBox, type Placed, sceneMesh, type Vec3 } from "./geometry";
 
 export interface SceneHouse {
   id: string;
@@ -16,6 +16,8 @@ export interface Snapshot {
   /** Parts with an estimated or derived method, in total: they say so when tapped. */
   estimated: number;
   issues: number;
+  /** Part kinds the house builder has no builder for yet: named here, never drawn as a box. */
+  not_drawn: string[];
   hash: string;
 }
 
@@ -35,7 +37,8 @@ export function hashPositions(tris: readonly Vec3[]): string {
 }
 
 export function snapshotScene(houses: readonly SceneHouse[]): Snapshot {
-  const tris = houses.flatMap((h) => houseTriangles(h.house, h.box, h.placed));
+  const meshes = houses.map((h) => sceneMesh(h.house, h.box, h.placed));
+  const tris = meshes.flatMap((m) => m.groups.flatMap((g) => g.tris));
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
   for (const v of tris)
@@ -46,8 +49,8 @@ export function snapshotScene(houses: readonly SceneHouse[]): Snapshot {
   const parts: Record<string, number> = {};
   let estimated = 0;
   let issues = 0;
-  for (const { house } of houses) {
-    issues += house.issues.length;
+  for (const [i, { house }] of houses.entries()) {
+    issues += meshes[i]!.issues;
     for (const { part, p } of house.parts) {
       parts[part.kind] = (parts[part.kind] ?? 0) + 1;
       const weak = (m: unknown) => m === "estimated" || m === "derived";
@@ -60,6 +63,7 @@ export function snapshotScene(houses: readonly SceneHouse[]): Snapshot {
     parts: Object.fromEntries(Object.entries(parts).sort(([a], [b]) => (a < b ? -1 : 1))),
     estimated,
     issues,
+    not_drawn: [...new Set(meshes.flatMap((m) => m.notDrawn))].sort(),
     hash: hashPositions(tris),
   };
 }

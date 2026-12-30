@@ -8,19 +8,18 @@ import { FACADE_KINDS } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
 import { buildHouse, type HouseBuilt } from "../house/build";
-import { snapBearing } from "../house/frame";
 import { Mesher } from "../house/mesh";
 import { buildModels, type PlacedModel } from "../house/model";
-import { roofOverride } from "../house/roof";
+import { houseShell } from "../house/shell";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import { layerIndex, ROOF_LAYER } from "../render/atlas";
 import { chunkDepthMaterial, chunkGeometry, chunkMaterial } from "../render/chunk-mesh";
 import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
-import type { Level } from "../scene/geometry";
+import type { Level } from "../scene/level";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
-import { buildingSolid, type RoofForm } from "./building-form";
+import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
 import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
@@ -104,23 +103,17 @@ export const building = defineRecipe({
       for (const ring of ringsOf(f, ctx.frame)) {
         if (ring.length < 4) continue;
         // A `roof` part on the house overrides the estimated form and ridge; with none the shell is as before.
-        const front = p["frame.front_bearing_deg"];
-        const over =
-          typeof front === "number" && Number.isFinite(front)
-            ? roofOverride(p.house, snapBearing(ring, front))
-            : null;
-        const ringRoof = over ? over.form : roof;
-        const ringRidge = over ? over.ridge_bearing_deg : ridge;
-        const model = buildingSolid({
+        const { model, roof: roofOf } = houseShell({
           ring,
           eave_m: (eave ?? top) - base,
           top_m: top - base,
-          roof: ringRoof,
-          ridge_bearing_deg: ringRidge,
+          roof,
+          ridge_bearing_deg: ridge,
+          house: p.house,
+          front_bearing_deg: p["frame.front_bearing_deg"],
         });
         if (!model.vertices.length) continue;
         const eaveM = (eave ?? top) - base;
-        const roofOf = { form: model.fellBack ? ("flat" as const) : ringRoof, ridge_bearing_deg: ringRidge };
         const foundation = ctx.settings["estimate.foundation_m"];
         const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0);
         const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1);

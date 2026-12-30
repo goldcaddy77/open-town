@@ -259,24 +259,29 @@ test("a window on a bay gets no shutters and no issue, and a bayed window is no 
 test("shutters run past an extra footprint point on a straight wall and stop at a real jog", () => {
   const withRing = (ring: V2[], parts: unknown[]) =>
     buildHouse({ ring, bearing_deg: 0, frames, wall_height_m: 5, house: house(parts) })!;
-  const plain = withRing(RING, [win("w", 2.8, { shutters: true })]);
-  const split = withRing(
-    [RING[0]!, RING[1]!, RING[2]!, [9, 8], RING[3]!],
-    [win("w", 2.8, { shutters: true })],
-  );
+  // The window spans u 2.8 to 3.8 (x 9.2 to 8.2); its east shutter reaches toward x 9.5, 0.3 m from the trim.
+  const shuttered = [win("w", 2.8, { shutters: true })];
+  const east = (b: ReturnType<typeof withRing>) => Math.max(...b.mesh.pos.filter((_, i) => i % 3 === 0));
+  const plain = withRing(RING, shuttered);
+  // A point on the straight wall, under that shutter, changes nothing.
+  const split = withRing([RING[0]!, RING[1]!, RING[2]!, [9.4, 8], RING[3]!], shuttered);
   expect(split.issues).toEqual(plain.issues);
   expect(split.mesh.pos.length).toBe(plain.mesh.pos.length);
-  // A real 0.3 m jog at x 9 ends the shutter there.
+  expect(east(split)).toBeCloseTo(east(plain), 6);
+  // A real 0.3 m jog at x 9.5 ends the shutter there, and the window itself is still drawn.
   const jog = withRing(
     [
       [0, 0],
       [12, 0],
       [12, 8],
-      [9, 8],
-      [9, 8.3],
+      [9.5, 8],
+      [9.5, 8.3],
       [0, 8.3],
     ],
-    [win("w", 2.8, { shutters: true })],
+    shuttered,
   );
-  expect(jog.mesh.pos.length).toBeLessThan(plain.mesh.pos.length);
+  expect(jog.issues).toEqual([]);
+  expect(jog.mesh.pos.length).toBeGreaterThan(0);
+  expect(east(plain)).toBeGreaterThan(9.5);
+  expect(east(jog)).toBeLessThanOrEqual(9.5 + 1e-6);
 });
