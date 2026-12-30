@@ -81,6 +81,13 @@ export const HouseQuality = z.object({
 });
 export type HouseQuality = z.infer<typeof HouseQuality>;
 
+/** Front walks the release carries, and how many of them end with no published street within reach of the sidewalk. */
+export const StreetQuality = z.object({
+  walks: z.number().int().min(0),
+  without_street: z.number().int().min(0),
+});
+export type StreetQuality = z.infer<typeof StreetQuality>;
+
 export const ReleaseManifest = z.object({
   schema: z.literal(RELEASE_SCHEMA),
   town: z.object({ id: z.string(), slug: z.string(), name: z.string() }),
@@ -96,7 +103,7 @@ export const ReleaseManifest = z.object({
   attribution: z.array(Attribution),
   packs: z.array(z.object({ name: z.string(), version: z.string(), precedence: z.number() })),
   /** The quality report: how much of what the release draws is described house by house. */
-  quality: z.object({ house: HouseQuality }).optional(),
+  quality: z.object({ house: HouseQuality, street: StreetQuality.optional() }).optional(),
 });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 
