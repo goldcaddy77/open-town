@@ -499,3 +499,47 @@ test("a wire never ends on a planting bed, a second leaf colour, a mailbox or a 
   for (const f of ["bed", "leaf2", "metal", "utility"]) expect(isBuildingFinish(f, {})).toBe(false);
   for (const f of ["wall", "trim", "door2", "garage2", "chimney"]) expect(isBuildingFinish(f, {})).toBe(true);
 });
+
+test("a wire to a house with a wall in its yard and a pent roof over its garage ends up on the house", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { compileModel } = await import("../../engine/src/compiler/model");
+  const { isBuildingFinish } = await import("../src/publish/model-tris");
+  const { endOnModel } = await import("../src/estimators/wires");
+  const load = (f: string) =>
+    JSON.parse(readFileSync(`${import.meta.dir}/../../tests/fixtures/houses/${f}`, "utf8"));
+  const model = compileModel(load("plan-raised-cottage.json"), load("desc-raised-cottage.json"), {
+    at: [0, 0],
+    front_bearing_deg: 0,
+    method: "derived",
+  });
+  const tris = modelOnGround(
+    await modelTriangles(model.glb, (f) => isBuildingFinish(f, model.finishes)),
+    [0, 0],
+    0,
+  );
+  for (const pole of [
+    [-5.6, 12],
+    [0, 14],
+    [5, 16],
+  ] as [number, number][])
+    for (const h of [3.9, 4.5, 5.7]) {
+      const end = endOnModel(tris, pole, h)!;
+      expect(end.h_m).toBeGreaterThanOrEqual(2.5);
+      // The front wall stands at 3.5: the porch reaches 1.65 past it, the yard wall 5.5.
+      expect(end.at[1]).toBeLessThan(5.6);
+    }
+});
+
+test("a wire to a building lower than a wire hangs still ends on its wall", async () => {
+  const { endOnModel } = await import("../src/estimators/wires");
+  const shed: [number, number, number][][] = [
+    [
+      [-2, 0, 0],
+      [2, 0, 0],
+      [2, 0, 2],
+    ],
+  ];
+  const end = endOnModel(shed as never, [0, 10], 5)!;
+  expect(end.h_m).toBeGreaterThan(0.5);
+  expect(end.h_m).toBeLessThanOrEqual(2);
+});

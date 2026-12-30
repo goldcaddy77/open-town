@@ -88,6 +88,9 @@ drawn. Neither the plan nor the description reaches the release.
 A house with two pitched roofs can go over the far tier's 600 triangles. That limit is for tier files (`packHouse`);
 a finished model from a pack has only the near version, so it is not held to it.
 
+A plan that uses none of the newer values compiles to the same bytes as before they were added, but for a shrub under
+half a metre, now a low tuft, and the manifest beside the tier files, which lists every finish there is.
+
 ## Seen, packed, drawn
 
 - The packer keeps only what a walker can see (`vis.ts`): each tier's triangles are drawn into a depth buffer from

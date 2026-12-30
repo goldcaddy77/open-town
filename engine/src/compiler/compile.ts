@@ -555,7 +555,7 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
                 doorType: "garage-sectional" as const,
                 handle: false,
               }
-            : { segments: doorSegments(o.panels, o.glass, o.grid?.cols) }),
+            : { segments: doorSegments(o.panels, o.glass, o.grid) }),
           slots: paint({
             panel: o.kind === "door" ? o.finish : "garage",
             frame: "trim",
@@ -589,28 +589,30 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
 }
 
 /** A door leaf: flush, or `panels` raised panels (two rows once there are more than two). */
-function doorSegments(panels: number, glass: "none" | "top" | "half" | "full" = "none", lights = 3) {
-  if (glass === "top")
-    return [
-      { type: "glass" as const, heightRatio: 1, columnRatios: Array.from({ length: lights }, () => 1) },
-      {
-        type: "panel" as const,
-        heightRatio: 3.5,
-        columnRatios: Array.from({ length: Math.min(3, Math.max(1, panels)) }, () => 1),
-        panelDepth: panels ? 0.02 : 0,
-      },
-    ];
-  if (glass === "full") return [{ type: "glass" as const, heightRatio: 1 }];
-  if (glass === "half")
-    return [
-      { type: "glass" as const, heightRatio: 1 },
-      {
-        type: "panel" as const,
-        heightRatio: 1,
-        columnRatios: Array.from({ length: Math.min(2, Math.max(1, panels)) }, () => 1),
-        panelDepth: panels ? 0.02 : 0,
-      },
-    ];
+function doorSegments(
+  panels: number,
+  glass: "none" | "top" | "half" | "full" = "none",
+  grid: { cols: number; rows: number } | undefined = undefined,
+) {
+  const { cols: lights, rows: lightRows } = grid ?? { cols: glass === "top" ? 3 : 1, rows: 1 };
+  const panes = Array.from({ length: lightRows }, () => ({
+    type: "glass" as const,
+    heightRatio: 1 / lightRows,
+    columnRatios: Array.from({ length: lights }, () => 1),
+  }));
+  /** The panels under the glass: one row, or two when there are more than `most`. */
+  const under = (height: number, most: number) => {
+    const rows = panels <= most ? 1 : 2;
+    return Array.from({ length: rows }, () => ({
+      type: "panel" as const,
+      heightRatio: height / rows,
+      columnRatios: Array.from({ length: Math.max(1, Math.ceil(panels / rows)) }, () => 1),
+      panelDepth: panels ? 0.02 : 0,
+    }));
+  };
+  if (glass === "top") return [...panes, ...under(3.5, 3)];
+  if (glass === "full") return panes;
+  if (glass === "half") return [...panes, ...under(1, 2)];
   if (panels === 0) return [{ type: "panel" as const, heightRatio: 1, panelDepth: 0 }];
   const rows = panels <= 2 ? 1 : 2;
   const cols = Math.ceil(panels / rows);
@@ -817,17 +819,27 @@ function trims(plan: Plan, d: Description, ground: string, add: Add) {
         blk.roof.kind === "hip" ? SIDES : blk.roof.ridge === "x" ? SIDES.slice(0, 2) : SIDES.slice(2);
       for (const side of eaves) {
         const w = wallOf(blk, side);
-        add(
-          box(
-            `block_${b}_gutter_${side}`,
-            ground,
-            at(w, w.len / 2, y, over + 0.06),
-            [w.len + over * 2, 0.12, 0.12],
-            "trim",
-            turnAlong(w.t),
-          ),
-          partOf("gutter", blk.id),
-        );
+        // The eave stops where a cross gable comes through it, and so does its gutter.
+        const gaps = plan.cross_gables
+          .filter((g) => g.block === blk.id && g.side === side)
+          .map((g) => [g.at * w.len - g.w / 2 - over, g.at * w.len + g.w / 2 + over] as const)
+          .sort((p, q) => p[0] - q[0]);
+        let from = -over;
+        for (const [i, [stop, next]] of [...gaps, [w.len + over, w.len + over] as const].entries()) {
+          if (stop - from > 0.2)
+            add(
+              box(
+                `block_${b}_gutter_${side}_${i}`,
+                ground,
+                at(w, (from + stop) / 2, y, over + 0.06),
+                [stop - from, 0.12, 0.12],
+                "trim",
+                turnAlong(w.t),
+              ),
+              partOf("gutter", blk.id),
+            );
+          from = Math.max(from, next);
+        }
       }
     }
   }
@@ -842,6 +854,23 @@ const FIXTURES = {
 } as const;
 const fixtureFinish = (f: Plan["fixtures"][number]): FinishName => FIXTURES[f.kind].finish ?? f.paint;
 
+/** The top of a garage's wall above the ground (0: it is all under it), and how far its face stands out from the house's. */
+const garageRise = (g: Plan["garages"][number]) =>
+  Math.max(0, Math.max(...(g.doors.length ? g.doors : [g]).map((x) => x.h)) + 0.15 - g.drop_m);
+const GARAGE_FACE = 0.18;
+
+/** How far out a wall's face stands at `s` along it and `y` up: a garage's wall that rises stands before the house's. */
+function faceAt(plan: Plan, block: string, side: Side, len: number, s: number, y: number, half: number) {
+  const on = plan.garages.some(
+    (g) =>
+      g.block === block &&
+      g.side === side &&
+      y < garageRise(g) &&
+      Math.abs(s - g.at * len) < g.w / 2 + GARAGE_MARGIN + half,
+  );
+  return on ? GARAGE_FACE : 0;
+}
+
 /** A lamp, a vent, a mailbox or a meter on a wall, or an air conditioner on the ground by it. */
 function fixture(f: Plan["fixtures"][number], plan: Plan, add: Add, ground: string) {
   const blk = plan.blocks.find((x) => x.id === f.block)!;
@@ -849,7 +878,9 @@ function fixture(f: Plan["fixtures"][number], plan: Plan, add: Add, ground: stri
   const { depth } = FIXTURES[f.kind];
   if (f.kind === "ac" && Math.abs(f.y - f.h / 2) > 0.3)
     throw new Error(`${f.id}: an air conditioner stands on the ground, so its y is half its height`);
-  const p = at(w, f.at * w.len, f.y - f.h / 2, depth / 2 + (f.kind === "ac" ? 0.2 : 0));
+  const s = f.at * w.len;
+  const face = faceAt(plan, f.block, f.side, w.len, s, f.y - f.h / 2, f.w / 2);
+  const p = at(w, s, f.y - f.h / 2, face + depth / 2 + (f.kind === "ac" ? 0.2 : 0));
   add(
     box(`block_${sanitize(f.id)}`, ground, p, [f.w, f.h, depth], fixtureFinish(f), turnAlong(w.t)),
     partOf(f.kind, f.id, NEAR),
@@ -1017,9 +1048,8 @@ function garage(
           finish: "garage" as const,
         },
       ];
-  const tall = Math.max(...doors.map((x) => x.h));
   // A door stands under the ground, or rises above it through the foundation, but never into the first floor.
-  const above = Math.max(0, tall + 0.15 - g.drop_m);
+  const above = garageRise(g);
   if (above > 0 && above > d.floor_m)
     throw new Error(`${g.id}: the door is taller than the cut under the house and its first floor allow`);
   const across = [...doors].sort((a, b) => a.s - b.s);
@@ -1190,18 +1220,24 @@ function porch(
   const postOff = q.depth - 0.05;
   const midS = (q.from + q.to) / 2;
   const gapS = Math.min(0.6, ((q.to - q.from) * w.len) / 4) / w.len;
+  // Where the entry is on the outer edge, and half its width: none when the steps come up at an end.
+  const doorS = q.entry ? q.from + (q.to - q.from) * q.entry.at : midS;
+  const onEdge = !q.entry || q.entry.edge === "out";
   // Corner posts stand on the railing corners. The entry gets one post on each side of it, so the porch reads
   // the same left and right of the door; an inner post that would land in or beside that pair is left out.
-  const frame = gapS + post / w.len;
+  const frame = (q.entry ? q.entry.w / 2 / w.len : gapS) + post / w.len;
   const stops: number[] = [];
   let framed = false;
   for (let i = 0; i < q.posts; i++) {
     const s = q.from + ((q.to - q.from) * i) / (q.posts - 1);
     const inner = i > 0 && i < q.posts - 1;
-    if (inner && Math.abs(s - midS) < frame + post / w.len) {
+    if (inner && onEdge && Math.abs(s - doorS) < frame + post / w.len) {
       if (framed) continue;
       framed = true;
-      stops.push(midS - frame, midS + frame);
+      // An entry by a corner has the corner's own post on that side.
+      const clear = (x: number) =>
+        !q.entry || (x > q.from + (post * 2) / w.len && x < q.to - (post * 2) / w.len);
+      stops.push(...[doorS - frame, doorS + frame].filter(clear));
     } else if (i === 0) stops.push(s + post / 2 / w.len);
     else if (i === q.posts - 1) stops.push(s - post / 2 / w.len);
     else stops.push(s);
@@ -1327,7 +1363,7 @@ function porch(
     all.splice(i, 1, [s, 0.05, s, mid - way.w / 2], [s, mid + way.w / 2, s, edge]);
   }
   // An opening that reaches a corner leaves no railing on that side of it.
-  const runs = all.filter(([sa, oa, sb, ob]) => (sb - sa) * w.len > 0.12 || ob - oa > 0.12);
+  const runs = q.entry ? all.filter(([sa, oa, sb, ob]) => (sb - sa) * w.len > 0.12 || ob - oa > 0.12) : all;
   runs.forEach(([sa, oa, sb, ob], i) => {
     const pa = at(w, sa * w.len, 0, oa);
     const pb = at(w, sb * w.len, 0, ob);
@@ -1450,7 +1486,7 @@ function wallWindow(x: Plan["wall_windows"][number], plan: Plan, d: Description,
   const id = sanitize(x.id);
   const turn = turnAlong(w.t);
   // Clear of the foundation, which stands a little in front of the wall.
-  const off = x.y < d.floor_m ? 0.05 : 0.02;
+  const off = faceAt(plan, x.block, x.side, w.len, c, x.y, x.w / 2) + (x.y < d.floor_m ? 0.05 : 0.02);
   add(
     box(`block_${id}_frame`, ground, at(w, c, x.y, off), [x.w, x.h, 0.05], "trim", turn),
     partOf("wall_window_frame", x.id, MIDDLE),

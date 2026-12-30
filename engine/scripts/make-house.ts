@@ -12,7 +12,12 @@ import { z } from "zod";
 import { compileModel } from "../src/compiler/model";
 import { Description, Plan, readDescription, readPlan } from "../src/compiler/plan";
 
-const args = process.argv.slice(2);
+// `--method=M` and `--method M` are the same.
+const args = process.argv
+  .slice(2)
+  .flatMap((a) => (a.startsWith("--method=") ? ["--method", a.slice(9)] : [a]));
+const odd = args.find((a) => a.startsWith("--") && !["--method", "--schema", "--formats"].includes(a));
+if (odd) throw new Error(`no option ${odd}`);
 if (args[0] === "--formats") {
   // The source and not the JSON Schema: the schema loses every comment, and with them what a corner or a fraction is.
   console.log(readFileSync(join(import.meta.dir, "../src/compiler/plan.ts"), "utf8"));

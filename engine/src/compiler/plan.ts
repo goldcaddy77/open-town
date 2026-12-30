@@ -34,7 +34,7 @@ const Opening = z
     h: pos,
     /** Height of the bottom edge above the storey floor. */
     sill: m.min(0).default(0),
-    /** A window's panes: columns and rows of lights. A door with `top` glass takes its columns (three when not given). */
+    /** A window's panes, or those of the glass in a door: columns and rows of lights. `top` glass has three by default. */
     grid: z
       .object({ cols: z.number().int().min(1).max(6), rows: z.number().int().min(1).max(6) })
       .strict()
@@ -47,7 +47,7 @@ const Opening = z
     shutter_w: pos.max(1.5).optional(),
     /** Windows side by side in one frame with a post between them (2: a twin). `w` and `grid` are of them all. */
     units: z.number().int().min(1).max(4).default(1),
-    /** Raised panels in a door's leaf (0: a flush leaf). */
+    /** Raised panels in a door's leaf (0: a flush leaf). A leaf that is all glass (`full`) shows none. */
     panels: z.number().int().min(0).max(6).default(0),
     /** A door's paint: two homes in one building may have doors of different colours. */
     finish: z.enum(["door", "door2"]).default("door"),
@@ -61,8 +61,10 @@ const Opening = z
         code: "custom",
         message: `${o.id}: only a door has a second paint or glass in its leaf`,
       });
-    if (o.kind !== "window" && (o.units > 1 || o.shutter_w !== undefined))
+    if (o.kind !== "window" && (o.units > 1 || o.shutter_w !== undefined || o.shutters !== "none"))
       ctx.addIssue({ code: "custom", message: `${o.id}: only a window has units or shutters` });
+    else if (o.shutter_w !== undefined && o.shutters === "none")
+      ctx.addIssue({ code: "custom", message: `${o.id}: a shutter's width and no shutters` });
     if (o.units > 1 && o.grid && o.grid.cols % o.units)
       ctx.addIssue({
         code: "custom",
@@ -176,7 +178,10 @@ const Fixture = z
     /** A vent's paint. */
     paint: z.enum(["shutter", "trim"]).default("shutter"),
   })
-  .strict();
+  .strict()
+  .refine((f) => f.kind === "vent" || f.paint === "shutter", {
+    error: (i) => `${(i.input as { id: string }).id}: only a vent has a paint`,
+  });
 
 /** Steps up to a door: `treads` boxes rising to `rise` metres, `out` metres deep in all, with an optional rail. */
 const Steps = z
@@ -290,7 +295,10 @@ const Garage = z
     walls: z.enum(["stone", "block"]).default("stone"),
     /** What the wall round the doors is made of. Not given: the house's base, or block. `foundation` is smooth. */
     face: z.enum(["wall", "wall2", "stone", "block", "foundation"]).optional(),
-    /** Several doors on one drive, each placed across the garage's width `w` from the left. None: one door, `w` by `h`. */
+    /**
+     * Several doors on one drive, each placed across the garage's width `w` from the left. None: one door, `w` by `h`.
+     * With doors, each says its own `h`, `panels` and `lights`, and the garage's `h` is not used.
+     */
     doors: z
       .array(
         z
@@ -309,7 +317,11 @@ const Garage = z
       .max(4)
       .default([]),
   })
-  .strict();
+  .strict()
+  .refine((g) => !g.doors.length || (g.lights === 0 && g.panels === 4), {
+    error: (i) =>
+      `${(i.input as { id: string }).id}: it lists its doors, so lights and panels are said of each door`,
+  });
 
 const Porch = z
   .object({
@@ -332,7 +344,10 @@ const Porch = z
       .strict()
       .optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) => q.roof !== "flat" || q.rise === 0.7, {
+    error: (i) => `${(i.input as { id: string }).id}: a flat roof does not rise`,
+  });
 
 const Yard = z
   .object({

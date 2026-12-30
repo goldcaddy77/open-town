@@ -250,9 +250,13 @@ export function nearestOnTriangle(t: Tri, p: V3): V3 {
   return at(at(a, vb * den, ab), vc * den, ac);
 }
 
+/** A wire ends no lower than this on a house that has a wall that high, metres. */
+const WIRE_LOW_M = 2.5;
+
 /**
  * The point of a finished model's own wall or eave nearest where the wire would come from: walls (steep
- * triangles) first, any triangle when it has no wall. `from` is the pole (east, north) and the height the old end
+ * triangles) first, any triangle when it has no wall, and a point high enough to hang a wire on before a low one, so
+ * that a wall in the yard or a small roof over a garage door does not take it. `from` is the pole (east, north) and the height the old end
  * had. Null when the model has no triangle.
  */
 export function endOnModel(tris: readonly Tri[], from: Pt, h_m: number): { at: Pt; h_m: number } | null {
@@ -262,18 +266,18 @@ export function endOnModel(tris: readonly Tri[], from: Pt, h_m: number): { at: P
     return len > 1e-9 && Math.abs(n[2]) / len < 0.5;
   });
   const q: V3 = [from[0], from[1], h_m];
-  const nearest = (from: readonly Tri[]) => {
+  const nearest = (from: readonly Tri[], low: number) => {
     let best: { p: V3; d: number } | null = null;
     for (const t of from) {
       const p = nearestOnTriangle(t, q);
       // A wire does not end underground, or on a triangle that has no point.
-      if (!p.every(Number.isFinite) || p[2] < 0.5) continue;
+      if (!p.every(Number.isFinite) || p[2] < low) continue;
       const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
       if (!best || d < best.d) best = { p, d };
     }
     return best;
   };
-  const best = (steep.length ? nearest(steep) : null) ?? nearest(tris);
+  const best = nearest(steep, WIRE_LOW_M) ?? nearest(steep, 0.5) ?? nearest(tris, 0.5);
   return best ? { at: [best.p[0], best.p[1]], h_m: best.p[2] } : null;
 }
 

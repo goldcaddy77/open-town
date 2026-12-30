@@ -24,6 +24,8 @@ export type Shot = z.input<typeof Shot>;
 export async function shootHouse(modelRaw: unknown, shotsRaw: unknown): Promise<Map<string, Uint8Array>> {
   const model = readModelClaim(modelRaw);
   const shots = z.array(Shot).min(1).parse(shotsRaw);
+  const twice = shots.find((s, i) => shots.findIndex((x) => x.name === s.name) !== i);
+  if (twice) throw new Error(`two shots are called ${twice.name}`);
   const built = await Bun.build({
     entrypoints: [join(import.meta.dir, "house-shot-page.ts")],
     target: "browser",

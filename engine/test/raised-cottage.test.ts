@@ -145,3 +145,73 @@ test("what does not fit is refused", () => {
   expect(() => compileHouse(attic, desc())).toThrow(/attic: does not fit/);
   expect(() => compileHouse(plan(), { ...desc(), floor_m: 0.3 })).toThrow();
 });
+
+/** The span of a part's triangles along one axis (0 x, 1 y, 2 z). */
+function span(mesh: ReturnType<typeof compileHouse>["mesh"], source: string, kind: string, axis: number) {
+  const v: number[] = [];
+  for (let t = 0; t < mesh.part.length; t++) {
+    const p = mesh.parts[mesh.part[t]!]!;
+    if (p.source === source && p.kind === kind)
+      for (let k = 0; k < 3; k++) v.push(mesh.pos[t * 9 + k * 3 + axis]!);
+  }
+  return v;
+}
+
+test("a detail that would be left out without a word is refused", () => {
+  const cases: [RegExp, (p: ReturnType<typeof plan>) => void][] = [
+    [/garage: it lists its doors/, (p) => (p.garages[0].lights = 4)],
+    [/garage: it lists its doors/, (p) => (p.garages[0].panels = 6)],
+    [/w-left: a shutter's width and no shutters/, (p) => (p.openings[2].shutter_w = 0.3)],
+    [/door-back: only a window has units or shutters/, (p) => (p.openings[4].shutters = "panel")],
+    [/mailbox: only a vent has a paint/, (p) => (p.fixtures[0].paint = "trim")],
+    [/porch-front: a flat roof does not rise/, (p) => (p.porches[0].roof = "flat")],
+  ];
+  for (const [says, change] of cases) {
+    const p = plan();
+    change(p);
+    expect(() => compileHouse(p, desc())).toThrow(says);
+  }
+});
+
+test("the glass in a door is drawn with the panes it is given, over all of its panels", () => {
+  const drawn = (door: object, kind: string) => {
+    const p = plan();
+    Object.assign(p.openings[0], door);
+    return span(compileHouse(p, desc()).mesh, "door-front", kind, 0).length;
+  };
+  for (const glass of ["top", "half", "full"])
+    expect(drawn({ glass, grid: { cols: 3, rows: 3 } }, "door.glass")).toBeGreaterThan(
+      drawn({ glass, grid: { cols: 3, rows: 1 } }, "door.glass"),
+    );
+  for (const glass of ["top", "half"])
+    expect(drawn({ glass, panels: 6 }, "door.panel")).toBeGreaterThan(
+      drawn({ glass, panels: 2 }, "door.panel"),
+    );
+});
+
+test("no post stands in a porch's entry, wherever the entry is", () => {
+  const p = plan();
+  Object.assign(p.porches[0], { from: 0, to: 1, posts: 5, entry: { edge: "out", at: 0.25, w: 1.2 } });
+  p.pents = [];
+  const x = span(compileHouse(p, desc()).mesh, "porch-front", "porch_post.body", 0);
+  // The entry's middle stands a quarter of the way along the ten metre front.
+  expect(x.filter((v) => v > -3.1 + 0.01 && v < -1.9 - 0.01)).toEqual([]);
+  // A post stands on each side of it: the wall starts at -5, so the entry runs from -3.1 to -1.9.
+  for (const side of [-3.17, -1.83]) expect(x.some((v) => Math.abs(v - side) < 0.02)).toBe(true);
+  // Nothing frames the porch's middle, where there is no way in: one post stands there.
+  expect(x.filter((v) => Math.abs(v) < 0.08).length).toBeGreaterThan(0);
+});
+
+test("a gutter stops at a cross gable, and what hangs between raised garage doors is not buried", () => {
+  const p = plan();
+  p.cross_gables = [{ id: "bay", block: "main", side: "left", at: 0.5, w: 3, reach: 0.4 }];
+  p.fixtures.push({ id: "lamp", kind: "light", block: "main", side: "front", at: 0.7, y: 0.8 });
+  const { mesh } = compileHouse(p, desc());
+  for (let t = 0; t < mesh.part.length; t++) {
+    if (mesh.parts[mesh.part[t]!]!.kind !== "gutter.body" || mesh.pos[t * 9]! > 0) continue;
+    const z = [2, 5, 8].map((k) => mesh.pos[t * 9 + k]!);
+    expect(Math.min(...z) >= 1.4 || Math.max(...z) <= -1.4).toBe(true);
+  }
+  const wall = Math.max(...span(mesh, "garage", "garage_wall.a", 2));
+  expect(Math.max(...span(mesh, "lamp", "light.body", 2))).toBeGreaterThan(wall + 0.1);
+});
