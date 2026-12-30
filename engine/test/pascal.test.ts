@@ -343,6 +343,10 @@ test("a window with shutters builds, and a hidden roof segment is not drawn", ()
     n.id === "window_1" ? { ...n, shutters: "louvered" } : n,
   ) as PascalNode[];
   expect(box(buildPascal(shutters), "window_1", "shutters").count).toBeGreaterThan(0);
+  // Hidden means gone: no hole is left where it was.
+  const noPane = HOUSE.map((n) => (n.id === "window_1" ? { ...n, visible: false } : n)) as PascalNode[];
+  const without = HOUSE.filter((n) => n.id !== "window_1");
+  expect(box(buildPascal(noPane), "wall_front").count).toBe(box(buildPascal(without), "wall_front").count);
   const bare = HOUSE.map((n) => (n.id === "rseg_1" ? { ...n, visible: false } : n)) as PascalNode[];
   expect(box(buildPascal(bare), "roof_1").count).toBe(0);
 });
@@ -356,7 +360,7 @@ test("a part that would come out wrong is refused, not drawn wrong", () => {
   expect(add({ ...pane, parentId: "level_1" })).toThrow("needs a parentId");
   expect(add({ ...pane, parentId: "wall_front", wallId: "wall_side" })).toThrow("is not its parentId");
   expect(add({ ...pane, parentId: "wall_front", position: [20, 1.5, 0] })).toThrow(
-    "off the end of wall_front",
+    "past the end of wall_front",
   );
   expect(add({ type: "fence-gate", id: "fence-gate_x", parentId: "level_1" })).toThrow("is a fence");
   const wall = { type: "wall", id: "wall_x", parentId: "level_1", start: [0, 9], end: [4, 9] };
@@ -375,6 +379,60 @@ test("a part that would come out wrong is refused, not drawn wrong", () => {
     })) as PascalNode[],
   );
   expect(nameless.parts.map((p) => p.finish)).not.toContain("");
+});
+
+test("an opening has to be on its wall, give or take a hand's width", () => {
+  const on = (wall: object, position: number[], size: object = {}) => {
+    const nodes = [
+      { type: "level", id: "level_1", height: 2.7 },
+      { type: "wall", id: "wall_1", parentId: "level_1", start: [0, 0], end: [6, 0], ...wall },
+      { type: "window", id: "window_1", parentId: "wall_1", position, width: 1.5, height: 1.5, ...size },
+    ];
+    return () => buildPascal(nodes as unknown as PascalNode[]);
+  };
+  expect(on({}, [2, 9, 0])).toThrow("above or below wall_1");
+  expect(on({}, [2, -3, 0])).toThrow("above or below wall_1");
+  expect(on({}, [5.9, 1.5, 0])).toThrow("past the end of wall_1");
+  expect(on({}, [2, 1.5, 5])).toThrow("5 out from wall_1");
+  expect(on({ curveOffset: 1 }, [50, 1.5, 0])).toThrow("past the end of wall_1");
+  expect(on({ height: 5 }, [2, 4, 0])).not.toThrow();
+  expect(on({ curveOffset: 1 }, [6.0 - 0.75, 1.5, 0])).not.toThrow();
+  // A wall that is all window has nothing left to draw, and the window still comes out.
+  const all = on({ end: [2, 0] }, [1, 1.35, 0], { width: 2, height: 2.7 })();
+  expect(box(all, "window_1").count).toBeGreaterThan(0);
+});
+
+test("an unpainted surface is null even where Pascal has a colour of its own", () => {
+  const polygon = [[0, 0], [4, 0], [4, 4], [0, 4]]; // biome-ignore format: a square
+  const nodes = [
+    { type: "level", id: "level_1" },
+    { type: "slab", id: "slab_1", parentId: "level_1", polygon },
+    { type: "ceiling", id: "ceiling_1", parentId: "level_1", polygon },
+  ];
+  const { parts } = buildPascal(nodes as unknown as PascalNode[]);
+  expect(parts.length).toBeGreaterThan(1);
+  expect(parts.filter((p) => p.finish !== null)).toEqual([]);
+});
+
+test("two nodes that disagree about who stands where are refused", () => {
+  const change =
+    (id: string, to: object, ...more: object[]) =>
+    () =>
+      buildPascal([...HOUSE.map((n) => (n.id === id ? { ...n, ...to } : n)), ...more] as PascalNode[]);
+  expect(change("wall_side", { children: ["window_1"] })).toThrow("wall_side: it lists window_1");
+  const stair = { type: "stair", id: "stair_1", parentId: "level_1", stairType: "curved" };
+  const flight = { type: "stair-segment", id: "sseg_1", parentId: "stair_1" };
+  expect(change("", {}, stair, flight)).toThrow("a curved stair has no segments");
+  const other = { type: "roof-segment", id: "rseg_2", parentId: "roof_1", position: [20, 0, 0] };
+  const gutter = { type: "gutter", id: "gutter_1", parentId: "rseg_1", outlets: [{ id: "o1", offset: 0 }] };
+  const links = [{ port: "top", mode: "linked", target: "gutter_1", targetPort: "outlet:o1" }];
+  const spout = { type: "downspout", id: "downspout_1", parentId: "rseg_2", links };
+  expect(change("", {}, other, gutter, spout)).toThrow("its gutter gutter_1 is not on rseg_2");
+  // A segment with a finish of its own is drawn apart, so its slots count.
+  const own = { fasciaMaterialPreset: "scene:trim", slots: { top: "scene:tile" } };
+  const t = change("rseg_1", own)();
+  expect(t.parts.find((p) => p.node === "rseg_1" && p.slot === "top")?.finish).toBe("tile");
+  expect(change("rseg_1", { slots: { "glazing-glass": "scene:glass" } })).toThrow("does nothing here");
 });
 
 test("the copy holds no React, no editor store, no pictures and no models", () => {

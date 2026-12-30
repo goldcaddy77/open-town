@@ -40,7 +40,8 @@ const { pos, out, part, parts } = buildPascal([
   `<segment id>:treads` and `<segment id>:body`; paint those with `treads` and `body` on the stair or segment.
 - Trees and hedges are drawn full. Pass `{ plants: "far" }` for the light version.
 - What cannot be drawn as asked throws, naming the node: a kind with no part code, an unknown field, a
-  missing or wrong parent, a repeated id, an opening off the end of its wall, a part with nothing to draw.
+  missing or wrong parent, a repeated id, an opening that misses its wall, a part with nothing to draw.
+- `visible: false` leaves a node out as if it were not there: a hidden window leaves no hole.
 - Shutters go on the wall's `a` face unless the window says `side: "back"`.
 - Pascal does not lift things onto a raised slab: a column on a slab needs the slab's height in its `position`.
 

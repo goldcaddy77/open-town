@@ -23,7 +23,7 @@ import { ColumnNode } from "../../pascal/core/schema/nodes/column";
 import { CupolaNode } from "../../pascal/core/schema/nodes/cupola";
 import { DoorNode } from "../../pascal/core/schema/nodes/door";
 import { DormerNode } from "../../pascal/core/schema/nodes/dormer";
-import { DownspoutNode } from "../../pascal/core/schema/nodes/downspout";
+import { DownspoutNode, downspoutMount } from "../../pascal/core/schema/nodes/downspout";
 import { FenceNode } from "../../pascal/core/schema/nodes/fence";
 import { FenceGateNode, FenceOpeningNode } from "../../pascal/core/schema/nodes/fence-feature";
 import { GutterNode } from "../../pascal/core/schema/nodes/gutter";
@@ -31,7 +31,7 @@ import { HedgeNode } from "../../pascal/core/schema/nodes/hedge";
 import { LevelNode } from "../../pascal/core/schema/nodes/level";
 import { RockNode } from "../../pascal/core/schema/nodes/rock";
 import { RoofNode } from "../../pascal/core/schema/nodes/roof";
-import { drawsApartFromRoof } from "../../pascal/core/schema/nodes/roof-glazing";
+import { drawsApartFromRoof, isGlazedRoofSegment } from "../../pascal/core/schema/nodes/roof-glazing";
 import { RoofSegmentNode } from "../../pascal/core/schema/nodes/roof-segment";
 import { SiteNode } from "../../pascal/core/schema/nodes/site";
 import { SkylightNode } from "../../pascal/core/schema/nodes/skylight";
@@ -44,6 +44,8 @@ import { WallNode } from "../../pascal/core/schema/nodes/wall";
 import { WindowNode } from "../../pascal/core/schema/nodes/window";
 import { ZoneNode } from "../../pascal/core/schema/nodes/zone";
 import type { AnyNode } from "../../pascal/core/schema/types";
+import { getWallTopRange } from "../../pascal/core/services/storey";
+import { getWallCurveLength } from "../../pascal/core/systems/wall/wall-curve";
 import { createBuiltinGeometryBuilder } from "../../pascal/nodes/geometry";
 import {
   buildPlainHedgeGeometry,
@@ -222,6 +224,19 @@ function dropped(raw: unknown, read: unknown, path = ""): string | null {
   return null;
 }
 
+/** Paint on a roof segment is lost unless Pascal draws that segment apart from its roof. */
+function checkSlots(raw: PascalNode, node: AnyNode): void {
+  if (node.type !== "roof-segment") return;
+  const glazed = isGlazedRoofSegment(node);
+  if (!glazed && drawsApartFromRoof(node) && !Object.keys(raw.slots ?? {}).some(isGlazing)) return;
+  const lost = Object.keys(raw.slots ?? {}).find((slot) => !(glazed && isGlazing(slot)));
+  if (lost)
+    throw new Error(
+      `${raw.id}: slot ${lost} does nothing here; paint its roof, or set the segment's own ...MaterialPreset`,
+    );
+}
+const isGlazing = (slot: string) => (GLAZED_ROOF_SLOTS as readonly string[]).includes(slot);
+
 /** Check every node, fill Pascal's defaults, and list each child on its parent. */
 function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
   const kindOf = new Map<string, string>();
@@ -244,15 +259,7 @@ function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
     if (!read.success) throw new Error(`${raw.id}: ${problems(read.error)}`);
     const lost = dropped(raw, read.data);
     if (lost) throw new Error(`${raw.id}: a ${raw.type} has no field ${lost}`);
-    if (raw.type === "roof-segment") {
-      const slot = Object.keys(raw.slots ?? {}).find(
-        (k) => !(GLAZED_ROOF_SLOTS as readonly string[]).includes(k),
-      );
-      if (slot)
-        throw new Error(
-          `${raw.id}: slot ${slot} does nothing here; paint its roof, or set the segment's own ...MaterialPreset`,
-        );
-    }
+    checkSlots(raw, read.data as AnyNode);
     nodes[raw.id] = read.data as AnyNode;
   }
   for (const node of Object.values(nodes)) {
@@ -261,27 +268,55 @@ function readNodes(input: readonly PascalNode[]): Record<string, AnyNode> {
     parent.children ??= [];
     if (!parent.children.includes(node.id)) parent.children.push(node.id);
   }
-  for (const node of Object.values(nodes)) checkOnWall(node, nodes);
+  for (const node of Object.values(nodes)) {
+    for (const child of (node as { children?: string[] }).children ?? [])
+      if (nodes[child] && nodes[child].parentId !== node.id)
+        throw new Error(`${node.id}: it lists ${child}, whose parentId is ${nodes[child].parentId}`);
+    checkOnWall(node, nodes);
+    const stair = nodes[node.parentId ?? ""] as StairNode | undefined;
+    if (node.type === "stair-segment" && stair && stair.stairType !== "straight")
+      throw new Error(`${node.id}: a ${stair.stairType} stair has no segments`);
+    const gutter = node.type === "downspout" ? downspoutMount(node).gutterId : undefined;
+    if (gutter && nodes[gutter]?.parentId !== node.parentId)
+      throw new Error(`${node.id}: its gutter ${gutter} is not on ${node.parentId}`);
+  }
   return nodes;
 }
 
-/** Pascal draws an opening past the end of its wall in mid-air. */
+/** How far an opening may overhang its wall, in metres: the slack in a measured house, not a mistake. */
+const OVERHANG = 0.15;
+
+/** Pascal draws an opening that misses its wall in mid-air. */
 function checkOnWall(node: AnyNode, nodes: Record<string, AnyNode>): void {
   if (node.type !== "window" && node.type !== "door") return;
+  const { position, width, height } = node as WindowNode | DoorNode;
   const wall = nodes[node.parentId ?? ""] as WallNode | undefined;
-  if (wall?.type !== "wall" || wall.curveOffset) return;
-  const length = Math.hypot(wall.end[0] - wall.start[0], wall.end[1] - wall.start[1]);
-  if (node.position[0] < 0 || node.position[0] > length)
-    throw new Error(
-      `${node.id}: its centre is off the end of ${wall.id}, which is ${length.toFixed(2)} long`,
-    );
+  if (wall?.type !== "wall") return;
+  const [x, y, z] = position;
+  const length = getWallCurveLength(wall);
+  const top = getWallTopRange(wall, wall.parentId ?? "", nodes, 0).high;
+  const off =
+    x - width / 2 < -OVERHANG || x + width / 2 > length + OVERHANG
+      ? `past the end of ${wall.id}, which is ${length.toFixed(2)} long`
+      : y - height / 2 < -OVERHANG || y + height / 2 > top + OVERHANG
+        ? `above or below ${wall.id}, which is ${top.toFixed(2)} high`
+        : Math.abs(z) > 0.5
+          ? `${Math.abs(z)} out from ${wall.id}`
+          : null;
+  if (off) throw new Error(`${node.id}: this ${node.type} is ${off}`);
 }
 
-/** Nothing to draw is right for a bare opening, and for a roof or stair whose pieces draw themselves or are hidden. */
+/** Nothing to draw is right for a bare opening, a wall that is all opening, and a roof or stair whose pieces draw themselves or are hidden. */
 function mayBeEmpty(node: AnyNode, nodes: Record<string, AnyNode>): boolean {
   if (node.type === "fence-opening") return true;
   if (node.type === "window" || node.type === "door")
     return (node as WindowNode | DoorNode).openingKind === "opening";
+  // An opening as big as its wall leaves none of it.
+  if (node.type === "wall")
+    return (
+      getWallCurveLength(node as WallNode) > 0 &&
+      Object.values(nodes).some((n) => n.parentId === node.id && (n.type === "window" || n.type === "door"))
+    );
   if (node.type !== "roof" && node.type !== "stair") return false;
   const pieces = Object.values(nodes).filter(
     (n) => n.parentId === node.id && n.type === `${node.type}-segment`,
@@ -311,9 +346,12 @@ export function buildPascal(
 ): PascalTriangles {
   const nodes = readNodes(input);
   const painted = new Map(input.map((n) => [n.id, n.slots]));
-  // Pascal joins a roof's hidden segments into its shell all the same, so they are taken out first.
+  // Pascal still cuts the hole for a hidden window or skylight, and still joins a hidden segment to its
+  // roof, so those are taken out first. A stair leaves out its own hidden segments.
   const shown = Object.fromEntries(
-    Object.entries(nodes).filter(([, n]) => n.type !== "roof-segment" || !hidden(n, nodes)),
+    Object.entries(nodes).filter(
+      ([, n]) => n.type === "stair-segment" || !STANDS_ON[n.type] || !hidden(n, nodes),
+    ),
   );
   const build = createBuiltinGeometryBuilder(shown);
   const place = placer(nodes);
@@ -364,7 +402,7 @@ export function buildPascal(
           finishName(painted.get(node.id)?.[p.materialSlot]) ??
           finishName(s?.fallbackRef) ??
           // A roof's heel, the strip between wall and eaves, defaults to the finish of the wall below it.
-          finishName(s?.defaultRef);
+          (p.materialSlot === "heel" ? finishName(s?.defaultRef) : null);
         id = parts.push({ node: node.id, kind: node.type as PascalKind, slot: p.materialSlot, finish }) - 1;
         ids.set(p.materialSlot, id);
       }
