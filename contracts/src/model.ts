@@ -82,10 +82,67 @@ export function bytesOfBase64(text: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+type Vec3 = [number, number, number];
+type Quat = [number, number, number, number];
+export interface Box {
+  lo: Vec3;
+  hi: Vec3;
+}
+export const emptyBox = (): Box => ({
+  lo: [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY],
+  hi: [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY],
+});
+export function growBox({ lo, hi }: Box, p: ArrayLike<number>, at = 0): void {
+  for (const k of [0, 1, 2] as const) {
+    lo[k] = Math.min(lo[k], p[at + k]!);
+    hi[k] = Math.max(hi[k], p[at + k]!);
+  }
+}
+
+/**
+ * False for a mesh in the wrong units or left where it was made: the building it replaces would seem to vanish.
+ * Metres: it comes within 10 of its origin, is 2 wide or more, and stands on the ground at least 2 tall.
+ */
+export function standsLikeAHouse({ lo, hi }: Box): boolean {
+  const near = (k: 0 | 2) => lo[k] <= 10 && hi[k] >= -10 && hi[k] - lo[k] <= 300;
+  const wide = Math.max(hi[0] - lo[0], hi[2] - lo[2]) >= 2;
+  return near(0) && near(2) && wide && lo[1] <= 2 && lo[1] >= -20 && hi[1] >= 2 && hi[1] <= 300;
+}
+export const NOT_A_HOUSE = "the mesh is not a house standing at its own origin, in metres";
+
+/** A glTF node's own matrix, by columns. */
+function matrixOf(n: GlbNode): number[] {
+  if (n.matrix) return n.matrix;
+  const [x, y, z, w]: Quat = n.rotation ?? [0, 0, 0, 1];
+  const [a, b, c]: Vec3 = n.scale ?? [1, 1, 1];
+  // biome-ignore format: one column a line
+  return [
+    (1 - 2 * (y * y + z * z)) * a, 2 * (x * y + z * w) * a, 2 * (x * z - y * w) * a, 0,
+    2 * (x * y - z * w) * b, (1 - 2 * (x * x + z * z)) * b, 2 * (y * z + x * w) * b, 0,
+    2 * (x * z + y * w) * c, 2 * (y * z - x * w) * c, (1 - 2 * (x * x + y * y)) * c, 0,
+    ...(n.translation ?? [0, 0, 0]), 1,
+  ];
+}
+const times = (a: number[], b: number[]) =>
+  Array.from({ length: 16 }, (_, i) =>
+    [0, 1, 2, 3].reduce((s, k) => s + a[k * 4 + (i % 4)]! * b[i - (i % 4) + k]!, 0),
+  );
+/** What a whole number stands for in a normalized accessor, by component type. */
+const NORMALIZED: Record<number, number> = { 5120: 127, 5121: 255, 5122: 32767, 5123: 65535 };
+
+interface GlbNode {
+  mesh?: number;
+  children?: number[];
+  matrix?: number[];
+  translation?: number[];
+  rotation?: Quat;
+  scale?: Vec3;
+}
 interface GlbDoc {
   scene?: number;
   scenes?: { nodes?: number[] }[];
-  nodes?: { mesh?: number; children?: number[] }[];
+  nodes?: GlbNode[];
+  accessors?: { componentType: number; normalized?: boolean; min?: number[]; max?: number[] }[];
   meshes?: { primitives: { material?: number; mode?: number; attributes: Record<string, number> }[] }[];
   materials?: { name?: string }[];
   images?: unknown[];
@@ -115,24 +172,41 @@ export function readModelClaim(raw: unknown): HouseModelClaim {
   if (doc.buffers?.some((b) => b.uri !== undefined)) throw new Error("the mesh points at another file");
   const unread = doc.extensionsRequired?.filter((x) => !GLB_EXTENSIONS.includes(x)) ?? [];
   if (unread.length) throw new Error(`the mesh needs what the page cannot read: ${unread.join(", ")}`);
-  const drawn = new Set<number>();
-  const visit = (nodes: number[] = []) => {
+  const drawn: { mesh: number; matrix: number[] }[] = [];
+  const visit = (nodes: number[] = [], parent = matrixOf({})) => {
     for (const i of nodes) {
       const node = doc.nodes?.[i];
-      if (node?.mesh !== undefined) drawn.add(node.mesh);
-      visit(node?.children);
+      if (!node) throw new Error("the mesh is not a whole GLB file");
+      const matrix = times(parent, matrixOf(node));
+      if (node.mesh !== undefined) drawn.push({ mesh: node.mesh, matrix });
+      visit(node.children, matrix);
     }
   };
   visit(doc.scenes?.[doc.scene ?? 0]?.nodes);
-  const primitives = [...drawn].flatMap((i) => doc.meshes?.[i]?.primitives ?? []);
+  const primitives = drawn.flatMap(({ mesh, matrix }) =>
+    (doc.meshes?.[mesh]?.primitives ?? []).map((p) => ({ ...p, matrix })),
+  );
   if (!primitives.length) throw new Error("the mesh is empty");
+  const box = emptyBox();
   for (const p of primitives) {
     const name = p.material === undefined ? undefined : doc.materials?.[p.material]?.name;
     if (!name || !Object.hasOwn(model.finishes, name))
       throw new Error(`the mesh names no known finish: ${name ?? "none"}`);
     if ((p.mode ?? 4) !== 4 || p.attributes.POSITION === undefined || p.attributes.NORMAL === undefined)
       throw new Error(`the mesh's ${name} is not triangles with positions and normals`);
+    const { min, max, componentType, normalized } = doc.accessors?.[p.attributes.POSITION] ?? {};
+    if (min?.length !== 3 || max?.length !== 3) throw new Error(`the mesh's ${name} does not say its size`);
+    const unit = normalized ? (NORMALIZED[componentType!] ?? 1) : 1;
+    for (let corner = 0; corner < 8; corner++) {
+      const c = [0, 1, 2].map((k) => (corner & (1 << k) ? max : min)[k]! / unit);
+      const m = p.matrix;
+      growBox(
+        box,
+        [0, 1, 2].map((r) => m[r]! * c[0]! + m[4 + r]! * c[1]! + m[8 + r]! * c[2]! + m[12 + r]!),
+      );
+    }
   }
+  if (!standsLikeAHouse(box)) throw new Error(NOT_A_HOUSE);
   if (model.drive?.apron_m && !Object.hasOwn(model.finishes, model.drive.finish))
     throw new Error(`the drive names no known finish: ${model.drive.finish}`);
   return model;

@@ -7,6 +7,8 @@ import {
   type Chunk,
   type ChunkFeature,
   type ChunkIndex,
+  emptyBox,
+  growBox,
   type PackManifest,
   projector,
   RELEASE_SCHEMA,
@@ -120,19 +122,21 @@ export function attributionOf(sources: SourceRow[], forbidden: Set<string>) {
     }));
 }
 
-/** A house model stands on its building: its origin is this near a corner of the outline, metres. */
-const MODEL_REACH_M = 30;
+/** A house model stands on its building: its origin is inside the outline's box or this near it, metres. */
+const MODEL_REACH_M = 10;
 
-/** Metres from a longitude and latitude to the nearest corner of a feature's geometry. */
+/** Metres from a longitude and latitude to the box around a feature's geometry; 0 inside it. */
 function metresToOutline(at: [number, number], geometry: unknown, P: ReturnType<typeof projector>): number {
   const [e, n] = P.toLocal(at[0], at[1], 0);
-  const nearest = (c: unknown): number => {
-    if (!Array.isArray(c)) return Number.POSITIVE_INFINITY;
-    if (typeof c[0] !== "number") return Math.min(Number.POSITIVE_INFINITY, ...c.map(nearest));
-    const p = P.toLocal(c[0], c[1], 0);
-    return Math.hypot(p[0] - e, p[1] - n);
+  const box = emptyBox();
+  const visit = (c: unknown): void => {
+    if (!Array.isArray(c)) return;
+    if (typeof c[0] === "number") growBox(box, P.toLocal(c[0], c[1], 0));
+    else c.forEach(visit);
   };
-  return nearest((geometry as { coordinates?: unknown }).coordinates);
+  visit((geometry as { coordinates?: unknown }).coordinates);
+  const out = (k: 0 | 1, v: number) => Math.max(box.lo[k] - v, v - box.hi[k], 0);
+  return Math.hypot(out(0, e), out(1, n));
 }
 
 export async function publishTown(

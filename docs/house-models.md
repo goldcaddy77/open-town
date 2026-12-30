@@ -19,8 +19,9 @@ pack claim (GLB in base64, place, finishes) --publish--> chunk value + mesh file
 - **Trees** in the mesh that the town's own list may hold are named by place, so the town's copy is not drawn too.
 - **Marks** are the house numbers.
 
-Publishing checks the claim and stops the release, naming the building, when the mesh is not a whole GLB or names a
-finish the claim does not describe. The mesh becomes a file beside the chunks, so the chunk stays small.
+Publishing checks the claim and stops the release, naming the building, when the mesh is not a whole GLB, names a
+finish the claim does not describe, stands more than 10 m off the building's outline, or is not a house: within 10 m
+of its own origin, on the ground, at least 2 m wide and tall. The mesh becomes a file beside the chunks, so the chunk stays small.
 
 In the browser a model replaces the building's shell, doors, walks and described parts. Its outline still stops the
 walker. When a model cannot be loaded or read, the building is drawn from its estimates as before. Houses share one

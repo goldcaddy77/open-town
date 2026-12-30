@@ -103,6 +103,14 @@ describe("house models", () => {
     expect(r.layers.get("buildings")).toHaveLength(1);
   });
 
+  test("a model file that never answers is given up on, and the town opens", async () => {
+    const quiet = (async (url: string) =>
+      url.endsWith("model.json") ? new Promise(() => {}) : town(0)(url)) as unknown as typeof fetch;
+    const r = await loadTown(BASE, "t", null, quiet, [1, 1], nap, 20);
+    expect(r.models.size).toBe(0);
+    expect(r.layers.get("buildings")).toHaveLength(1);
+  });
+
   test("a missing model holds the town back about 3 seconds, one this page cannot draw not at all", async () => {
     const waited: number[] = [];
     const count = async (ms: number) => void waited.push(ms);
