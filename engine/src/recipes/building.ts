@@ -120,6 +120,8 @@ export const building = defineRecipe({
     const owners: number[] = [];
     const solids: Solid[] = [];
     const houses: LevelledHouse[] = [];
+    /** The shell input row of each entry of `houses`. */
+    const houseRows: number[] = [];
     const models: PlacedModel[] = [];
     // Each building stands at the ground under its front door; a foundation reaches down to the ground round it.
     const stand = ctx.baseHeight ?? ctx.groundHeight;
@@ -183,6 +185,7 @@ export const building = defineRecipe({
         const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
         if (built && near && far) {
           const all = [built, near, far] as LevelledHouse["built"];
+          houseRows.push(inputs.length);
           houses.push({
             owner: i,
             lift: fp.y,
@@ -230,6 +233,9 @@ export const building = defineRecipe({
       for (let t = r.start; t < r.end; t++) if (!tiled(row, shells.surfaces[t] as number)) c++;
       return n + c;
     }, 0);
+    // A house's wall and roof triangles are drawn at every level, so the speed page counts them in each.
+    // Counted as drawn, after the walls are cut at each shaded band.
+    const shellOf = new Map<number, number>();
     const tris = {
       position: new Float32Array(count * 9),
       uv: new Float32Array(count * 6),
@@ -267,6 +273,7 @@ export const building = defineRecipe({
       const lift = lifts[row]!;
       const wallPos: number[] = [];
       const roofPos: number[] = [];
+      let drawn = 0;
       for (let t = range.start; t < range.end; t++) {
         const surface = shells.surfaces[t] as number;
         const k = t * TRIANGLE_FLOATS;
@@ -290,12 +297,14 @@ export const building = defineRecipe({
         tris.wall[n] = i * 2;
         owner.push(owners[row]!);
         n++;
+        drawn++;
       }
       const rgb = (c: THREE.Color): [number, number, number] => [c.r, c.g, c.b];
       if (roofPos.length) {
         // Roofs take the sun's light alone, as in the scene book.
         const pos = new Float32Array(roofPos);
         addTiles("asphalt_shingle", pos, shellColours(pos, rgb(look.roof), -Infinity, null), owners[row]!);
+        drawn += pos.length / 9;
       }
       if (wallPos.length && look.pattern) {
         const floor = Math.min(...wallPos.filter((_, q) => q % 3 === 1));
@@ -306,7 +315,12 @@ export const building = defineRecipe({
           ...(eave === null ? [] : [eave - 0.6]),
         ]);
         addTiles(look.pattern, wall, shellColours(wall, rgb(look.wall), floor, eave), owners[row]!);
+        drawn += wall.length / 9;
       }
+      shellOf.set(row, drawn);
+    });
+    houses.forEach((h, k) => {
+      h.shellTriangles = shellOf.get(houseRows[k]!) ?? 0;
     });
     const group = new THREE.Group();
     group.name = "building";

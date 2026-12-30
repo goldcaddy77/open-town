@@ -280,6 +280,102 @@ pictureTest("scene-street.png", async () => {
   return PNG.sync.read(buf);
 });
 
+// The speed page at phone size: every row the ticket added is filled after a walk, and the copy button shows.
+// Timing rows print "measured" under perfstable, and the walk is undone before the picture, so the whole phone screen repeats.
+const PERF_PATH = `/testville?perf=1&perfstable=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`;
+const PERF_ROWS = [
+  "texture memory (MB)",
+  "geometry memory (MB)",
+  "triangles per home, L0",
+  "triangles per home, L1",
+  "triangles per home, L2",
+  "triangles, shadow pass",
+  "first frame shader compile (ms)",
+  "frame rate, middle (fps)",
+  "frame rate, slowest 5% (fps)",
+];
+
+const PHONE_TABLE_TOLERANCE = 1.5;
+
+async function perfTable(): Promise<Page> {
+  const page = await open(PERF_PATH);
+  await page.keyboard.down("w");
+  try {
+    await page.waitForFunction(
+      (rows) => {
+        const p = (
+          window.__opentown?.stats as { perf?: { fpsMiddle: number | null; fpsSlow: number | null } }
+        )?.perf;
+        const text = document.getElementById("perf")!.textContent ?? "";
+        return (
+          !!p &&
+          p.fpsMiddle !== null &&
+          rows.every((r) => text.includes(`${r}:`) && !text.includes(`${r}: not measured`))
+        );
+      },
+      PERF_ROWS,
+      { timeout: 60_000 },
+    );
+  } finally {
+    await page.keyboard.up("w");
+  }
+  // Let the walk come to rest, then put the camera and shadow box back on the opening pose and draw once,
+  // so the street behind the table and every count in it repeat from one run to the next.
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __rest?: string };
+      const now = JSON.stringify(window.__opentownWhere!());
+      const still = w.__rest === now;
+      w.__rest = now;
+      return still;
+    },
+    null,
+    { polling: 400, timeout: 30_000 },
+  );
+  await page.evaluate(() => window.__opentownSettle!());
+  // Settling publishes again: no row may have fallen back to "not measured" since the check above.
+  const text = await page.evaluate(() => document.getElementById("perf")!.textContent ?? "");
+  for (const r of PERF_ROWS) {
+    expect(text).toContain(`${r}:`);
+    expect(text).not.toContain(`${r}: not measured`);
+  }
+  return page;
+}
+
+pictureTest(
+  "testville-perf-phone.png",
+  async () => {
+    const page = await perfTable();
+    const box = page.locator("#perf-box");
+    await expect(box.locator("#perf-copy").isVisible()).resolves.toBe(true);
+    // The whole table fits inside the phone screen, with no row cut off at the side.
+    const fit = await page.evaluate(() => {
+      const pre = document.getElementById("perf")!;
+      const r = document.getElementById("perf-box")!.getBoundingClientRect();
+      return {
+        right: r.right <= innerWidth,
+        bottom: r.bottom <= innerHeight,
+        wide: pre.scrollWidth <= pre.clientWidth,
+        tall: pre.scrollHeight <= pre.clientHeight,
+      };
+    });
+    expect(fit).toEqual({ right: true, bottom: true, wide: true, tall: true });
+    const buf = await page.screenshot();
+    await page.close();
+    return PNG.sync.read(buf);
+  },
+  180_000,
+  // Text is drawn by the machine's own fonts, which differ between the one that makes the picture and the runner.
+  PHONE_TABLE_TOLERANCE,
+);
+
+test("without ?perf=1 nothing is measured and the table stays hidden", async () => {
+  const page = await open("/testville");
+  expect(await page.evaluate(() => document.getElementById("perf-box")!.hidden)).toBe(true);
+  expect(await page.evaluate(() => (window.__opentown?.stats as { perf?: unknown }).perf)).toBeUndefined();
+  await page.close();
+}, 120_000);
+
 test("walking moves along the street and never enters a house", async () => {
   const page = await open("/testville");
   const hold = async (key: string, ms: number) => {

@@ -8,6 +8,7 @@ import {
   type FeatureDefinition,
   type Inspection,
   loadHouse,
+  perfText,
   type ViewerStats,
 } from "@opentown/engine";
 import { openScene } from "./scenes";
@@ -42,6 +43,7 @@ declare global {
     __opentownAim?: () => [number, number, number];
     __opentownInside?: (e: number, n: number) => boolean;
     __opentownLook?: (u: number, pitchDeg: number) => void;
+    __opentownSettle?: () => void;
     __opentownShowcase?: () => number[];
   }
 }
@@ -134,9 +136,6 @@ function showInspection(i: Inspection | null) {
   $("hint").hidden = true;
 }
 
-/** A whole number as it is, anything else to one decimal. */
-const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
-
 /** Compressed KB moved for the resources under `prefix` (of one kind), or undefined where the browser does not say. */
 function transferKb(prefix: string, kind?: string): number | undefined {
   const list = performance
@@ -172,13 +171,34 @@ async function openTown(slug: string) {
   const det = params.get("render") === "1";
   const camera = params.get("camera");
   const hint = $("hint");
+  const perfOn = params.get("perf") === "1";
   const perf = $("perf");
-  perf.hidden = params.get("perf") !== "1";
+  $("perf-box").hidden = !perfOn;
+  // The device's name and pixel ratio travel with the numbers, so a pasted table says what it was measured on.
+  const device = () => ({
+    name: /\(([^)]*)\)/.exec(navigator.userAgent)?.[1] ?? navigator.platform,
+    pixelRatio: devicePixelRatio,
+  });
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  $("perf-copy").addEventListener("click", async (ev) => {
+    const b = ev.currentTarget as HTMLButtonElement;
+    clearTimeout(copiedTimer);
+    try {
+      await navigator.clipboard.writeText(perfText(rows, device()));
+      b.textContent = "Copied";
+    } catch {
+      b.textContent = "Could not copy";
+    }
+    copiedTimer = setTimeout(() => {
+      b.textContent = "Copy numbers";
+    }, 2000);
+  });
   // The table is for a 390 px phone; a long task is any main-thread task over 50 ms after the first frame.
   const phone = innerWidth <= 480;
   let longTasks: number | undefined;
   let rows: BudgetRow[] = [];
   const enrich = (s: ViewerStats) => {
+    const p = s.perf;
     rows = budgetRows(
       {
         transferKb: transferKb(DATA),
@@ -187,14 +207,18 @@ async function openTown(slug: string) {
         triangles: s.triangles,
         firstFrameS: s.buildMs / 1000,
         longTasksOver50: longTasks,
-        fps: s.fps || undefined,
+        shadowTriangles: p?.shadowTriangles ?? undefined,
+        compileMs: p?.compileMs ?? undefined,
+        fpsMiddle: p?.fpsMiddle ?? undefined,
+        fpsSlow: p?.fpsSlow ?? undefined,
+        geometryMb: p?.geometryMb ?? undefined,
+        textureMb: p?.textureMb ?? undefined,
+        textureNote: p?.textureNote ?? undefined,
+        homeTriangles: p?.homeTriangles ?? undefined,
       },
       phone,
     );
-    if (!perf.hidden)
-      perf.textContent = rows
-        .map((r) => `${r.row}: ${r.value === null ? "not measured" : fmt(r.value)} of ${r.limit}`)
-        .join("\n");
+    if (perfOn) perf.textContent = perfText(rows, device(), params.get("perfstable") === "1");
     return { ...s, budget: rows };
   };
   $("inspect")
@@ -205,6 +229,8 @@ async function openTown(slug: string) {
     lighting: params.get("light") === "dark" ? "dark" : "light",
     showcase,
     canvas: $("scene") as HTMLCanvasElement,
+    perf: perfOn,
+    stable: perfOn && params.get("perfstable") === "1",
     dataBase: DATA,
     town: slug,
     area: areaSlug ?? null,
@@ -224,7 +250,7 @@ async function openTown(slug: string) {
     ui: {
       showInspection,
       setHint(text) {
-        hint.hidden = det || !text;
+        hint.hidden = det || perfOn || !text;
         hint.textContent = text ?? "";
       },
     },
@@ -312,6 +338,10 @@ async function openTown(slug: string) {
     viewer.ctx.camera.rotation.x = (pitchDeg * Math.PI) / 180;
     viewer.render();
   };
+  // Back to the pose the page opened in, drawn once with the table published, so a picture repeats after a walk.
+  const startPos = viewer.ctx.camera.position.clone();
+  const startQuat = viewer.ctx.camera.quaternion.clone();
+  window.__opentownSettle = () => viewer.settle(startPos, startQuat);
   window.__opentownCameraY = () => viewer.ctx.camera.position.y;
   window.__opentownAim = () => {
     viewer.ctx.camera.updateMatrixWorld(true);

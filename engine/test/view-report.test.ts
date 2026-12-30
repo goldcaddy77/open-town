@@ -278,7 +278,7 @@ test("nothing is built until the report is asked for, and the frame loop never m
 
   const src = readFileSync(join(import.meta.dir, "../src/viewer.ts"), "utf8");
   const body = (name: string) => {
-    const at = src.indexOf(`const ${name} = () => {`);
+    const at = src.search(new RegExp(`const ${name} = \\(.*\\) => \\{`));
     expect(at).toBeGreaterThan(0);
     return src.slice(at, src.indexOf("\n  };\n", at));
   };
