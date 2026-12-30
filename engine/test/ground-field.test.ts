@@ -11,6 +11,7 @@ import { cutGround, readPackGrids } from "../../core/src/publish/ground";
 import { hillAt, hillFrame, writeHillPack } from "../../tests/support/hill";
 import { Ground } from "../src/ground";
 import { heightfield } from "../src/heightfield";
+import { footing } from "../src/recipes/footing";
 import { Terrain } from "../src/terrain";
 import {
   isFlat,
@@ -541,5 +542,177 @@ test("a cut wall that crosses a split triangle's fan edge stays on the ground an
     const wallTop = topAt(m.walls, 3, n);
     const groundHere = heightAt(m.ground, 2.999, n);
     if (wallTop !== null && groundHere !== null) expect(Math.abs(wallTop - groundHere)).toBeLessThan(0.02);
+  }
+});
+
+// A house whose floor comes from its doors, not from a drive sunk in the middle of its front.
+const DRIVE_DEPTH = 1.5;
+const HOUSE: [number, number][] = [
+  [-5, -4],
+  [5, -4],
+  [5, 4],
+  [-5, 4],
+  [-5, -4],
+];
+const DOORS = [-3, 3].map((e) => ({ at: [e, 4] as [number, number], bearing_deg: 0 }));
+/** A drive 3 m wide in the middle of the front, smoothed 2.5 m into the ground beside it like the real grid. */
+const sunk = (e: number, n: number) =>
+  n < -1 ? 0 : -DRIVE_DEPTH * Math.max(0, 1 - Math.max(0, Math.abs(e) - 1.5) / 2.5);
+
+test("a floor comes from the ground at the doors: a sunken drive between two doors does not pull it down", () => {
+  const level = footing(HOUSE, 0, (e, n) => 5 + sunk(e, n), undefined, undefined, DOORS);
+  expect(Math.abs(level.y - 5)).toBeLessThan(0.15);
+  // With no door known, one dip cannot pull the floor down either.
+  expect(
+    Math.abs(footing(HOUSE, 0, (e, n) => 5 - (Math.abs(e) < 1.5 && n > -1 ? DRIVE_DEPTH : 0)).y - 5),
+  ).toBeLessThan(0.15);
+  // The foundation still reaches the lowest ground.
+  expect(level.lowest).toBeLessThan(5 - DRIVE_DEPTH + 0.01);
+  // The drive's opening is carried no foundation.
+  const gap = footing(
+    HOUSE,
+    0,
+    (e, n) => 5 + sunk(e, n),
+    undefined,
+    (e, n) => n > 3 && Math.abs(e) < 2,
+    DOORS,
+  );
+  expect(gap.skirt.length).toBeLessThan(level.skirt.length);
+});
+
+test("on a slope the floor leaves no gap at the lowest corner and the ground covers no more wall than the slope", () => {
+  const slope = (e: number, n: number) => 5 + 0.1 * n + sunk(e, n);
+  const fp = footing(HOUSE, 0, slope, undefined, undefined, DOORS);
+  // The ground at the doors is 5.4; the slope alone puts the front 0.8 m above the back.
+  // The floor is never below the doors' ground and never above the yard; the middle ground round the house caps the lift.
+  expect(fp.y).toBeGreaterThan(4.8 - 1e-9);
+  expect(fp.y).toBeLessThan(5.4 + 0.15);
+  expect(fp.skirt.length).toBeGreaterThan(0);
+  // Skirt nodes meet the ground at the lowest back corner (n = -4, ground 4.6).
+  const back: number[] = [];
+  for (let i = 0; i + 8 < fp.skirt.length; i += 9) {
+    for (const k of [0, 3, 6]) if (fp.skirt[i + k + 2] === 4) back.push(fp.skirt[i + k + 1]!);
+  }
+  expect(back.length).toBeGreaterThan(0);
+  expect(Math.min(...back)).toBeLessThan(4.61);
+  expect(fp.lowest).toBeLessThan(4.61);
+  expect(fp.y - fp.lowest).toBeGreaterThan(0.79);
+  // An uphill slope: the ground covers the back wall, and no skirt hangs there.
+  const up = footing(HOUSE, 0, (e, n) => 5 - 0.1 * n + sunk(e, n), undefined, undefined, DOORS);
+  expect(Math.abs(up.y - 4.6)).toBeLessThan(0.15);
+  expect(up.skirt.filter((_, i) => i % 3 === 2 && up.skirt[i] === 4).length).toBe(0);
+});
+
+test("a house with no drive keeps its floor on land that bends, mirrored the same, and on a narrow cross-slope", () => {
+  const near = (y: number) => expect(Math.abs(y - 5)).toBeLessThan(0.05);
+  const rise = (e: number) => (e <= 6 ? 5 : 5 + 0.15 * (e - 6));
+  const mirror = (e: number) => rise(-e);
+  near(footing(HOUSE, 0, rise, undefined, undefined, DOORS).y);
+  near(footing(HOUSE, 0, mirror, undefined, undefined, DOORS).y);
+  const hollow = (e: number) => 5 + 0.005 * e * e;
+  near(footing(HOUSE, 0, hollow).y);
+  const one = [{ at: [0, 4] as [number, number], bearing_deg: 0 }];
+  near(footing(HOUSE, 0, hollow, undefined, undefined, one).y);
+  near(footing(HOUSE, 0, (e) => 5 + 0.04 * Math.abs(e), undefined, undefined, one).y);
+  near(footing(HOUSE, 0, (e) => (e < 10 ? 5 : 7), undefined, undefined, [{ at: [3, 4], bearing_deg: 0 }]).y);
+  near(footing(HOUSE, 0, hollow, undefined, undefined, DOORS).y);
+  near(footing(HOUSE, 0, (e) => Math.min(5.1, 5 + 0.1 * e)).y);
+  const shed: [number, number][] = [
+    [-1.4, -2],
+    [1.4, -2],
+    [1.4, 2],
+    [-1.4, 2],
+    [-1.4, -2],
+  ];
+  near(footing(shed, 0, (e) => 5 - 0.1 * e).y);
+});
+
+test("a house with no drive keeps its floor on a cross-slope and on a lawn that banks toward the street", () => {
+  const cross = (e: number, n: number) => 5 + 0.1 * n + 0.05 * e;
+  const want = cross(0, 4);
+  expect(Math.abs(footing(HOUSE, 0, cross, undefined, undefined, DOORS).y - want)).toBeLessThan(0.05);
+  expect(Math.abs(footing(HOUSE, 0, cross).y - want)).toBeLessThan(0.05);
+  for (const sign of [1, -1]) {
+    const bank = (_e: number, n: number) => (n <= 6 ? 5 : 5 + sign * 0.2 * (n - 6));
+    expect(Math.abs(footing(HOUSE, 0, bank, undefined, undefined, DOORS).y - 5)).toBeLessThan(0.05);
+  }
+});
+
+test("a door beside a sunken drive, on a cross-slope or level land, keeps the yard's height", () => {
+  const cross = (e: number, n: number) => 5 + 0.1 * n + 0.05 * e + sunk(e, n);
+  const two = footing(HOUSE, 0, cross, undefined, undefined, DOORS).y;
+  expect(two).toBeGreaterThan(4.8 - 1e-9);
+  expect(two).toBeLessThan(5.4 + 0.15);
+  const uphill = footing(HOUSE, 0, cross, undefined, undefined, [{ at: [3, 4], bearing_deg: 0 }]);
+  expect(uphill.y).toBeGreaterThan(4.8 - 1e-9);
+  expect(uphill.y).toBeLessThan(5.55 + 0.15);
+  const wide = [-3.3, 3.3].map((e) => ({ at: [e, 4] as [number, number], bearing_deg: 0 }));
+  expect(
+    Math.abs(footing(HOUSE, 0, (e, n) => 5 + sunk(e, n), undefined, undefined, wide).y - 5),
+  ).toBeLessThan(0.15);
+});
+
+test("with no known door a smoothed drive in the middle of the front does not pull the floor down", () => {
+  expect(Math.abs(footing(HOUSE, 0, (e, n) => 5 + sunk(e, n)).y - 5)).toBeLessThan(0.15);
+});
+
+test("a house with no drive keeps its floor within 5 cm, with doors or without", () => {
+  const plane = (e: number, n: number) => 5 + 0.1 * n + 0.03 * e;
+  const none = footing(HOUSE, 0, plane);
+  expect(Math.abs(none.y - plane(0, 4))).toBeLessThan(0.05);
+  expect(Math.abs(footing(HOUSE, 0, plane, undefined, undefined, DOORS).y - none.y)).toBeLessThan(0.05);
+});
+
+test("a door beside a wide drive on a cross-slope keeps the yard height whichever way the land tilts", () => {
+  const drive5 = (e: number, n: number) =>
+    n < -1 ? 0 : -1.5 * Math.max(0, 1 - Math.max(0, Math.abs(e) - 2.5) / 2);
+  for (const k of [0.05, 0.001, -0.05]) {
+    const g = (e: number, n: number) => 5 + k * e + drive5(e, n);
+    const one = footing(HOUSE, 0, g, undefined, undefined, [{ at: [3.5, 4], bearing_deg: 0 }]);
+    expect(one.y).toBeGreaterThan(drive5(3.5, 4) + 5 + k * 3.5 - 1e-9);
+    expect(one.y).toBeLessThan(5 + k * 3.5 + 0.15);
+    const two = footing(
+      HOUSE,
+      0,
+      g,
+      undefined,
+      undefined,
+      [-3.5, 3.5].map((e) => ({ at: [e, 4] as [number, number], bearing_deg: 0 })),
+    );
+    expect(two.y).toBeGreaterThan(4.75);
+    expect(two.y).toBeLessThan(5.15);
+  }
+});
+
+test("a house on a flat pad is not lifted by a raised neighbour, a gentle side slope or a steep slope behind it", () => {
+  const one = [{ at: [3, 4] as [number, number], bearing_deg: 0 }];
+  const flat = (y: number) => expect(Math.abs(y - 5)).toBeLessThan(0.05);
+  const pads: Array<(e: number) => number> = [
+    (e) => (e >= 10 ? 7 : e <= 5 ? 5 : 5 + 0.15 * (e - 5)),
+    (e) => (e <= 3 ? 5 : 5 + 0.24 * (e - 3)),
+    (e) => (e < 10 ? 5 : 7),
+  ];
+  for (const g of pads)
+    for (const d of [one, DOORS, undefined]) flat(footing(HOUSE, 0, g, undefined, undefined, d).y);
+  // A gentle swale across the yard.
+  expect(
+    Math.abs(
+      footing(HOUSE, 0, (e) => 5 - 0.2 * Math.exp(-((e / 3) ** 2)), undefined, undefined, DOORS).y - 5,
+    ),
+  ).toBeLessThan(0.1);
+});
+
+test("a sunken drive on level land and on a cross-slope gives the yard's height with one door and with two", () => {
+  const one = [{ at: [3, 4] as [number, number], bearing_deg: 0 }];
+  for (const d of [one, DOORS]) {
+    expect(Math.abs(footing(HOUSE, 0, (e, n) => 5 + sunk(e, n), undefined, undefined, d).y - 5)).toBeLessThan(
+      0.15,
+    );
+    const cross = (e: number, n: number) => 5 + 0.05 * e + sunk(e, n);
+    const want = d.reduce((t, x) => t + 5 + 0.05 * x.at[0], 0) / d.length;
+    const y = footing(HOUSE, 0, cross, undefined, undefined, d).y;
+    // Never above the yard, and held by the middle ground round the house.
+    expect(y).toBeLessThan(want + 0.15);
+    expect(y).toBeGreaterThan(want - 0.4);
   }
 });
