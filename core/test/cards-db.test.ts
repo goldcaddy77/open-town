@@ -99,19 +99,19 @@ test("a card's colour, siding, storeys and garages replace the estimates; none i
   expect(await resolvedOf("7003", "wall.color")).toMatchObject({ value: "#90a7b9", method: "recorded" });
   expect(await resolvedOf("7003", "wall.color_word")).toMatchObject({ value: "Blue", method: "recorded" });
   expect(await resolvedOf("7003", "wall.material")).toMatchObject({ value: "brick", method: "recorded" });
-  // A building with its one card takes the card's storeys and counts; its roof colour is still an estimate.
+  // A building with its one card takes the card's storeys and counts; its roof colour is a guess the viewer makes, so none is stored.
   expect(await resolvedOf("7003", "stories")).toMatchObject({ value: 2, method: "recorded" });
   expect(await resolvedOf("7005", "stories")).toMatchObject({ value: 1, method: "recorded" });
-  expect(await resolvedOf("7003", "roof.color")).toMatchObject({ method: "estimated" });
+  expect(await resolvedOf("7003", "roof.color")).toBeUndefined();
   expect(await resolvedOf("7003", "basement.garages")).toMatchObject({ value: 2, method: "recorded" });
   expect(await resolvedOf("7007", "basement.garages")).toMatchObject({ value: 0, method: "recorded" });
   // No count on the card: no value at all.
   expect(await resolvedOf("7005", "basement.garages")).toBeUndefined();
   expect(await resolvedOf("7005", "wall.color")).toMatchObject({ value: "#9fb09b", method: "recorded" });
-  // Every other house keeps its estimate.
+  // No house stores a guessed colour: the viewer picks one from the building's key.
   const [est] =
     await db.sql`SELECT count(*)::int AS n FROM resolved r WHERE r.key = 'wall.color' AND r.method = 'estimated'`;
-  expect(est!.n).toBeGreaterThan(5);
+  expect(est!.n).toBe(0);
   // No owner name reached any table.
   const [leak] =
     await db.sql`SELECT (SELECT count(*) FROM claims WHERE value::text ILIKE '%quimby%')::int AS n`;

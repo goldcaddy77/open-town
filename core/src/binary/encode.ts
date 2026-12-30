@@ -46,6 +46,8 @@ export interface EncodeInput {
   versions?: VersionRow[];
   /** LOD 2 only: also write an equal-area oriented bounding box per polygon. */
   obbs?: boolean;
+  /** LOD 2 only: the footprints were already simplified together (shared edges kept), so do not simplify each again. */
+  presimplified?: boolean;
   past?: PastRow[];
   lineage?: LineageEdge[];
 }
@@ -280,7 +282,7 @@ export function encodeBinary(input: EncodeInput): Uint8Array {
       chunk = ownerChunkOfPolygon(rawPts);
     }
     assertUint("chunk_id", chunk, 32);
-    const pts = lod === 2 && f.kind === "polygon" ? simplifyRing(rawPts) : rawPts;
+    const pts = lod === 2 && f.kind === "polygon" && !input.presimplified ? simplifyRing(rawPts) : rawPts;
     const local = pts.map(([x, y]): Cm => [Math.round((x - ocx) / qcm), Math.round((y - ocy) / qcm)]);
     for (const [x, y] of local) {
       const gx = ocx + x * qcm;

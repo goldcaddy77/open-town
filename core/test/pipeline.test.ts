@@ -67,7 +67,8 @@ test("resolve keeps measured heights and adds labelled estimates", async () => {
   expect(by["height.top_elevation_m"]!.method).toBe("measured");
   expect(by["roof.form"]!.method).toBe("estimated");
   expect(by["roof.form"]!.confidence).toBe("low");
-  expect(by["wall.material"]!.method).toBe("estimated");
+  // Palette picks are recomputed from the stable key, never stored.
+  expect(by["wall.material"]).toBeUndefined();
   // A second resolve with nothing changed reuses the same estimates (no new claims).
   const [before] = await db.sql`SELECT count(*)::int AS n FROM claims`;
   await resolveTown(db.sql, TOWN);

@@ -1,0 +1,680 @@
+// The town LOD pyramid, compiled whole from the published features: LOD 0 one file per 200 m chunk, LOD 1 one
+// file per 800 m superchunk, LOD 2 one overview per superchunk. Pure: features in, blobs out. The whole town is
+// recompiled every time (no chunk halo to drift), and the blobs are named by content, so what did not change is
+// the same file as before.
+import {
+  CHUNK_CM,
+  type Cm,
+  chunkCenterCm,
+  chunkIdOfCm,
+  DEFAULT_SKIRT_CM,
+  type Facade,
+  type FeatureInput,
+  FLAG_CANOPY,
+  FLAG_GRADE_SEPARATED,
+  type LineageEdge,
+  LOD1_SIMPLIFY_M,
+  LOD2_SIMPLIFY_M,
+  type Lod,
+  type PastRow,
+  superchunkCenterCm,
+  superchunkIdOfChunkId,
+  type VersionRow,
+} from "@opentown/contracts";
+import { clipLineToChunks, ownerChunkOfPolygon, snapPoints } from "../binary/clip";
+import { serializeInspect } from "../binary/decode";
+import {
+  buildHistory,
+  encodeBinary,
+  encodePastSidecar,
+  equalAreaObb,
+  ringAreaCm2,
+  stripInspect,
+} from "../binary/encode";
+import { type HistoryState, statesForLod } from "./history";
+import { drapeLine, type GroundAt, roadElevation } from "./roads";
+
+export type PyramidClass = "building" | "road" | "line" | "canopy";
+
+/** One geometry an entity held, in local ENU metres. */
+export interface PyramidState extends HistoryState {
+  /** Polygon rings (open or closed) or lines. */
+  parts: [number, number][][];
+  /** Ground elevation under it, absolute metres. */
+  z: number;
+  /** Mean roof elevation, absolute metres (buildings and canopy). */
+  top?: number;
+}
+
+export interface PyramidFeature {
+  /** The entity's id. */
+  id: string;
+  cls: PyramidClass;
+  states: PyramidState[];
+  /** Provenance as text: it goes to the inspect file, never into a binary blob. */
+  p?: string;
+  facade?: Partial<Facade>;
+  /** A road on a bridge or in a tunnel. */
+  grade_separated?: boolean;
+}
+
+export interface PyramidInput {
+  features: PyramidFeature[];
+  /** The town origin's height; the blob origins sit at the finest ground under their features. */
+  groundAt: GroundAt;
+  /** A uint32 per entity, see `numericIds`. */
+  ids: ReadonlyMap<string, number>;
+  /** Where the era level changes: the epoch starts that LOD 1 and LOD 2 keep one state each of. */
+  epochStarts: readonly number[];
+  past?: { id: string; superchunk_id: number; valid_from: [number, number]; valid_to: [number, number] }[];
+  lineage?: { from: string; to: string; kind: number }[];
+}
+
+export type BlobRole = "lod0" | "lod1" | "lod2" | "inspect" | "past";
+
+export interface PyramidBlob {
+  role: BlobRole;
+  chunk_id: number;
+  superchunk_id: number;
+  bytes: Uint8Array;
+  /** Every entity the blob names or draws. */
+  entities: string[];
+  /** [min z, max z] of what it draws, absolute metres. */
+  z: [number, number];
+  /** [west, south, east, north] of what it draws, local metres. */
+  bounds: [number, number, number, number];
+}
+
+/** A footprint smaller than this, square metres, stays a clean box at LOD 2. */
+export const SMALL_FOOTPRINT_M2 = 36;
+/** The shortest side a box may have at LOD 2, metres: no slivers. */
+export const MIN_BOX_SIDE_M = 2;
+/** Parts of a draped road stay within this of their elevation, metres. */
+export const LOD0_DRAPE_TOL_M = 0.1;
+export const LOD2_DRAPE_TOL_M = 0.25;
+/** Tree crowns are drawn as this many sided polygons, with this radius when nothing says. */
+export const CANOPY_SIDES = 8;
+
+/** A uint32 per key, from the key alone, so adding an entity never renumbers the others. Never 0. */
+export function numericIds(keys: Iterable<string>): Map<string, number> {
+  const out = new Map<string, number>();
+  const used = new Set<number>();
+  for (const key of [...new Set(keys)].sort()) {
+    let n = hash32(key);
+    while (n === 0 || used.has(n)) n = (n + 1) >>> 0;
+    used.add(n);
+    out.set(key, n);
+  }
+  return out;
+}
+
+function hash32(s: string): number {
+  // FNV-1a, then a finalizer so near keys do not land near each other.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h >>> 0;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared-edge simplification
+// ---------------------------------------------------------------------------------------------
+
+const ptKey = (p: Cm) => `${p[0]},${p[1]}`;
+const edgeKey = (a: Cm, b: Cm) => {
+  const x = ptKey(a);
+  const y = ptKey(b);
+  return x < y ? `${x}|${y}` : `${y}|${x}`;
+};
+
+function signedArea(ring: readonly Cm[]): number {
+  let s = 0;
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i]!;
+    const b = ring[(i + 1) % ring.length]!;
+    s += a[0] * b[1] - b[0] * a[1];
+  }
+  return s / 2;
+}
+
+function distToChord(p: Cm, a: Cm, b: Cm): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy);
+  if (len === 0) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+  return Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / len;
+}
+
+const sideOfChord = (p: Cm, a: Cm, b: Cm) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+
+/**
+ * Drop vertices of an open chain, ends kept, one at a time, always the one whose removal moves the line least,
+ * while every dropped vertex stays within `tol` of the new line. `outward` is the sign of `sideOfChord` that
+ * means "outside the building"; when `inwardOnly`, a vertex on that side may go (the line moves inward) but one
+ * on the other side may not (the line would push out).
+ */
+function simplifyChain(chain: readonly Cm[], tol: number, inwardOnly: boolean, outward: 1 | -1): Cm[] {
+  let kept = chain.map((_, i) => i);
+  for (;;) {
+    let bestAt = -1;
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let k = 1; k < kept.length - 1; k++) {
+      const lo = kept[k - 1]!;
+      const hi = kept[k + 1]!;
+      const a = chain[lo]!;
+      const b = chain[hi]!;
+      let cost = 0;
+      let ok = true;
+      for (let j = lo + 1; j < hi; j++) {
+        const p = chain[j]!;
+        cost = Math.max(cost, distToChord(p, a, b));
+        if (inwardOnly && sideOfChord(p, a, b) * outward < 0) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok && cost <= tol && cost < bestCost) {
+        bestCost = cost;
+        bestAt = k;
+      }
+    }
+    if (bestAt < 0) break;
+    kept = [...kept.slice(0, bestAt), ...kept.slice(bestAt + 1)];
+  }
+  return kept.map((i) => chain[i]!);
+}
+
+/**
+ * Simplify building footprints together, so walls they share stay shared.
+ *
+ * The rings are cut into chains at the vertices where the set of buildings changes: a wall two buildings
+ * share is one chain, simplified once and used by both, so touching rowhouses never open a crack or overlap.
+ * A wall only one building has is simplified inward only: a vertex may go when the new line runs inside the
+ * old one, never when it would push out, so a footprint never grows into the street. The cost is that area
+ * can only shrink, by at most `tolM` along the exposed perimeter. Rings are open (no repeated first point).
+ */
+export function simplifySharedEdges(rings: readonly Cm[][], tolM: number): Cm[][] {
+  const tol = tolM * 100;
+  const vertexRings = new Map<string, number>();
+  const edgeRings = new Map<string, number>();
+  for (const ring of rings) {
+    for (const p of new Set(ring.map(ptKey))) vertexRings.set(p, (vertexRings.get(p) ?? 0) + 1);
+    for (const e of new Set(ring.map((p, i) => edgeKey(p, ring[(i + 1) % ring.length]!))))
+      edgeRings.set(e, (edgeRings.get(e) ?? 0) + 1);
+  }
+  const memo = new Map<string, Cm[]>();
+  return rings.map((ring) => {
+    const n = ring.length;
+    if (n <= 3) return [...ring];
+    const mult = (i: number) => vertexRings.get(ptKey(ring[i]!))!;
+    const edge = (i: number) => edgeRings.get(edgeKey(ring[i]!, ring[(i + 1) % n]!))!;
+    let fixed = ring.map((_, i) => !(mult(i) === edge((i + n - 1) % n) && mult(i) === edge(i)));
+    if (fixed.filter(Boolean).length < 2) {
+      // A ring that touches nothing: pin its lowest vertex and the one farthest from it.
+      let lo = 0;
+      for (let i = 1; i < n; i++)
+        if (ring[i]![0] < ring[lo]![0] || (ring[i]![0] === ring[lo]![0] && ring[i]![1] < ring[lo]![1]))
+          lo = i;
+      let far = lo === 0 ? 1 : 0;
+      for (let i = 0; i < n; i++)
+        if (
+          Math.hypot(ring[i]![0] - ring[lo]![0], ring[i]![1] - ring[lo]![1]) >
+          Math.hypot(ring[far]![0] - ring[lo]![0], ring[far]![1] - ring[lo]![1])
+        )
+          far = i;
+      fixed = ring.map((_, i) => i === lo || i === far);
+    }
+    const outward: 1 | -1 = signedArea(ring) > 0 ? -1 : 1;
+    const at = fixed.flatMap((f, i) => (f ? [i] : []));
+    const out: Cm[] = [];
+    for (let c = 0; c < at.length; c++) {
+      const from = at[c]!;
+      const to = at[(c + 1) % at.length]!;
+      const chain: Cm[] = [];
+      for (let i = from; ; i = (i + 1) % n) {
+        chain.push(ring[i]!);
+        if (i === to && chain.length > 1) break;
+        if (chain.length > n + 1) break;
+      }
+      const shared = edge(from) > 1;
+      let simple: Cm[];
+      if (shared) {
+        // Both buildings ask for the same answer: work in one canonical direction and turn it back if needed.
+        const flip =
+          `${ptKey(chain[0]!)}|${ptKey(chain[1]!)}` >
+          `${ptKey(chain[chain.length - 1]!)}|${ptKey(chain[chain.length - 2]!)}`;
+        const canon = flip ? [...chain].reverse() : chain;
+        const key = canon.map(ptKey).join(";");
+        let r = memo.get(key);
+        if (!r) memo.set(key, (r = simplifyChain(canon, tol, false, 1)));
+        simple = flip ? [...r].reverse() : r;
+      } else simple = simplifyChain(chain, tol, true, outward);
+      out.push(...simple.slice(0, -1));
+    }
+    return out.length >= 3 && ringAreaCm2(out) > 0 ? out : [...ring];
+  });
+}
+
+/** The equal-area box of a footprint as a four-point ring, with no side shorter than `MIN_BOX_SIDE_M`. */
+export function guardedBox(ring: readonly Cm[]): Cm[] {
+  const o = equalAreaObb([...ring]);
+  const area = 4 * o.hw_cm * o.hh_cm;
+  let hw = o.hw_cm;
+  let hh = o.hh_cm;
+  const min = (MIN_BOX_SIDE_M * 100) / 2;
+  if (Math.min(hw, hh) < min) {
+    // Keep the area: widen the short side to the minimum and shorten the long one to match.
+    if (hw <= hh) {
+      hw = min;
+      hh = area / 4 / hw;
+    } else {
+      hh = min;
+      hw = area / 4 / hh;
+    }
+  }
+  const c = Math.cos(o.angle);
+  const s = Math.sin(o.angle);
+  return (
+    [
+      [-1, -1],
+      [1, -1],
+      [1, 1],
+      [-1, 1],
+    ] as const
+  ).map(
+    ([u, v]) =>
+      [Math.round(o.cx_cm + u * hw * c - v * hh * s), Math.round(o.cy_cm + u * hw * s + v * hh * c)] as Cm,
+  );
+}
+
+/**
+ * LOD 2 footprints: small buildings become clean boxes of the same area, the rest are simplified together at
+ * 1.5 m with shared walls kept. Order follows the input.
+ */
+export function lod2Footprints(rings: readonly Cm[][]): Cm[][] {
+  const small = rings.map((r) => ringAreaCm2(r) / 10000 < SMALL_FOOTPRINT_M2);
+  const big = simplifySharedEdges(
+    rings.filter((_, i) => !small[i]),
+    LOD2_SIMPLIFY_M,
+  );
+  let b = 0;
+  return rings.map((r, i) => (small[i] ? guardedBox(r) : big[b++]!));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The compile
+// ---------------------------------------------------------------------------------------------
+
+interface Piece {
+  fi: number;
+  entity_id: number;
+  part_idx: number;
+  kind: "polygon" | "line";
+  /** Global centimetres. */
+  cm: Cm[];
+  chunk: number;
+  z: number;
+  top: number | undefined;
+  born_seq: number;
+  died_seq: number | undefined;
+  facade: Partial<Facade>;
+  p: string | undefined;
+  /** Held in this chunk only to collide with: its owner chunk is another. */
+  foreign?: boolean;
+}
+
+const mToCm = (cm: Cm[]): [number, number][] => cm.map(([x, y]) => [x / 100, y / 100]);
+
+function openRing(pts: Cm[]): Cm[] {
+  const out: Cm[] = [];
+  for (const p of pts)
+    if (!out.length || out[out.length - 1]![0] !== p[0] || out[out.length - 1]![1] !== p[1]) out.push(p);
+  if (out.length > 1 && out[0]![0] === out[out.length - 1]![0] && out[0]![1] === out[out.length - 1]![1])
+    out.pop();
+  return out;
+}
+
+const canopyFlag = (f: PyramidFeature): Partial<Facade> => (f.cls === "canopy" ? { flags: FLAG_CANOPY } : {});
+
+/** Pieces of one state at LOD 0 or in whole: polygons keep their rings; lines are clipped to 200 m chunks. */
+function piecesOf(
+  fi: number,
+  f: PyramidFeature,
+  s: PyramidState,
+  entityId: number,
+  zAt: GroundAt | null,
+  clip: boolean,
+  drapeTol: number,
+): Piece[] {
+  const base = {
+    fi,
+    entity_id: entityId,
+    born_seq: s.born_seq,
+    died_seq: s.died_seq,
+    facade: { ...canopyFlag(f), ...f.facade },
+    p: f.p,
+  };
+  const out: Piece[] = [];
+  if (f.cls === "building" || f.cls === "canopy") {
+    s.parts.forEach((ring, idx) => {
+      const cm = openRing(snapPoints(ring));
+      if (cm.length < 3 || ringAreaCm2(cm) === 0) return;
+      out.push({
+        ...base,
+        part_idx: idx,
+        kind: "polygon",
+        cm,
+        chunk: ownerChunkOfPolygon(cm),
+        z: s.z,
+        top: s.top,
+      });
+    });
+    return out;
+  }
+  const counter = new Map<number, number>();
+  for (const line of s.parts) {
+    const elevation = zAt ?? (() => s.z);
+    const lineZ = zAt && f.cls === "road" ? roadElevation(line, zAt, f.grade_separated === true) : elevation;
+    const clipped = clip
+      ? clipLineToChunks(entityId, line)
+      : new Map([[0, [{ entity_id: entityId, part_idx: 0, chunk_id: 0, points_cm: snapPoints(line) }]]]);
+    for (const [chunk, parts] of [...clipped].sort((a, b) => a[0] - b[0])) {
+      for (const part of parts) {
+        const draped =
+          f.cls === "road" && zAt
+            ? drapeLine(part.points_cm, lineZ, drapeTol)
+            : [{ points_cm: part.points_cm, z: s.z }];
+        for (const d of draped) {
+          const idx = counter.get(chunk) ?? 0;
+          counter.set(chunk, idx + 1);
+          out.push({
+            ...base,
+            facade: {
+              ...base.facade,
+              ...(f.grade_separated ? { flags: (base.facade.flags ?? 0) | FLAG_GRADE_SEPARATED } : {}),
+            },
+            part_idx: idx,
+            kind: "line",
+            cm: d.points_cm,
+            chunk: clip ? chunk : chunkIdOfCm(d.points_cm[0]![0], d.points_cm[0]![1]),
+            z: d.z,
+            top: undefined,
+          });
+        }
+      }
+    }
+  }
+  return out;
+}
+
+function inputOf(p: Piece, withP: boolean): FeatureInput & { born_seq: number; died_seq?: number } {
+  return {
+    entity_id: p.entity_id,
+    part_idx: p.part_idx,
+    kind: p.kind,
+    points: mToCm(p.cm),
+    z: p.z,
+    chunk_id: p.chunk,
+    facade: p.facade,
+    ...(withP && p.p !== undefined ? { _p: p.p } : {}),
+    born_seq: p.born_seq,
+    ...(p.died_seq !== undefined ? { died_seq: p.died_seq } : {}),
+  };
+}
+
+const zRange = (ps: Piece[], useTop: boolean): [number, number] => {
+  if (!ps.length) return [0, 0];
+  let lo = Number.POSITIVE_INFINITY;
+  let hi = Number.NEGATIVE_INFINITY;
+  for (const p of ps) {
+    lo = Math.min(lo, p.z);
+    hi = Math.max(hi, useTop ? (p.top ?? p.z) : p.z);
+  }
+  return [lo, hi];
+};
+
+const boundsOf = (ps: Piece[]): [number, number, number, number] => {
+  let w = Number.POSITIVE_INFINITY;
+  let s = Number.POSITIVE_INFINITY;
+  let e = Number.NEGATIVE_INFINITY;
+  let n = Number.NEGATIVE_INFINITY;
+  for (const p of ps)
+    for (const [x, y] of p.cm) {
+      w = Math.min(w, x / 100);
+      e = Math.max(e, x / 100);
+      s = Math.min(s, y / 100);
+      n = Math.max(n, y / 100);
+    }
+  return ps.length ? [w, s, e, n] : [0, 0, 0, 0];
+};
+
+function encodeLod(
+  lod: Lod,
+  chunkId: number,
+  superId: number,
+  origin: [number, number, number],
+  pieces: Piece[],
+  extra: { obbs?: boolean; presimplified?: boolean } = {},
+  inspect?: Map<string, { entity_id: number; part_idx: number; _p: string; _id: string }>,
+  idOf?: Map<number, string>,
+): Uint8Array {
+  const states = pieces.map((p) => inputOf(p, true));
+  const { features, versions } = buildHistory(states);
+  const clean = stripInspect(features);
+  if (inspect)
+    for (const e of clean.inspect.entries) {
+      const k = `${e.entity_id}:${e.part_idx}`;
+      if (!inspect.has(k)) inspect.set(k, { ...e, _id: idOf?.get(e.entity_id) ?? "" });
+    }
+  return encodeBinary({
+    lod,
+    origin,
+    chunk_id: chunkId,
+    superchunk_id: superId,
+    skirt_cm: DEFAULT_SKIRT_CM,
+    features: clean.features,
+    versions: versions as VersionRow[],
+    ...extra,
+  });
+}
+
+const originFor = (center: Cm, z: number): [number, number, number] => [
+  center[0] / 100,
+  center[1] / 100,
+  Math.fround(z),
+];
+
+/** Compile every blob of the town. Pure and deterministic: the same features give the same bytes. */
+export function compilePyramid(input: PyramidInput): PyramidBlob[] {
+  const idOf = new Map<number, string>();
+  for (const [k, v] of input.ids) idOf.set(v, k);
+  const numeric = (id: string) => {
+    const n = input.ids.get(id);
+    if (n === undefined) throw new Error(`entity ${id} has no numeric id`);
+    return n;
+  };
+
+  // LOD 0: every state of every feature, owned by one chunk, and carried by each other chunk its box overlaps.
+  const lod0 = new Map<number, Piece[]>();
+  const add = (map: Map<number, Piece[]>, chunk: number, p: Piece) => {
+    const list = map.get(chunk);
+    if (list) list.push(p);
+    else map.set(chunk, [p]);
+  };
+  input.features.forEach((f, fi) => {
+    for (const s of statesForLod(0, f.states, input.epochStarts))
+      for (const p of piecesOf(fi, f, s, numeric(f.id), input.groundAt, true, LOD0_DRAPE_TOL_M)) {
+        add(lod0, p.chunk, p);
+        if (p.kind !== "polygon" || f.cls !== "building") continue;
+        // Collision never goes by the centre alone: every chunk the footprint's box reaches knows the building.
+        const xs = p.cm.map((c) => c[0]);
+        const ys = p.cm.map((c) => c[1]);
+        const [cx0, cx1] = [
+          Math.floor((Math.min(...xs) - 1) / CHUNK_CM),
+          Math.floor(Math.max(...xs) / CHUNK_CM),
+        ];
+        const [cy0, cy1] = [
+          Math.floor((Math.min(...ys) - 1) / CHUNK_CM),
+          Math.floor(Math.max(...ys) / CHUNK_CM),
+        ];
+        for (let cx = cx0; cx <= cx1; cx++)
+          for (let cy = cy0; cy <= cy1; cy++) {
+            const id = chunkIdOfCm(cx * CHUNK_CM, cy * CHUNK_CM);
+            if (id !== p.chunk) add(lod0, id, { ...p, foreign: true });
+          }
+      }
+  });
+
+  const blobs: PyramidBlob[] = [];
+  const bySuper = new Map<number, number[]>();
+  const inspectOf = new Map<
+    number,
+    Map<string, { entity_id: number; part_idx: number; _p: string; _id: string }>
+  >();
+  const entitiesOf = (ps: Piece[]) => [...new Set(ps.map((p) => idOf.get(p.entity_id)!))].sort();
+  for (const chunk of [...lod0.keys()].sort((a, b) => a - b)) {
+    const pieces = lod0.get(chunk)!;
+    const sc = superchunkIdOfChunkId(chunk);
+    const list = bySuper.get(sc) ?? [];
+    list.push(chunk);
+    bySuper.set(sc, list);
+    let ins = inspectOf.get(sc);
+    if (!ins) inspectOf.set(sc, (ins = new Map()));
+    const z = zRange(pieces, true);
+    blobs.push({
+      role: "lod0",
+      chunk_id: chunk,
+      superchunk_id: sc,
+      bytes: encodeLod(0, chunk, sc, originFor(chunkCenterCm(chunk), z[0]), pieces, {}, ins, idOf),
+      entities: entitiesOf(pieces),
+      z,
+      bounds: boundsOf(pieces),
+    });
+  }
+
+  // LOD 1 and LOD 2 are made per superchunk from the features whose owner chunk is in it.
+  const supers = new Set<number>([...bySuper.keys()]);
+  for (const s of input.past ?? []) supers.add(s.superchunk_id);
+  const gather = (lod: 1 | 2, sc: number): Piece[] => {
+    const out: Piece[] = [];
+    input.features.forEach((f, fi) => {
+      if (f.cls === "line" || (lod === 1 && f.cls === "road") || (lod === 2 && f.cls === "canopy")) return;
+      for (const s of statesForLod(lod, f.states, input.epochStarts))
+        for (const p of piecesOf(
+          fi,
+          f,
+          s,
+          numeric(f.id),
+          lod === 2 ? input.groundAt : null,
+          true,
+          LOD2_DRAPE_TOL_M,
+        ))
+          if (superchunkIdOfChunkId(p.chunk) === sc) out.push(p);
+    });
+    return out;
+  };
+  /** Shared-edge simplification, one group per interval, so a building's past outline is never fused with its present one. */
+  const simplifyGroups = (pieces: Piece[], fn: (rings: Cm[][]) => Cm[][]): Piece[] => {
+    const polys = pieces.filter((p) => p.kind === "polygon" && p.facade.flags !== FLAG_CANOPY);
+    const groups = new Map<string, Piece[]>();
+    for (const p of polys) {
+      const k = `${p.born_seq}:${p.died_seq ?? ""}`;
+      const g = groups.get(k);
+      if (g) g.push(p);
+      else groups.set(k, [p]);
+    }
+    const swap = new Map<Piece, Piece>();
+    for (const g of groups.values()) {
+      const rings = fn(g.map((p) => p.cm));
+      for (const [i, p] of g.entries()) swap.set(p, { ...p, cm: rings[i]! });
+    }
+    return pieces.map((p) => swap.get(p) ?? p);
+  };
+  for (const sc of [...supers].sort((a, b) => a - b)) {
+    const centre = superchunkCenterCm(sc);
+    for (const lod of [1, 2] as const) {
+      let pieces = gather(lod, sc);
+      if (!pieces.length) continue;
+      pieces = simplifyGroups(
+        pieces,
+        lod === 1 ? (r) => simplifySharedEdges(r, LOD1_SIMPLIFY_M) : lod2Footprints,
+      );
+      const z = zRange(pieces, true);
+      blobs.push({
+        role: lod === 1 ? "lod1" : "lod2",
+        chunk_id: sc,
+        superchunk_id: sc,
+        // The blob's ground is its lowest base; each feature's elevation is its roof, a foundation skirt below.
+        bytes: encodeLod(
+          lod,
+          sc,
+          sc,
+          originFor(centre, zRange(pieces, false)[0]),
+          pieces.map((p) => ({ ...p, z: p.top ?? p.z })),
+          lod === 2 ? { obbs: true, presimplified: true } : {},
+        ),
+        entities: entitiesOf(pieces),
+        z,
+        bounds: boundsOf(pieces),
+      });
+    }
+    const ins = inspectOf.get(sc);
+    if (ins?.size) {
+      const sidecar = {
+        schema: "inspect.v1" as const,
+        entries: [...ins.values()].sort((a, b) => a.entity_id - b.entity_id || a.part_idx - b.part_idx),
+      };
+      blobs.push({
+        role: "inspect",
+        chunk_id: sc,
+        superchunk_id: sc,
+        bytes: new TextEncoder().encode(serializeInspect(sidecar)),
+        entities: [...new Set(sidecar.entries.map((e) => e._id))].sort(),
+        z: [0, 0],
+        bounds: [0, 0, 0, 0],
+      });
+    }
+    const past = (input.past ?? []).filter((p) => p.superchunk_id === sc);
+    if (past.length) {
+      const rows: PastRow[] = past
+        .map((p) => ({
+          entity_id: numeric(p.id),
+          valid_from_min: p.valid_from[0],
+          valid_from_max: p.valid_from[1],
+          valid_to_min: p.valid_to[0],
+          valid_to_max: p.valid_to[1],
+        }))
+        .sort((a, b) => a.entity_id - b.entity_id);
+      const here = new Set(past.map((p) => p.id));
+      const edges: LineageEdge[] = (input.lineage ?? [])
+        .filter((l) => here.has(l.from))
+        .map((l) => ({ from_entity: numeric(l.from), to_entity: numeric(l.to), kind: l.kind }))
+        .sort((a, b) => a.from_entity - b.from_entity || a.to_entity - b.to_entity || a.kind - b.kind);
+      const named = new Set<string>([
+        ...here,
+        ...(input.lineage ?? []).filter((l) => here.has(l.from)).map((l) => l.to),
+      ]);
+      blobs.push({
+        role: "past",
+        chunk_id: sc,
+        superchunk_id: sc,
+        bytes: encodePastSidecar(
+          { lod: 1, origin: originFor(centre, 0), chunk_id: sc, superchunk_id: sc },
+          rows,
+          edges,
+        ),
+        entities: [...named].sort(),
+        z: [0, 0],
+        bounds: [0, 0, 0, 0],
+      });
+    }
+  }
+  return blobs;
+}

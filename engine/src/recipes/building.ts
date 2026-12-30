@@ -206,16 +206,22 @@ export const building = defineRecipe({
         });
         owners.push(i);
         lifts.push(fp.y);
-        const kind = FACADE_KINDS.includes(p["wall.material"] as string)
-          ? (p["wall.material"] as string)
-          : "wood";
+        // An unstated finish is the house's own wall or roof finish, so the shell and its parts agree.
+        const wallFinish = houseFinish(p, "wall");
+        const roofFinish = houseFinish(p, "roof");
+        const wallColor = p["wall.color"] ?? wallFinish?.color;
+        const wallMaterial = p["wall.material"] ?? wallFinish?.material;
+        const kind = FACADE_KINDS.includes(wallMaterial as string) ? (wallMaterial as string) : "wood";
         looks.push({
           kind,
-          variant: facadeVariant(kind, p["wall.color"], p._p?.["wall.color"]?.[0], ctx.hash(p._id)),
-          wall: tileWall(color(p["wall.color"], "#e8e4da"), built ? wallPattern(sidingOf(p)) : null),
+          variant: facadeVariant(kind, wallColor, p._p?.["wall.color"]?.[0], ctx.hash(p._id)),
+          wall: tileWall(
+            color(wallColor, "#e8e4da"),
+            built ? wallPattern(sidingOf({ ...p, "wall.material": wallMaterial })) : null,
+          ),
           // The stated roof colour tints the shingle tile.
-          roof: color(p["roof.color"], "#4b4d52"),
-          pattern: built ? wallPattern(sidingOf(p)) : null,
+          roof: color(p["roof.color"] ?? roofFinish?.color, "#4b4d52"),
+          pattern: built ? wallPattern(sidingOf({ ...p, "wall.material": wallMaterial })) : null,
           eave: roofOf.form !== "flat" && top - base > eaveM + 0.05 ? eaveM : null,
         });
         solids.push({ id: p._id, ring });
@@ -419,6 +425,24 @@ export const building = defineRecipe({
     return { object: root, pickables, features, solids };
   },
 });
+
+/** The colour and material of a house's own finish part for a role, when it has one. */
+function houseFinish(
+  p: Record<string, any>,
+  role: "wall" | "roof",
+): { color?: string; material?: string } | undefined {
+  const parts: unknown = p.house?.parts;
+  if (!Array.isArray(parts)) return undefined;
+  for (const e of parts) {
+    const part = (e as { part?: Record<string, unknown> } | null)?.part;
+    if (part?.kind === "finish" && part.role === role && typeof part.color === "string")
+      return {
+        color: part.color,
+        ...(typeof part.material === "string" ? { material: part.material } : {}),
+      };
+  }
+  return undefined;
+}
 
 /**
  * What a wall is made of, for its tile: the town's own siding word (cards collapse wood shingle and asbestos
