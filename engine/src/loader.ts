@@ -24,6 +24,8 @@ export const RETRY_WAITS_MS = [1000, 2000, 4000, 5000, 8000];
 
 /** Tries after the first for a house model's file, about 3 seconds in all. */
 const MODEL_RETRIES = 2;
+/** How long the town waits for a house model in all: the page shows nothing until its files are in. */
+const MODEL_LIMIT_MS = 20_000;
 
 /** Thrown for a withdrawn town: an answer, not a failure, so it is never retried. */
 class Withdrawn extends Error {}
@@ -48,11 +50,12 @@ export async function loadTown(
   fetcher: typeof fetch = fetch,
   waits: number[] = RETRY_WAITS_MS,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  modelLimitMs = MODEL_LIMIT_MS,
 ): Promise<LoadedArea> {
   for (let attempt = 0; ; attempt++) {
     try {
       // Each retry starts again from live.json, so a pointer that moved in between is followed.
-      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, waits, sleep);
+      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, waits, sleep, modelLimitMs);
     } catch (e) {
       if (e instanceof Withdrawn || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
@@ -68,6 +71,7 @@ async function loadOnce(
   reload: boolean,
   waits: number[],
   sleep: (ms: number) => Promise<void>,
+  modelLimitMs: number,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
@@ -106,18 +110,29 @@ async function loadOnce(
       const parsed = HouseModel.safeParse(raw);
       if (!parsed.success) return console.warn("a house model is not one this page can draw", parsed.error);
       const spec = parsed.data;
-      for (let attempt = 0; ; attempt++) {
-        try {
-          const url = new URL(spec.mesh.url, base).href;
-          const file = await getJson<{ glb: string }>(url, fetcher, reload || attempt > 0);
-          bytes += file.bytes;
-          models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
-          return;
-        } catch (e) {
-          if (attempt >= Math.min(MODEL_RETRIES, waits.length))
-            return console.warn("a house model did not load", e);
-          await sleep(waits[attempt]!);
+      const load = async () => {
+        for (let attempt = 0; ; attempt++) {
+          try {
+            const url = new URL(spec.mesh.url, base).href;
+            return await getJson<{ glb: string }>(url, fetcher, reload || attempt > 0);
+          } catch (e) {
+            if (attempt >= Math.min(MODEL_RETRIES, waits.length)) throw e;
+            await sleep(waits[attempt]!);
+          }
         }
+      };
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<never>((_, no) => {
+        timer = setTimeout(() => no(new Error("it took too long")), modelLimitMs);
+      });
+      try {
+        const file = await Promise.race([load(), late]);
+        models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
+        bytes += file.bytes;
+      } catch (e) {
+        console.warn("a house model did not load", e);
+      } finally {
+        clearTimeout(timer);
       }
     }),
   );

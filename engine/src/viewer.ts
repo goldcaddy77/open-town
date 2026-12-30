@@ -11,7 +11,7 @@ import type { HouseLod } from "./compiler/read";
 import { planDriveway } from "./driveway";
 import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
-import { type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
+import { forgetUndrawn, type LoadedModel, modelDoubles, modelDrive, readModel } from "./house/model";
 import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
@@ -70,9 +70,7 @@ export async function createViewer(opts: ViewerOptions) {
       }
     }),
   );
-  // What a tap says of a house rests on whether its model is the thing drawn.
-  for (const f of [...loaded.layers.values()].flat())
-    if (!models.has(f.properties._id)) delete f.properties["house.model"];
+  forgetUndrawn([...loaded.layers.values()].flat(), models);
   // Building time counts from when the data has arrived, not from the request.
   const t0 = performance.now();
   const { manifest, area } = loaded;

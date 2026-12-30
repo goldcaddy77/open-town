@@ -3,7 +3,14 @@ import { type ChunkFeature, type HouseModel, projector, readModelClaim } from "@
 import * as THREE from "three";
 import { glbOf } from "../../tests/support/glb";
 import { Ground } from "../src/ground";
-import { buildModels, modelDoubles, modelDrive, modelPoint, readModel } from "../src/house/model";
+import {
+  buildModels,
+  forgetUndrawn,
+  modelDoubles,
+  modelDrive,
+  modelPoint,
+  readModel,
+} from "../src/house/model";
 import { building } from "../src/recipes/building";
 
 const frame = projector({ lon: 12, lat: 48, h_m: 0 });
@@ -97,7 +104,13 @@ test("a model that draws nothing is no model, so the building keeps its estimate
     ),
   );
   await expect(readModel(spec, empty.buffer)).rejects.toThrow("draws nothing");
+});
+
+test("a mesh that is not a house at its own origin is refused by publishing and by the page", async () => {
   const moved = [
+    { translation: [0, 0, 1000] },
+    { translation: [0, 10, 0] },
+    { matrix: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1000, 0, 0, 1] },
     { translation: [1000, 0, 0] },
     { translation: [0, -1000, 0] },
     { scale: [0.001, 0.001, 0.001] },
@@ -108,7 +121,33 @@ test("a model that draws nothing is no model, so the building keeps its estimate
     const text = withDoc((d) => (d.nodes = d.nodes.map((n) => ({ ...n, ...m }))));
     const file = Uint8Array.from(Buffer.from(text, "base64"));
     await expect(readModel(spec, file.buffer)).rejects.toThrow("not a house");
+    expect(() => readModelClaim({ ...claim, glb: text })).toThrow("not a house");
   }
+});
+
+test("publishing measures a mesh through its nodes as the page does", async () => {
+  // Turned a quarter about y, half the size, in a parent that moves it: still a house, 9 m deep made 4.5 m wide.
+  const text = withDoc((d) => {
+    const n = d.nodes.length;
+    d.nodes = d.nodes.map((x) => ({
+      ...x,
+      rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
+      scale: [1, 1, 0.5],
+    }));
+    d.nodes.push({ children: Array.from({ length: n }, (_, i) => i), translation: [3, 0, -4] });
+    d.scenes = [{ nodes: [n] }];
+  });
+  expect(() => readModelClaim({ ...claim, glb: text })).not.toThrow();
+  const file = Uint8Array.from(Buffer.from(text, "base64"));
+  expect((await readModel(spec, file.buffer)).meshes).toHaveLength(2);
+});
+
+test("only a house drawn from its model keeps the claim a tap reads", () => {
+  const f = (id: string) => ({ properties: { _id: id, "house.model": {} } }) as unknown as ChunkFeature;
+  const [drawn, failed] = [f("a"), f("b")];
+  forgetUndrawn([drawn, failed], new Map([["a", 1]]));
+  expect("house.model" in drawn.properties).toBe(true);
+  expect("house.model" in failed.properties).toBe(false);
 });
 
 test("the front faces its bearing: +z runs that way, +x along the front", () => {

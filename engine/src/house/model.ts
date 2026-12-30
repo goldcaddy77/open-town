@@ -1,6 +1,15 @@
 // Finished house models: a mesh from the release, stood on its spot in place of the building's estimated shape.
 // Houses are merged into one mesh a pattern, so more houses never mean more draw calls. See docs/house-models.md.
-import type { ChunkFeature, HouseModel, Pattern, Projector } from "@opentown/contracts";
+import {
+  type ChunkFeature,
+  emptyBox,
+  growBox,
+  type HouseModel,
+  NOT_A_HOUSE,
+  type Pattern,
+  type Projector,
+  standsLikeAHouse,
+} from "@opentown/contracts";
 import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import { type Cut, insidePolygon, type Pt } from "../ground";
@@ -53,24 +62,15 @@ export async function readModel(spec: HouseModel, glb: ArrayBuffer): Promise<Loa
     meshes.push({ finish, pos, nor, index });
   });
   if (!meshes.some((m) => m.index.length)) throw new Error("a model draws nothing");
-  if (!standsLikeAHouse(meshes))
-    throw new Error("a model is not a house standing at its own origin, in metres");
+  const box = emptyBox();
+  for (const { pos, index } of meshes) for (const i of Array.from(index)) growBox(box, pos, i * 3);
+  if (!standsLikeAHouse(box)) throw new Error(NOT_A_HOUSE);
   return { spec, meshes };
 }
 
-/** False for a mesh in the wrong units or left where it was made: the building it replaces would seem to vanish. */
-function standsLikeAHouse(meshes: ModelMesh[]): boolean {
-  const lo = [0, 1, 2].map(() => Number.POSITIVE_INFINITY);
-  const hi = [0, 1, 2].map(() => Number.NEGATIVE_INFINITY);
-  for (const { pos, index } of meshes)
-    for (const i of Array.from(index))
-      for (const k of [0, 1, 2]) {
-        lo[k] = Math.min(lo[k]!, pos[i * 3 + k]!);
-        hi[k] = Math.max(hi[k]!, pos[i * 3 + k]!);
-      }
-  const near = (k: number) => lo[k]! <= 10 && hi[k]! >= -10 && hi[k]! - lo[k]! <= 300;
-  const wide = Math.max(hi[0]! - lo[0]!, hi[2]! - lo[2]!) >= 2;
-  return near(0) && near(2) && wide && lo[1]! <= 2 && lo[1]! >= -20 && hi[1]! >= 2 && hi[1]! <= 300;
+/** What a tap says of a house rests on whether its model is the thing drawn: only those keep their claim. */
+export function forgetUndrawn(features: Iterable<ChunkFeature>, models: ReadonlyMap<string, unknown>): void {
+  for (const f of features) if (!models.has(f.properties._id)) delete f.properties["house.model"];
 }
 
 /** From the model's frame (x along the front, z out of it) to local metres, east and north. */

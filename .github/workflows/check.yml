@@ -35,5 +35,7 @@ jobs:
         with:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
+      # Usually seconds. A stuck download once held a check for ten minutes, so it fails instead.
       - run: cd site && bunx playwright-core install --with-deps chromium-headless-shell
+        timeout-minutes: 4
       - run: bun run check
