@@ -1,55 +1,122 @@
 // The `tree` recipe: each tree is drawn in summer leaf from its habit (a shape from a closed set)
-// at its own height, crown spread and trunk size. Crowns are instanced, three seeded variants per
-// habit, so draw calls follow the number of habits in use, never the number of trees or how far
-// apart they stand. Each tree switches to a far level (trunks and four-sided cones) once the
-// camera is past `FAR_DISTANCE_M` of that tree.
+// at its own height, crown spread and trunk size, at one of three levels by distance from the camera:
+// near (a forking trunk and alpha-tested leaf cards, from a few seeded models), middle (a smooth round
+// crown) and far (a trunk and a four-sided cone). Everything is instanced, so draw calls follow the
+// number of habits in use, never the number of trees. Trees are moved between levels only when the
+// camera has moved, with a wider drop distance than pick-up distance so none flicker at an edge.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
-import { TREE_HABITS } from "@opentown/contracts";
+import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
-import { crownGeometry, habitFor, treeInputs, treeSize, trunkGeometry, VARIANTS } from "./tree-habits";
+import {
+  crownGeometry,
+  habitFor,
+  midCrownGeometry,
+  midTrunkGeometry,
+  treeColor,
+  treeInputs,
+  treeSize,
+  trunkGeometry,
+} from "./tree-habits";
+import { boleGeometry, boleShare, leafMask, NEAR_VARIANTS, nearModel, SKELETON_TRUNK } from "./tree-near";
 import { type Built, defineRecipe, pointOf, type RecipeContext } from "./types";
 
-export const FAR_DISTANCE_M = 150;
-/** How far the camera moves before trees are sorted into near and far again. */
-export const MOVE_M = 10;
+/** Trees within this far of the camera are drawn near. */
+export const NEAR_M = 35;
+/** A near tree goes back to the middle level only past this, so it does not flicker at the edge. */
+export const NEAR_DROP_M = 45;
+/** The middle level runs to here, and a middle tree holds until `MID_DROP_M`. */
+export const MID_M = 120;
+export const MID_DROP_M = 130;
+export const NEAR_MAX = 12;
+export const NEAR_MAX_LOW_POWER = 6;
+/** At most this many middle trees, the nearest, so a dense wood stays inside the triangle budget. */
+export const MID_MAX = 160;
+/** Far trees are drawn at any distance, at least out to 400 m. */
+export const FAR_MIN_M = 400;
+/** How far the camera moves before trees are sorted into levels again. */
+export const MOVE_M = 5;
 
-const LEAF = "#4f7a3a";
-const CONIFER_LEAF = "#2f5a3a";
+/** 0 near, 1 middle, 2 far. */
+export type Tier = 0 | 1 | 2;
 
-type Put = { owner: number; at: [number, number]; size: ReturnType<typeof treeSize>["size"]; kind: string };
+/**
+ * The level of every tree from its distance (metres) to the camera. `prev` is the last result, which
+ * gives the wider drop distances; with none, the pick-up distances apply.
+ */
+export function chooseTiers(dist: ArrayLike<number>, prev: Uint8Array | null, lowPower = false): Uint8Array {
+  const n = dist.length;
+  const out = new Uint8Array(n).fill(2);
+  const cap = lowPower ? NEAR_MAX_LOW_POWER : NEAR_MAX;
+  const rank = (i: number) => dist[i]! - (prev?.[i] === 0 ? 5 : 0);
+  const near: number[] = [];
+  for (let i = 0; i < n; i++) if (dist[i]! <= (prev?.[i] === 0 ? NEAR_DROP_M : NEAR_M)) near.push(i);
+  near.sort((a, b) => rank(a) - rank(b));
+  near.slice(0, cap).forEach((i) => {
+    out[i] = 0;
+  });
+  const mid: number[] = [];
+  for (let i = 0; i < n; i++) {
+    if (out[i] === 0) continue;
+    if (dist[i]! < (prev && prev[i]! <= 1 ? MID_DROP_M : MID_M)) mid.push(i);
+  }
+  mid.sort((a, b) => dist[a]! - dist[b]!);
+  mid.slice(0, MID_MAX).forEach((i) => {
+    out[i] = 1;
+  });
+  return out;
+}
+
+const BARK = "#5b4636";
+
+type Put = {
+  owner: number;
+  at: [number, number];
+  size: ReturnType<typeof treeSize>["size"];
+  habit: TreeHabit;
+  seed: number;
+  variant: number;
+  color: THREE.Color;
+};
 
 type Level = {
   mesh: THREE.InstancedMesh;
   members: number[];
   matrices: THREE.Matrix4[];
-  far: boolean;
+  tier: Tier;
+  colors: THREE.Color[] | null;
   chosen: number[];
   owner: (n: number) => number;
 };
 
 /**
- * One layer-wide set of near and far instanced meshes. Each tree is placed in near or far by its own
- * distance to the camera, re-sorted when the camera has moved a little.
+ * One layer-wide set of instanced meshes for the three levels. Each tree is placed in one level by its
+ * own distance to the camera, re-sorted when the camera has moved a little.
  */
 export class TreeLevels extends THREE.LOD {
   private levelList: Level[] = [];
   private last: THREE.Vector3 | null = null;
-  constructor(private spots: [number, number][]) {
+  private tiers: Uint8Array | null = null;
+  constructor(
+    private spots: [number, number][],
+    private lowPower = false,
+  ) {
     super();
   }
   addMesh(
     mesh: THREE.InstancedMesh,
     members: number[],
     matrices: THREE.Matrix4[],
-    far: boolean,
+    tier: Tier,
     ownerOf: (tree: number) => number,
+    colors: THREE.Color[] | null = null,
   ): Level {
     const level: Level = {
       mesh,
       members,
       matrices,
-      far,
+      tier,
+      colors,
       chosen: [],
       owner: (n) => (level.chosen[n] === undefined ? -1 : ownerOf(level.chosen[n]!)),
     };
@@ -57,21 +124,30 @@ export class TreeLevels extends THREE.LOD {
     this.add(mesh);
     return level;
   }
-  /** Sorts every tree into near or far for a camera at `cam` (null puts them all near). */
+  /** The level of every tree now. */
+  tierOf(i: number): Tier {
+    return (this.tiers?.[i] ?? 2) as Tier;
+  }
+  /** Sorts every tree into a level for a camera at `cam` (null puts them all far). */
   partition(cam: THREE.Vector3 | null) {
-    const m2 = FAR_DISTANCE_M * FAR_DISTANCE_M;
+    this.tiers = cam
+      ? chooseTiers(
+          this.spots.map(([x, z]) => Math.hypot(x - cam.x, z - cam.z)),
+          this.tiers,
+          this.lowPower,
+        )
+      : new Uint8Array(this.spots.length).fill(2);
+    const tiers = this.tiers;
     for (const l of this.levelList) {
-      l.chosen = l.members.filter((i) => {
-        if (!cam) return !l.far;
-        const [x, z] = this.spots[i]!;
-        return (x - cam.x) ** 2 + (z - cam.z) ** 2 >= m2 === l.far;
-      });
+      l.chosen = l.members.filter((i) => tiers[i] === l.tier);
       l.chosen.forEach((i, n) => {
         l.mesh.setMatrixAt(n, l.matrices[i] as THREE.Matrix4);
+        if (l.colors) l.mesh.setColorAt(n, l.colors[i] as THREE.Color);
       });
       l.mesh.count = l.chosen.length;
       l.mesh.visible = l.chosen.length > 0;
       l.mesh.instanceMatrix.needsUpdate = true;
+      if (l.mesh.instanceColor) l.mesh.instanceColor.needsUpdate = true;
       l.mesh.boundingSphere = null;
     }
   }
@@ -95,46 +171,73 @@ export const tree = defineRecipe({
       if (!at || f.properties["tree.standing"] === false) return;
       const habit = habitFor(f.properties["tree.habit"], f.properties["tree.species"], table, fallback);
       const { size } = treeSize(habit, treeInputs(f, spec), defaultHeight);
-      const variant = ctx.hash(String(f.properties._id ?? i)) % VARIANTS;
-      all.push({ owner: i, at, size, kind: `${habit}:${variant}` });
+      const seed = ctx.hash(String(f.properties._id ?? i));
+      all.push({
+        owner: i,
+        at,
+        size,
+        habit,
+        seed,
+        variant: seed % NEAR_VARIANTS,
+        color: treeColor(seed, habit === "conifer"),
+      });
     });
 
     const q = new THREE.Quaternion();
-    const trunkMat = withSeqFilter(new THREE.MeshLambertMaterial({ color: "#5b4636" }));
-    const leafMat = (conifer: boolean, side?: THREE.Side) =>
-      withSeqFilter(
-        new THREE.MeshLambertMaterial({
-          color: conifer ? CONIFER_LEAF : LEAF,
-          flatShading: true,
-          ...(side === undefined ? {} : { side }),
-        }),
-      );
-    const nearLeaf = leafMat(false, THREE.DoubleSide);
-    const nearConifer = leafMat(true, THREE.DoubleSide);
-
-    // Each tree's trunk and crown matrix is worked out once, in the layer's own frame.
-    const trunkM = all.map((p) => {
-      // The trunk runs to the top of the crown's first third so it shows through the leaves,
-      // and never above the tree's own height.
-      const h = Math.min(
-        p.size.height,
-        Math.max(0.5, p.size.crownBase + (p.size.height - p.size.crownBase) * 0.4),
-      );
-      return new THREE.Matrix4().compose(
-        new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]), -p.at[1]),
-        q,
-        new THREE.Vector3(p.size.trunkRadius, h, p.size.trunkRadius),
-      );
-    });
-    const crownM = all.map((p) =>
-      new THREE.Matrix4().compose(
-        new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.size.crownBase, -p.at[1]),
-        q,
-        new THREE.Vector3(p.size.spread, p.size.height - p.size.crownBase, p.size.spread),
-      ),
+    const spin = new THREE.Quaternion();
+    const up = new THREE.Vector3(0, 1, 0);
+    const bark = (side?: THREE.Side) =>
+      withSeqFilter(new THREE.MeshLambertMaterial({ color: BARK, ...(side === undefined ? {} : { side }) }));
+    // The leaf colour of each tree comes from instance colours, so these are white.
+    const crownMat = (flat: boolean) =>
+      withSeqFilter(new THREE.MeshLambertMaterial({ color: "#ffffff", flatShading: flat }));
+    const cardMat = withSeqFilter(
+      new THREE.MeshLambertMaterial({
+        color: "#ffffff",
+        map: leafMask(),
+        alphaTest: 0.5,
+        side: THREE.DoubleSide,
+      }),
     );
 
-    const layer = new TreeLevels(all.map((p) => [p.at[0], -p.at[1]] as [number, number]));
+    // Each tree's matrices are worked out once, in the layer's own frame.
+    const base = (p: Put) => new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]), -p.at[1]);
+    const crownH = (p: Put) => p.size.height - p.size.crownBase;
+    const trunkTop = (p: Put, share: number) =>
+      Math.min(p.size.height, Math.max(0.5, p.size.crownBase + crownH(p) * share));
+    const trunkOf = (share: number) =>
+      all.map((p) =>
+        new THREE.Matrix4().compose(
+          base(p),
+          q,
+          new THREE.Vector3(p.size.trunkRadius, trunkTop(p, share), p.size.trunkRadius),
+        ),
+      );
+    const trunkM = trunkOf(0.4);
+    // The bole ends where the near skeleton forks (or starts, for a leader), and ends within about 10% of the
+    // skeleton trunk's width, so the trunk forks without a stub or a ledge.
+    const boleM = all.map((p) => {
+      const top = SKELETON_TRUNK * p.size.spread;
+      const r = Math.min(top / 0.55 / 0.9, Math.max(top / 0.55 / 1.1, p.size.trunkRadius));
+      return new THREE.Matrix4().compose(
+        base(p),
+        q,
+        new THREE.Vector3(r, Math.max(0.3, p.size.crownBase + crownH(p) * boleShare(p.habit)), r),
+      );
+    });
+    const crownAt = (p: Put, rot: THREE.Quaternion) => {
+      const at = base(p);
+      at.y += p.size.crownBase;
+      return new THREE.Matrix4().compose(at, rot, new THREE.Vector3(p.size.spread, crownH(p), p.size.spread));
+    };
+    const crownM = all.map((p) => crownAt(p, q));
+    const nearM = all.map((p) => crownAt(p, spin.setFromAxisAngle(up, (p.seed % 6283) / 1000)));
+    const colors = all.map((p) => p.color);
+
+    const layer = new TreeLevels(
+      all.map((p) => [p.at[0], -p.at[1]] as [number, number]),
+      ctx.lowPower,
+    );
     layer.name = "tree";
     const pickables: Built["pickables"] = [];
     const add = (
@@ -142,30 +245,47 @@ export const tree = defineRecipe({
       material: THREE.Material,
       members: number[],
       matrices: THREE.Matrix4[],
-      far: boolean,
+      tier: Tier,
+      shadow: boolean,
+      tinted = false,
     ) => {
       if (!members.length) return;
       const mesh = new THREE.InstancedMesh(geometry, material, members.length);
-      mesh.castShadow = !ctx.lowPower;
-      const level = layer.addMesh(mesh, members, matrices, far, (i) => all[i]!.owner);
+      // Only the near trunk and branches cast shadows: the leaf cards would double the triangles.
+      mesh.castShadow = shadow && !ctx.lowPower;
+      // Allocate the colour buffer now, so the shader variant with instance colours is compiled up front.
+      if (tinted) mesh.setColorAt(0, colors[members[0]!] as THREE.Color);
+      const level = layer.addMesh(
+        mesh,
+        members,
+        matrices,
+        tier,
+        (i) => all[i]!.owner,
+        tinted ? colors : null,
+      );
       pickables.push({ mesh, owner: level.owner });
     };
 
     const every = all.map((_, i) => i);
-    add(trunkGeometry(), trunkMat, every, trunkM, false);
-    add(trunkGeometry(true), trunkMat, every, trunkM, true);
-    const farPuts: Record<"leaf" | "conifer", number[]> = { leaf: [], conifer: [] };
+    const trunk = bark();
+    const branchMat = bark(THREE.DoubleSide);
+    add(boleGeometry(), trunk, every, boleM, 0, true);
+    add(midTrunkGeometry(), trunk, every, trunkM, 1, false);
+    add(trunkGeometry(true), trunk, every, trunkM, 2, false);
+    const smooth = crownMat(false);
     for (const habit of TREE_HABITS) {
-      const conifer = habit === "conifer";
-      for (let v = 0; v < VARIANTS; v++) {
-        const members = every.filter((i) => all[i]!.kind === `${habit}:${v}`);
+      const ofHabit = every.filter((i) => all[i]!.habit === habit);
+      if (!ofHabit.length) continue;
+      add(midCrownGeometry(habit), smooth, ofHabit, crownM, 1, false, true);
+      for (let v = 0; v < NEAR_VARIANTS; v++) {
+        const members = ofHabit.filter((i) => all[i]!.variant === v);
         if (!members.length) continue;
-        add(crownGeometry(habit, v), conifer ? nearConifer : nearLeaf, members, crownM, false);
-        farPuts[conifer ? "conifer" : "leaf"].push(...members);
+        const model = nearModel(habit, v);
+        add(model.branches, branchMat, members, nearM, 0, true);
+        add(model.leaves, cardMat, members, nearM, 0, false, true);
       }
     }
-    add(crownGeometry("round", 0, true), leafMat(false), farPuts.leaf, crownM, true);
-    add(crownGeometry("round", 0, true), leafMat(true), farPuts.conifer, crownM, true);
+    add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
     layer.partition(null);
     return { object: layer, pickables, features };
   },

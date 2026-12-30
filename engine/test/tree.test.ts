@@ -11,17 +11,29 @@ import {
 } from "@opentown/contracts";
 import * as THREE from "three";
 import { inspectFeature } from "../src/inspect";
-import { tree } from "../src/recipes/tree";
+import {
+  chooseTiers,
+  FAR_MIN_M,
+  MID_MAX,
+  NEAR_DROP_M,
+  NEAR_M,
+  NEAR_MAX,
+  NEAR_MAX_LOW_POWER,
+  tree,
+} from "../src/recipes/tree";
 import {
   crownGeometry,
   FAR_TRIANGLE_CAP,
   habitFor,
+  midCrownGeometry,
   NEAR_TRIANGLE_CAP,
+  treeColor,
   treeEstimated,
   treeSize,
   triangleCount,
   VARIANTS,
 } from "../src/recipes/tree-habits";
+import { NEAR_VARIANTS, nearModel, nearTriangles } from "../src/recipes/tree-near";
 import type { RecipeContext } from "../src/recipes/types";
 
 const P = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
@@ -62,7 +74,7 @@ test("a crown is exactly one unit across and one up, so its scale is its size", 
   }
 });
 
-test("a drawn tree has the height and spread it was given", () => {
+test("a drawn tree has the height and spread it was given, at every level", () => {
   const f = feat(0, {
     "tree.height_m": 14,
     "tree.crown_spread_m": 9,
@@ -71,15 +83,50 @@ test("a drawn tree has the height and spread it was given", () => {
     "tree.habit": "oval",
   });
   const built = tree.build([f], { recipe: "tree" }, ctx);
-  const crown = built.pickables[2]!.mesh as THREE.InstancedMesh; // near trunk, far trunk, then the crown
+  const layer = built.object as THREE.LOD;
+  const boxAt = (x: number) => {
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(x, 1.6, 0);
+    cam.updateMatrixWorld(true);
+    (layer as THREE.LOD & { partition(c: THREE.Vector3): void }).partition(cam.position);
+    const box = new THREE.Box3();
+    for (const p of built.pickables) {
+      const mesh = p.mesh as THREE.InstancedMesh;
+      if (!mesh.visible || mesh.geometry.getAttribute("uv") === undefined || mesh.geometry.index) continue;
+      const m = new THREE.Matrix4();
+      mesh.getMatrixAt(0, m);
+      const g = mesh.geometry.clone().applyMatrix4(m);
+      g.computeBoundingBox();
+      box.union(g.boundingBox!);
+    }
+    return box;
+  };
+  // Far: the cone (no uv), so measure it directly through its matrix.
+  const far = built.pickables.at(-1)!.mesh as THREE.InstancedMesh;
   const m = new THREE.Matrix4();
-  crown.getMatrixAt(0, m);
-  const g = crown.geometry.clone().applyMatrix4(m);
+  far.getMatrixAt(0, m);
+  const g = far.geometry.clone().applyMatrix4(m);
   g.computeBoundingBox();
-  const box = g.boundingBox!;
-  expect(box.max.y).toBeCloseTo(14, 4);
-  expect(box.max.x - box.min.x).toBeCloseTo(9, 4);
-  expect(box.max.z - box.min.z).toBeCloseTo(9, 4);
+  expect(g.boundingBox!.max.y).toBeCloseTo(14, 4);
+  expect(g.boundingBox!.max.x - g.boundingBox!.min.x).toBeCloseTo(9, 4);
+  // Middle (60 m away): the smooth crown is exactly the size.
+  boxAt(60);
+  const mid = built.pickables
+    .filter((p) => (p.mesh as THREE.InstancedMesh).visible && p.mesh.geometry.index)
+    .at(-1)!;
+  const mm = new THREE.Matrix4();
+  (mid.mesh as THREE.InstancedMesh).getMatrixAt(0, mm);
+  const mg = mid.mesh.geometry.clone().applyMatrix4(mm);
+  mg.computeBoundingBox();
+  expect(mg.boundingBox!.max.y).toBeCloseTo(14, 4);
+  expect(mg.boundingBox!.max.x - mg.boundingBox!.min.x).toBeCloseTo(9, 4);
+  expect(mg.boundingBox!.min.y).toBeCloseTo(3, 4);
+  // Near: the leaves stay inside the crown box, and reach most of the way up it.
+  const near = boxAt(5);
+  expect(near.max.y).toBeLessThanOrEqual(14 + 1e-6);
+  expect(near.max.y).toBeGreaterThan(14 - 2);
+  expect(near.min.y).toBeGreaterThanOrEqual(3 - 1e-6);
+  expect(near.max.x - near.min.x).toBeLessThanOrEqual(9 * 1.1);
 });
 
 const callsFor = (n: number, camera?: THREE.Vector3) => {
@@ -104,43 +151,40 @@ const callsFor = (n: number, camera?: THREE.Vector3) => {
 };
 
 test("draw calls do not grow with tree count or spread, and instances map back to features", () => {
-  const small = callsFor(60);
-  const big = callsFor(2000);
-  expect(big.meshes).toBeLessThanOrEqual(1 + TREE_HABITS.length * VARIANTS + 3);
-  expect(big.drawn).toBeLessThanOrEqual(1 + TREE_HABITS.length * VARIANTS);
-  expect(big.drawn).toBeLessThanOrEqual(small.drawn + TREE_HABITS.length * VARIANTS);
-  const mid = callsFor(2000, new THREE.Vector3(7000, 1.6, 0));
-  expect(mid.drawn).toBeLessThanOrEqual(2 + TREE_HABITS.length * VARIANTS + 3);
+  const habitsUsed = TREE_HABITS.length * NEAR_VARIANTS;
+  const small = callsFor(60, new THREE.Vector3(0, 1.6, 0));
+  const big = callsFor(2000, new THREE.Vector3(0, 1.6, 0));
+  expect(big.drawn).toBeLessThanOrEqual(1 + 1 + 2 * habitsUsed + TREE_HABITS.length + 2);
+  expect(big.drawn).toBeLessThanOrEqual(small.drawn + 2 * habitsUsed + TREE_HABITS.length);
   for (const p of big.built.pickables)
     if ((p.mesh as THREE.InstancedMesh).count > 0) expect(p.owner(0)).toBeGreaterThanOrEqual(0);
 });
 
-test("near and far are chosen by distance to each tree, not to the town centre", () => {
+test("near, middle and far are chosen by distance to each tree, not to the town centre", () => {
   const built = tree.build([feat(40, { "tree.species": "Maple" })], { recipe: "tree" }, ctx);
   const layer = built.object as THREE.LOD;
-  const counts = () =>
-    built.pickables.map(
-      (p) => (p.mesh as THREE.InstancedMesh).count * ((p.mesh as THREE.InstancedMesh).visible ? 1 : 0),
-    );
-  const cam = new THREE.PerspectiveCamera();
-  cam.position.set(285, 1.6, 0); // beside the tree, 285 m from the origin
-  cam.updateMatrixWorld(true);
-  layer.update(cam);
-  const nearCounts = counts();
-  expect(nearCounts.reduce((a, b) => a + b, 0)).toBe(2); // near trunk and near crown
-  cam.position.set(0, 1.6, 0);
-  cam.updateMatrixWorld(true);
-  layer.update(cam);
-  expect(counts().reduce((a, b) => a + b, 0)).toBe(2); // far trunk and far cone
-  expect(counts()).not.toEqual(nearCounts);
+  const shown = () => built.pickables.filter((p) => (p.mesh as THREE.InstancedMesh).visible);
+  const at = (x: number) => {
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.set(x, 1.6, 0);
+    cam.updateMatrixWorld(true);
+    layer.update(cam);
+    const meshes = shown();
+    expect(meshes.every((p) => p.owner(0) === 0)).toBe(true);
+    return meshes.map((p) => p.mesh);
+  };
+  const near = at(285); // 5 m away: bole, branches, leaves
+  const far = at(80); // 200 m: far trunk and cone
+  const middle = at(200); // 80 m: middle trunk and crown
+  expect([near.length, far.length, middle.length]).toEqual([3, 2, 2]);
+  expect([...near, ...far, ...middle].length).toBe(new Set([...near, ...far, ...middle]).size);
   expect(
     built.pickables.every(
       (p) => (p.mesh as THREE.InstancedMesh).visible === (p.mesh as THREE.InstancedMesh).count > 0,
     ),
   ).toBe(true);
   // the owner of an instance still maps back after the sort
-  const shown = built.pickables.filter((p) => (p.mesh as THREE.InstancedMesh).count > 0);
-  expect(shown.every((p) => p.owner(0) === 0)).toBe(true);
+  expect(shown().every((p) => p.owner(0) === 0)).toBe(true);
 });
 
 test("species map to habits through the table; a claim on the habit wins", () => {
@@ -244,4 +288,159 @@ test("the tree pack's own table gives each listed species its shape", () => {
 
 test("a word not in the table keeps the default shape", () => {
   expect(habitFor(undefined, "Mystery Tree", { oak: "round" }, "weeping")).toBe("weeping");
+});
+
+test("level choice: the near edges, their hysteresis, the cap and low power", () => {
+  const at = (...d: number[]) => [...chooseTiers(d, null)];
+  expect(at(0, NEAR_M, NEAR_M + 0.1, 119, 121, FAR_MIN_M + 100)).toEqual([0, 0, 1, 1, 2, 2]);
+  // A near tree holds until 45 m; a middle tree is not picked up until 35 m.
+  const prev = chooseTiers([30, 40], null);
+  expect([...prev]).toEqual([0, 1]);
+  expect([...chooseTiers([NEAR_DROP_M - 1, 40], prev)]).toEqual([0, 1]);
+  expect([...chooseTiers([NEAR_DROP_M + 1, 36], prev)]).toEqual([1, 1]);
+  // Middle holds to 130 m once there.
+  const mid = chooseTiers([100], null);
+  expect([...chooseTiers([125], mid)]).toEqual([1]);
+  expect([...chooseTiers([131], mid)]).toEqual([2]);
+  // At most 12 near, the closest; the rest of those in range go to the middle.
+  const crowd = Array.from({ length: 30 }, (_, i) => 1 + i);
+  const t = chooseTiers(crowd, null);
+  expect(t.filter((x) => x === 0).length).toBe(NEAR_MAX);
+  expect([...t.slice(0, NEAR_MAX)].every((x) => x === 0)).toBe(true);
+  expect(t[NEAR_MAX]).toBe(1);
+  expect(chooseTiers(crowd, null, true).filter((x) => x === 0).length).toBe(NEAR_MAX_LOW_POWER);
+  // The middle level is capped too.
+  const wood = Array.from({ length: 600 }, (_, i) => 40 + i * 0.1);
+  expect(chooseTiers(wood, null).filter((x) => x === 1).length).toBe(MID_MAX);
+});
+
+test("a tree's colour is its own, stable, and varies between trees", () => {
+  const a = treeColor(1234, false);
+  expect(treeColor(1234, false).getHex()).toBe(a.getHex());
+  const seeds = Array.from({ length: 40 }, (_, i) => i * 7919 + 3);
+  expect(new Set(seeds.map((x) => treeColor(x, false).getHex())).size).toBeGreaterThan(30);
+  expect(treeColor(5, true).getHex()).not.toBe(treeColor(5, false).getHex());
+  // The same tree gets the same colour on its near, middle and far meshes.
+  const built = tree.build([feat(1)], { recipe: "tree" }, ctx);
+  const layer = built.object as unknown as { partition(c: THREE.Vector3 | null): void };
+  const want = treeColor(ctx.hash("t1"), false).getHex();
+  const c = new THREE.Color();
+  for (const at of [null, new THREE.Vector3(60, 1.6, 0), new THREE.Vector3(5, 1.6, 0)]) {
+    layer.partition(at);
+    const tinted = built.pickables
+      .map((p) => p.mesh as THREE.InstancedMesh)
+      .filter((m) => m.visible && m.instanceColor);
+    expect(tinted.length).toBeGreaterThan(0);
+    for (const m of tinted) {
+      m.getColorAt(0, c);
+      expect(c.getHex()).toBe(want);
+    }
+  }
+});
+
+test("every habit has a near model of about 4,000 triangles, a smooth middle crown and a far cone", () => {
+  for (const h of TREE_HABITS) {
+    for (let v = 0; v < NEAR_VARIANTS; v++) {
+      const n = nearTriangles(h, v);
+      expect(n).toBeGreaterThan(3500);
+      expect(n).toBeLessThanOrEqual(4100);
+      const m = nearModel(h, v);
+      expect(nearModel(h, v)).toBe(m); // made once
+      m.leaves.computeBoundingBox();
+      const b = m.leaves.boundingBox!;
+      expect(b.max.y).toBeLessThanOrEqual(1.1);
+      expect(b.max.x - b.min.x).toBeLessThanOrEqual(1.2);
+    }
+    const mid = midCrownGeometry(h);
+    expect(triangleCount(mid)).toBeLessThanOrEqual(150);
+    expect(mid.index).not.toBeNull();
+    // outline: pointed habits taper to a point, never a blunt plug; the rest end in a dome
+    const mp = mid.getAttribute("position");
+    const radiusAtY = (lo: number, hi: number) => {
+      let r = 0;
+      for (let i = 0; i < mp.count; i++)
+        if (mp.getY(i) >= lo && mp.getY(i) <= hi) r = Math.max(r, Math.hypot(mp.getX(i), mp.getZ(i)));
+      return r;
+    };
+    if (h === "conifer" || h === "pyramidal") {
+      expect(radiusAtY(0.9, 1)).toBeLessThan(0.08);
+      expect(radiusAtY(0.9, 1)).toBeLessThan(radiusAtY(0.6, 0.65));
+    } else {
+      expect(radiusAtY(0.9, 1)).toBeGreaterThan(0.02);
+    }
+    // a floor: some triangle lies flat on y = 0 and faces down, so the crown is solid from below
+    const p = mid.getAttribute("position");
+    const ix = mid.index!;
+    let floors = 0;
+    for (let i = 0; i < ix.count; i += 3) {
+      const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, ix.getX(i + k)));
+      if (a!.y === 0 && b!.y === 0 && c!.y === 0) {
+        const n = b!.clone().sub(a!).cross(c!.clone().sub(a!));
+        if (n.y < 0) floors++;
+      }
+    }
+    expect(floors).toBeGreaterThan(0);
+    expect(triangleCount(crownGeometry(h, 0, true))).toBeLessThanOrEqual(FAR_TRIANGLE_CAP);
+  }
+  // A conifer is narrower at the top than the bottom up close; a vase is narrow low down where a column is not.
+  const width = (h: TreeHabit, lo: number, hi: number) => {
+    const p = nearModel(h, 0).leaves.getAttribute("position");
+    let w = 0;
+    for (let i = 0; i < p.count; i++)
+      if (p.getY(i) >= lo && p.getY(i) < hi) w = Math.max(w, Math.hypot(p.getX(i), p.getZ(i)));
+    return w;
+  };
+  expect(width("conifer", 0.7, 1)).toBeLessThan(width("conifer", 0, 0.3) * 0.7);
+  expect(width("vase", 0.14, 0.3)).toBeLessThan(width("columnar", 0.14, 0.3));
+});
+
+test("4,000 seeded trees stay inside the triangle and draw-call budgets in any view", () => {
+  const n = 4000;
+  const rand = (() => {
+    let s = 99;
+    return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296;
+  })();
+  const spread = (side: number) =>
+    Array.from({ length: n }, (_, i) =>
+      feat(0, {
+        _id: `w${i}`,
+        "tree.habit": TREE_HABITS[i % TREE_HABITS.length],
+        "tree.height_m": 6 + rand() * 14,
+      }),
+    ).map((f) => {
+      const x = (rand() - 0.5) * side;
+      const y = (rand() - 0.5) * side;
+      f.geometry = { type: "Point", coordinates: P.toLonLat(x, y, 0).slice(0, 2) } as never;
+      return f;
+    });
+  const measure = (feats: ChunkFeature[], cam: THREE.Vector3, shadows: boolean) => {
+    const built = tree.build(feats, { recipe: "tree" }, ctx);
+    const layer = built.object as THREE.LOD;
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.copy(cam);
+    camera.updateMatrixWorld(true);
+    layer.update(camera);
+    let tris = 0;
+    let calls = 0;
+    for (const p of built.pickables) {
+      const mesh = p.mesh as THREE.InstancedMesh;
+      if (!mesh.visible) continue;
+      calls += shadows && mesh.castShadow ? 2 : 1;
+      tris += triangleCount(mesh.geometry) * mesh.count * (shadows && mesh.castShadow ? 2 : 1);
+    }
+    return { tris, calls };
+  };
+  const budget = { tris: 116_000, calls: 60 };
+  // A town-wide scatter, viewed from its middle (the densest place) and from its edge.
+  const town = spread(1400);
+  for (const cam of [new THREE.Vector3(0, 1.6, 0), new THREE.Vector3(650, 1.6, 650)]) {
+    const r = measure(town, cam, true);
+    expect(r.tris).toBeLessThanOrEqual(budget.tris);
+    expect(r.calls).toBeLessThanOrEqual(budget.calls);
+  }
+  // Every tree within 300 m of the camera: the worst case for the middle and far levels.
+  const dense = spread(300);
+  const r = measure(dense, new THREE.Vector3(0, 1.6, 0), true);
+  expect(r.tris).toBeLessThanOrEqual(budget.tris);
+  expect(r.calls).toBeLessThanOrEqual(budget.calls);
 });
