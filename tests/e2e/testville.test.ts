@@ -56,8 +56,8 @@ afterAll(async () => {
 const base = () => `http://localhost:${server.port}`;
 const read = (p: string) => JSON.parse(readFileSync(join(out, p), "utf8"));
 
-async function open(path: string, viewport = { width: 390, height: 640 }): Promise<Page> {
-  const page = await browser.newPage({ viewport, deviceScaleFactor: 1 });
+async function open(path: string, viewport = { width: 390, height: 640 }, hasTouch = false): Promise<Page> {
+  const page = await browser.newPage({ viewport, deviceScaleFactor: 1, hasTouch });
   const errors: string[] = [];
   const warnings: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -472,3 +472,190 @@ test("a new layer is a pack folder: no code changes, new entities, new pixels, i
   const withBenches = await render();
   expect(meanDiff(first, withBenches)).toBeGreaterThan(0);
 }, 120_000);
+
+type Finger = { id: number; x: number; y: number };
+
+/** Sends real touch points (any number of fingers) through the browser's own input pipeline. */
+type Cdp = Awaited<ReturnType<ReturnType<Page["context"]>["newCDPSession"]>>;
+async function touch(cdp: Cdp, type: "touchStart" | "touchMove" | "touchEnd", fingers: Finger[]) {
+  await cdp.send("Input.dispatchTouchEvent", {
+    type,
+    touchPoints: type === "touchEnd" ? [] : fingers.map((f) => ({ x: f.x, y: f.y, id: f.id })),
+  });
+}
+
+/** Moves each finger from its start to its end in steps, then lifts them all, all on one session. */
+async function gesture(page: Page, from: Finger[], to: Finger[], steps = 10) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await touch(cdp, "touchStart", from);
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      await touch(
+        cdp,
+        "touchMove",
+        from.map((f, k) => ({ id: f.id, x: f.x + (to[k]!.x - f.x) * t, y: f.y + (to[k]!.y - f.y) * t })),
+      );
+      await page.waitForTimeout(30);
+    }
+    await touch(cdp, "touchEnd", []);
+  } finally {
+    await cdp.detach();
+  }
+  await page.waitForTimeout(100);
+}
+
+test("on a phone the map mode switch keeps each mode's place and never lets the camera under the ground or into a house", async () => {
+  const page = await open("/testville", { width: 390, height: 640 }, true);
+  const pos = () => page.evaluate(() => (window.__opentownWhere?.() ?? [0, 0]) as [number, number]);
+  const look = () => page.evaluate(() => (window.__opentownAim?.() ?? [0, 0, 0]) as [number, number, number]);
+  const camY = () => page.evaluate(() => window.__opentownCameraY?.() ?? 0);
+  const stickShown = () => page.evaluate(() => !(document.getElementById("stick") as HTMLElement).hidden);
+  const label = () => page.getAttribute("#view-switch", "aria-label");
+  const dist = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]!));
+  const toMap = async () => {
+    await page.tap("#view-switch");
+    await page.waitForFunction(
+      () => document.getElementById("view-switch")?.classList.contains("map"),
+      null,
+      {
+        timeout: 30_000,
+      },
+    );
+  };
+  const toStreet = async () => {
+    await page.tap("#view-switch");
+    await page.waitForFunction(
+      () => !document.getElementById("view-switch")?.classList.contains("map"),
+      null,
+      {
+        timeout: 30_000,
+      },
+    );
+  };
+  const street0 = await pos();
+  const streetLook0 = await look();
+  expect(await stickShown()).toBe(true);
+
+  // Street level: one finger looks around, and a second finger never spins the view.
+  await gesture(page, [{ id: 1, x: 195, y: 300 }], [{ id: 1, x: 120, y: 300 }]);
+  const turned = await look();
+  expect(dist(turned, streetLook0)).toBeGreaterThan(0.05);
+  await gesture(
+    page,
+    [
+      { id: 1, x: 120, y: 300 },
+      { id: 2, x: 270, y: 300 },
+    ],
+    [
+      { id: 1, x: 150, y: 360 },
+      { id: 2, x: 240, y: 240 },
+    ],
+  );
+  expect(dist(await look(), turned)).toBeLessThan(0.01);
+  const streetLook = await look();
+
+  await toMap();
+  expect(await stickShown()).toBe(false);
+  expect(await label()).toBe("Switch to street level");
+  const mapStart = await pos();
+  expect(await camY()).toBeGreaterThan(30);
+
+  // One finger drags the land: the camera moves.
+  await gesture(page, [{ id: 1, x: 195, y: 300 }], [{ id: 1, x: 195, y: 440 }]);
+  const dragged = await pos();
+  expect(dist(dragged, mapStart)).toBeGreaterThan(0.5);
+
+  // Two fingers turn the view: both move together, so the midpoint travels.
+  const lookBefore = await look();
+  await gesture(
+    page,
+    [
+      { id: 1, x: 140, y: 320 },
+      { id: 2, x: 250, y: 320 },
+    ],
+    [
+      { id: 1, x: 220, y: 260 },
+      { id: 2, x: 330, y: 260 },
+    ],
+  );
+  expect(dist(await look(), lookBefore)).toBeGreaterThan(0.02);
+
+  // A pinch zooms: the fingers spreading brings the camera down.
+  const high = await camY();
+  await gesture(
+    page,
+    [
+      { id: 1, x: 170, y: 320 },
+      { id: 2, x: 220, y: 320 },
+    ],
+    [
+      { id: 1, x: 40, y: 320 },
+      { id: 2, x: 350, y: 320 },
+    ],
+  );
+  expect(await camY()).toBeLessThan(high - 1);
+
+  // And fingers closing zoom back out: the camera goes up.
+  const zoomedIn = await camY();
+  await gesture(
+    page,
+    [
+      { id: 1, x: 40, y: 320 },
+      { id: 2, x: 350, y: 320 },
+    ],
+    [
+      { id: 1, x: 170, y: 320 },
+      { id: 2, x: 220, y: 320 },
+    ],
+  );
+  expect(await camY()).toBeGreaterThan(zoomedIn + 0.5);
+
+  // Keep zooming in from above the street to door height: never under the ground, never inside a house.
+  const samples: { e: number; n: number; y: number }[] = [];
+  for (let i = 0; i < 24; i++) {
+    await gesture(
+      page,
+      [
+        { id: 1, x: 150, y: 320 },
+        { id: 2, x: 240, y: 320 },
+      ],
+      [
+        { id: 1, x: 40, y: 320 },
+        { id: 2, x: 350, y: 320 },
+      ],
+      4,
+    );
+    const [e, n] = await pos();
+    samples.push({ e: e!, n: n!, y: await camY() });
+  }
+  const low = Math.min(...samples.map((s) => s.y));
+  expect(low).toBeGreaterThanOrEqual(1.6);
+  expect(low).toBeLessThan(4);
+  for (const s of samples) {
+    const inside = await page.evaluate(([e, n]) => window.__opentownInside?.(e!, n!) ?? false, [s.e, s.n]);
+    // The lowest eave here is a shed's, 2.3 m up: over any footprint the camera is above that, never within walls.
+    if (inside) expect(s.y).toBeGreaterThan(2.3 + 1.6 - 0.01);
+  }
+  const mapPlace = await pos();
+  const mapY = await camY();
+  const mapLook = await look();
+
+  // One tap back to street level: the walker is where they were, facing the way they faced.
+  await toStreet();
+  expect(await stickShown()).toBe(true);
+  expect(await label()).toBe("Switch to map view");
+  const back = await pos();
+  expect(back[0]).toBeCloseTo(street0[0], 3);
+  expect(back[1]).toBeCloseTo(street0[1], 3);
+  expect(dist(await look(), streetLook)).toBeLessThan(0.01);
+
+  // And one tap forward: the map is where it was left.
+  await toMap();
+  const again = await pos();
+  expect(again[0]).toBeCloseTo(mapPlace[0], 3);
+  expect(again[1]).toBeCloseTo(mapPlace[1], 3);
+  expect(await camY()).toBeCloseTo(mapY, 3);
+  expect(dist(await look(), mapLook)).toBeLessThan(0.01);
+  await page.close();
+}, 180_000);

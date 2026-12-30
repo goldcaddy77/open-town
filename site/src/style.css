@@ -152,6 +152,42 @@ button {
   transition: none;
 }
 
+.view-switch {
+  position: absolute;
+  left: 60px;
+  bottom: calc(var(--safe-b) + 26px + 120px + 14px);
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+.view-switch svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.view-switch .to-street,
+.view-switch.map .to-map {
+  display: none;
+}
+.view-switch.map .to-street {
+  display: block;
+}
+/* In map mode the stick is hidden, and the button drops to where the stick was. */
+.view-switch.map {
+  bottom: calc(var(--safe-b) + 26px);
+}
+
 .sheet {
   position: absolute;
   left: 0;
