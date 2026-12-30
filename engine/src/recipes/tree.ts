@@ -6,6 +6,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import { TREE_HABITS } from "@opentown/contracts";
 import * as THREE from "three";
+import { withSeqFilter } from "../render/shared";
 import { crownGeometry, habitFor, treeInputs, treeSize, trunkGeometry, VARIANTS } from "./tree-habits";
 import { type Built, defineRecipe, pointOf, type RecipeContext } from "./types";
 
@@ -99,13 +100,15 @@ export const tree = defineRecipe({
     });
 
     const q = new THREE.Quaternion();
-    const trunkMat = new THREE.MeshLambertMaterial({ color: "#5b4636" });
+    const trunkMat = withSeqFilter(new THREE.MeshLambertMaterial({ color: "#5b4636" }));
     const leafMat = (conifer: boolean, side?: THREE.Side) =>
-      new THREE.MeshLambertMaterial({
-        color: conifer ? CONIFER_LEAF : LEAF,
-        flatShading: true,
-        ...(side === undefined ? {} : { side }),
-      });
+      withSeqFilter(
+        new THREE.MeshLambertMaterial({
+          color: conifer ? CONIFER_LEAF : LEAF,
+          flatShading: true,
+          ...(side === undefined ? {} : { side }),
+        }),
+      );
     const nearLeaf = leafMat(false, THREE.DoubleSide);
     const nearConifer = leafMat(true, THREE.DoubleSide);
 

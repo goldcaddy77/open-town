@@ -3,6 +3,7 @@
 // triangles each belong to one feature. `planBarrier` is pure: same line and kind, same plan.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
+import { withSeqFilter } from "../render/shared";
 import { mergeNonIndexed } from "./prop";
 import { type Built, defineRecipe, linesOf, type RecipeContext } from "./types";
 
@@ -201,7 +202,10 @@ export const barrier = defineRecipe({
 
     for (const [color, { parts, owners }] of solid) {
       if (!parts.length) continue;
-      const mesh = new THREE.Mesh(mergeNonIndexed(parts), new THREE.MeshLambertMaterial({ color }));
+      const mesh = new THREE.Mesh(
+        mergeNonIndexed(parts),
+        withSeqFilter(new THREE.MeshLambertMaterial({ color })),
+      );
       mesh.castShadow = !ctx.lowPower;
       group.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
@@ -213,7 +217,11 @@ export const barrier = defineRecipe({
     const up = new THREE.Vector3(0, 1, 0);
     for (const [color, lists] of postMats) {
       const all = lists.flatMap((l) => l.at.map((at) => ({ at, h: l.h, size: l.size })));
-      const im = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial({ color }), all.length);
+      const im = new THREE.InstancedMesh(
+        unit,
+        withSeqFilter(new THREE.MeshLambertMaterial({ color })),
+        all.length,
+      );
       all.forEach((p, n) => {
         m4.compose(
           new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.h / 2, -p.at[1]),
@@ -226,7 +234,11 @@ export const barrier = defineRecipe({
       group.add(im);
     }
     for (const [color, list] of picketMats) {
-      const im = new THREE.InstancedMesh(unit, new THREE.MeshLambertMaterial({ color }), list.length);
+      const im = new THREE.InstancedMesh(
+        unit,
+        withSeqFilter(new THREE.MeshLambertMaterial({ color })),
+        list.length,
+      );
       list.forEach((p, n) => {
         q.setFromAxisAngle(up, p.yaw);
         m4.compose(

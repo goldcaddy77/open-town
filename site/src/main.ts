@@ -196,6 +196,7 @@ async function openTown(slug: string) {
     town: slug,
     area: areaSlug ?? null,
     features,
+    eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     start: det ? null : parseCamera(camera),
     deterministic: det

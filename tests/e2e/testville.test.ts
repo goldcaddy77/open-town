@@ -84,9 +84,9 @@ async function tapUntilInspected(page: Page, x: number, y: number): Promise<void
   throw new Error(`Tapping (${x}, ${y}) never opened the inspector`);
 }
 
-async function render(): Promise<PNG> {
+async function render(era?: number): Promise<PNG> {
   const page = await open(
-    `/testville?render=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`,
+    `/testville?render=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}${era ? `&era_level=${era}` : ""}`,
   );
   const buf = await page.locator("#scene").screenshot();
   await page.close();
@@ -117,6 +117,21 @@ pictureTest("testville-cam1.png", async () => {
   first = await render();
   return first;
 });
+
+// Ordered era levels on the invented town: light massing, textured walls with flat roofs, textured walls and shingle roofs.
+for (const level of [1, 2, 3]) pictureTest(`testville-era-${level}.png`, () => render(level));
+
+// Renders its own pictures, so it holds when run alone.
+test("each era level draws a different picture of the same street", async () => {
+  const a = await render(1);
+  const b = await render(2);
+  const c = await render(3);
+  expect(meanDiff(a, b)).toBeGreaterThan(1);
+  expect(meanDiff(b, c)).toBeGreaterThan(0.05);
+  expect(meanDiff(a, c)).toBeGreaterThan(meanDiff(b, c));
+  // Level 3 is today's look: the view with no level asked for.
+  expect(meanDiff(await render(), c)).toBe(0);
+}, 180_000);
 
 // One scene of the scene book, drawn from files: the openings house, three-quarter view.
 pictureTest("scene-openings.png", async () => {
