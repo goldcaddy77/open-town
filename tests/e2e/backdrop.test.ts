@@ -16,7 +16,6 @@ import { pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
-const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
 const P = projector({ lon: 174.7805, lat: -41.2905, h_m: 0 });
 
 let db: TestDb;
@@ -225,10 +224,11 @@ async function render(light: "light" | "dark"): Promise<PNG> {
   page.on("pageerror", (e) => errors.push(e.message));
   // From inside the area, down the street to the east and past its edge.
   const camera = JSON.stringify({
-    ...JSON.parse(CAMERA),
     position: { e: -150, n: 0, u: 1.6 },
     yaw_deg: 90,
     pitch_deg: 4,
+    roll_deg: 0,
+    vfov_deg: 60,
   });
   await page.goto(
     `http://localhost:${server.port}/testville?render=1&time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(camera)}`,
