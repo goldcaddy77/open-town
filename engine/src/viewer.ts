@@ -14,6 +14,7 @@ import { createInput } from "./input";
 import { inspectFeature } from "./inspect";
 import { type LoadedArea, loadTown } from "./loader";
 import { type Built, recipes } from "./recipes";
+import { setWireView } from "./recipes/prop";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { sunPosition } from "./sun";
 
@@ -328,6 +329,7 @@ export async function createViewer(opts: ViewerOptions) {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    setWireView(renderer.domElement.height, camera.fov);
     invalidate();
   };
   resize();

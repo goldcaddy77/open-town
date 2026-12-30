@@ -139,9 +139,72 @@ function text(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: s
 const MATERIAL_COLOR: Record<string, string> = { wood: "#6b5a4a", steel: "#5d6168", concrete: "#9a9a94" };
 
 const WIRE_SEGMENTS = 8;
-const WIRE_RADIUS_M = 0.03;
+export const WIRE_RADIUS_M = 0.03;
 const WIRE_SPACING_M = 0.4;
 export const WIRE_HIDE_M = 150;
+
+/** Metres one canvas pixel spans at `distance`, for a canvas `heightPx` high and a vertical view of `fovDeg`. */
+export function pixelSpanM(distance: number, heightPx: number, fovDeg: number): number {
+  return (2 * distance * Math.tan((fovDeg * Math.PI) / 360)) / heightPx;
+}
+
+/** Thinnest the three-sided tube ever looks: its altitude, 1.5 radii, seen from straight along the sides. */
+export const WIRE_THICKNESS_M = 1.5 * WIRE_RADIUS_M;
+
+/** Thickness a wire is drawn at: its real size up close, never under one canvas pixel. */
+export function wireDrawnWidthM(distance: number, heightPx: number, fovDeg: number): number {
+  return Math.max(WIRE_THICKNESS_M, pixelSpanM(distance, heightPx, fovDeg));
+}
+
+/** How much of the wire's colour shows: 1 while it is a pixel or thicker, else the share of a pixel it would cover. */
+export function wireStrength(distance: number, heightPx: number, fovDeg: number): number {
+  return WIRE_THICKNESS_M / wireDrawnWidthM(distance, heightPx, fovDeg);
+}
+
+/** Shared by every wire material; the viewer sets it from the canvas and camera. */
+const wireView = {
+  pixelPerM: { value: pixelSpanM(1, 1170, 60) },
+};
+
+/** Tell the wires the canvas height in drawing-buffer pixels and the camera's vertical view in degrees. */
+export function setWireView(heightPx: number, fovDeg: number): void {
+  wireView.pixelPerM.value = pixelSpanM(1, Math.max(1, heightPx), fovDeg);
+}
+
+/** A wire material that thickens each vertex to one pixel and fades its alpha by the share of a pixel it covers (same maths as above). */
+function wireMaterial(): THREE.MeshLambertMaterial {
+  const m = new THREE.MeshLambertMaterial({ color: "#1d1d1f", transparent: true, depthWrite: false });
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.wirePx = wireView.pixelPerM;
+    sh.vertexShader = sh.vertexShader
+      .replace(
+        "#include <common>",
+        `#include <common>
+attribute vec3 wireEdge;
+uniform float wirePx;
+varying float vWireStrength;`,
+      )
+      .replace(
+        "#include <begin_vertex>",
+        `#include <begin_vertex>
+{
+  float r = ${WIRE_RADIUS_M.toFixed(4)};
+  vec3 centre = position - wireEdge * r;
+  float px = distance(cameraPosition, (modelMatrix * vec4(centre, 1.0)).xyz) * wirePx;
+  float scale = max(1.0, px / (1.5 * r));
+  transformed += wireEdge * r * (scale - 1.0);
+  vWireStrength = 1.0 / scale;
+}`,
+      );
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", "#include <common>\nvarying float vWireStrength;")
+      .replace(
+        "#include <alphamap_fragment>",
+        "#include <alphamap_fragment>\n  diffuseColor.a *= vWireStrength;",
+      );
+  };
+  return m;
+}
 
 /** Height of a span at fraction t: the chord less a parabola whose lowest point is `sag` below it. */
 export function spanHeight(fromH: number, toH: number, sag: number, t: number): number {
@@ -178,6 +241,7 @@ export function wireTriangles(
   span: Pick<WireSpan, "from_h_m" | "to_h_m" | "sag_m">,
   ground: (e: number, n: number) => number,
   side = 0,
+  edges?: number[],
 ): number[] {
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
   const px = (-(b[1] - a[1]) / len) * side;
@@ -205,6 +269,11 @@ export function wireTriangles(
       const k2 = (k + 1) % 3;
       for (const v of [prev[k]!, next[k]!, next[k2]!, prev[k]!, next[k2]!, prev[k2]!])
         out.push(v.x, v.y, v.z);
+      if (edges)
+        for (const v of [k, k, k2, k, k2, k2]) {
+          const ang = Math.PI / 2 + (v * 2 * Math.PI) / 3;
+          edges.push(rx * Math.cos(ang), Math.sin(ang), rz * Math.cos(ang));
+        }
     }
     prev = next;
   }
@@ -264,12 +333,12 @@ export function buildProps(
   if (name === "pole") {
     // One mesh per chunk-sized cell, so a cell far from the camera hides on its own.
     const cell = Number(ctx.settings["publish.chunk_size_m"] ?? 200) || 200;
-    const cells = new Map<string, { tris: number[]; owners: number[] }>();
+    const cells = new Map<string, { tris: number[]; edges: number[]; owners: number[] }>();
     features.forEach((f, i) => {
       const at = pointOf(f, ctx.frame);
       if (!at) return;
       const key = `${Math.floor(at[0] / cell)}:${Math.floor(at[1] / cell)}`;
-      const bucket = cells.get(key) ?? { tris: [], owners: [] };
+      const bucket = cells.get(key) ?? { tris: [], edges: [], owners: [] };
       cells.set(key, bucket);
       for (const sp of spansOf(f.properties["wire.spans"])) {
         const to = ctx.frame.toLocal(sp.to[0], sp.to[1], 0);
@@ -281,19 +350,22 @@ export function buildProps(
             sp,
             ctx.groundHeight,
             (c - (n - 1) / 2) * WIRE_SPACING_M,
+            bucket.edges,
           );
           for (const v of t) bucket.tris.push(v);
           for (let k = 0; k < t.length / 9; k++) bucket.owners.push(i);
         }
       }
     });
-    for (const { tris, owners } of cells.values()) {
+    const material = wireMaterial();
+    for (const { tris, edges, owners } of cells.values()) {
       if (!tris.length) continue;
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
+      g.setAttribute("wireEdge", new THREE.Float32BufferAttribute(edges, 3));
       g.computeVertexNormals();
       g.computeBoundingSphere();
-      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: "#1d1d1f" }));
+      const mesh = new THREE.Mesh(g, material);
       group.add(new WireSet(mesh));
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
