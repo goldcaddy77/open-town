@@ -435,3 +435,26 @@ test("a pole left with no wire at all keeps no wire note", async () => {
   expect(props["wire.spans"]).toBeUndefined();
   expect((props._p as Record<string, unknown>)["wire.spans"]).toBeUndefined();
 });
+
+test("a degenerate triangle gives a point, never NaN, and a wire still ends on a real one", () => {
+  const same: Tri = [
+    [0, 0, 3],
+    [0, 0, 3],
+    [1, 0, 3],
+  ];
+  const line: Tri = [
+    [0, 0, 1],
+    [1, 0, 1],
+    [2, 0, 1],
+  ];
+  for (const t of [same, line, [same[0], same[0], same[0]] as Tri])
+    expect(nearestOnTriangle(t, [0.5, 2, 2]).every(Number.isFinite)).toBe(true);
+  const real: Tri = [
+    [0, 0, 1],
+    [4, 0, 1],
+    [4, 0, 5],
+  ];
+  const end = endOnModel([same, real], [2, 3], 3);
+  expect(end).not.toBeNull();
+  expect(Number.isFinite(end!.h_m)).toBe(true);
+});

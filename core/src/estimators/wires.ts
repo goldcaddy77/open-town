@@ -208,6 +208,9 @@ const cross = (a: V3, b: V3): V3 => [
   a[0] * b[1] - a[1] * b[0],
 ];
 
+/** A fraction along an edge; a triangle with coincident or collinear corners has none, so it stays at the start. */
+const ratio = (n: number, d: number) => (d === 0 ? 0 : n / d);
+
 /** The point of a triangle nearest `p`. */
 export function nearestOnTriangle(t: Tri, p: V3): V3 {
   const [a, b, c] = t;
@@ -223,16 +226,18 @@ export function nearestOnTriangle(t: Tri, p: V3): V3 {
   if (d3 >= 0 && d4 <= d3) return b;
   const at = (u: V3, k: number, v: V3): V3 => [u[0] + v[0] * k, u[1] + v[1] * k, u[2] + v[2] * k];
   const vc = d1 * d4 - d3 * d2;
-  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(a, d1 / (d1 - d3), ab);
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) return at(a, ratio(d1, d1 - d3), ab);
   const cp = sub(p, c);
   const d5 = dot(ab, cp);
   const d6 = dot(ac, cp);
   if (d6 >= 0 && d5 <= d6) return c;
   const vb = d5 * d2 - d1 * d6;
-  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(a, d2 / (d2 - d6), ac);
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) return at(a, ratio(d2, d2 - d6), ac);
   const va = d3 * d6 - d5 * d4;
-  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return at(b, (d4 - d3) / (d4 - d3 + (d5 - d6)), sub(c, b));
-  const den = 1 / (va + vb + vc);
+  if (va <= 0 && d4 - d3 >= 0 && d5 - d6 >= 0) return at(b, ratio(d4 - d3, d4 - d3 + (d5 - d6)), sub(c, b));
+  const sum = va + vb + vc;
+  if (sum === 0) return a;
+  const den = 1 / sum;
   return at(at(a, vb * den, ab), vc * den, ac);
 }
 
@@ -252,8 +257,8 @@ export function endOnModel(tris: readonly Tri[], from: Pt, h_m: number): { at: P
     let best: { p: V3; d: number } | null = null;
     for (const t of from) {
       const p = nearestOnTriangle(t, q);
-      // A wire does not end underground.
-      if (p[2] < 0.5) continue;
+      // A wire does not end underground, or on a triangle that has no point.
+      if (!p.every(Number.isFinite) || p[2] < 0.5) continue;
       const d = Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
       if (!best || d < best.d) best = { p, d };
     }
