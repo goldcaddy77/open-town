@@ -10,6 +10,8 @@ export interface Solid {
   vertices: number[];
   index: number[];
   floor: number;
+  /** True when a pitched roof was asked for but the shell was built as a flat box. */
+  fellBack?: boolean;
 }
 
 export interface FormInput {
@@ -54,17 +56,23 @@ export function buildingSolid(input: FormInput): Solid {
   const half = (high - low) / 2;
   if (half < 1) return prism(points, top);
   const slope = rise / half;
+  // A hip whose ridge runs along the shorter axis: the end hips are steeper so they still reach the top.
+  const endSlope = rise / Math.min(half, (right - left) / 2);
   const sides = [(p: [number, number]) => V(p) - low, (p: [number, number]) => high - V(p)];
   const ends = [(p: [number, number]) => U(p) - left, (p: [number, number]) => right - U(p)];
   let planes: Plane[];
   if (input.roof === "shed") planes = [(p) => eave + (rise / (2 * half)) * sides[0]!(p)];
   else if (input.roof === "hip")
-    planes = [...sides, ...ends].map((d) => (p: [number, number]) => eave + slope * d(p));
+    planes = [
+      ...sides.map((d) => (p: [number, number]) => eave + slope * d(p)),
+      ...ends.map((d) => (p: [number, number]) => eave + endSlope * d(p)),
+    ];
   else planes = sides.map((d) => (p: [number, number]) => eave + slope * d(p));
   // The ridge reaches the measured top. Hip and shed roofs may not, so clamp to it.
   planes.push(() => top);
   const area = polygonArea(points);
-  return clippedRoof(points, planes, top, 0.5 * area) ?? prism(points, top);
+  const clipped = clippedRoof(points, planes, top, 0.5 * area);
+  return clipped ?? { ...prism(points, top), fellBack: true };
 }
 
 function polygonArea(points: [number, number][]): number {

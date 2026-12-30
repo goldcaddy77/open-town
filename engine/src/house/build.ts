@@ -17,6 +17,7 @@ import { resolveFinishes } from "./materials";
 import { Mesher } from "./mesh";
 import { BUILDERS } from "./parts";
 import type { PartCtx } from "./parts/types";
+import { isRoofForm, type RoofFormName, roofModel } from "./roof";
 import type { PartHow } from "./words";
 
 const TOL_M = 0.01;
@@ -42,6 +43,10 @@ export interface HouseInput {
   colors?: { wall?: unknown; trim?: unknown; roof?: unknown };
   /** Eave height above the base, metres. */
   wall_height_m: number;
+  /** The measured top above the base, metres. Defaults to the eave (a flat roof). */
+  top_m?: number | undefined;
+  /** The roof as the shell draws it (the `roof` part's override already applied). */
+  roof?: { form: RoofFormName; ridge_bearing_deg: number | null } | undefined;
 }
 
 export interface HouseBuilt {
@@ -131,6 +136,15 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
   const finishes = new Map<string, { role: FinishRole; color: string; material?: string | undefined }[]>();
   const drawn: { home: string; part: Part; how: PartHow }[] = [];
   const homeOf = new Map(house.homes.map((h) => [h.home, h]));
+  const top_m = Math.max(input.top_m ?? input.wall_height_m, input.wall_height_m);
+  const roof = roofModel(
+    frame.ring,
+    input.roof?.form ?? "flat",
+    input.wall_height_m,
+    top_m,
+    input.roof?.ridge_bearing_deg ?? null,
+  );
+  let roofSeen = false;
 
   for (const entry of house.parts) {
     const part = entry.part;
@@ -152,10 +166,25 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
       finishes.set(home, [...(finishes.get(home) ?? []), part]);
       continue;
     }
-    const { kept, issues: hidden } = dropHidden([{ id: part.id, side }], frameOfHome.exposed);
+    const { kept, issues: hidden } = dropHidden(
+      [{ id: part.id, side: part.kind === "roof" ? undefined : side }],
+      frameOfHome.exposed,
+    );
     if (!kept.length) {
       for (const i of hidden) issues.push({ ...i, home });
       continue;
+    }
+    if (part.kind === "roof") {
+      // One roof to a building: the first is the one drawn; its form and ridge went to the shell.
+      if (roofSeen) {
+        issues.push({ code: "roof_extra", home, id: part.id, message: `part ${part.id} is a second roof` });
+        continue;
+      }
+      roofSeen = true;
+      if (!isRoofForm(part.form)) {
+        issues.push({ code: "roof_form", home, id: part.id, message: `roof form ${part.form} is not drawn` });
+        continue;
+      }
     }
     if (part.kind === "side") {
       if (part.described) described.set(home, (described.get(home) ?? new Set()).add(part.side));
@@ -182,6 +211,9 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
     });
   }
 
+  const drawnRoof = drawn.find((d) => d.part.kind === "roof")?.part as
+    | Extract<Part, { kind: "roof" }>
+    | undefined;
   for (const [at, { home, part }] of drawn.entries()) {
     mesh.tag = at;
     const build = BUILDERS[part.kind] as ((p: Part, c: PartCtx) => void) | undefined;
@@ -235,6 +267,9 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
             form: d.form,
           };
         }),
+      top_m: roof.top_m,
+      roof,
+      overhang_m: roof.pitched ? (drawnRoof?.overhang_m ?? 0) : 0,
       finishes: resolveFinishes(finishes.get(home) ?? [], input.colors),
       mesh,
       issue: (code, message) => issues.push({ code, home, id: part.id, message }),

@@ -42,7 +42,7 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 
 ## Drawing it
 
-`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. Extra footprint points along one straight wall (every wall under the part within 3 cm of the wall at its middle and facing the same way) are not a corner, so a part may cross them; a notch under the part still refuses it. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). Today `wall`, `window`, `door`, `garage_door`, `steps`, `porch`, `deck`, `bay`, `overhang`, `light`, `number_plate` and `fixture` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
+`engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. Extra footprint points along one straight wall (every wall under the part within 3 cm of the wall at its middle and facing the same way) are not a corner, so a part may cross them; a notch under the part still refuses it. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`). `wall`, `window`, `door`, `garage_door`, `steps`, `porch`, `deck`, `bay`, `overhang`, `light`, `number_plate`, `fixture`, `roof`, `cross_gable`, `dormer`, `gable`, `trim`, `chimney` and `vent` are drawn; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.
 
 The `building` recipe draws a building that has a `house` value from it. The whole shell is drawn blank, with the parts on it and no textured windows. A building the town has no `house` value for builds as before.
 
@@ -98,3 +98,13 @@ A tap returns the part under the pixel (`Hit.part`), and the panel shows it befo
 - when the position is known less well than the part: ", position estimated" follows
 
 An estimated part always starts with "Estimated". `as_of` is kept on a part only when its method is `observed_photo` or `seen`.
+## Roofs, gables, chimneys and trim
+
+`engine/src/house/roof.ts` holds the main roof as a height function (`roofModel`), built the same way as the shell's roof, so a part that must meet the roof meets the roof that is drawn.
+
+- A `roof` part overrides the estimated form and ridge (`roofOverride`): `along` runs the ridge parallel to the front wall, `across` at right angles to it. The first `roof` part wins; a second is listed as `roof_extra`, and a form the engine does not draw as `roof_form`. `overhang_m` carries the roof planes past every outside wall: eaves drop along the slope, rakes run on along the ridge. With no `roof` part the shell is built as before.
+- `cross_gable` is a gabled wing on a wall: `v` is its eave above the first floor (never lower than the main eave), `h` the rise to its ridge, `depth_m` how far it stands out. Its ridge and eave lines run inward until the main roof reaches them, so the valley lies on the roof. A flat roof, or a ridge that never meets the roof, is listed and not drawn. Its `ridge` field is kept; the wing always runs at right angles to its wall.
+- `dormer` (`gable` or `shed`) stands where the roof reaches its sill (`v`), and runs back to the roof; `depth_m`, when given, is the furthest it may run back.
+- `gable` draws rake boards, cornice returns and a vent on a gable end. `vent` is a louvre on a wall.
+- `chimney` stands with its outer face 0.3 m out from the wall, from the ground to the roof's measured top plus `h`: it rises `h` above the ridge. It is the only part that may stand past the measured top; everything else is held to it.
+- `trim`: `corner_boards` at every outside (convex) corner of the footprint, on the walls that face the part's side (four trim parts cover a whole building); `frieze` and `water_table` are bands along those walls; `fascia` follows a level roof edge and `rake` a sloping one.
