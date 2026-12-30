@@ -318,6 +318,8 @@ async function openTown(slug: string) {
   const dialog = $("credits") as HTMLDialogElement;
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
+  // A proof render waits for the town past the area, so its picture shows it; a visitor's page does not.
+  if (det) await viewer.backdrop;
   window.__opentown = {
     ...window.__opentown,
     ready: true,

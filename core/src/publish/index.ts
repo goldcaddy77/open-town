@@ -36,6 +36,7 @@ import {
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { backdropInput, buildBackdrop } from "./backdrop";
 import { endDropsOnModels, housesWithoutDrop } from "./drops";
 import { type BasePoint, cutGround, packFolders, readPackGrids } from "./ground";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
@@ -241,6 +242,10 @@ export async function publishTown(
 
   const chunks = new Map<string, Map<string, ChunkFeature[]>>();
   const areas: ReleaseArea[] = [];
+  /** What each area publishes itself, by entity id: the background never draws it again. */
+  const areaDrawn = new Map<string, Set<string>>();
+  // The stretch zones of each area's home streets, by street id: the background leaves out what they draw.
+  const areaZones = new Map<string, Map<string, string[]>>();
   const counts: PublishResult["areas"] = [];
   /** Each placed feature; a pole keeps whether it was placed from inside an area, so a later area can complete it. */
   const placed = new Map<
@@ -284,6 +289,10 @@ export async function publishTown(
     );
     if (!geo) throw new Error(`area ${a.slug}: its selector matches nothing`);
     const areaIds = new Set<string>();
+    const drawnHere = new Set<string>();
+    areaDrawn.set(a.slug as string, drawnHere);
+    const zonesHere = new Map<string, string[]>();
+    areaZones.set(a.slug as string, zonesHere);
     const perLayer: Record<string, number> = {};
     // Buildings this area publishes, so poles just outside it can keep the wires that serve them.
     const areaBuildings = new Set<string>();
@@ -311,6 +320,7 @@ export async function publishTown(
         for (const n of near) {
           zoneIds.push(n.id);
           zoneGeoms.push(n.zone);
+          zonesHere.set(n.id, [...(zonesHere.get(n.id) ?? []), n.zone]);
         }
       }
       // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
@@ -514,6 +524,7 @@ export async function publishTown(
           geometry: { ...geom, coordinates: roundCoords(geom.coordinates) },
           properties: props,
         };
+        drawnHere.add(r.id);
         if (l.render?.recipe === "building") {
           areaBuildings.add(r.stable_key);
           buildingKeyOf.set(r.id, r.stable_key);
@@ -722,6 +733,41 @@ export async function publishTown(
         bases.push({ e, n, h: b - originH });
       }
   const ground = cutGround({ chunkSize, ids: [...chunks.keys()], P, originH, grids, bases, fillBox: true });
+  // The town past each area's edge: one small file an area, a failure leaves the area without one.
+  for (const [i, a] of areaRows.entries()) {
+    try {
+      // Everything in a chunk the area lists is drawn with it, whichever area put it there.
+      const inArea = new Set(areaDrawn.get(a.slug as string)!);
+      for (const cid of areas[i]!.chunks)
+        for (const feats of chunks.get(cid)?.values() ?? [])
+          for (const f of feats) if (f.properties._id) inArea.add(f.properties._id);
+      const input = await backdropInput(
+        sql,
+        townId,
+        a.id as string,
+        P,
+        layers,
+        forbidden,
+        inArea,
+        areaZones.get(a.slug as string),
+        policy.hidden,
+      );
+      if (!input.area.length) continue;
+      const { file, dropped, kept } = buildBackdrop({
+        ...input,
+        ...(ground && ground.chunks.size ? { originH } : {}),
+      });
+      areas[i]!.backdrop = await put(file, "mesh", [
+        ...kept.buildings,
+        ...kept.trees,
+        ...kept.woods,
+        ...kept.roads,
+      ]);
+      log?.(`area ${a.slug}: background ${areas[i]!.backdrop!.bytes} bytes, ${dropped} left out`);
+    } catch (e) {
+      log?.(`area ${a.slug}: no background (${e instanceof Error ? e.message : e})`);
+    }
+  }
   const index: ChunkIndex[] = [];
   for (const cid of [...new Set([...chunks.keys(), ...(ground?.chunks.keys() ?? [])])].sort((a, b) =>
     a.localeCompare(b),
