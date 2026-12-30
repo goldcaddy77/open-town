@@ -1,0 +1,285 @@
+// The town's own `building` recipe draws siding and roofs from the tiles of materials.ts, at their real size,
+// tinted by the stated colours: the test scenes alone once let this go unseen.
+import { expect, test } from "bun:test";
+import { type ChunkFeature, type House, projector } from "@opentown/contracts";
+import * as THREE from "three";
+import { SPECS, type TilePattern } from "../src/materials";
+import { building } from "../src/recipes/building";
+import type { HouseLevels } from "../src/recipes/house-levels";
+import { surfaceMaterial, surfaceUVs, wallPattern } from "../src/surface";
+
+const frame = projector({ lon: 12, lat: 48, h_m: 0 });
+const WIDTH = 12;
+const DEPTH = 8;
+const EAVE = 5;
+const TOP = 7;
+
+const house = {
+  v: 1,
+  homes: [{ home: "a", plan: null, mirror: false, fit: null, exposed: ["front", "back", "left", "right"] }],
+  parts: [
+    {
+      part: {
+        kind: "window",
+        id: "w1",
+        side: "front",
+        u: 2,
+        v: 0.9,
+        w: 1,
+        h: 1.3,
+        type: "double_hung",
+        units: 1,
+        trim: true,
+        sill: true,
+        shutters: false,
+        finish: "trim",
+      },
+      p: ["seen", "high", null, "own"],
+    },
+  ],
+  issues: [],
+} as unknown as House;
+
+function feature(id: string, material: string, ridge: number, east = 0): ChunkFeature {
+  const ring = [
+    [east, 0],
+    [east + WIDTH, 0],
+    [east + WIDTH, DEPTH],
+    [east, DEPTH],
+    [east, 0],
+  ].map(([e, n]) => frame.toLonLat(e!, n!).slice(0, 2));
+  return {
+    type: "Feature",
+    geometry: { type: "Polygon", coordinates: [ring] },
+    properties: {
+      _id: id,
+      _kind: "building",
+      _p: {},
+      "height.base_elevation_m": 0,
+      "height.eave_elevation_m": EAVE,
+      "height.top_elevation_m": TOP,
+      "roof.form": "gable",
+      "roof.ridge_bearing_deg": ridge,
+      "wall.material": material,
+      "wall.color": "#ffffff",
+      "frame.front_bearing_deg": 180,
+      "form.frame": {
+        a: { u0_m: 0, width_m: WIDTH, first_floor_m: 0, exposed: ["front", "back", "left", "right"] },
+      },
+      house,
+    },
+  } as unknown as ChunkFeature;
+}
+
+const ctx = {
+  frame,
+  settings: { "estimate.foundation_m": 0 },
+  materials: {},
+  hash: () => 0,
+  lowPower: true,
+  groundHeight: () => 0,
+};
+
+/** Runs `fn` with the canvas the facade patterns draw on stubbed out, as there is none here. */
+function headless<T>(fn: () => T): T {
+  const canvas = globalThis.document;
+  const blank = new Proxy(
+    {},
+    {
+      get: (_t, k) =>
+        typeof k === "string" && k.endsWith("Gradient")
+          ? () => ({ addColorStop() {} })
+          : k === "createImageData" || k === "getImageData"
+            ? (...a: number[]) => ({
+                data: new Uint8ClampedArray((a.length > 2 ? a[2]! * a[3]! : a[0]! * a[1]!) * 4),
+              })
+            : () => {},
+      set: () => true,
+    },
+  );
+  globalThis.document = { createElement: () => ({ getContext: () => blank }) } as unknown as Document;
+  try {
+    return fn();
+  } finally {
+    globalThis.document = canvas;
+  }
+}
+
+const build = (features: ChunkFeature[]) =>
+  headless(() => building.build(features, { recipe: "building" }, ctx as never));
+
+const tileMeshes = (root: THREE.Object3D) => {
+  const out = new Map<string, THREE.Mesh>();
+  root.traverse((o) => {
+    if (o instanceof THREE.Mesh && o.userData.pattern) out.set(o.userData.pattern, o);
+  });
+  return out;
+};
+const attr = (m: THREE.Mesh, name: string) => m.geometry.getAttribute(name) as THREE.BufferAttribute;
+const mapOf = (m: THREE.Mesh) => (m.material as THREE.MeshLambertMaterial).map;
+
+test("a clapboard, a wood shingle and a brick house each draw a different wall tile at its real size", () => {
+  const seen = new Set<TilePattern>();
+  for (const [material, pattern] of [
+    ["clapboard", "clapboard"],
+    ["wood shingle", "shingle"],
+    ["brick", "brick"],
+  ] as const) {
+    const meshes = tileMeshes(build([feature("h", material, 90)]).object);
+    const wall = meshes.get(pattern)!;
+    expect(wall).toBeDefined();
+    expect(mapOf(wall)).toBe((surfaceMaterial(true, pattern, false) as THREE.MeshLambertMaterial).map);
+    const pos = attr(wall, "position").array as Float32Array;
+    const spec = SPECS[pattern];
+    expect(Array.from(attr(wall, "uv").array)).toEqual(
+      Array.from(surfaceUVs(pos, spec.width_m, spec.height_m)),
+    );
+    seen.add(pattern);
+  }
+  expect(seen.size).toBe(3);
+});
+
+test("one function maps a wall material to its tile, and an unknown one gets clapboard", () => {
+  for (const m of ["clapboard", "vinyl siding", "aluminum siding", "wood"])
+    expect(wallPattern(m)).toBe("clapboard");
+  for (const m of ["wood shingle", "asbestos siding"]) expect(wallPattern(m)).toBe("shingle");
+  expect(wallPattern("brick")).toBe("brick");
+  expect(wallPattern("stucco")).toBe("stucco");
+  expect(wallPattern("moon rock")).toBe("clapboard");
+  expect(wallPattern(undefined)).toBe("clapboard");
+});
+
+for (const [name, ridge] of [
+  ["along the front", 90],
+  ["across the front", 0],
+] as const) {
+  test(`roof rows run level along the eave with the ridge ${name}`, () => {
+    const roof = tileMeshes(build([feature("h", "clapboard", ridge)]).object).get("asphalt_shingle")!;
+    expect(roof).toBeDefined();
+    expect(mapOf(roof)).toBe(
+      (surfaceMaterial(true, "asphalt_shingle", false) as THREE.MeshLambertMaterial).map,
+    );
+    const pos = attr(roof, "position");
+    const uv = attr(roof, "uv");
+    let sloped = 0;
+    for (let t = 0; t < pos.count; t += 3)
+      for (let a = 0; a < 3; a++)
+        for (let b = a + 1; b < 3; b++) {
+          const [i, j] = [t + a, t + b];
+          if (Math.abs(pos.getY(i) - pos.getY(j)) < 1e-4) {
+            // Two corners at one height lie on one row: a row is level, so v is the same.
+            expect(uv.getY(i)).toBeCloseTo(uv.getY(j), 4);
+          } else sloped++;
+        }
+    expect(sloped).toBeGreaterThan(0);
+  });
+}
+
+test("a wall is darker at its foot than halfway up", () => {
+  const wall = tileMeshes(build([feature("h", "clapboard", 90)]).object).get("clapboard")!;
+  const pos = attr(wall, "position");
+  const col = attr(wall, "color");
+  const ys = Array.from({ length: pos.count }, (_, i) => pos.getY(i));
+  const foot = Math.min(...ys);
+  const at = (pred: (y: number) => boolean) => {
+    const found = ys.map((y, i) => (pred(y) ? col.getX(i) : null)).filter((x): x is number => x !== null);
+    return Math.max(...found);
+  };
+  const low = at((y) => y < foot + 1e-4);
+  // The walls are cut where the base shade ends and the eave shade begins: the span between is unshaded.
+  const mid = at((y) => y > foot + 0.39 && y < EAVE - 0.59);
+  expect(low).toBeLessThan(mid);
+});
+
+test("glass carries no stucco tile", () => {
+  const built = build([feature("h", "clapboard", 90)]);
+  const levels = built.object.getObjectByName("house-parts") as HouseLevels;
+  levels.partition(null);
+  const plain = (surfaceMaterial(true, "plain") as THREE.MeshLambertMaterial).map;
+  const stucco = (surfaceMaterial(true, "stucco") as THREE.MeshLambertMaterial).map;
+  let windowFaces = 0;
+  for (const p of levels.pickables()) {
+    const n = p.mesh.geometry.drawRange.count / 3;
+    for (let face = 0; face < n; face++) {
+      if (p.part(face)?.id !== "w1") continue;
+      windowFaces++;
+      const map = (p.mesh.material as THREE.MeshLambertMaterial).map;
+      expect(map).toBe(plain);
+      expect(map).not.toBe(stucco);
+    }
+  }
+  expect(windowFaces).toBeGreaterThan(0);
+});
+
+test("two houses draw as many meshes as twenty", () => {
+  const count = (n: number) => {
+    const built = build(Array.from({ length: n }, (_, i) => feature(`h${i}`, "clapboard", 90, i * 20)));
+    let meshes = 0;
+    built.object.traverse((o) => {
+      if (o instanceof THREE.Mesh) meshes++;
+    });
+    return meshes;
+  };
+  expect(count(20)).toBe(count(2));
+});
+
+test("a carded wood house takes the tile of the town's siding word, unless something seen outranks it", () => {
+  for (const [word, pattern] of [
+    ["Wood Shingle", "shingle"],
+    ["Asbestos", "shingle"],
+    ["Clapboard", "clapboard"],
+  ] as const) {
+    const f = feature("h", "wood", 90);
+    f.properties["wall.siding_word"] = word;
+    expect(tileMeshes(build([f]).object).has(pattern)).toBe(true);
+  }
+  const seen = feature("h", "wood", 90);
+  seen.properties["wall.siding_word"] = "Asbestos";
+  seen.properties._p = { "wall.material": ["seen", "high", null] } as never;
+  expect(tileMeshes(build([seen]).object).has("shingle")).toBe(false);
+});
+
+test("the stated wall and roof colours tint the tiles' vertex colours", () => {
+  const f = feature("h", "clapboard", 90);
+  f.properties["wall.color"] = "#ff0000";
+  f.properties["roof.color"] = "#0000ff";
+  const meshes = tileMeshes(build([f]).object);
+  const max = (m: THREE.Mesh, c: number) => {
+    const a = attr(m, "color");
+    let top = 0;
+    for (let i = 0; i < a.count; i++) top = Math.max(top, a.getComponent(i, c));
+    return top;
+  };
+  const wall = meshes.get("clapboard")!;
+  expect(max(wall, 0)).toBeGreaterThan(0.1);
+  expect(max(wall, 1)).toBeLessThan(0.01);
+  const roof = meshes.get("asphalt_shingle")!;
+  expect(max(roof, 2)).toBeGreaterThan(0.1);
+  expect(max(roof, 0)).toBeLessThan(0.01);
+});
+
+test("the tile materials carry the era look, so the era levels differ on them", () => {
+  const root = build([feature("h", "clapboard", 90)]).object;
+  for (const m of tileMeshes(root).values()) {
+    const sh = {
+      uniforms: {},
+      vertexShader: "",
+      fragmentShader: "#include <common>\n#include <color_fragment>",
+    };
+    (m.material as THREE.Material).onBeforeCompile(sh as never, {} as never);
+    expect(Object.keys(sh.uniforms)).toContain("uTileEra");
+    expect(sh.fragmentShader).toContain("tileEra(");
+  }
+});
+
+test("a brick house stated with the legacy white colour is drawn in brick clay, not bleached white", () => {
+  const wall = tileMeshes(build([feature("h", "brick", 90)]).object).get("brick")!;
+  const col = attr(wall, "color");
+  let r = 0;
+  let b = 0;
+  for (let i = 0; i < col.count; i++) {
+    r += col.getX(i);
+    b += col.getZ(i);
+  }
+  expect(r).toBeGreaterThan(b * 1.2);
+});

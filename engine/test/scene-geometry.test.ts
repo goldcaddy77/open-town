@@ -2,7 +2,7 @@
 // part by `buildHouse`. These tests hold that to the recipe itself and to the snapshot.
 import { afterEach, expect, test } from "bun:test";
 import { type ChunkFeature, type House, projector } from "@opentown/contracts";
-import * as THREE from "three";
+import type * as THREE from "three";
 import { BUILDERS } from "../src/house/parts";
 import { building } from "../src/recipes/building";
 import { partLow, sceneMesh, snapshotScene, undrawnKinds } from "../src/scene";
@@ -72,9 +72,11 @@ function recipeParts(house: House, box: { width_m: number; depth_m: number; heig
   try {
     const built = building.build([f], { recipe: "building" }, ctx as never);
     const levels = built.object.children.find((c) => c.name === "house-parts");
-    const near = built.pickables.find((p) => p.mesh.name === "house-parts-L0")!.mesh;
+    // Each pattern of the nearest level is its own mesh: together they hold every part triangle.
+    const near = built.pickables.filter((p) => p.mesh.name.startsWith("house-parts-L0-")).map((p) => p.mesh);
     expect(levels).toBeDefined();
-    return [...(near.geometry.getAttribute("position") as THREE.BufferAttribute).array];
+    expect(near.length).toBeGreaterThan(0);
+    return near.flatMap((m) => [...(m.geometry.getAttribute("position") as THREE.BufferAttribute).array]);
   } finally {
     globalThis.document = canvas;
   }
@@ -93,11 +95,16 @@ for (const name of sceneNames().filter((n) => !n.startsWith("."))) {
       expect(live.length).toBeGreaterThan(0);
       expect(scene.length).toBe(live.length);
       // The scene rounds to a millimetre and the recipe's footprint went through longitude and latitude.
-      let worst = 0;
-      scene.forEach((v, i) => {
-        worst = Math.max(worst, Math.abs(v - live[i]!));
-      });
-      expect(worst).toBeLessThan(0.005);
+      // The live parts are split by pattern, so the order differs: each live triangle finds its own in the scene.
+      const left: number[][] = [];
+      for (let i = 0; i < scene.length; i += 9) left.push(scene.slice(i, i + 9));
+      let unmatched = 0;
+      for (let i = 0; i < live.length; i += 9) {
+        const at = left.findIndex((t) => t.every((v, k) => Math.abs(v - live[i + k]!) < 0.005));
+        if (at < 0) unmatched++;
+        else left.splice(at, 1);
+      }
+      expect(unmatched).toBe(0);
     }
   });
 }

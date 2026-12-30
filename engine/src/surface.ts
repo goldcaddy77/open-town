@@ -14,9 +14,28 @@ export function patternOf(kind: string): TilePattern {
       return "brick";
     case "shutters":
       return "louver";
+    // Glass, doors and painted trim are smooth: no wall grain on them.
+    case "window":
+    case "door":
+    case "garage_door":
+    case "trim":
+    case "light":
+    case "number_plate":
+    case "fixture":
+    case "vent":
+      return "plain";
     default:
       return "stucco";
   }
+}
+
+/** The tile a wall takes by what it is made of; a material it does not know gets clapboard. */
+export function wallPattern(material: unknown): TilePattern {
+  const m = typeof material === "string" ? material.toLowerCase().replace(/[\s-]+/g, "_") : "";
+  if (m.includes("shingle") || m.includes("asbestos")) return "shingle";
+  if (m.includes("brick")) return "brick";
+  if (m.includes("stucco")) return "stucco";
+  return "clapboard";
 }
 
 /**

@@ -30,7 +30,8 @@ test("neighbouring triangles of one wall agree whichever way they are wound", ()
 test("each kind of part takes its own pattern", () => {
   expect(patternOf("roof")).toBe("asphalt_shingle");
   expect(patternOf("chimney")).toBe("brick");
-  expect(patternOf("window")).toBe("stucco");
+  expect(patternOf("window")).toBe("plain");
+  expect(patternOf("wall")).toBe("stucco");
 });
 
 test("a shell darkens at the foot and under the eave, and nowhere else", () => {
