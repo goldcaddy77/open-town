@@ -1,0 +1,323 @@
+// Where a road's pavement is drawn, and what stands on it. An invented street: land from y = -6.25 to 6.25
+// (12.5 m between the property lines), pavement 7.8 m wide, the recorded line 1.5 m north of the middle.
+import { expect, test } from "bun:test";
+import { estimateDoors, estimateWalks, type NearRoad } from "../src/estimators/entrances";
+import {
+  CLEARANCE_M,
+  clearPavement,
+  JOIN_TAPER_M,
+  junctionsOf,
+  MAX_SHIFT_M,
+  onPavement,
+  placeRoad,
+  placeTown,
+} from "../src/estimators/road-place";
+import { apronAfterShift, streetReach, walksWithoutStreet } from "../src/publish/street";
+
+type Pt = [number, number];
+const W = 7.8;
+const line: Pt[] = [
+  [-100, 1.5],
+  [100, 1.5],
+];
+const rect = (x0: number, y0: number, x1: number, y1: number): Pt[] => [
+  [x0, y0],
+  [x1, y0],
+  [x1, y1],
+  [x0, y1],
+];
+/** Lots on both sides of the land. */
+const lots = [rect(-100, 6.25, 100, 40), rect(-100, -40, 100, -6.25)];
+const ys = (l: Pt[]) => l.map((p) => p[1]);
+
+test("a road 1.5 m off the middle of its land is drawn in the middle", () => {
+  const p = placeRoad({ line, lots, width_m: W });
+  expect(p.source).toBe("land");
+  expect(p.line[Math.floor(p.line.length / 2)]![1]).toBeCloseTo(0, 1);
+  // The recorded line is not touched.
+  expect(line[0]).toEqual([-100, 1.5]);
+});
+
+test("trees on both sides of the drawn road stand clear of it", () => {
+  const trees: Pt[] = [
+    [0, 4.4],
+    [20, -4.4],
+    [-30, 4.5],
+  ];
+  const drawn = [{ line: placeRoad({ line, lots, width_m: W }).line, width_m: W }];
+  for (const t of trees) expect(onPavement(t, drawn)).toBe(false);
+  // Against the line as recorded the north tree would have stood on the pavement.
+  expect(onPavement(trees[0]!, [{ line, width_m: W }])).toBe(true);
+});
+
+test("each source is tried in order: outline, edges, land, line", () => {
+  const outline = [rect(-100, -3.4, 100, 4.4)]; // middle at y = 0.5
+  const edges: Pt[][] = [
+    [
+      [-100, -2],
+      [100, -2],
+    ],
+    [
+      [-100, 3],
+      [100, 3],
+    ],
+  ]; // middle at y = 0.5 too, but another source
+  const both = placeRoad({ line, outlines: outline, edges, lots, width_m: W });
+  expect(both.source).toBe("outline");
+  expect(both.line[1]![1]).toBeCloseTo(0.5, 1);
+  const edgesOnly = placeRoad({ line, edges, lots, width_m: W });
+  expect(edgesOnly.source).toBe("edges");
+  expect(edgesOnly.line[1]![1]).toBeCloseTo(0.5, 1);
+  expect(placeRoad({ line, lots, width_m: W }).source).toBe("land");
+  const none = placeRoad({ line, width_m: W });
+  expect(none).toEqual({ line, source: "line", shift_m: 0 });
+});
+
+test("a source that measures nothing falls through to the next", () => {
+  const far = [rect(500, 500, 600, 510)];
+  expect(placeRoad({ line, outlines: far, lots, width_m: W }).source).toBe("land");
+});
+
+test("a road keeps its place where another crosses it, and the two still meet", () => {
+  const side: Pt[] = [
+    [0, -50],
+    [0, 1.5],
+    [0, 50],
+  ];
+  const joins = junctionsOf(line, [side]);
+  expect(joins.length).toBeGreaterThan(0);
+  const p = placeRoad({ line: [...line.slice(0, 1), [0, 1.5], ...line.slice(1)], lots, width_m: W, joins });
+  const at0 = p.line.find((q) => q[0] === 0)!;
+  expect(at0[1]).toBeCloseTo(1.5, 6);
+  // Far from the crossing the road is in the middle; between, the shift grows evenly.
+  const far = p.line[p.line.length - 1]!;
+  expect(far[1]).toBeCloseTo(0, 1);
+  // The other road's own end on this one is also a join.
+  expect(junctionsOf(side.slice(0, 2), [line]).length).toBeGreaterThan(0);
+  expect(JOIN_TAPER_M).toBeGreaterThan(0);
+});
+
+test("a corner or a side street opening in the lots does not throw the road sideways", () => {
+  // The north lots stop for a 10 m side street at x = 0..10, and a deep corner lot juts in at x = 40..45.
+  const north = [rect(-100, 6.25, -0.1, 40), rect(10.1, 6.25, 100, 40)];
+  const jut = rect(40, 4, 45, 6.25);
+  const gappy = [...north, jut, rect(-100, -40, 100, -6.25)];
+  const p = placeRoad({ line, lots: gappy, width_m: W });
+  const worst = Math.max(...ys(p.line).map((y) => Math.abs(y - 1.5)));
+  expect(worst).toBeLessThanOrEqual(MAX_SHIFT_M + 1e-9);
+  // Smooth: no vertex jumps more than half a metre from its neighbour.
+  for (let i = 1; i < p.line.length; i++)
+    expect(Math.abs(p.line[i]![1] - p.line[i - 1]![1])).toBeLessThan(0.5);
+  // The drawn road stays within a metre of the middle all along.
+  for (const y of ys(p.line)) expect(Math.abs(y)).toBeLessThan(1.2);
+});
+
+test("a missing parcel on one side leaves the road where it was recorded", () => {
+  const p = placeRoad({ line, lots: [rect(-100, -40, 100, -6.25)], width_m: W });
+  // One side measures nothing: nothing to take the middle of.
+  expect(p).toEqual({ line, source: "line", shift_m: 0 });
+  // A parcel missing over the east half: the shift there fades out instead of holding, and stays limited.
+  const half = [rect(-100, 6.25, 0, 40), rect(-100, -40, 100, -6.25)];
+  const q = placeRoad({ line, lots: half, width_m: W });
+  const east = q.line.at(-1)!;
+  expect(east[1]).toBeCloseTo(1.5, 1);
+  // Where both sides are measured it is still centred.
+  expect(q.line[0]![1]).toBeCloseTo(0, 0);
+  for (const pt of q.line) expect(Math.abs(pt[1] - 1.5)).toBeLessThanOrEqual(MAX_SHIFT_M + 1e-9);
+});
+
+test("a tree on the pavement is moved to the strip beside the curb, keeping its place along the road", () => {
+  const road = [
+    {
+      line: [
+        [-50, 0],
+        [50, 0],
+      ] as Pt[],
+      width_m: W,
+    },
+  ];
+  const c = clearPavement([10, 3], road);
+  expect(c.status).toBe("moved");
+  if (c.status !== "moved") return;
+  expect(c.to[0]).toBeCloseTo(10, 6);
+  expect(c.to[1]).toBeCloseTo(W / 2 + CLEARANCE_M, 6);
+  expect(onPavement(c.to, road)).toBe(false);
+  // The south side moves south.
+  const s = clearPavement([-5, -3.2], road);
+  expect(s.status === "moved" && s.to[1]).toBeCloseTo(-(W / 2 + CLEARANCE_M), 6);
+});
+
+test("a tree too far in is left out, and one already clear does not move", () => {
+  const road = [
+    {
+      line: [
+        [-50, 0],
+        [50, 0],
+      ] as Pt[],
+      width_m: W,
+    },
+  ];
+  expect(clearPavement([0, 0.3], road).status).toBe("left_out");
+  expect(clearPavement([0, W / 2 + 0.1], road)).toEqual({ status: "clear" });
+  expect(clearPavement([0, 20], road)).toEqual({ status: "clear" });
+  expect(clearPavement([0, 1], [])).toEqual({ status: "clear" });
+});
+
+test("a spot beside the curb that is another road's pavement is left out", () => {
+  const roads = [
+    {
+      line: [
+        [-50, 0],
+        [50, 0],
+      ] as Pt[],
+      width_m: W,
+    },
+    {
+      line: [
+        [10, -50],
+        [10, 50],
+      ] as Pt[],
+      width_m: W,
+    },
+  ];
+  // Beside the curb of the first road, inside the second road's pavement.
+  expect(clearPavement([8, 3], roads).status).toBe("left_out");
+});
+
+test("front walks, aprons and sidewalks still meet the road after it shifts", () => {
+  // A house on the south side, 8 m from the recorded line, facing north; the road is drawn 1.5 m south of it.
+  const drawn = placeRoad({ line, lots, width_m: W }).line;
+  const house: Pt[] = rect(-6, -18, 6, -8);
+  const road = (l: Pt[]): NearRoad => ({
+    line: l,
+    surface_width_m: W,
+    sidewalk_left_m: 1.8,
+    sidewalk_right_m: 1.8,
+  });
+  const walkTo = (l: Pt[]) => {
+    const input = {
+      ring: house,
+      front_bearing_deg: 0,
+      homes: [{ span: null }],
+      others: [],
+      roads: [road(l)],
+      foundation_m: 0.6,
+    };
+    const [w] = estimateWalks(input, estimateDoors(input));
+    return w!;
+  };
+  const w = walkTo(drawn);
+  expect(w.reaches_sidewalk).toBe(true);
+  // The walk ends at the sidewalk's outer edge of the road as drawn, not as recorded.
+  const end = w.path.at(-1)!;
+  const edge = W / 2 + 1.8;
+  expect(end[1]).toBeCloseTo(-edge, 1);
+  expect(
+    walksWithoutStreet(
+      [end],
+      [{ lines: [drawn], reach_m: streetReach({ "road.surface_width_m": W, "road.sidewalk_left_m": 1.8 }) }],
+    ),
+  ).toBe(0);
+  // The apron follows: the road came 1.5 m nearer the house, so it paves 1.5 m less.
+  expect(apronAfterShift(4, [0, -13], [{ recorded: [line], drawn: [drawn] }])).toBeCloseTo(2.5, 1);
+});
+
+test("a whole invented town: the road is drawn in the middle, its trees are clear, and none is left on the pavement", () => {
+  const trees = [
+    { id: "n", at: [0, 4.4] as Pt },
+    { id: "s", at: [20, -4.4] as Pt },
+    { id: "w", at: [-40, 4.2] as Pt },
+  ];
+  const out = placeTown({ roads: [{ id: "road", lines: [line], width_m: W }], lots, things: trees });
+  expect(out.roads.get("road")?.source).toBe("land");
+  const drawn = out.roads.get("road")!.lines.map((l) => ({ line: l, width_m: W }));
+  // Nothing stands on the pavement as drawn: the count the release reports is zero.
+  expect(trees.filter((t) => onPavement(t.at, drawn))).toHaveLength(0);
+  expect(out.things.size).toBe(0);
+  // A tree on the drawn pavement is moved; the recorded point stays with the caller.
+  const more = placeTown({
+    roads: [{ id: "road", lines: [line], width_m: W }],
+    lots,
+    things: [...trees, { id: "in", at: [10, 2.8] }, { id: "mid", at: [10, 0.2] }],
+  });
+  expect(more.things.get("in")?.status).toBe("moved");
+  expect(more.things.get("mid")?.status).toBe("left_out");
+  expect(more.things.has("n")).toBe(false);
+});
+
+test("an outline measures only inside itself: a street between two outlined ones falls through to the land", () => {
+  const between: Pt[] = [
+    [-100, 2],
+    [100, 2],
+  ];
+  const outlines = [rect(-100, 10, 100, 18), rect(-100, -18, 100, -10)];
+  const p = placeRoad({
+    line: between,
+    outlines,
+    lots: [rect(-100, 6.25, 100, 40), rect(-100, -40, 100, -6.25)],
+    width_m: W,
+  });
+  expect(p.source).toBe("land");
+});
+
+test("a pavement outline with a hole measures the hole's side too", () => {
+  // One pavement polygon from y = -20 to 20 with a block cut out from y = 6 to 20: its curb is at y = 6.
+  const outer = rect(-100, -6, 100, 20);
+  const hole = rect(-100, 6, 100, 20);
+  const p = placeRoad({
+    line: [
+      [-100, 1.5],
+      [100, 1.5],
+    ],
+    outlines: [outer, hole],
+    width_m: W,
+  });
+  expect(p.source).toBe("outline");
+  expect(p.line[Math.floor(p.line.length / 2)]![1]).toBeCloseTo(0, 1);
+});
+
+test("a thing near a narrow neighbouring road is not moved onto it", () => {
+  const out = placeTown({
+    roads: [
+      {
+        id: "a",
+        lines: [
+          [
+            [-50, 0],
+            [50, 0],
+          ],
+        ],
+        width_m: W,
+      },
+      {
+        id: "b",
+        lines: [
+          [
+            [-50, 5.5],
+            [50, 5.5],
+          ],
+        ],
+        width_m: 3,
+      },
+    ],
+    things: [{ id: "t", at: [0, 2.4] }],
+  });
+  const c = out.things.get("t");
+  expect(c?.status).toBe("left_out");
+});
+
+test("a road met by several crossings at one place keeps no repeated vertex", () => {
+  const joins = junctionsOf(line, [
+    [
+      [0, -10],
+      [0, 10],
+    ],
+    [
+      [0, 1.5],
+      [0, 30],
+    ],
+    [],
+  ]);
+  const p = placeRoad({ line, lots, width_m: W, joins });
+  for (let i = 1; i < p.line.length; i++) expect(p.line[i]).not.toEqual(p.line[i - 1]);
+});

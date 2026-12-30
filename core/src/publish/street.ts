@@ -2,6 +2,7 @@
 // street must lie from that end to count as the walk's street, and how many walks have none.
 import type { StreetQuality } from "@opentown/contracts";
 import { nearOnLine } from "../estimators/entrances";
+import { onPavement } from "../estimators/road-place";
 
 type Pt = [number, number];
 
@@ -29,6 +30,8 @@ export function walkEnds(props: Record<string, unknown>): [number, number][] {
 export interface PublishedStreet {
   lines: Pt[][];
   reach_m: number;
+  /** The width of its pavement, metres; with it the street counts what stands on it. */
+  surface_m?: number;
 }
 
 /** Half the road's width plus its widest sidewalk: what a walk's end may be from the line and still be on the sidewalk. */
@@ -58,8 +61,72 @@ export function walksWithoutStreet(ends: readonly Pt[], streets: readonly Publis
   return none;
 }
 
-export function streetQuality(ends: readonly Pt[], streets: readonly PublishedStreet[]): StreetQuality {
-  return { walks: ends.length, without_street: walksWithoutStreet(ends, streets) };
+/** What the pavement did to the trees, poles and hydrants of a release: how many were moved, which were left out. */
+export interface PlacedThings {
+  moved: number;
+  left_out_keys: readonly string[];
+}
+
+/** How many of the points (local metres) stand on a published street's pavement. */
+export function thingsOnPavement(points: readonly Pt[], streets: readonly PublishedStreet[]): number {
+  const roads = streets.flatMap((s) => s.lines.map((line) => ({ line, width_m: s.surface_m ?? 0 })));
+  return points.filter((p) => onPavement(p, roads)).length;
+}
+
+export function streetQuality(
+  ends: readonly Pt[],
+  streets: readonly PublishedStreet[],
+  things: { points: readonly Pt[]; placed: PlacedThings } = {
+    points: [],
+    placed: { moved: 0, left_out_keys: [] },
+  },
+): StreetQuality {
+  return {
+    walks: ends.length,
+    without_street: walksWithoutStreet(ends, streets),
+    on_pavement: thingsOnPavement(things.points, streets),
+    moved: things.placed.moved,
+    left_out: things.placed.left_out_keys.length,
+    left_out_keys: [...things.placed.left_out_keys],
+  };
+}
+
+/** A road with its recorded lines and the lines it is drawn on (the same where it was not moved). */
+export interface RoadPair {
+  recorded: readonly Pt[][];
+  drawn: readonly Pt[][];
+}
+
+/**
+ * A finished house's apron after the road moved: it paves on to the street, so it grows by how much
+ * farther the drawn road lies from the house than the recorded one did, and shrinks when it came nearer.
+ * Only the one road the house stands on counts: the nearest by its recorded line, within `max_m`;
+ * a road elsewhere in town that moved says nothing of this house. `at` is where the apron meets the street
+ * (the drive's street end), `start` where its paving starts (default `at`), all in local metres.
+ */
+export function apronAfterShift(
+  apron_m: number,
+  at: Pt,
+  roads: readonly RoadPair[],
+  max_m = 20,
+  start: Pt = at,
+): number {
+  const nearest = (p: Pt, lines: readonly Pt[][]) =>
+    lines.reduce(
+      (d, l) => Math.min(d, nearOnLine(p, l)?.d ?? Number.POSITIVE_INFINITY),
+      Number.POSITIVE_INFINITY,
+    );
+  // The street is the one nearest the apron's street end (`at`); the change is measured from the paving's start.
+  let own: { near: number; road: RoadPair } | null = null;
+  for (const road of roads) {
+    const near = nearest(at, road.recorded);
+    if (near <= max_m && (!own || near < own.near)) own = { near, road };
+  }
+  if (!own) return apron_m;
+  const was = nearest(start, own.road.recorded);
+  const now = nearest(start, own.road.drawn);
+  if (!Number.isFinite(was) || !Number.isFinite(now)) return apron_m;
+  return Math.round(Math.max(0, Math.min(max_m, apron_m + (now - was))) * 100) / 100;
 }
 
 /** The line strings of a published geometry, whatever the cut left: one line, several, or a collection. */

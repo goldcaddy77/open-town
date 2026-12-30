@@ -1,0 +1,46 @@
+# Where the street is drawn
+
+A recorded road line is a route, not the middle of the pavement. The release draws the pavement where it
+most likely is, and says so.
+
+## Where the pavement is
+
+In order, the first source that measures anything wins:
+
+1. A recorded pavement outline (entity kinds in the town setting `street.pavement_outline_kinds`).
+2. Recorded pavement edges (`street.pavement_edge_kinds`): the middle between the two.
+3. The middle of the land between the property lines on each side. This is an estimate.
+4. The line as recorded.
+
+Stations are measured every 5 m across the road. The shift is limited to 3 m, smoothed along the road
+(a median of the nearby stations, then an average), and fades to nothing within 15 m of every junction
+or crossing, so roads that meet still meet. A station with no parcel on one side, or with land too wide
+to be one street's (a side street opens there), measures nothing; the gap is bridged from its
+neighbours and fades out over 30 m. A road with nothing measured stays where it was recorded.
+
+The recorded line stays in the claim. The resolved geometry of a placed road is the drawn line, method
+`estimated` (or `derived` from a recorded pavement), with `flags.road_place` carrying the source and the
+recorded line. A tap says the road is drawn where the land puts it (an estimate), or where a recorded pavement outline or edge puts it (derived).
+
+## What stands on it
+
+A tree, pole or hydrant (`isStreetThing`) on the drawn pavement, nearer the line than half the road's
+width, is moved to the nearest strip beside the curb, keeping its place along the road and a clear 0.4 m
+off the pavement. The move is an estimate: `flags.moved_from` keeps the recorded point. A move of more
+than 2 m is not guessed: the thing is flagged `left_out`, not published, and listed. One already clear
+does not move.
+
+Every pack's things follow the same rule.
+
+## What follows the road
+
+Curbs, sidewalks and driveway aprons are drawn from the published line, so they move with it. The front
+walks and the walker's street graph are estimated from the drawn line. A finished house model's
+`drive.apron_m` is lengthened or shortened by how far the drawn road lies from the house compared with
+the recorded one.
+
+## The release's count
+
+`quality.street` carries `on_pavement` (things in the release that stand on a published pavement),
+`moved`, `left_out` and `left_out_keys`. After placing, `on_pavement` is zero; a number above zero is
+the next case to look at.
