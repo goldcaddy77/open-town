@@ -162,6 +162,18 @@ test("a near window has its glass at least 4 cm behind its frame, and a far one 
     if (tag >= 0 && Math.max(...zs(t)) - Math.min(...zs(t)) >= 0.04) across++;
   });
   expect(across).toBeGreaterThanOrEqual(8);
+  // Glass is the sky-blue flat triangles, the frame's front the other flat ones: the glass sits behind it.
+  const glass: number[] = [];
+  const frame: number[] = [];
+  near.mesh.tags.forEach((tag, t) => {
+    const z = zs(t);
+    if (tag < 0 || Math.max(...z) - Math.min(...z) > 1e-6) return;
+    const [r, , b] = [0, 1, 2].map((k) => near.mesh.col[t * 9 + k]!);
+    (b! > r! ? glass : frame).push(z[0]!);
+  });
+  expect(glass.length).toBeGreaterThan(0);
+  expect(frame.length).toBeGreaterThan(0);
+  expect(Math.max(...frame) - Math.max(...glass)).toBeGreaterThanOrEqual(0.04);
   expect(depthOf(windowHouse(1))).toBeLessThan(0.01);
 });
 

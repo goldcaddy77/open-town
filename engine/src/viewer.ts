@@ -754,8 +754,8 @@ export async function createViewer(opts: ViewerOptions) {
   // a far box 80 m across and a fine one 24 m across, moved in whole texels so the edges do not crawl,
   // redrawn at most four times a second.
   const NEAR_HALF = SHADOW_BOX_M / 2;
-  const FOLLOW_HALF = nearLight ? FAR_BOX_M / 2 : NEAR_HALF;
-  const followBoxM = nearLight ? FAR_BOX_M : SHADOW_BOX_M;
+  const FOLLOW_HALF = FAR_BOX_M / 2;
+  const followBoxM = FAR_BOX_M;
   let followed = false;
   let lastFollowMs: number | null = null;
   // Set when a move was held back by the redraw limit, so the box catches up once the wait is over.
