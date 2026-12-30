@@ -317,10 +317,10 @@ beforeAll(async () => {
   views.house = cameraAt(he + 20.7, hn, 270, 3);
   views.pond = cameraAt(200, -20, 330);
   // The pond from its south-west shore, clear of every road, the lane on its bank from the low land south of it
-  // looking at where it meets the cross lane, and two drives close together where the lane's curb drops, from one's yard.
+  // looking at where it meets the cross lane, and two drives close together where the lane's curb drops, from the road beside the curb looking along it.
   views.shore = cameraAt(-230, 8, 10, -6);
   views.bank = cameraAt(-40, -125, 73, -8);
-  views.drop = cameraAt(-37.2, -66, 180, -8);
+  views.drop = cameraAt(-44, -79.8, 75, -10);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
