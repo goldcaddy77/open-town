@@ -18,8 +18,6 @@ import {
   chunkDepthMaterial,
   chunkGeometry,
   chunkMaterial,
-  DEPTH_FRAGMENT_DECL,
-  DEPTH_FRAGMENT_TEST,
   FRAGMENT_COLOR,
   FRAGMENT_DECL,
   VERTEX_DECL,
@@ -36,13 +34,21 @@ import {
   eraUniform,
 } from "../src/render/eras";
 import { cameraNear, renderFrame } from "../src/render/frame";
-import { eraMoving, setEraLevel, sharedUniforms, stepEra, withSeqFilter } from "../src/render/shared";
+import {
+  addShaderPatch,
+  eraMoving,
+  setEraLevel,
+  sharedUniforms,
+  stepEra,
+  withSeqFilter,
+} from "../src/render/shared";
 import {
   ALIVE,
   lookupVersion,
   PRECISION_GLSL,
   packVersions,
   TIME_FILTER_GLSL,
+  VERTEX_TIME_TEST,
   visibleAt,
 } from "../src/render/time-texture";
 import { BufferPool, buildChunk, resetWallUVs } from "../src/worker/chunk-builder";
@@ -169,10 +175,9 @@ test("every shader says highp and the colour and shadow passes share one time fi
   expect(TIME_FILTER_GLSL).toContain("uniform highp uint uSeq;");
   expect(TIME_FILTER_GLSL).toContain("uSeq >= t.x && uSeq < t.y");
   expect(TIME_FILTER_GLSL).toContain("texelFetch(uTime");
-  expect(FRAGMENT_COLOR).toContain("versionVisible(t)");
+  expect(VERTEX_TIME_TEST).toContain("versionVisible(versionAt(aVersionIdx))");
+  expect(FRAGMENT_COLOR).not.toContain("discard");
   expect(FRAGMENT_DECL).toContain(TIME_FILTER_GLSL);
-  expect(DEPTH_FRAGMENT_DECL).toContain(TIME_FILTER_GLSL);
-  expect(DEPTH_FRAGMENT_TEST).toContain("versionVisible(versionAt(vVersion))");
   expect(FRAGMENT_DECL).toContain("flat in highp uint vVersion");
   // The era test reads only the level byte, so extras in the upper bits never change which versions show.
   expect(TIME_FILTER_GLSL).toContain("uEra & 255u");
@@ -184,7 +189,6 @@ test("every shader says highp and the colour and shadow passes share one time fi
   expect(TIME_FILTER_GLSL).toContain("highp uvec4 versionAt");
   expect(TIME_FILTER_GLSL).toContain("highp ivec2 at");
   expect(TIME_FILTER_GLSL).toContain("highp uint level");
-  expect(DEPTH_FRAGMENT_DECL).toContain("precision highp int;");
 });
 
 test("the colour pass is three's Lambert shader with the version test and era colour patched in", () => {
@@ -199,14 +203,15 @@ test("the colour pass is three's Lambert shader with the version test and era co
   m.onBeforeCompile(sh as never, undefined as never);
   // Lights, fog and shadows stay three's own chunks; only the colour source is replaced.
   expect(sh.fragmentShader).not.toContain("#include <map_fragment>");
-  expect(sh.fragmentShader).toContain("if (!versionVisible(t)) discard;");
+  expect(sh.fragmentShader).not.toContain("discard");
+  expect(sh.vertexShader).toContain(VERTEX_TIME_TEST);
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
   expect(sh.uniforms.uSeq).toBe(sharedUniforms.seq);
   expect(sh.uniforms.uEra).toBe(sharedUniforms.era);
   // The shadow pass reads the very same uniform objects, so both passes test one [born_seq, died_seq).
   const depth = {
     uniforms: {} as Record<string, { value: unknown }>,
-    vertexShader: "void main() {}",
+    vertexShader: "#include <common>\n#include <begin_vertex>\nvoid main() {}",
     fragmentShader: "void main() {}",
   };
   chunkDepthMaterial({ time: shared.time, seq: sharedUniforms.seq, era: sharedUniforms.era }).onBeforeCompile(
@@ -254,19 +259,94 @@ test("a frame sets near from the height above the ground and calls renderer.rend
   expect(nears[1]).toBe(0.1);
 });
 
-test("shadow depth material compiles the same filter into its shader", () => {
+test("shadow depth material runs the same time test in its vertex shader and discards nothing", () => {
   const shared = { time: new THREE.Texture(), seq: { value: 5 }, era: { value: 1 } };
   const m = chunkDepthMaterial(shared);
   const sh = {
     uniforms: {} as Record<string, { value: unknown }>,
-    vertexShader: "void main() {}",
+    vertexShader: "#include <common>\n#include <begin_vertex>\nvoid main() {}",
     fragmentShader: "void main() {}",
   };
   m.onBeforeCompile(sh as never, undefined as never);
-  expect(sh.fragmentShader).toContain("uSeq >= t.x && uSeq < t.y");
-  expect(sh.fragmentShader).toContain("discard");
+  expect(sh.vertexShader).toContain(VERTEX_TIME_TEST);
+  expect(sh.vertexShader).toContain(TIME_FILTER_GLSL);
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
+  expect(sh.fragmentShader).not.toContain("discard");
   expect(sh.uniforms.uSeq).toBe(shared.seq);
+});
+
+test("colour and shadow materials carry the one time test, and no building material discards", () => {
+  const tex = new THREE.Texture();
+  const colour = {
+    uniforms: {},
+    vertexShader: "#include <common>\n#include <begin_vertex>\nvoid main() {}",
+    fragmentShader: "#include <common>\nvoid main() {\n#include <map_fragment>\n}",
+  };
+  const depth = { uniforms: {}, vertexShader: colour.vertexShader, fragmentShader: "void main() {}" };
+  chunkMaterial({ time: tex, color: tex, facades: tex, shared: sharedUniforms }).onBeforeCompile(
+    colour as never,
+    undefined as never,
+  );
+  chunkDepthMaterial({ time: tex, seq: sharedUniforms.seq, era: sharedUniforms.era }).onBeforeCompile(
+    depth as never,
+    undefined as never,
+  );
+  for (const sh of [colour, depth]) {
+    expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
+    expect(sh.vertexShader).toContain("gl_Position = vec4(2.0, 2.0, 2.0, 1.0);");
+    expect(sh.fragmentShader).not.toContain("discard");
+  }
+});
+
+test("an earlier onBeforeCompile on a building material still runs, first, after ours is added", () => {
+  const tex = new THREE.Texture();
+  const shared = { time: tex, color: tex, facades: tex, shared: sharedUniforms };
+  const depthShared = { time: tex, seq: sharedUniforms.seq, era: sharedUniforms.era };
+  const sources = [
+    [
+      "colour",
+      () => chunkMaterial(shared),
+      "#include <common>\n#include <begin_vertex>\n",
+      "#include <common>\n#include <map_fragment>\n",
+    ],
+    ["depth", () => chunkDepthMaterial(depthShared), "#include <common>\n#include <begin_vertex>\n", ""],
+  ] as const;
+  for (const [name, make, vertexShader, fragmentShader] of sources) {
+    const ran: string[] = [];
+    // A hook already on the material when the building factory builds it (what a plugin's wrapper looks like).
+    const proto = THREE.Material.prototype as { onBeforeCompile: THREE.Material["onBeforeCompile"] };
+    const original = proto.onBeforeCompile;
+    proto.onBeforeCompile = function earlierHook() {
+      ran.push("earlier");
+    };
+    let m: THREE.Material;
+    try {
+      m = make();
+    } finally {
+      proto.onBeforeCompile = original;
+    }
+    const sh = { uniforms: {} as Record<string, unknown>, vertexShader, fragmentShader };
+    m.onBeforeCompile(sh as never, undefined as never);
+    expect(ran).toEqual(["earlier"]);
+    // Ours ran after it.
+    expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
+    expect(Object.keys(sh.uniforms).length).toBeGreaterThan(0);
+    // The earlier hook's own cache key part is kept, and ours is added.
+    expect(m.customProgramCacheKey()).toContain(name === "colour" ? "chunk-building" : "chunk-building-depth");
+    expect(m.customProgramCacheKey()).toContain("earlierHook");
+    // A plugin that wraps the finished material still reaches ours.
+    const ours = m.onBeforeCompile;
+    m.onBeforeCompile = (s2, r) => {
+      ran.push("plugin");
+      ours.call(m, s2, r);
+    };
+    const sh2 = { uniforms: {}, vertexShader, fragmentShader };
+    m.onBeforeCompile(sh2 as never, undefined as never);
+    expect(ran).toEqual(["earlier", "plugin", "earlier"]);
+  }
+  expect(chunkMaterial(shared).customProgramCacheKey()).not.toBe(
+    chunkDepthMaterial(depthShared).customProgramCacheKey(),
+  );
 });
 
 const layer = (w: number, h: number, shade: number): AtlasLayer =>

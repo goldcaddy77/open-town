@@ -4,8 +4,8 @@
 import * as THREE from "three";
 import { ATLAS_GLSL, ROOF_LAYER } from "./atlas";
 import { ERA_GLSL } from "./eras";
-import type { SharedUniforms } from "./shared";
-import { PRECISION_GLSL, TIME_FILTER_GLSL } from "./time-texture";
+import { addShaderPatch, type SharedUniforms } from "./shared";
+import { PRECISION_GLSL, TIME_FILTER_GLSL, VERTEX_TIME_TEST } from "./time-texture";
 
 export interface ChunkArrays {
   position: Float32Array;
@@ -36,6 +36,7 @@ export const bindsAsInteger = (attr: THREE.BufferAttribute) =>
   (attr.array instanceof Uint32Array || attr.array instanceof Int32Array) && attr.gpuType === THREE.IntType;
 
 export const VERTEX_DECL = /* glsl */ `
+${TIME_FILTER_GLSL}
 in uint aVersionIdx;
 in uint aLayer;
 in float aShade;
@@ -44,7 +45,7 @@ flat out highp uint vLayer;
 out vec2 vFacadeUv;
 out float vShade;
 `;
-export const VERTEX_BODY = /* glsl */ `
+export const VERTEX_BODY = /* glsl */ `${VERTEX_TIME_TEST}
   vVersion = aVersionIdx;
   vLayer = aLayer;
   vFacadeUv = uv;
@@ -61,10 +62,9 @@ in vec2 vFacadeUv;
 in float vShade;
 `;
 
-/** Replaces three's map_fragment: the same time test as the shadow pass, then the era colour. */
+/** Replaces three's map_fragment: the era colour. The time test already ran per vertex, so nothing is discarded here. */
 export const FRAGMENT_COLOR = /* glsl */ `
   highp uvec4 t = versionAt(vVersion);
-  if (!versionVisible(t)) discard;
   highp uint w = uint(textureSize(uColor, 0).x);
   vec4 tint = texelFetch(uColor, ivec2(int(vVersion % w), int(vVersion / w)), 0);
   bool isRoof = vLayer == ${ROOF_LAYER}u;
@@ -84,7 +84,7 @@ export interface ChunkUniforms {
 /** three's Lambert material with the version test and the era colour patched in. */
 export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
-  m.onBeforeCompile = (sh) => {
+  return addShaderPatch(m, "chunk-building", (sh) => {
     Object.assign(sh.uniforms, {
       uTime: { value: u.time },
       uColor: { value: u.color },
@@ -100,24 +100,14 @@ export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>\n${FRAGMENT_DECL}`)
       .replace("#include <map_fragment>", FRAGMENT_COLOR);
-  };
-  m.customProgramCacheKey = () => "chunk-building";
-  return m;
+  });
 }
 
-/** Shadow depth with the same [born_seq, died_seq) test, so hidden or demolished buildings cast nothing. */
+/** Shadow depth with the same [born_seq, died_seq) test in the vertex shader, so hidden or demolished buildings cast nothing. */
 export const DEPTH_VERTEX_DECL = /* glsl */ `
-in uint aVersionIdx;
-flat out highp uint vVersion;
-`;
-export const DEPTH_FRAGMENT_DECL = /* glsl */ `
-precision highp int;
-precision highp usampler2D;
+${PRECISION_GLSL}
 ${TIME_FILTER_GLSL}
-flat in highp uint vVersion;
-`;
-export const DEPTH_FRAGMENT_TEST = /* glsl */ `
-  if (!versionVisible(versionAt(vVersion))) discard;
+in uint aVersionIdx;
 `;
 
 export function chunkDepthMaterial(shared: {
@@ -126,18 +116,12 @@ export function chunkDepthMaterial(shared: {
   era: { value: number };
 }) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
-  m.onBeforeCompile = (sh) => {
+  return addShaderPatch(m, "chunk-building-depth", (sh) => {
     sh.uniforms.uTime = { value: shared.time };
     sh.uniforms.uSeq = shared.seq;
     sh.uniforms.uEra = shared.era;
-    sh.vertexShader = sh.vertexShader.replace(
-      "void main() {",
-      `${DEPTH_VERTEX_DECL}\nvoid main() {\n  vVersion = aVersionIdx;`,
-    );
-    sh.fragmentShader = sh.fragmentShader.replace(
-      "void main() {",
-      `${DEPTH_FRAGMENT_DECL}\nvoid main() {${DEPTH_FRAGMENT_TEST}`,
-    );
-  };
-  return m;
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", `#include <common>\n${DEPTH_VERTEX_DECL}`)
+      .replace("#include <begin_vertex>", `#include <begin_vertex>\n${VERTEX_TIME_TEST}`);
+  });
 }
