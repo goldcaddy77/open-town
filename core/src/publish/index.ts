@@ -201,7 +201,8 @@ export async function publishTown(
   for (const l of layers) {
     if (!l.render) continue;
     const cur = winner.get(l.entity_kind);
-    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur)!) winner.set(l.entity_kind, l.pack_version_id);
+    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur)!)
+      winner.set(l.entity_kind, l.pack_version_id);
   }
   const drawn = layers.filter((l) => l.render && winner.get(l.entity_kind) === l.pack_version_id);
   // Interval claims stay open across a version bump with the source row of the version that wrote
