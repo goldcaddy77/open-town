@@ -180,7 +180,13 @@ export function composeBuilding(
     planMerged[id] = new Map(r.parts.map((p) => [p.key, p.part]));
     // A plan nobody points at is still checked, so a bad part on it does not pass unseen.
     if (!Object.entries(refs).some(([h, x]) => x.plan === id && known.has(h)))
-      for (const i of r.issues) issues.push({ code: i.code, id: i.key, message: `plan ${id}: ${i.message}` });
+      for (const i of r.issues)
+        issues.push({
+          code: i.code,
+          id: i.key,
+          message: `plan ${id}: ${i.message}`,
+          ...(i.confirmed ? { confirmed: true } : {}),
+        });
   }
 
   // Whole-building entries, once.
@@ -196,7 +202,13 @@ export function composeBuilding(
     .filter((c) => Object.keys(c.value).length);
   if (wholeClaims.length) {
     const r = mergeParts(wholeClaims);
-    for (const i of r.issues) issues.push({ code: i.code, id: i.key, message: i.message });
+    for (const i of r.issues)
+      issues.push({
+        code: i.code,
+        id: i.key,
+        message: i.message,
+        ...(i.confirmed ? { confirmed: true } : {}),
+      });
     for (const mp of r.parts)
       outParts.push({ part: mp.part, p: mp.p, ...(mp.as_of ? { as_of: mp.as_of } : {}) });
   }
@@ -268,7 +280,14 @@ export function composeBuilding(
       }
     }
     const r = mergeParts(claims);
-    for (const i of r.issues) issues.push({ code: i.code, home, id: i.key, message: i.message });
+    for (const i of r.issues)
+      issues.push({
+        code: i.code,
+        home,
+        id: i.key,
+        message: i.message,
+        ...(i.confirmed ? { confirmed: true } : {}),
+      });
 
     // Checked here: the hash must still match the plan part, or the plan has moved on.
     const checked: string[] = [];
@@ -319,7 +338,16 @@ export function composeBuilding(
       r.parts.map((mp) => ({ ...mp, id: mp.part.id, side: (mp.part as { side?: Side }).side })),
       frame.exposed,
     );
-    for (const h of hidden) issues.push({ code: h.code, home, id: h.id, message: h.message });
+    for (const h of hidden) {
+      const mp = r.parts.find((x) => x.part.id === h.id);
+      issues.push({
+        code: h.code,
+        home,
+        id: h.id,
+        message: h.message,
+        ...(mp && tierOf(mp.p[0]) === 0 ? { confirmed: true } : {}),
+      });
+    }
     // Finishes the home does not state come from today's values.
     const stated = new Set(kept.flatMap((mp) => (mp.part.kind === "finish" ? [mp.part.role] : [])));
     const filled: MergedPart[] = [];

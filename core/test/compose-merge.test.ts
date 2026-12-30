@@ -12,12 +12,12 @@ const claim = (over: Partial<PartsClaimIn> & Pick<PartsClaimIn, "value">): Parts
   origin: "own",
   ...over,
 });
-const win = { kind: "window", id: "front.w1", side: "front", u: 1, v: 1, w: 1, h: 1.2, type: "double_hung" };
+const win = { kind: "window", side: "front", u: 1, v: 1, w: 1, h: 1.2, type: "double_hung" };
 
 test("confirmed beats guessed, even from a stronger pack", () => {
   const r = mergeParts([
-    claim({ method: "estimated", precedence: 900, value: { "a/front.w1": { ...win, type: "casement" } } }),
-    claim({ method: "observed_photo", value: { "a/front.w1": win } }),
+    claim({ method: "estimated", precedence: 900, value: { "front.w1": { ...win, type: "casement" } } }),
+    claim({ method: "observed_photo", value: { "front.w1": win } }),
   ]);
   expect((r.parts[0]!.part as { type: string }).type).toBe("double_hung");
   expect(r.parts[0]!.p[0]).toBe("observed_photo");

@@ -38,5 +38,12 @@ test("export then compose gives the house the estimate step stored, for each bui
     expect(house.parts).toEqual(r.value.parts as never);
     expect(house.homes).toEqual(r.value.homes as never);
   }
+  // A part seen in a photo (no id) with its place in a second, estimated claim (no kind) survives the file.
+  const two = rows.find((r) => r.stable_key === "TV-105")!;
+  const w2 = (two.value.parts as { home: string; part: { id: string }; p: unknown[] }[]).find(
+    (x) => x.home === "11" && x.part.id === "front.w2",
+  );
+  expect(w2?.p.slice(0, 1)).toEqual(["observed_photo"]);
+  expect(w2?.p[4]).toBe("estimated");
   await expect(exportHouse(db.sql, TOWN, "no-such-home")).rejects.toThrow("no home no-such-home");
 });

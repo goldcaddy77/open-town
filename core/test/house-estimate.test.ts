@@ -488,3 +488,20 @@ test("stacked homes on a narrow front get no doors closer than the gap", () => {
   expect(us.length).toBeLessThanOrEqual(2);
   for (let i = 1; i < us.length; i++) expect(us[i]! - us[i - 1]!).toBeGreaterThanOrEqual(1.8);
 });
+
+test("a side described only by entries with no id or kind in them is not guessed over", () => {
+  const claims = [
+    row(
+      "b1",
+      "form.parts",
+      { "7/front.w1": { kind: "window", side: "front", type: "double_hung" } },
+      "observed_photo",
+    ),
+    row("b1", "form.parts", { "7/front.w1": { u: 4, v: 0.9, w: 1.2, h: 1.3 } }, "estimated"),
+  ];
+  const sides = describedSides(
+    claims.map((c) => ({ value: c.value as Record<string, unknown>, method: c.method, id: c.id })),
+    ["7"],
+  );
+  expect(sides.get("7")?.has("front")).toBe(true);
+});

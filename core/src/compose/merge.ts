@@ -9,6 +9,7 @@ import {
   methodRank,
   type Part,
   type PartialPart,
+  Placement,
 } from "@opentown/contracts";
 
 export type Origin = "own" | "plan" | "estimator";
@@ -47,6 +48,8 @@ export interface MergeIssue {
   code: "conflict" | "invalid_part";
   key: string;
   message: string;
+  /** A dropped part that a confirmed claim (`surveyed`, `measured`, `observed_photo`, `seen`) describes. */
+  confirmed?: boolean;
 }
 
 export interface MergeResult {
@@ -109,6 +112,48 @@ const isAgrees = (v: unknown): v is { agrees: string } => {
 
 const PLACE = ["u", "v", "w", "h"] as const;
 
+/** The patch with the entry's key as its `id`, and the kind a placement-only patch borrows. `null` when the id disagrees. */
+function withId(patch: PartialPart, key: string, kind: string | undefined): PartialPart | null {
+  const p = patch as Record<string, unknown>;
+  if (p.id !== undefined && p.id !== key) return null;
+  return { ...p, id: key, ...(p.kind === undefined && kind ? { kind } : {}) } as PartialPart;
+}
+
+/**
+ * One entry's ranked patches (strongest first) with the id from its key and the kind a placement-only patch
+ * borrows, as `mergeParts` reads them. `null` when a patch in the leading run names another id or holds a
+ * kindless patch that is more than placement.
+ */
+export function normalizeEntry(
+  patches: readonly (PartialPart | Record<string, unknown> | null)[],
+  key: string,
+): (PartialPart | null)[] | null {
+  let kind: string | undefined;
+  for (const p of patches) {
+    if (p === null) break;
+    if ((p as Record<string, unknown>).kind !== undefined) {
+      kind = (p as Record<string, unknown>).kind as string;
+      break;
+    }
+  }
+  const out: (PartialPart | null)[] = [];
+  let lead: string | undefined;
+  for (const p of patches) {
+    if (p === null) {
+      out.push(null);
+      break;
+    }
+    const raw = p as Record<string, unknown>;
+    if (raw.kind === undefined && !Placement.safeParse(raw).success) return null;
+    if (lead !== undefined && ((raw.kind as string | undefined) ?? kind) !== lead) break;
+    const next = withId(p as PartialPart, key, kind);
+    if (!next) return null;
+    lead = next.kind;
+    out.push(next);
+  }
+  return out;
+}
+
 /** The method a claim counts as for provenance: a capped plan claim shows the weaker of its method and its cap. */
 function effectiveMethod(c: Pick<PartsClaimIn, "method" | "origin" | "cap">): Method {
   if (c.origin === "plan" && c.cap !== undefined && c.cap > tierOf(c.method))
@@ -160,7 +205,12 @@ export function mergeParts(claims: readonly PartsClaimIn[]): MergeResult {
         continue;
       }
       if (v !== null && !isPlain(v)) {
-        issues.push({ code: "invalid_part", key, message: "dropped: entry is not a patch or null" });
+        issues.push({
+          code: "invalid_part",
+          key,
+          message: "dropped: entry is not a patch or null",
+          ...(r <= 2 ? { confirmed: true } : {}),
+        });
         continue;
       }
       let list = byKey.get(key);
@@ -176,6 +226,42 @@ export function mergeParts(claims: readonly PartsClaimIn[]): MergeResult {
 
   for (const key of [...byKey.keys()].sort()) {
     const sorted = byKey.get(key)!.sort(compare);
+    const confirmed = sorted.some((e) => e.rung <= 2);
+    const drop = (message: string) =>
+      issues.push({ code: "invalid_part", key, message, ...(confirmed ? { confirmed: true } : {}) });
+    // The id is the entry's key; a placement with no kind takes the strongest kind given for the entry.
+    let kind: string | undefined;
+    for (const e of sorted) {
+      if (e.patch === null) break;
+      if (e.patch.kind !== undefined) {
+        kind = e.patch.kind;
+        break;
+      }
+    }
+    // Only the claims that count are checked: down to the first null or change of kind, as `used` below.
+    let bad1: string | undefined;
+    let leadKind: string | undefined;
+    for (const e of sorted) {
+      if (e.patch === null) break;
+      const raw = e.patch as Record<string, unknown>;
+      if (raw.kind === undefined && !Placement.safeParse(raw).success) {
+        bad1 ??= `dropped: a patch with no kind holds more than placement (u, v, w, h)`;
+        break;
+      }
+      const own = (raw.kind as string | undefined) ?? kind;
+      if (leadKind !== undefined && own !== leadKind) break;
+      const next = withId(e.patch, key, kind);
+      if (!next) {
+        bad1 ??= `dropped: id ${String(raw.id)} differs from its key ${key}`;
+        break;
+      }
+      leadKind = next.kind;
+      e.patch = next;
+    }
+    if (bad1 !== undefined) {
+      drop(bad1);
+      continue;
+    }
     const top = sorted.filter((e) => tied(e, sorted[0]!));
     // The claims that count: down to the first null or change of kind.
     const used: Entry[] = [];
@@ -197,13 +283,13 @@ export function mergeParts(claims: readonly PartsClaimIn[]): MergeResult {
       removed.push(key);
       continue;
     }
+    if (kind === undefined) {
+      drop("dropped: no claim for this entry gives its kind");
+      continue;
+    }
     const merged = mergePatches(sorted.map((e) => e.patch));
     if (!merged.part) {
-      issues.push({
-        code: "invalid_part",
-        key,
-        message: "error" in merged ? `dropped: ${merged.error}` : "dropped",
-      });
+      drop("error" in merged ? `dropped: ${merged.error}` : "dropped");
       continue;
     }
     const lead = used[0]!.claim;
