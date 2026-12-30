@@ -1045,7 +1045,8 @@ async function placeOnRoads(
       const method = p.source === "land" ? "estimated" : "derived";
       await tx`UPDATE resolved_geometry SET geom = ST_SetSRID(ST_GeomFromGeoJSON(${geom}), 4326),
         method = ${method}, confidence = ${p.source === "land" ? "low" : "medium"},
-        flags = COALESCE(flags, '{}'::jsonb) || jsonb_build_object('road_place', ${recorded}::jsonb)
+        flags = CASE WHEN jsonb_typeof(flags) = 'object' THEN flags ELSE '{}'::jsonb END
+          || jsonb_build_object('road_place', ${recorded}::text::jsonb)
         WHERE entity_id = ${r.id} AND role = ${r.role}`;
     }
     for (const t of things) {
@@ -1056,11 +1057,12 @@ async function placeOnRoads(
         const was = JSON.stringify({ moved_from: t.lonlat, by_m: Math.round(c.by_m * 100) / 100 });
         await tx`UPDATE resolved_geometry SET geom = ST_SetSRID(ST_MakePoint(${lon!}, ${lat!}), 4326),
           method = 'estimated', confidence = 'low',
-          flags = COALESCE(flags, '{}'::jsonb) || ${was}::jsonb
+          flags = CASE WHEN jsonb_typeof(flags) = 'object' THEN flags ELSE '{}'::jsonb END || ${was}::text::jsonb
           WHERE entity_id = ${t.id} AND role = 'point'`;
       } else
         await tx`UPDATE resolved_geometry SET
-          flags = COALESCE(flags, '{}'::jsonb) || jsonb_build_object('left_out', true)
+          flags = CASE WHEN jsonb_typeof(flags) = 'object' THEN flags ELSE '{}'::jsonb END
+          || jsonb_build_object('left_out', true)
           WHERE entity_id = ${t.id} AND role = 'point'`;
     }
   });
