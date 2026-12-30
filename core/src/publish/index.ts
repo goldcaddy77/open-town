@@ -197,14 +197,14 @@ export async function publishTown(
   // One drawn layer set per entity kind: when two packs both render a kind, only the pack with the
   // highest precedence draws it, so an entity is never published twice.
   const versionRank = new Map(versionIds.map((id, i) => [id, i]));
-  const winner = new Map<string, string>();
+  const winner = new Map<string, LayerRow>();
   for (const l of layers) {
     if (!l.render) continue;
     const cur = winner.get(l.entity_kind);
-    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur)!)
-      winner.set(l.entity_kind, l.pack_version_id);
+    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur.pack_version_id)!)
+      winner.set(l.entity_kind, l);
   }
-  const drawn = layers.filter((l) => l.render && winner.get(l.entity_kind) === l.pack_version_id);
+  const drawn = layers.filter((l) => l.render && winner.get(l.entity_kind) === l);
   // Interval claims stay open across a version bump with the source row of the version that wrote
   // them, so licences and credits are read from every standing version of the town's packs.
   const sources =

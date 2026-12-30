@@ -537,6 +537,7 @@ test("trees written before intervals are matched, not written again, when the pa
 test("two sources and two records of one source on one spot publish no two trees within 1 m, and a new version changes no row", async () => {
   const a = (version: string): PackDef => ({
     ...stand("dtree", "dsrc"),
+    name: "zz-dtree-a-src",
     version,
     precedence: 80,
     features: [
@@ -548,6 +549,7 @@ test("two sources and two records of one source on one spot publish no two trees
   });
   const b = (version: string): PackDef => ({
     ...stand("dtree", "dscan"),
+    name: "zz-dtree-b-scan",
     version,
     precedence: 40,
     defines: [],
