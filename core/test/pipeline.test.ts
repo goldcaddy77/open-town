@@ -9,7 +9,7 @@ import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { splitNumbers } from "../src/estimators/homes";
 import { publishTown } from "../src/publish";
 import { flaggedReport } from "../src/report";
-import { resolveTown } from "../src/resolve";
+import { resolveTown, townReview } from "../src/resolve";
 import { localStore } from "../src/store";
 import { revokePackVersion, syncPacks } from "../src/sync";
 
@@ -460,6 +460,29 @@ test("what someone has seen beats the town's record until the town catches up", 
   const note = inspectFeature(m2, m2.layers.find((l) => l.key === "structures")!, rebuilt).notes;
   expect(note).toContain("The town's outline may show the house that stood here before.");
   expect(note).toContain("Outline: estimated, structures.");
+});
+
+test("a pinned correction stays when the town catches up, and the review hears about the pin", async () => {
+  const [seen] = await db.sql<{ entity_id: string; id: string }[]>`
+    SELECT c.entity_id, c.id FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'address.label' AND c.method = 'seen'`;
+  await db.sql`INSERT INTO resolution_pins (entity_id, key, claim_id, reason)
+    VALUES (${seen!.entity_id}, 'address.label', ${seen!.id}, 'a person chose it')`;
+  try {
+    // Without the pin the town's newer, agreeing record retires this correction (see the test above).
+    const review = await townReview(db.sql, TOWN);
+    expect(review.retired).toEqual([]);
+    expect(review.conflicts.map((c) => c.entity_id)).not.toContain(seen!.entity_id);
+    const after = await resolveTown(db.sql, TOWN);
+    expect(after.retired).toBe(0);
+    const [shown] =
+      await db.sql`SELECT r.value, r.method FROM resolved r JOIN entities e ON e.id = r.entity_id
+      WHERE e.stable_key = 'TV-100' AND r.key = 'address.label'`;
+    expect(shown).toMatchObject({ value: "1A ORCHARD WAY", method: "seen" });
+  } finally {
+    await db.sql`DELETE FROM resolution_pins WHERE claim_id = ${seen!.id}`;
+    await resolveTown(db.sql, TOWN);
+  }
 });
 
 test("a second sync after a one-house change writes only that house's estimate rows", async () => {

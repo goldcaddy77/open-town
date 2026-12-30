@@ -24,6 +24,10 @@ import {
 const geometry = (name: string, kind = "Geometry") =>
   customType<{ data: string; driverData: string }>({ dataType: () => `geometry(${kind},4326)` })(name);
 
+/** A Postgres daterange, read and written as its text form, e.g. "[2020-01-01,2026-03-01)". */
+const daterange = (name: string) =>
+  customType<{ data: string; driverData: string }>({ dataType: () => "daterange" })(name);
+
 const id = () => uuid("id").primaryKey().default(sql`gen_random_uuid()`);
 const created = (name = "created_at") => timestamp(name, { withTimezone: true }).notNull().defaultNow();
 
@@ -227,8 +231,64 @@ export const entities = pgTable(
       .notNull()
       .references(() => pack_versions.id),
     created_at: created(),
+    /** The order incarnations were born in; claims and resolution stay inside one incarnation. */
+    born_seq: bigint("born_seq", { mode: "number" }).notNull().default(0),
+    /** When this incarnation began to stand, and when it stopped (open-ended while it stands). */
+    valid_from_window: daterange("valid_from_window"),
+    valid_to_window: daterange("valid_to_window"),
   },
   (t) => [unique().on(t.town_id, t.kind, t.stable_key)],
+);
+
+/**
+ * A source's own id for a thing, verified against geometry and time before it is trusted. Claims stay
+ * keyed by (source_namespace, external_id); a wrong merge is undone by detaching the alias, never by
+ * rewriting history.
+ */
+export const entity_aliases = pgTable(
+  "entity_aliases",
+  {
+    id: id(),
+    entity_id: uuid("entity_id")
+      .notNull()
+      .references(() => entities.id),
+    source_namespace: text("source_namespace").notNull(),
+    external_id: text("external_id").notNull(),
+    pack_version_id: uuid("pack_version_id").references(() => pack_versions.id),
+    id_stability: text("id_stability").notNull().default("stable"),
+    created_at: created(),
+    detached_at: timestamp("detached_at", { withTimezone: true }),
+    detach_reason: text("detach_reason"),
+  },
+  (t) => [
+    index("entity_aliases_key").on(t.source_namespace, t.external_id),
+    index("entity_aliases_entity").on(t.entity_id),
+    check("entity_aliases_stability_check", sql`${t.id_stability} IN ('stable', 'session', 'none')`),
+  ],
+);
+
+/** How one incarnation became or contains another. */
+export const entity_lineage = pgTable(
+  "entity_lineage",
+  {
+    from_entity_id: uuid("from_entity_id")
+      .notNull()
+      .references(() => entities.id),
+    to_entity_id: uuid("to_entity_id")
+      .notNull()
+      .references(() => entities.id),
+    kind: text("kind").notNull(),
+    created_at: created(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.from_entity_id, t.to_entity_id, t.kind] }),
+    index("entity_lineage_to").on(t.to_entity_id),
+    check(
+      "entity_lineage_kind_check",
+      sql`${t.kind} IN ('split_into', 'merged_into', 'replaced_by', 'part_of')`,
+    ),
+    check("entity_lineage_not_self", sql`${t.from_entity_id} <> ${t.to_entity_id}`),
+  ],
 );
 
 export const evidence = pgTable("evidence", {

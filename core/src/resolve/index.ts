@@ -32,7 +32,12 @@ import { diffEstimates, type EstimateState, estimateId } from "../estimators/dif
 import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
-import { type CorrectionReview, type ReviewClaim, reviewCorrections } from "./corrections";
+import {
+  type CorrectionReview,
+  type ReviewClaim,
+  type ReviewOptions,
+  reviewCorrections,
+} from "./corrections";
 import { type EntriesWinner, mergeEntries } from "./entries";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
@@ -96,6 +101,8 @@ interface ClaimRow {
   pack: string;
   /** The source says there is no such thing. */
   asserted_absent: boolean;
+  value_hash?: string | null;
+  base_value_hash?: string | null;
 }
 
 async function activeVersions(sql: Sql, townId: string) {
@@ -117,7 +124,8 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   return sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
-      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent
+      tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent,
+      c.value_hash, c.base_value_hash
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
@@ -547,9 +555,29 @@ export function applyDerive(
   return out;
 }
 
+/** A person's pinned choices, keyed `entity\0key`, each naming the claim that shows. */
+async function loadPins(sql: Sql, townId: string): Promise<Map<string, string>> {
+  return new Map(
+    (
+      await sql<{ entity_id: string; key: string; claim_id: string }[]>`
+      SELECT p.entity_id, p.key, p.claim_id FROM resolution_pins p JOIN entities e ON e.id = p.entity_id WHERE e.town_id = ${townId}`
+    ).map((p) => [`${p.entity_id}\u0000${p.key}`, p.claim_id] as const),
+  );
+}
+
+/** The pins as review options: a pinned correction is never retired, a pinned record always wins. */
+function reviewOptions(pins: ReadonlyMap<string, string>): ReviewOptions {
+  return {
+    resolution_pins: [...pins].sort().map(([k, claim_id]) => {
+      const [entity_id, key] = k.split("\u0000") as [string, string];
+      return { entity_id, key, claim_id, incarnation: entity_id };
+    }),
+  };
+}
+
 /** The review of what has been seen against the town's records, as resolve would make it now. */
 export async function townReview(sql: Sql, townId: string): Promise<CorrectionReview> {
-  return reviewCorrections(await loadClaims(sql, townId, false));
+  return reviewCorrections(await loadClaims(sql, townId, false), reviewOptions(await loadPins(sql, townId)));
 }
 
 export async function resolveTown(
@@ -574,12 +602,7 @@ export async function resolveTown(
     { id: string }[]
   >`INSERT INTO resolve_runs (town_id, inputs_fingerprint, code_fingerprint)
     VALUES (${townId}, ${inputs}, ${code}) RETURNING id`;
-  const pins = new Map(
-    (
-      await sql<{ entity_id: string; key: string; claim_id: string }[]>`
-      SELECT p.entity_id, p.key, p.claim_id FROM resolution_pins p JOIN entities e ON e.id = p.entity_id WHERE e.town_id = ${townId}`
-    ).map((p) => [`${p.entity_id}\u0000${p.key}`, p.claim_id] as const),
-  );
+  const pins = await loadPins(sql, townId);
   const kinds = new Map(
     (await sql<{ id: string; kind: string }[]>`SELECT id, kind FROM entities WHERE town_id = ${townId}`).map(
       (r) => [r.id, r.kind] as const,
@@ -624,7 +647,7 @@ export async function resolveTown(
         pack: SEEDER_DERIVED,
         as_of: r.as_of ?? null,
       }));
-      const review = reviewCorrections([...rows, ...derivedRows]);
+      const review = reviewCorrections([...rows, ...derivedRows], reviewOptions(pins));
       for (const r of withoutRetired(rows, review).filter((r) => r.method === "seen")) {
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));
@@ -722,7 +745,7 @@ export async function resolveTown(
 
   // Final pass over everything, seeders included.
   const allRows = await loadClaims(sql, townId, false);
-  const review = reviewCorrections(allRows);
+  const review = reviewCorrections(allRows, reviewOptions(pins));
   const winners = resolveAll(withoutRetired(allRows, review), pins, byEntry);
   let values = 0;
   await sql.begin(async (tx) => {

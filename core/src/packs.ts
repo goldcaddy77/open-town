@@ -33,7 +33,12 @@ export function sourceFieldsOf(manifest: PackManifest, sourceKey: string): strin
 }
 
 export function layerFields(l: LayerSpec): string[] {
-  return [l.id, ...Object.values(l.fields).map((f) => f.from), ...Object.keys(l.where ?? {})];
+  return [
+    l.id,
+    ...Object.values(l.fields).map((f) => f.from),
+    ...Object.keys(l.where ?? {}),
+    ...Object.values(l.conflate?.fields ?? {}).filter((x): x is string => Boolean(x)),
+  ];
 }
 
 function hashDir(dir: string): string {

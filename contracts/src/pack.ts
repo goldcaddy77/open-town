@@ -145,6 +145,40 @@ export const InspectSpec = z.object({
 });
 export type InspectSpec = z.infer<typeof InspectSpec>;
 
+/**
+ * A layer that is matched to what the town already holds instead of always adding entities: verified
+ * aliases, physical exclusion and bipartite matching decide whether a record is a thing already known.
+ * A layer without it ingests exactly as before.
+ */
+export const ConflateSpec = z.object({
+  kind: z.enum(["building", "tree", "furniture", "linear"]),
+  /** Whether this source's ids survive between runs. `none` (a renumbered row id) skips alias matching. */
+  id_stability: z.enum(["stable", "session", "none"]),
+  /** The class of a furniture or linear feature (bench, hydrant, fence, ...). */
+  class: z.string().min(1).optional(),
+  /** The declared accuracy of the positions, in metres. */
+  accuracy_m: z.number().nonnegative().optional(),
+  /** Trees: `census` owns existence inside the right-of-way; `refiner` (LiDAR, photos) only refines it. */
+  tree_authority: z.enum(["census", "refiner"]).optional(),
+  /** Source fields the matcher reads, by property name. */
+  fields: z
+    .object({
+      road_id: z.string(),
+      curb_side: z.string(),
+      s_m: z.string(),
+      size: z.string(),
+      in_row: z.string(),
+      built_year: z.string(),
+      permit_date: z.string(),
+      explicit_add: z.string(),
+      coverage_area: z.string(),
+      contributor: z.string(),
+    })
+    .partial()
+    .default({}),
+});
+export type ConflateSpec = z.infer<typeof ConflateSpec>;
+
 export const LayerSpec = z.object({
   key: slug,
   title: z.string().optional(),
@@ -169,6 +203,8 @@ export const LayerSpec = z.object({
   inspect: InspectSpec.optional(),
   /** Only entities inside the town boundary become the town's (default true). */
   clip_to_town: z.boolean().default(true),
+  /** Match records to entities the town already holds, rather than adding one entity per record. */
+  conflate: ConflateSpec.optional(),
 });
 export type LayerSpec = z.infer<typeof LayerSpec>;
 
