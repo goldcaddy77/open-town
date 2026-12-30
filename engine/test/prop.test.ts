@@ -249,3 +249,30 @@ test("a wire says it is estimated, or seen", () => {
     "Some wires are estimated, some seen in a photo.",
   );
 });
+
+import { WIRE_HIDE_M, WIRE_RADIUS_M, wireDrawnWidthM, wireStrength } from "../src/recipes/prop";
+
+test("a wire is never drawn under one canvas pixel, and keeps its real size up close", () => {
+  const px = (d: number) => (2 * d * Math.tan(Math.PI / 6)) / 1170;
+  for (const d of [10, 60, 100, 150]) {
+    expect(wireDrawnWidthM(d, 1170, 60)).toBeGreaterThanOrEqual(px(d) - 1e-12);
+  }
+  expect(wireDrawnWidthM(10, 1170, 60)).toBeCloseTo(2 * WIRE_RADIUS_M, 10);
+  expect(wireStrength(10, 1170, 60)).toBe(1);
+});
+
+test("a wire thinner than a pixel fades steadily with distance and never gets stronger", () => {
+  let last = 1;
+  let fell = false;
+  for (let d = 1; d <= WIRE_HIDE_M; d += 1) {
+    const s = wireStrength(d, 1170, 60);
+    expect(s).toBeLessThanOrEqual(last);
+    if (s < 1) {
+      expect(s).toBeLessThan(last);
+      fell = true;
+    }
+    last = s;
+  }
+  expect(fell).toBe(true);
+  expect(wireStrength(150, 1170, 60)).toBeLessThan(0.5);
+});
