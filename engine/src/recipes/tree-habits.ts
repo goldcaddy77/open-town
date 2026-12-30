@@ -116,7 +116,7 @@ export function treeSize(
   return { size: { height, spread, crownBase, trunkRadius: Math.max(0.03, dbh / 2) }, estimated };
 }
 
-function rng(seed: number): () => number {
+export function rng(seed: number): () => number {
   let s = seed >>> 0 || 1;
   return () => {
     s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
@@ -125,7 +125,7 @@ function rng(seed: number): () => number {
 }
 
 /** Profile of a crown: radius (0..0.5) at heights 0..1, bottom to top. */
-const PROFILE: Record<TreeHabit, [number, number][]> = {
+export const PROFILE: Record<TreeHabit, [number, number][]> = {
   round: [
     [0.05, 0.3],
     [0.3, 0.48],
@@ -194,11 +194,8 @@ const PROFILE: Record<TreeHabit, [number, number][]> = {
 
 const RING = 8;
 
-/** A lathe of the habit's profile with a seeded wobble, then fitted to exactly 1 wide and 1 high. */
-export function crownGeometry(habit: TreeHabit, variant: number, far = false): THREE.BufferGeometry {
-  const rand = rng(TREE_HABITS.indexOf(habit) * 97 + variant * 31 + 7);
-  const profile = PROFILE[habit];
-  const g = far ? new THREE.ConeGeometry(0.5, 1, 4, 1, true).translate(0, 0.5, 0) : lathe(profile, rand);
+/** Scales a geometry so it spans exactly one unit across and one up, standing on y = 0. */
+function fitToUnit(g: THREE.BufferGeometry): THREE.BufferGeometry {
   g.computeBoundingBox();
   const b = g.boundingBox!;
   const wx = b.max.x - b.min.x;
@@ -217,6 +214,108 @@ export function crownGeometry(habit: TreeHabit, variant: number, far = false): T
   g.computeVertexNormals();
   g.computeBoundingBox();
   return g;
+}
+
+/** A lathe of the habit's profile with a seeded wobble, then fitted to exactly 1 wide and 1 high. */
+export function crownGeometry(habit: TreeHabit, variant: number, far = false): THREE.BufferGeometry {
+  const rand = rng(TREE_HABITS.indexOf(habit) * 97 + variant * 31 + 7);
+  const g = far
+    ? new THREE.ConeGeometry(0.5, 1, 4, 1, true).translate(0, 0.5, 0)
+    : lathe(PROFILE[habit], rand);
+  return fitToUnit(g);
+}
+
+/** Crown radius (0..0.5) at height y (0..1) from the habit's profile. */
+export function radiusAt(habit: TreeHabit, y: number): number {
+  const p = PROFILE[habit];
+  if (y <= p[0]![0]) return p[0]![1];
+  for (let i = 1; i < p.length; i++) {
+    const [y1, r1] = p[i]!;
+    if (y <= y1) {
+      const [y0, r0] = p[i - 1]!;
+      return r0 + ((r1 - r0) * (y - y0)) / (y1 - y0);
+    }
+  }
+  return 0;
+}
+
+export const MID_SIDES = 12;
+const MID_HEIGHTS = [0, 0.3, 0.6, 0.8, 0.93, 0.99];
+const POINTED: ReadonlySet<TreeHabit> = new Set(["conifer", "pyramidal"]);
+
+/**
+ * The middle level: the habit's outline smoothed and drawn with shared vertices, so it shades as a
+ * round crown instead of facets. Broadleaf crowns end in an elliptical dome above their widest point,
+ * conifer and pyramidal ones keep their point. It has a floor, so it is solid from below.
+ * 144 triangles, one unit across and one up.
+ */
+export function midCrownGeometry(habit: TreeHabit): THREE.BufferGeometry {
+  const smooth = (y: number) =>
+    (radiusAt(habit, Math.max(0, y - 0.12)) +
+      2 * radiusAt(habit, y) +
+      radiusAt(habit, Math.min(1, y + 0.12))) /
+    4;
+  let widest = 0.5;
+  if (!POINTED.has(habit)) {
+    let best = 0;
+    for (let y = 0.5; y <= 0.8; y += 0.02) {
+      if (smooth(y) > best) {
+        best = smooth(y);
+        widest = y;
+      }
+    }
+  }
+  const r0 = Math.max(0.12, smooth(widest));
+  const rings = MID_HEIGHTS.map((y) => {
+    if (POINTED.has(habit)) return { y, r: radiusAt(habit, y) };
+    if (y <= widest) return { y, r: Math.max(0.12, smooth(y)) };
+    const t = (y - widest) / (1 - widest);
+    return { y, r: r0 * Math.sqrt(Math.max(0, 1 - t * t)) };
+  });
+  const pos: number[] = [];
+  for (const { y, r } of rings)
+    for (let k = 0; k < MID_SIDES; k++) {
+      const a = (k / MID_SIDES) * Math.PI * 2;
+      pos.push(Math.cos(a) * r, y, Math.sin(a) * r);
+    }
+  const apex = rings.length * MID_SIDES;
+  pos.push(0, 1, 0);
+  const floor = apex + 1;
+  pos.push(0, 0, 0);
+  const index: number[] = [];
+  for (let i = 0; i + 1 < rings.length; i++)
+    for (let k = 0; k < MID_SIDES; k++) {
+      const a = i * MID_SIDES + k;
+      const b = i * MID_SIDES + ((k + 1) % MID_SIDES);
+      index.push(a, a + MID_SIDES, b, b, a + MID_SIDES, b + MID_SIDES);
+    }
+  const top = (rings.length - 1) * MID_SIDES;
+  for (let k = 0; k < MID_SIDES; k++) index.push(top + k, apex, top + ((k + 1) % MID_SIDES));
+  for (let k = 0; k < MID_SIDES; k++) index.push(floor, k, (k + 1) % MID_SIDES);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(index);
+  return fitToUnit(g);
+}
+
+/** Middle-level trunk: four sides, radius 1 at the base, height 1. */
+export function midTrunkGeometry(): THREE.BufferGeometry {
+  return new THREE.CylinderGeometry(0.8, 1, 1, 4, 1, true).translate(0, 0.5, 0);
+}
+
+const LEAF_HSL = [0.25, 0.36, 0.37] as const;
+const CONIFER_HSL = [0.4, 0.32, 0.26] as const;
+
+/** A tree's own leaf colour, from a seed taken from its id: always the same for the same seed. */
+export function treeColor(seed: number, conifer: boolean): THREE.Color {
+  const rand = rng(Math.imul(seed, 2654435761) + 12345);
+  const [h, s, l] = conifer ? CONIFER_HSL : LEAF_HSL;
+  return new THREE.Color().setHSL(
+    h + (rand() - 0.5) * 0.06,
+    Math.min(1, Math.max(0, s + (rand() - 0.5) * 0.12)),
+    l + (rand() - 0.5) * 0.12,
+    THREE.SRGBColorSpace,
+  );
 }
 
 function lathe(profile: [number, number][], rand: () => number): THREE.BufferGeometry {
