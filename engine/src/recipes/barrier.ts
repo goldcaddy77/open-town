@@ -1,10 +1,12 @@
-// The `barrier` recipe: a fence, wall or hedge along each line. Kinds are a closed set. Posts (and
-// pickets) are drawn with InstancedMesh; rails, panels and solid runs are merged into one mesh whose
-// triangles each belong to one feature. `planBarrier` is pure: same line and kind, same plan.
+// The `barrier` recipe: a fence, wall or hedge along each line. Kinds are a closed set. Rails, panels and
+// solid runs are cut into pieces of at most about 100 m and merged, finish colours in vertex colours, into
+// one mesh per grid cell (at least 100 m wide, at most `CELLS_ACROSS` cells across, so the cells out of
+// view are culled), each triangle belonging to one feature. Posts and pickets are drawn with
+// InstancedMesh only within `NEAR_M` of the camera, re-chosen when the camera has moved `MOVE_M`, as the
+// `tree` recipe does for its levels. `planBarrier` is pure: same line and kind, same plan.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
-import { mergeNonIndexed } from "./prop";
 import { type Built, defineRecipe, linesOf, type RecipeContext } from "./types";
 
 export const BARRIER_KINDS = [
@@ -124,6 +126,82 @@ export function planBarrier(line: [number, number][], kind: BarrierKind, height?
   return plan;
 }
 
+/** Posts and pickets are drawn within this far of the camera. */
+export const NEAR_M = 60;
+/** A near part is dropped only past this, so none flicker at the edge. */
+export const NEAR_DROP_M = 70;
+/** How far the camera moves before parts are chosen again. */
+export const MOVE_M = 10;
+/** At most this many of the nearest posts and pickets, so a dense street stays inside the triangle budget. */
+export const POSTS_MAX = 100;
+/** A picket is one flat two-triangle slat, so many more of them fit the same triangle budget. */
+export const PICKETS_MAX = 800;
+/** Panels are merged in cells of at least this size, from pieces of fence no longer than this. */
+export const PIECE_M = 100;
+/** A wide area is cut into at most this many cells across, so the panels in any view stay few draw calls. */
+export const CELLS_ACROSS = 3;
+
+/** A white `board` fence reads as vinyl: a cap rail along the top and a slightly wider post. */
+export function isVinyl(kind: BarrierKind, color: string): boolean {
+  return kind === "board" && color === FINISHES.white;
+}
+const VINYL_POST = 0.16;
+const CAP_HEIGHT = 0.05;
+
+type Part = { owner: number; at: [number, number]; matrix: THREE.Matrix4; color: THREE.Color };
+type Near = {
+  mesh: THREE.InstancedMesh;
+  parts: Part[];
+  cap: number;
+  chosen: number[];
+  was: Uint8Array;
+};
+
+/** The nearest parts of one set to `cam`, those already near holding out to the wider distance. */
+export function chooseNear(dist: ArrayLike<number>, was: ArrayLike<number> | null, cap: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < dist.length; i++) if (dist[i]! <= (was?.[i] ? NEAR_DROP_M : NEAR_M)) out.push(i);
+  const rank = (i: number) => dist[i]! - (was?.[i] ? 5 : 0);
+  out.sort((a, b) => rank(a) - rank(b) || a - b);
+  return out.slice(0, cap);
+}
+
+/** The merged panels, always drawn (and culled by view), and the near posts and pickets, chosen by distance. */
+export class BarrierLevels extends THREE.LOD {
+  private sets: Near[] = [];
+  private last: THREE.Vector3 | null = null;
+  addNear(mesh: THREE.InstancedMesh, parts: Part[], cap: number): Near {
+    const n: Near = { mesh, parts, cap, chosen: [], was: new Uint8Array(parts.length) };
+    this.sets.push(n);
+    this.add(mesh);
+    return n;
+  }
+  /** Chooses the posts and pickets near `cam` (null chooses none). */
+  partition(cam: THREE.Vector3 | null) {
+    for (const s of this.sets) {
+      const dist = cam ? s.parts.map((p) => Math.hypot(p.at[0] - cam.x, p.at[1] - cam.z)) : [];
+      s.chosen = cam ? chooseNear(dist, s.was, s.cap) : [];
+      s.was.fill(0);
+      s.chosen.forEach((i, n) => {
+        s.was[i] = 1;
+        s.mesh.setMatrixAt(n, s.parts[i]!.matrix);
+        s.mesh.setColorAt(n, s.parts[i]!.color);
+      });
+      s.mesh.count = s.chosen.length;
+      s.mesh.visible = s.chosen.length > 0;
+      s.mesh.instanceMatrix.needsUpdate = true;
+      if (s.mesh.instanceColor) s.mesh.instanceColor.needsUpdate = true;
+      s.mesh.boundingSphere = null;
+    }
+  }
+  override update(camera: THREE.Camera) {
+    const at = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    if (this.last && this.last.distanceTo(at) < MOVE_M) return;
+    this.last = at;
+    this.partition(at);
+  }
+}
+
 function readString(f: ChunkFeature, spec: RenderSpec, specKey: string, fallback: string): unknown {
   const key = typeof spec[specKey] === "string" ? (spec[specKey] as string) : fallback;
   return f.properties[key];
@@ -163,13 +241,13 @@ function bays(
 export const barrier = defineRecipe({
   name: "barrier",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
-    const group = new THREE.Group();
+    const group = new BarrierLevels();
     group.name = "barrier";
     const pickables: Built["pickables"] = [];
-    // One solid mesh per finish colour so each keeps its own material.
-    const solid = new Map<string, { parts: THREE.BufferGeometry[]; owners: number[] }>();
-    const postMats = new Map<string, { at: [number, number][]; h: number; size: number }[]>();
-    const picketMats = new Map<string, { at: [number, number]; yaw: number; h: number }[]>();
+    // One mesh per cell of at least 100 m, finish colours in vertex colours, so far cells are culled and few are drawn.
+    const boxes: { at: [number, number]; geom: THREE.BufferGeometry; owner: number }[] = [];
+    const postList: { owner: number; at: [number, number]; h: number; size: number; color: string }[] = [];
+    const picketList: { owner: number; at: [number, number]; yaw: number; h: number; color: string }[] = [];
 
     features.forEach((f, i) => {
       const rawKind = readString(f, spec, "kind", "barrier.kind") ?? spec.default_kind;
@@ -177,39 +255,57 @@ export const barrier = defineRecipe({
       const info = KINDS[kind];
       const hv = readString(f, spec, "height", "barrier.height_m");
       const color = finishColor(readString(f, spec, "finish", "barrier.finish"), kind);
+      const vinyl = isVinyl(kind, color);
       for (const line of linesOf(f, ctx.frame)) {
         const plan = planBarrier(line, kind, typeof hv === "number" && Number.isFinite(hv) ? hv : undefined);
-        const bucket = solid.get(color) ?? { parts: [], owners: [] };
-        solid.set(color, bucket);
-        const addBox = (g: THREE.BufferGeometry) => {
+        const addBox = (g: THREE.BufferGeometry, at: [number, number]) => {
           const ng = g.toNonIndexed();
-          bucket.parts.push(ng);
-          for (let t = 0; t < ng.attributes.position!.count / 3; t++) bucket.owners.push(i);
+          const c = new THREE.Color(color);
+          const n = ng.attributes.position!.count;
+          ng.setAttribute(
+            "color",
+            new THREE.Float32BufferAttribute(Array.from({ length: n }, () => [c.r, c.g, c.b]).flat(), 3),
+          );
+          boxes.push({ at, geom: ng, owner: i });
         };
-        for (const { a, b } of plan.runs.flatMap((r) => bays(r.a, r.b, ctx.groundHeight))) {
-          const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-          const yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
-          const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-          // A run follows the slope: level on flat land, tilted to meet the ground at both of its ends.
-          const [ga, gb] = [ctx.groundHeight(a[0], a[1]), ctx.groundHeight(b[0], b[1])];
-          const gy = (ga + gb) / 2;
-          // Sheared, not tilted: the ends stay upright and as long as the run, flush with their posts.
-          const rise = (gb - ga) / (len || 1);
-          const place = (g: THREE.BufferGeometry, y: number) => {
-            const v = g.attributes.position as THREE.BufferAttribute;
-            for (let k = 0; k < v.count; k++) v.setY(k, v.getY(k) + v.getX(k) * rise);
-            return g.rotateY(yaw).translate(mid[0], gy + y, -mid[1]);
-          };
-          if (info.solid) {
-            addBox(place(new THREE.BoxGeometry(len, plan.height, info.thick), plan.height / 2));
-          } else if (kind === "chain_link") {
-            addBox(place(new THREE.BoxGeometry(len, plan.height * 0.9, info.thick), plan.height * 0.5));
-          } else if (kind === "board") {
-            addBox(place(new THREE.BoxGeometry(len, plan.height, info.thick), plan.height / 2));
-          } else {
-            // picket and post_rail: a top and a bottom rail
-            for (const y of [plan.height * 0.8, plan.height * 0.3]) {
-              addBox(place(new THREE.BoxGeometry(len, 0.06, info.thick), y));
+        for (const run of plan.runs) {
+          const total = Math.hypot(run.b[0] - run.a[0], run.b[1] - run.a[1]);
+          // a long run is cut into pieces of at most PIECE_M, each in the cell of its own middle
+          const pieces = Math.max(1, Math.ceil(total / PIECE_M));
+          const lerp = (t: number): [number, number] => [
+            run.a[0] + (run.b[0] - run.a[0]) * t,
+            run.a[1] + (run.b[1] - run.a[1]) * t,
+          ];
+          for (let k = 0; k < pieces; k++) {
+            const cell = lerp((k + 0.5) / pieces);
+            const [pa, pb] = [lerp(k / pieces), lerp((k + 1) / pieces)];
+            for (const { a, b } of bays(pa, pb, ctx.groundHeight)) {
+              const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+              const yaw = Math.atan2(b[1] - a[1], b[0] - a[0]);
+              const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+              // A run follows the slope: level on flat land, tilted to meet the ground at both of its ends.
+              const [ga, gb] = [ctx.groundHeight(a[0], a[1]), ctx.groundHeight(b[0], b[1])];
+              const gy = (ga + gb) / 2;
+              // Sheared, not tilted: the ends stay upright and as long as the run, flush with their posts.
+              const rise = (gb - ga) / (len || 1);
+              const place = (g: THREE.BufferGeometry, y: number) => {
+                const v = g.attributes.position as THREE.BufferAttribute;
+                for (let q = 0; q < v.count; q++) v.setY(q, v.getY(q) + v.getX(q) * rise);
+                return g.rotateY(yaw).translate(mid[0], gy + y, -mid[1]);
+              };
+              const box = (w: number, h: number, d: number, y: number) =>
+                addBox(place(new THREE.BoxGeometry(w, h, d), y), cell);
+              if (info.solid) {
+                box(len, plan.height, info.thick, plan.height / 2);
+              } else if (kind === "chain_link") {
+                box(len, plan.height * 0.9, info.thick, plan.height * 0.5);
+              } else if (kind === "board") {
+                box(len, plan.height, info.thick, plan.height / 2);
+                if (vinyl) box(len, CAP_HEIGHT, info.thick + 0.06, plan.height + CAP_HEIGHT / 2);
+              } else {
+                // picket and post_rail: a top and a bottom rail
+                for (const y of [plan.height * 0.8, plan.height * 0.3]) box(len, 0.06, info.thick, y);
+              }
             }
           }
         }
@@ -222,73 +318,107 @@ export const barrier = defineRecipe({
                 ctx.groundHeight(p[0], p[1]) + plan.height / 2,
                 -p[1],
               ),
+              p,
             );
           }
         }
-        if (plan.posts.length) {
-          const list = postMats.get(color) ?? [];
-          list.push({ at: plan.posts, h: plan.height + 0.05, size: info.postSize });
-          postMats.set(color, list);
-        }
-        if (plan.pickets.length) {
-          const list = picketMats.get(color) ?? [];
-          for (const p of plan.pickets) list.push({ ...p, h: plan.height });
-          picketMats.set(color, list);
-        }
+        const size = vinyl ? VINYL_POST : info.postSize;
+        for (const at of plan.posts)
+          postList.push({ owner: i, at, h: plan.height + (vinyl ? CAP_HEIGHT + 0.04 : 0.05), size, color });
+        for (const p of plan.pickets) picketList.push({ ...p, owner: i, h: plan.height, color });
       }
     });
 
-    for (const [color, { parts, owners }] of solid) {
-      if (!parts.length) continue;
-      const mesh = new THREE.Mesh(
-        mergeNonIndexed(parts),
-        withSeqFilter(new THREE.MeshLambertMaterial({ color })),
-      );
+    // Cells of the grid: 100 m, or wider so a large area is at most CELLS_ACROSS cells across.
+    let lo = [Infinity, Infinity];
+    let hi = [-Infinity, -Infinity];
+    for (const { at } of boxes) {
+      lo = [Math.min(lo[0]!, at[0]), Math.min(lo[1]!, at[1])];
+      hi = [Math.max(hi[0]!, at[0]), Math.max(hi[1]!, at[1])];
+    }
+    const cell = boxes.length
+      ? Math.max(PIECE_M, Math.max(hi[0]! - lo[0]!, hi[1]! - lo[1]!) / CELLS_ACROSS)
+      : PIECE_M;
+    const cells = new Map<string, typeof boxes>();
+    for (const b of boxes) {
+      const idx = (v: number, from: number) => Math.min(CELLS_ACROSS - 1, Math.floor((v - from) / cell));
+      const key = `${idx(b.at[0], lo[0]!)}|${idx(b.at[1], lo[1]!)}`;
+      const list = cells.get(key) ?? [];
+      cells.set(key, list);
+      list.push(b);
+    }
+    const panelMat = withSeqFilter(new THREE.MeshLambertMaterial({ vertexColors: true }));
+    for (const list of cells.values()) {
+      const pos: number[] = [];
+      const col: number[] = [];
+      const owners: number[] = [];
+      for (const { geom, owner } of list) {
+        pos.push(...(geom.attributes.position!.array as Float32Array));
+        col.push(...(geom.attributes.color!.array as Float32Array));
+        for (let t = 0; t < geom.attributes.position!.count / 3; t++) owners.push(owner);
+      }
+      const merged = new THREE.BufferGeometry();
+      merged.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      merged.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+      merged.computeVertexNormals();
+      const mesh = new THREE.Mesh(merged, panelMat);
       mesh.castShadow = !ctx.lowPower;
       group.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
 
     const unit = new THREE.BoxGeometry(1, 1, 1);
-    const m4 = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
     const up = new THREE.Vector3(0, 1, 0);
-    for (const [color, lists] of postMats) {
-      const all = lists.flatMap((l) => l.at.map((at) => ({ at, h: l.h, size: l.size })));
+    const slat = new THREE.PlaneGeometry(1, 1);
+    const addNear = (parts: Part[], cap: number, geometry: THREE.BufferGeometry, side: THREE.Side) => {
+      if (!parts.length) return;
       const im = new THREE.InstancedMesh(
-        unit,
-        withSeqFilter(new THREE.MeshLambertMaterial({ color })),
-        all.length,
+        geometry,
+        withSeqFilter(new THREE.MeshLambertMaterial({ color: "#ffffff", side })),
+        Math.min(parts.length, cap),
       );
-      all.forEach((p, n) => {
-        m4.compose(
+      im.setColorAt(0, parts[0]!.color);
+      im.castShadow = !ctx.lowPower;
+      im.count = 0;
+      im.visible = false;
+      const level = group.addNear(im, parts, cap);
+      pickables.push({
+        mesh: im,
+        owner: (n) => (level.chosen[n] === undefined ? -1 : parts[level.chosen[n]!]!.owner),
+      });
+    };
+    const cap = (n: number) => (ctx.lowPower ? Math.ceil(n / 2) : n);
+    const noTurn = new THREE.Quaternion();
+    addNear(
+      postList.map((p) => ({
+        owner: p.owner,
+        at: [p.at[0], -p.at[1]] as [number, number],
+        color: new THREE.Color(p.color),
+        matrix: new THREE.Matrix4().compose(
           new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.h / 2, -p.at[1]),
-          q.identity(),
+          noTurn,
           new THREE.Vector3(p.size, p.h, p.size),
-        );
-        im.setMatrixAt(n, m4);
-      });
-      im.castShadow = !ctx.lowPower;
-      group.add(im);
-    }
-    for (const [color, list] of picketMats) {
-      const im = new THREE.InstancedMesh(
-        unit,
-        withSeqFilter(new THREE.MeshLambertMaterial({ color })),
-        list.length,
-      );
-      list.forEach((p, n) => {
-        q.setFromAxisAngle(up, p.yaw);
-        m4.compose(
+        ),
+      })),
+      cap(POSTS_MAX),
+      unit,
+      THREE.FrontSide,
+    );
+    addNear(
+      picketList.map((p) => ({
+        owner: p.owner,
+        at: [p.at[0], -p.at[1]] as [number, number],
+        color: new THREE.Color(p.color),
+        matrix: new THREE.Matrix4().compose(
           new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]) + p.h * 0.45, -p.at[1]),
-          q,
-          new THREE.Vector3(PICKET_WIDTH, p.h * 0.9, 0.02),
-        );
-        im.setMatrixAt(n, m4);
-      });
-      im.castShadow = !ctx.lowPower;
-      group.add(im);
-    }
+          new THREE.Quaternion().setFromAxisAngle(up, p.yaw),
+          new THREE.Vector3(PICKET_WIDTH, p.h * 0.9, 1),
+        ),
+      })),
+      cap(PICKETS_MAX),
+      slat,
+      THREE.DoubleSide,
+    );
     return { object: group, pickables, features };
   },
 });
