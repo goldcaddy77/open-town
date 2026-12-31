@@ -574,3 +574,38 @@ test("a building with no homes record whose door fits nowhere gets no steps", ()
 test("a single home whose door fits nowhere gets no steps", () => {
   expect(doorsOut(single)).toBeUndefined();
 });
+
+test("a low house with blocks gets a lower first floor: a door under the eave and windows at least 0.8 m tall", () => {
+  // Invented ranch: 2.5 m eave. The set foundation is 0.6 m; with blocks the floor drops to 0.3 m (2.2 m of wall).
+  const low = {
+    "height.base_elevation_m": 0,
+    "height.eave_elevation_m": 2.5,
+    "height.top_elevation_m": 4.2,
+  };
+  const block = {
+    ring: [
+      [174.78, -41.29],
+      [174.7801, -41.29],
+      [174.7801, -41.2901],
+    ],
+    eave_m: 2.5,
+    top_m: 4.2,
+    roof: "gable",
+    ridge_bearing_deg: null,
+  };
+  const withBlocks = byKey(run([], single, { ...low, "form.blocks": [block] }));
+  const without = byKey(run([], single, low));
+  const floor = (e: ReturnType<typeof byKey>) =>
+    Object.values(e["form.frame"]!.value as Record<string, { first_floor_m: number }>)[0]!.first_floor_m;
+  expect(floor(without)).toBe(0.6);
+  expect(floor(withBlocks)).toBe(0.3);
+  const parts = (e: ReturnType<typeof byKey>) =>
+    Object.values((e.house!.value as { parts: { part: Record<string, unknown> }[] }).parts).map(
+      (x) => x.part,
+    );
+  const doorPart = parts(withBlocks).find((p) => p.kind === "door")!;
+  expect(0.3 + (doorPart.v as number) + (doorPart.h as number)).toBeLessThan(2.5);
+  const windows = parts(withBlocks).filter((p) => p.kind === "window");
+  expect(windows.length).toBeGreaterThan(0);
+  for (const w of windows) expect(w.h as number).toBeGreaterThanOrEqual(0.8);
+});

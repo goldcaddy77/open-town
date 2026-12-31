@@ -41,6 +41,27 @@ Colour is indirect. Parts name a finish role (`wall`, `trim`, `door`, `shutter`,
 - `house` is written by `estimate()` after homes, frames, mirrors and guessed parts, and before doors and walks. Each part keeps its own method; nothing is marked estimated that is not.
 - Never copy or mirror one half of a two-family onto the other without evidence.
 
+## Blocks
+
+A building can be written as a few overlapping blocks (`form.blocks`, a key of the core pack), each with its own walls, height and roof. A house with a low back room, a cross gable or a raised corner is then drawn that way, not as one tall box under one roof. A pack writes it as one claim per building:
+
+```json
+{ "key": "form.blocks", "value": [
+  { "ring": [[lon, lat], ...], "eave_m": 5.2, "top_m": 8, "roof": "gable", "ridge_bearing_deg": 90 },
+  { "ring": [[lon, lat], ...], "eave_m": 2.6, "top_m": 3.4, "roof": "shed", "ridge_bearing_deg": null }
+] }
+```
+
+- `ring` is longitude and latitude, at least three points, no crossing. `eave_m` and `top_m` are heights above the building's base. `roof` is `flat`, `shed`, `gable` or `hip`; `ridge_bearing_deg` means what it means for the building's own roof (null takes the block's long axis).
+- Each block is a whole small building in the building's one wall and roof finish. Overlaps are allowed: no join is worked out, the taller block hides the other. A triangle wholly inside another block is not drawn, and only the largest block gets the shaded band under its eave.
+- The foundation, the tap target and the solid a walker bumps into still come from the building's outline. `side`, `u` and the box come from the outline too, so parts already written stay where they are.
+- The roof height at a point (for chimneys, dormers and solar panels) is the tallest block there. A guessed window (`estimated`) is left out where it would stand above the eave of the wall behind it; one that was seen or measured is always drawn.
+- A block's edge or vertex within 0.1 m of the outline is moved onto it: windows sit nearly flush on the outline's wall, so a block standing 6 cm proud would bury them.
+- A block more than 0.3 m outside the outline, with its top under its eave, or with a broken ring (a point that is not a coordinate, fewer than three points, no area, a ring that crosses itself), a roof that is not one of the four, or a height that is not a number, is dropped and listed as an issue (`block_outside`, `block_top_under_eave`, `block_ring`, `block_roof`, `block_height`, `block_ridge`, `block_invalid`). With none left the house is drawn as one shell, as without the key.
+- The far shape is the same shell, so a house does not change shape as you walk up to it. A `roof` part does not change a house with blocks: each block has its own roof.
+- On a house with blocks whose eave is under 2.8 m, the first floor drops from the set foundation height until 2.2 m of wall is left, and never below 0.15 m (`floorHeightM` in `contracts/src/blocks.ts`, used by the estimator and the engine). The door, its steps and the windows follow. Without it a low cape gets windows like letter slots.
+- Where two blocks have a wall on the same plane, the one that hides the other (the taller, else the earlier) keeps it; a wall triangle that only partly overlaps the other's is drawn by both, in the same finish.
+
 ## Drawing it
 
 `engine/src/house/frame.ts` turns a side, `u` and `v` into a point and normal on the real wall (`wallAt`, `placeOnWall`); a part that lands on a party wall, or over a corner or jog, is refused. Extra footprint points along one straight wall (every wall under the part within 3 cm of the wall at its middle and facing the same way) are not a corner, so a part may cross them; a notch under the part still refuses it. `engine/src/house/parts/<kind>.ts` holds one builder per kind, listed one line each in `parts/index.ts` (no `import.meta.glob`; `.gitattributes` merges that file by union, so two builds that each add a kind do not conflict). Every kind with a builder is drawn, and has its own page in `docs/house/<kind>.md`; other kinds are kept in the description and not drawn yet. `engine/src/house/materials.ts` has `finish(role, pattern, colour)`, plain colours for now.

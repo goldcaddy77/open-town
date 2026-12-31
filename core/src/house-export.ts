@@ -1,6 +1,6 @@
 // `opentown house export`: one building of a town as a `HouseFile`, made from the same claims, values and
 // settings the estimate step composes from, through the same steps (`houseStepInput`, `houseParts`).
-import { type HouseFile, projector } from "@opentown/contracts";
+import { floorHeightM, type HouseFile, hasBlocks, projector } from "@opentown/contracts";
 import { type HomesValue, homeIds, houseParts, type PlanSource } from "./compose/estimate-house";
 import type { Sql } from "./db";
 import {
@@ -102,7 +102,18 @@ export async function exportHouse(sql: Sql, townId: string, label: string): Prom
   });
   // The palette's finishes are not stored: the estimate step guesses them from the key, so the export does too.
   const settings = await townSettings(sql, townId);
-  const { foundation, guess } = houseGuess(settings);
+  const { foundation: foundationSet, guess } = houseGuess(settings);
+  const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  const eave = num(values["height.eave_elevation_m"]);
+  // As the estimate step does: a low house with blocks sits lower.
+  const foundation =
+    eave === null
+      ? foundationSet
+      : floorHeightM(
+          foundationSet,
+          eave - (num(values["height.base_elevation_m"]) ?? 0),
+          hasBlocks(values["form.blocks"]),
+        );
   const year = typeof values["built.year"] === "number" ? (values["built.year"] as number) : null;
   const guessed = new Set<string>();
   for (const [k, val] of Object.entries(

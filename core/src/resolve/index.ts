@@ -62,7 +62,7 @@ export interface ResolveResult {
 
 /** The house composer and its contract are part of what an estimate was made with. */
 const CODE_DIRS = ["compose"];
-const CODE_OUTSIDE = ["../../contracts/src/house.ts"];
+const CODE_OUTSIDE = ["../../contracts/src/house.ts", "../../contracts/src/blocks.ts"];
 const CODE_FILES = [
   "areas.ts",
   "trace.ts",

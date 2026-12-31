@@ -1,13 +1,14 @@
 // The `building` recipe: measured footprint and heights, an estimated or recorded roof form, and
 // facade textures by wall material. Each building sits on its own ground, so heights are measured
 // from its base. Built with the carried shell builder, which keeps per-building triangle ranges.
-import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
+import { type ChunkFeature, hasBlocks, type RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FACADE_KINDS } from "../../oc/facades.js";
 import { FOOT_M, toEngine } from "../adapters/frame";
 import type { PickedPart } from "../feature";
 import { type Pt as GroundPt, insidePolygon } from "../ground";
+import { type BlockIssue, type LocalBlock, largestBlock, readBlocks } from "../house/blocks";
 import { buildHouse, type HouseBuilt } from "../house/build";
 import { Mesher } from "../house/mesh";
 import { buildModels, modelDrive, type PlacedModel } from "../house/model";
@@ -209,6 +210,19 @@ export const building = defineRecipe({
         if (town.length < 4) continue;
         // A porch that sets its wall back takes itself out of the town's outline.
         const ring = notchedRing(p, town);
+        // A building with blocks draws each as its own small building, in place of the one shell.
+        const read = hasBlocks(p["form.blocks"])
+          ? readBlocks(
+              p["form.blocks"],
+              (lon, lat) => {
+                const l = ctx.frame.toLocal(lon, lat, 0);
+                return [l[0]!, l[1]!];
+              },
+              town,
+              ring,
+            )
+          : null;
+        const blocks = read?.blocks.length ? read.blocks : undefined;
         // A `roof` part on the house overrides the estimated form and ridge; with none the shell is as before.
         const { model, roof: roofOf } = houseShell({
           ring,
@@ -218,6 +232,7 @@ export const building = defineRecipe({
           ridge_bearing_deg: ridge,
           house: p.house,
           front_bearing_deg: p["frame.front_bearing_deg"],
+          blocks,
         });
         if (!model.vertices.length) continue;
         const fp = footing(
@@ -233,8 +248,31 @@ export const building = defineRecipe({
         const eaveM = (eave ?? top) - base;
         const foundation = ctx.settings["estimate.foundation_m"];
         const clay = unstatedClay(p, ctx.hash(p._id));
-        const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0, clay, ctx.lowPower);
-        const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1, clay, ctx.lowPower);
+        const withBlocks = { blocks, issues: read?.issues };
+        const built = houseOf(
+          f,
+          ring,
+          eaveM,
+          top - base,
+          roofOf,
+          foundation,
+          0,
+          clay,
+          ctx.lowPower,
+          withBlocks,
+        );
+        const near = houseOf(
+          f,
+          ring,
+          eaveM,
+          top - base,
+          roofOf,
+          foundation,
+          1,
+          clay,
+          ctx.lowPower,
+          withBlocks,
+        );
         // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
         const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
         if (built && near && far) {
@@ -280,7 +318,7 @@ export const building = defineRecipe({
           // The stated roof colour tints the shingle tile.
           roof: color(p["roof.color"] ?? roofFinish?.color, "#4b4d52"),
           pattern: built ? wallPattern(sidingOf({ ...p, "wall.material": wallMaterial })) : null,
-          eave: roofOf.form !== "flat" && top - base > eaveM + 0.05 ? eaveM : null,
+          eave: bandEave(blocks, roofOf.form, eaveM, top - base),
         });
         solids.push({ id: p._id, ring });
       }
@@ -605,6 +643,10 @@ function houseOf(
   level: Level,
   clay: string | null,
   lowPower: boolean,
+  withBlocks: { blocks: readonly LocalBlock[] | undefined; issues: readonly BlockIssue[] | undefined } = {
+    blocks: undefined,
+    issues: undefined,
+  },
 ): HouseBuilt | null {
   const p = f.properties;
   if (p.house === undefined || p.house === null) return null;
@@ -638,7 +680,26 @@ function houseOf(
     foundation_m: typeof foundation_m === "number" ? foundation_m : 0.6,
     level,
     lowPower,
+    blocks: withBlocks.blocks,
+    block_issues: withBlocks.issues,
   });
+}
+
+/**
+ * The height of the shaded band under the eave, above the floor, or null with no pitched roof to overhang. With blocks
+ * only the largest block has one: a band on every block would stripe the walls where blocks meet.
+ */
+function bandEave(
+  blocks: readonly LocalBlock[] | undefined,
+  form: RoofForm,
+  eaveM: number,
+  topM: number,
+): number | null {
+  if (blocks?.length) {
+    const main = largestBlock(blocks);
+    return main.roof !== "flat" && main.top_m > main.eave_m + 0.05 ? main.eave_m : null;
+  }
+  return form !== "flat" && topM > eaveM + 0.05 ? eaveM : null;
 }
 
 /** What a tap on each drawn part says, in the order the mesh's triangle tags number them. */
