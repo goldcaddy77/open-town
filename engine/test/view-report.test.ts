@@ -62,7 +62,11 @@ const manifest = {
 } as unknown as ReleaseManifest;
 
 /** A house 6 m wide, 5 m tall, 10 m north of the origin; trees in a row; open lawn. */
-function town(extraTrees: { id: string; e: number; n: number; w?: number }[] = []) {
+function town(
+  extraTrees: { id: string; e: number; n: number; w?: number }[] = [],
+  /** Boxes standing on the lawn, each one thing of a recipe, by id: a pole, a fence. */
+  boxes: { id: string; recipe: string; e: number; n: number; size: [number, number, number] }[] = [],
+) {
   const scene = new THREE.Scene();
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), undefined);
   scene.add(ground);
@@ -80,8 +84,20 @@ function town(extraTrees: { id: string; e: number; n: number; w?: number }[] = [
     crowns.setMatrixAt(i, new THREE.Matrix4().makeTranslation(t.e, 3, -t.n).multiply(s));
   });
   scene.add(crowns);
+  const standing = boxes.map((b) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(...b.size));
+    mesh.position.set(b.e, b.size[1] / 2, -b.n);
+    scene.add(mesh);
+    return {
+      mesh,
+      owner: () => 0,
+      layer: layer(`${b.recipe}s`, b.recipe, b.recipe),
+      features: [feature(b.id, b.recipe, b.id)],
+    } satisfies ReportPickable;
+  });
   scene.updateMatrixWorld(true);
   const pickables: ReportPickable[] = [
+    ...standing,
     {
       mesh: house,
       owner: () => 0,
@@ -212,6 +228,24 @@ test("a pick names the one thing, its part and the exact point, or the bare grou
   // Sky answers with no point at all.
   applyPose(camera, { ...SPEC, pitch_deg: 60 });
   expect(reporter.pick(W / 2, 10).hit).toBeNull();
+});
+
+test("a pick of a pole and of a fence names the id the feature was published with, as a tree's does", () => {
+  const { camera, reporter } = town(
+    [],
+    [
+      { id: "pole-id", recipe: "pole", e: 3, n: 4, size: [0.3, 9, 0.3] },
+      { id: "fence-id", recipe: "barrier", e: -3, n: 3, size: [2, 1.2, 0.1] },
+    ],
+  );
+  applyPose(camera, SPEC);
+  const at = (e: number, h: number, n: number) => {
+    const s = screenOf(camera, new THREE.Vector3(e, h, -n));
+    return reporter.pick(s.x, s.y).thing?.id;
+  };
+  expect(at(3, 4, 4)).toBe("pole-id");
+  expect(at(-3, 0.6, 3)).toBe("fence-id");
+  expect(at(-6, 3, 9.5)).toBe("tree-near");
 });
 
 test("a tree behind a house is left out, a half-covered one is marked, and one behind the viewer never appears", () => {

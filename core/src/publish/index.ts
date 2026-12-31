@@ -47,6 +47,25 @@ import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 import { backdropInput, buildBackdrop } from "./backdrop";
+import {
+  type AddedRow,
+  addedDefaults,
+  addedGeometry,
+  addedThings,
+  applyThing,
+  drawnLayersOf,
+  dropWiresToGone,
+  followMovedPoles,
+  goneIds,
+  insideRings,
+  layerForAddedOrOwn,
+  moveGeometry,
+  readThingClaims,
+  resolvedValues,
+  type ThingClaims,
+  turnLine,
+  wireEndOf,
+} from "./corrections";
 import { endDropsOnModels, housesWithoutDrop } from "./drops";
 import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
 import { epochStartsOf } from "./history";
@@ -231,15 +250,7 @@ export async function publishTown(
     WHERE pack_version_id IN ${sql(versionIds)} ORDER BY key`;
   // One drawn layer set per entity kind: when two packs both render a kind, only the pack with the
   // highest precedence draws it, so an entity is never published twice.
-  const versionRank = new Map(versionIds.map((id, i) => [id, i]));
-  const winner = new Map<string, LayerRow>();
-  for (const l of layers) {
-    if (!l.render) continue;
-    const cur = winner.get(l.entity_kind);
-    if (cur === undefined || versionRank.get(l.pack_version_id)! < versionRank.get(cur.pack_version_id)!)
-      winner.set(l.entity_kind, l);
-  }
-  const drawn = layers.filter((l) => l.render && winner.get(l.entity_kind) === l);
+  const drawn = drawnLayersOf(layers, versionIds);
   // Interval claims stay open across a version bump with the source row of the version that wrote
   // them, so licences and credits are read from every standing version of the town's packs.
   const sources =
@@ -298,6 +309,14 @@ export async function publishTown(
   const leftOut = new Set<string>();
   // Buildings whose service drop a person removed: never counted as too far from a pole.
   const removedDrops = new Set<string>();
+  /** What a pack's `thing.*` claims could not do, each naming its key: listed in the release, never dropped quietly. */
+  const thingProblems: string[] = [];
+  /** Poles a pack says are not there, as a wire end names them. */
+  const gonePoles = new Set<string>();
+  /** Poles a pack moved: the offset by pole id, and by the way a wire end names the pole. */
+  const movedPoles = new Map<string, [number, number]>();
+  const movedPoleEnds = new Map<string, [number, number]>();
+  const polesChecked = new Set<string>();
   // A building's key by its entity id, to find the wires that serve it.
   const buildingKeyOf = new Map<string, string>();
   /** One entry per building the release draws: its published house value, or undefined. */
@@ -359,21 +378,21 @@ export async function publishTown(
       }
       // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
       // so a walk ends where the published area ends.
-      const rows = (
-        await sql<
-          {
-            id: string;
-            stable_key: string;
-            geom: string;
-            flags: unknown;
-            method: string;
-            confidence: string;
-            source_key: string | null;
-            inside: boolean;
-            suppressed: boolean;
-          }[]
-        >`
-        SELECT e.id, e.stable_key, e.suppressed_by IS NOT NULL AS suppressed, rg.flags, rg.method, rg.confidence, rg.source_key,
+      const found = await sql<
+        {
+          id: string;
+          stable_key: string;
+          suppressed_by: string | null;
+          geom: string;
+          flags: unknown;
+          method: string;
+          confidence: string;
+          source_key: string | null;
+          inside: boolean;
+          suppressed: boolean;
+        }[]
+      >`
+        SELECT e.id, e.stable_key, e.suppressed_by::text AS suppressed_by, e.suppressed_by IS NOT NULL AS suppressed, rg.flags, rg.method, rg.confidence, rg.source_key,
           ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom,
           (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
             ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside
@@ -388,9 +407,30 @@ export async function publishTown(
             WHERE w.entity_id = e.id AND w.key = 'wire.spans' AND jsonb_typeof(w.value) = 'object'
               AND k LIKE 'building:%'
               AND substring(k from '^building:(.*):[^:]*$') = ANY(${[...areaBuildings]}::text[])))
-        ORDER BY e.stable_key`
-      ).filter((r) => !policy.hidden.has(r.id) && !r.suppressed);
+        ORDER BY e.stable_key`;
+      // A record joined to another is not drawn, unless a pack placed it by hand: a spoken place is left alone.
+      const joined = found.filter((r) => r.suppressed && !policy.hidden.has(r.id));
+      const handLeads = new Map<string, Map<string, [string, string, string | null]>>();
+      const placedByHand = new Set<string>();
+      if (joined.length) {
+        const said = await resolvedValues(
+          sql,
+          joined.map((r) => r.id),
+          ["thing.offset_m"],
+          handLeads,
+        );
+        // A word from a source that may not be redistributed is never heard, here or in the list.
+        for (const id of said.keys()) {
+          const from = handLeads.get(id)?.get("thing.offset_m")?.[2];
+          if (!(from && forbidden.has(from))) placedByHand.add(id);
+        }
+      }
+      const rows = found.filter((r) => !policy.hidden.has(r.id) && (!r.suppressed || placedByHand.has(r.id)));
       perLayer[l.key] = rows.length;
+      if (found.length !== rows.length)
+        log?.(
+          `area ${a.slug}: ${l.key} ${found.length - rows.length} of ${found.length} found are joined or hidden`,
+        );
       if (!rows.length) continue;
       // A home's street: the line cut to the area, plus the stretch each walk end asks for, in one geometry.
       const stretched = new Map<string, string>();
@@ -439,6 +479,50 @@ export async function publishTown(
         list.push(v);
         byEntity.set(v.entity_id, list);
       }
+      // A thing a pack says is not there is left out whole; so is the survivor of records joined to one that is.
+      // A building is marked gone by its own key only.
+      const isBuilding = l.render?.recipe === "building";
+      const presence = new Map<string, Map<string, unknown>>();
+      const heard = (from: string | null | undefined) => !(from && forbidden.has(from));
+      for (const v of vals)
+        if (v.key === "thing.present" && heard(v.source_key))
+          presence.set(v.entity_id, new Map([[v.key, v.value]]));
+      const joinedTo = new Map(found.filter((r) => r.suppressed_by).map((r) => [r.id, r.suppressed_by!]));
+      if (joinedTo.size) {
+        const dupLeads = new Map<string, Map<string, [string, string, string | null]>>();
+        const dups = await resolvedValues(sql, [...joinedTo.keys()], ["thing.present"], dupLeads);
+        for (const [id, m] of dups)
+          if (heard(dupLeads.get(id)?.get("thing.present")?.[2])) presence.set(id, m);
+      }
+      const goneHere = isBuilding ? new Set<string>() : goneIds(presence, joinedTo);
+      if (isPole) {
+        for (const r of found) if (goneHere.has(r.id)) gonePoles.add(wireEndOf(l.entity_kind, r.stable_key));
+        // A pole outside the published areas is not in `found`, but a span of a published pole may end at it.
+        if (!polesChecked.has(l.entity_kind)) {
+          polesChecked.add(l.entity_kind);
+          // A pole the release never hears of (hidden, or said by a source that may not be redistributed) counts for nothing here.
+          const off = await sql<{ id: string; stable_key: string; source_key: string | null }[]>`
+            SELECT e.id::text AS id, e.stable_key, r.source_key FROM entities e
+            JOIN resolved r ON r.entity_id = e.id AND r.key = 'thing.present' AND r.value = 'false'::jsonb
+            WHERE e.town_id = ${townId} AND e.kind = ${l.entity_kind}`;
+          for (const o of off)
+            if (!policy.hidden.has(o.id) && heard(o.source_key))
+              gonePoles.add(wireEndOf(l.entity_kind, o.stable_key));
+          // Likewise a pole a pack moved: a wire that ends at it follows it.
+          const shifted = await sql<
+            { id: string; stable_key: string; source_key: string | null; value: unknown }[]
+          >`
+            SELECT e.id::text AS id, e.stable_key, r.source_key, r.value FROM entities e
+            JOIN resolved r ON r.entity_id = e.id AND r.key = 'thing.offset_m'
+            WHERE e.town_id = ${townId} AND e.kind = ${l.entity_kind}`;
+          for (const o of shifted) {
+            if (policy.hidden.has(o.id) || !heard(o.source_key)) continue;
+            const read = readThingClaims([{ key: "thing.offset_m", value: o.value }], o.stable_key);
+            if (read.claims.offset)
+              movedPoleEnds.set(wireEndOf(l.entity_kind, o.stable_key), read.claims.offset);
+          }
+        }
+      }
       // Poles: inside the area as ever; outside it only when a wire serves a building published here,
       // and then only the spans to published things.
       let poleSpans: Map<string, Set<string>> | null = null;
@@ -454,6 +538,7 @@ export async function publishTown(
         const cands = rows
           .filter((r) => !(r.source_key && forbidden.has(r.source_key)))
           .filter((r) => !(r.flags as Record<string, unknown> | null)?.left_out)
+          .filter((r) => !goneHere.has(r.id))
           .map((r) => {
             const v = (byEntity.get(r.id) ?? []).find((x) => x.key === "wire.spans");
             const ok =
@@ -479,6 +564,7 @@ export async function publishTown(
         perLayer[l.key] = poleSpans.size;
       }
       for (const r of rows) {
+        if (goneHere.has(r.id)) continue;
         // A tree, pole or hydrant that stood too far into the pavement to move is left out, and listed.
         // A source that may not be redistributed leaks nothing, and a thing outside the area is not counted.
         const rflags = (r.flags ?? {}) as Record<string, unknown>;
@@ -491,16 +577,25 @@ export async function publishTown(
         if ((byEntity.get(r.id) ?? []).some((v) => v.key === "building.standing" && v.value === false))
           continue;
         // An outline from a source whose licence forbids redistribution is never published.
-        if (r.source_key && forbidden.has(r.source_key)) continue;
+        if (r.source_key && forbidden.has(r.source_key)) {
+          log?.(`area ${a.slug}: ${l.key} ${r.stable_key} left out: its source may not be redistributed`);
+          continue;
+        }
         // The stretch only ever adds to the road cut to the area: if it leaves no line, the cut stands.
         let geom = JSON.parse(stretched.get(r.id) ?? r.geom);
         if (stretched.has(r.id) && !linesOf(geom ?? { type: "" }).some((ln) => ln.length >= 2))
           geom = JSON.parse(r.geom);
-        if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) continue;
+        if (!geom || (geom.type === "GeometryCollection" && !geom.geometries?.length)) {
+          log?.(`area ${a.slug}: ${l.key} ${r.stable_key} left out: nothing of it inside the area`);
+          continue;
+        }
         if (l.geometry_type === "line") {
           // A line cut to the area keeps its lines only; a touch at one point leaves nothing to publish.
           const lines = linesOf(geom).filter((ln) => ln.length >= 2);
-          if (!lines.length) continue;
+          if (!lines.length) {
+            log?.(`area ${a.slug}: ${l.key} ${r.stable_key} left out: it meets the area at a point only`);
+            continue;
+          }
           if (geom.type !== "LineString" && geom.type !== "MultiLineString")
             geom = { type: "MultiLineString", coordinates: lines };
         }
@@ -534,6 +629,48 @@ export async function publishTown(
             if (v.source_key && forbidden.has(v.source_key)) lead = first;
           } else props[v.key] = v.value;
           props._p[v.key] = lead as never;
+        }
+        // What a pack says about this one thing: where it stands, which way, and what it looks like.
+        let spoken: ThingClaims | undefined;
+        const thingValues = (byEntity.get(r.id) ?? []).filter(
+          (v) => v.key.startsWith("thing.") && !(v.source_key && forbidden.has(v.source_key)),
+        );
+        if (thingValues.length) {
+          const ref = `${l.key} ${r.stable_key}`;
+          const read = readThingClaims(thingValues, ref);
+          if (!isBuilding) thingProblems.push(...read.problems);
+          if (isBuilding)
+            thingProblems.push(
+              ...thingValues.map(
+                (v) => `${v.key} on ${ref}: a building is changed by its own keys, never by a thing claim`,
+              ),
+            );
+          else {
+            const leads = new Map(
+              thingValues.map((v) => [
+                v.key,
+                v.seen_on
+                  ? [v.method, v.confidence, v.source_key, v.seen_on]
+                  : [v.method, v.confidence, v.source_key],
+              ]),
+            );
+            const done = applyThing({
+              geometry: geom,
+              props,
+              spec: l.render!,
+              claims: read.claims,
+              P,
+              ref,
+              lead: (k) => leads.get(k),
+            });
+            geom = done.geometry;
+            spoken = read.claims;
+            thingProblems.push(...done.problems);
+            if (isPole && read.claims.offset) {
+              movedPoles.set(r.id, read.claims.offset);
+              movedPoleEnds.set(wireEndOf(l.entity_kind, r.stable_key), read.claims.offset);
+            }
+          }
         }
         const flags: Record<string, unknown> = { ...((r.flags as object) ?? {}) };
         // An outline older than the house may show the one before it: drawn as an estimate, never measured.
@@ -601,6 +738,11 @@ export async function publishTown(
                 type: "MultiLineString",
                 coordinates: all,
               } as ChunkFeature["geometry"];
+              // The merge reads the recorded line again: what a pack said about it is applied again.
+              if (merged.length && spoken?.bearing_deg !== undefined)
+                prev.feature.geometry = turnLine(prev.feature.geometry, spoken.bearing_deg, P);
+              if (merged.length && spoken?.offset)
+                prev.feature.geometry = moveGeometry(prev.feature.geometry, spoken.offset, P);
               if (prev.street) prev.street.geom = prev.feature.geometry as typeof prev.street.geom;
             }
           }
@@ -648,6 +790,70 @@ export async function publishTown(
     log?.(`area ${a.slug}: ${JSON.stringify(perLayer)}`);
   }
   if (!areas.some((a) => a.default)) areas[0]!.default = true;
+
+  // The things a pack puts in: each stands where its claim says, in the area that holds the place. A claim a
+  // newer version left out is not resolved any more, so the thing is not found and is not drawn.
+  const addedRows: AddedRow[] = await addedThings(sql, townId, versionIds);
+  for (const a of addedRows) {
+    const ref = `thing ${a.stable_key}`;
+    thingProblems.push(...a.problems);
+    if (!a.added || policy.hidden.has(a.id)) continue;
+    const values = [...a.values].map(([key, value]) => ({ key, value }));
+    const read = readThingClaims(values, ref);
+    if (read.claims.present === false) continue;
+    const layer = layerForAddedOrOwn(a.added.kind, drawn);
+    if (!layer) {
+      thingProblems.push(`thing.added on ${ref}: no layer of this town draws a ${a.added.kind}`);
+      continue;
+    }
+    const lead = a.leads.get("thing.added")!;
+    if (lead[2] && forbidden.has(lead[2])) continue;
+    // A kind the town's packs have no layer for is drawn by its own kit, in a layer made when one is put in.
+    if (!drawn.some((d) => d.key === layer.key)) drawn.push({ ...layer, pack_version_id: "" } as LayerRow);
+    const props: ChunkFeature["properties"] = { _id: a.id, _kind: layer.entity_kind, _p: {} };
+    for (const [k, v] of Object.entries(addedDefaults(a.added.kind))) {
+      props[k] = v;
+      props._p[k] = lead as never;
+    }
+    props._p._geometry = lead as never;
+    const leadOf = (k: string) => a.leads.get(k);
+    const done = applyThing({
+      geometry: addedGeometry(a.added),
+      props,
+      spec: layer.render!,
+      claims: read.claims,
+      P,
+      ref,
+      lead: leadOf,
+    });
+    thingProblems.push(...done.problems);
+    const geom = done.geometry as ChunkFeature["geometry"];
+    const feature: ChunkFeature = { type: "Feature", geometry: geom, properties: props };
+    const first = (a.added.at ?? a.added.line![0]!) as [number, number];
+    const here = areas.find((x) => insideRings(first, x.outline)) ?? areas.find((x) => x.default)!;
+    const cid = chunkOf(geom, P, chunkSize);
+    if (!here.chunks.includes(cid)) here.chunks = [...here.chunks, cid].sort();
+    areaDrawn.get(here.slug)?.add(a.id);
+    placed.set(`${layer.key}\u0000${a.id}`, {
+      feature,
+      inside: true,
+      cid,
+      masks: { areas: [], zones: [] },
+    });
+    let c = chunks.get(cid);
+    if (!c) chunks.set(cid, (c = new Map()));
+    let list = c.get(layer.key);
+    if (!list) c.set(layer.key, (list = []));
+    list.push(feature);
+  }
+  // No wire hangs from a pole that is gone.
+  for (const l of drawn) {
+    if (l.render?.recipe !== "pole") continue;
+    const own = [...placed].filter(([k]) => k.startsWith(`${l.key}\u0000`)).map(([, p]) => p.feature);
+    dropWiresToGone(own, gonePoles, l.entity_kind);
+    followMovedPoles(own, movedPoles, movedPoleEnds, P);
+  }
+  for (const problem of thingProblems) log?.(`thing claim not drawn: ${problem}`);
 
   let bytes = 0;
   // Nothing is written until every file has passed the canary scan: each goes through the firewall here
@@ -928,6 +1134,7 @@ export async function publishTown(
     ),
     packs: versions.map((v) => ({ name: v.name, version: v.version, precedence: v.precedence })),
     quality: {
+      ...(thingProblems.length ? { things: { problems: [...new Set(thingProblems)].sort() } } : {}),
       house: houseQuality(drawnBuildings),
       street: streetQuality(
         allEnds,

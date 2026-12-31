@@ -174,7 +174,14 @@ export const ReleaseManifest = z.object({
   /** The town LOD pyramid manifest (a `PyramidManifest` file), when the release carries one. */
   pyramid: BlobRef.optional(),
   /** The quality report: how much of what the release draws is described house by house. */
-  quality: z.object({ house: HouseQuality, street: StreetQuality.optional() }).optional(),
+  quality: z
+    .object({
+      house: HouseQuality,
+      street: StreetQuality.optional(),
+      /** What a pack's claims about single things could not do, each naming its key; absent when all were drawn. */
+      things: z.object({ problems: z.array(z.string()) }).optional(),
+    })
+    .optional(),
 });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 

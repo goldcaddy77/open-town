@@ -138,7 +138,11 @@ function text(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: s
   return typeof v === "string" ? v : null;
 }
 
-const MATERIAL_COLOR: Record<string, string> = { wood: "#6b5a4a", steel: "#5d6168", concrete: "#9a9a94" };
+export const MATERIAL_COLOR: Record<string, string> = {
+  wood: "#6b5a4a",
+  steel: "#5d6168",
+  concrete: "#9a9a94",
+};
 
 const WIRE_SEGMENTS = 8;
 const WIRE_SPACING_M = 0.4;
