@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
