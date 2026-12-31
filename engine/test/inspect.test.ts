@@ -177,3 +177,27 @@ test("a house drawn from a finished model does not call its door and walk estima
   expect(notes({})).toContain("Door and walk are estimated.");
   expect(notes({ "house.model": { v: 1 } })).not.toContain("Door and walk are estimated.");
 });
+
+test("a tap on a building whose homes list was cut still says the whole count", () => {
+  const manifest = {
+    attribution: [],
+    attributes: {},
+    settings: {},
+    frame: { origin: { lon: 0, lat: 0, h_m: 0 } },
+  } as unknown as ReleaseManifest;
+  const layer = { key: "structures", title: "Buildings", inspect: { title: "House", rows: [] } };
+  const home = (n: number) => ({ label: `${n} ORCHARD WAY`, number: String(n) });
+  const f = {
+    type: "Feature",
+    geometry: { type: "Point", coordinates: [0, 0] },
+    properties: {
+      _id: "e1",
+      _kind: "building",
+      homes: { arrangement: "stacked", estimated: [], count: 200, homes: [home(1), home(2)] },
+      _p: {},
+    },
+  } as unknown as ChunkFeature;
+  expect(inspectFeature(manifest, layer as never, f).notes).toContain(
+    "200 homes, one above the other (estimated).",
+  );
+});

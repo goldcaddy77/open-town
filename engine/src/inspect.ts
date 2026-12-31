@@ -93,6 +93,8 @@ export function fillTemplate(t: string, props: Record<string, unknown>): string 
 interface HomesValue {
   arrangement: "single" | "side_by_side" | "stacked";
   axis_bearing_deg: number | null;
+  /** The building's whole number of homes, when the list was cut to keep the chunk small. */
+  count?: number;
   homes: {
     number: string;
     unit: string | null;
@@ -152,7 +154,7 @@ function inspectHomes(
   point: readonly number[] | undefined,
 ): { homes: InspectHome[]; notes: string[]; title: string | null } {
   const v = f.properties.homes;
-  if (!isHomes(v) || v.homes.length < 2) return { homes: [], notes: [], title: null };
+  if (!isHomes(v) || Math.max(v.homes.length, v.count ?? 0) < 2) return { homes: [], notes: [], title: null };
   const at = point ? homeAt(v, outerRing(manifest, f), point) : null;
   const order = v.homes.map((_, i) => i);
   if (at !== null) order.sort((a, b) => Number(b === at) - Number(a === at) || a - b);
@@ -168,7 +170,7 @@ function inspectHomes(
       : v.estimated.includes("span")
         ? "side by side; which side each is on is estimated from the neighbours' numbers"
         : "side by side (estimated)";
-  notes.push(`${homes.length} homes, ${how}.`);
+  notes.push(`${Math.max(homes.length, v.count ?? 0)} homes, ${how}.`);
   if (v.estimated.includes("number")) notes.push("The homes are split from the address range (estimated).");
   return { homes, notes, title: at !== null ? homes[0]!.title : null };
 }

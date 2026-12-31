@@ -74,6 +74,7 @@ import { endDropsOnModels, housesWithoutDrop } from "./drops";
 import { roadsNearWalkEnds } from "./front-walk";
 import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
 import { epochStartsOf } from "./history";
+import { compactHomes } from "./homes";
 import {
   CANOPY_SIDES,
   compilePyramid,
@@ -674,6 +675,7 @@ export async function publishTown(
           } else props[v.key] = v.value;
           props._p[v.key] = lead as never;
         }
+        if (props.homes !== undefined) props.homes = compactHomes(props.homes);
         // What a pack says about this one thing: where it stands, which way, and what it looks like.
         let spoken: ThingClaims | undefined;
         const thingValues = (byEntity.get(r.id) ?? []).filter(
