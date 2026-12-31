@@ -443,8 +443,10 @@ export async function publishTown(
           JOIN entities e ON e.id::text = zn.id
           JOIN resolved_geometry rg ON rg.entity_id = e.id
           JOIN coverage_areas ca ON ca.id = ${a.id}
+          -- GEOS 3.9.0 can return an empty line for a road wholly inside the shape.
+          CROSS JOIN LATERAL (SELECT ST_Union(ca.area, zn.z) AS g) reach
           CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(
-            ST_Intersection(rg.geom, ST_Union(ca.area, zn.z)), 2)))).geom AS g) parts
+            CASE WHEN ST_CoveredBy(rg.geom, reach.g) THEN rg.geom ELSE ST_Intersection(rg.geom, reach.g) END, 2)))).geom AS g) parts
           CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
             ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
           CROSS JOIN LATERAL (SELECT ${alongSource(sql)} AS g) oriented
@@ -725,7 +727,7 @@ export async function publishTown(
                   UNION ALL
                   SELECT ST_SetSRID(ST_GeomFromGeoJSON(z), 4326) FROM unnest(${prev.masks.zones}::text[]) AS z) q) mask
                 CROSS JOIN LATERAL (SELECT (ST_Dump(ST_LineMerge(ST_CollectionExtract(
-                  ST_Intersection(rg.geom, mask.m), 2)))).geom AS g) parts
+                  CASE WHEN ST_CoveredBy(rg.geom, mask.m) THEN rg.geom ELSE ST_Intersection(rg.geom, mask.m) END, 2)))).geom AS g) parts
                 CROSS JOIN LATERAL (SELECT d.geom AS g FROM ST_Dump(ST_CollectionExtract(rg.geom, 2)) d
                   ORDER BY ST_Distance(d.geom, parts.g) LIMIT 1) src
                 CROSS JOIN LATERAL (SELECT ${alongSource(sql)} AS g) oriented

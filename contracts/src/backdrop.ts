@@ -84,7 +84,8 @@ export function nearTriangles(k: number, roof: number): number {
   return 2 * k + top;
 }
 export const farTriangles = (gabled: boolean) => (gabled ? 14 : 10);
-export const treeTriangles = (conifer: boolean) => (conifer ? 4 : 8);
+/** A four-sided trunk (8) under a crown of 4 (conifer) or 36 (leafy). */
+export const treeTriangles = (conifer: boolean) => (conifer ? 12 : 44);
 export const ROAD_TRIANGLES = 2;
 export const LAND_CELL_TRIANGLES = 2;
 

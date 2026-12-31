@@ -100,6 +100,29 @@ test("a town of 6,000 buildings: under 25,000 triangles in 6 draw calls from any
   expect(gzipSync(text(file)).length).toBeLessThan(BACKDROP_MAX_GZIP_BYTES);
 });
 
+// Measured on the invented town of 6,000 buildings and 2,500 trees, before the trunks (a crown alone:
+// 4 or 8 triangles a tree) and after (a trunk under it: 12 or 44). Each wedge is full at its cap either
+// way, so a trunk makes room for fewer trees, not for more triangles or a bigger file.
+const BEFORE_TRUNKS = { triangles: 49_138, rawBytes: 136_158, gzipBytes: 55_944, trees: 1_083 };
+
+test("trunks cost trees, not triangles or bytes: the far view is no bigger than before them", () => {
+  const { file } = buildBackdrop(inventedTown(6000, 2500));
+  const raw = text(file);
+  const triangles = Array.from({ length: BACKDROP_SECTORS }, (_, s) => sectorTriangles(file, s)).reduce(
+    (a, b) => a + b,
+    0,
+  );
+  const trees = file.sectors.reduce((a, s) => a + s.trees.length / 5, 0); // 5 numbers a tree
+  const gzipBytes = gzipSync(raw).length;
+  console.log(
+    `far view after trunks: ${triangles} triangles, ${raw.length} bytes, ${gzipBytes} gzipped, ${trees} trees`,
+  );
+  expect(triangles).toBeLessThanOrEqual(BEFORE_TRUNKS.triangles);
+  expect(raw.length).toBeLessThanOrEqual(BEFORE_TRUNKS.rawBytes);
+  expect(gzipBytes).toBeLessThanOrEqual(BEFORE_TRUNKS.gzipBytes);
+  expect(trees).toBeLessThan(BEFORE_TRUNKS.trees);
+});
+
 test("what does not fit goes farthest and smallest first", () => {
   const town = inventedTown(6000, 2500);
   const { kept } = buildBackdrop(town);

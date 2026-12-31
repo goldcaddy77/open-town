@@ -28,6 +28,7 @@ const ROOFS = ["#7b6a63", "#6d6f74", "#8a6b5a", "#5f6670", "#7d7b72", "#74605a"]
 const LEAVES = ["#587a47", "#4e7040", "#668553", "#4a6b46", "#5f7d4b"];
 const CONIFERS = ["#2f5a41", "#3a6347", "#2c5238"];
 const WOOD = "#587048";
+const TRUNK = "#5b4a3a";
 const LAND = "#7c9a5a";
 const ROAD = "#85827c";
 
@@ -230,27 +231,56 @@ export function sectorSoup(
     const r = w.trees[i + 3]! / 10;
     const g = ground(w.trees[i]!, w.trees[i + 1]!);
     const conifer = w.trees[i + 4] === 1;
-    const pick = ((Math.abs(w.trees[i]!) * 31 + Math.abs(w.trees[i + 1]!) * 17) >> 2) % 5;
+    // A tint from the tree's place in the wedge and its size, never from its position: the area's centre is rounded
+    // from the database's geometry, so a machine that rounds it a decimetre differently must not recolour every tree.
+    const pick = ((i / 5) * 7 + (w.trees[i + 2]! + w.trees[i + 3]! * 3)) % 5;
     const col = tone(
       conifer ? CONIFERS[pick % CONIFERS.length]! : LEAVES[pick]!,
       away(w.trees[i]!, w.trees[i + 1]!),
     );
     const p = (dx: number, dy: number, z: number): P3 => [x + dx, y + dy, g + z];
     const top = p(0, 0, h);
+    // A trunk from under the land up into the crown: nothing hangs in the air.
+    const trunkBaseM = -LAND_DROP_M - 0.5;
+    const crownBaseM = h * (conifer ? 0.2 : 0.3);
+    // The trunk runs on up into the crown, so its open top is hidden inside it.
+    const trunkTopM = h * (conifer ? 0.4 : 0.55);
+    const t = Math.max(0.15, Math.min(0.5, r * 0.12));
+    const bark = tone(TRUNK, away(w.trees[i]!, w.trees[i + 1]!));
+    const corners = [
+      [t, t],
+      [-t, t],
+      [-t, -t],
+      [t, -t],
+    ] as const;
+    const stem = (k: number, z: number): P3 => p(corners[k % 4]![0], corners[k % 4]![1], z);
+    for (let j = 0; j < 4; j++)
+      quad(stem(j, trunkBaseM), stem(j + 1, trunkBaseM), stem(j + 1, trunkTopM), stem(j, trunkTopM), bark);
     if (conifer) {
       const ring = [
-        p(r * 0.8, 0, h * 0.12),
-        p(0, r * 0.8, h * 0.12),
-        p(-r * 0.8, 0, h * 0.12),
-        p(0, -r * 0.8, h * 0.12),
+        p(r * 0.8, 0, crownBaseM),
+        p(0, r * 0.8, crownBaseM),
+        p(-r * 0.8, 0, crownBaseM),
+        p(0, -r * 0.8, crownBaseM),
       ];
       for (let j = 0; j < 4; j++) tri(ring[j]!, ring[(j + 1) % 4]!, top, col);
     } else {
-      const mid = [p(r, 0, h * 0.5), p(0, r, h * 0.5), p(-r, 0, h * 0.5), p(0, -r, h * 0.5)];
-      const low = p(0, 0, h * 0.12);
-      for (let j = 0; j < 4; j++) {
-        tri(mid[j]!, mid[(j + 1) % 4]!, top, col);
-        tri(mid[(j + 1) % 4]!, mid[j]!, low, col);
+      // A rounded crown of six sides: a narrow flat-ish base, a full middle, and a low dome, as the area draws its own.
+      const span = h - crownBaseM;
+      const ringAt = (k: number, rad: number, z: number) =>
+        p(rad * Math.cos((k * Math.PI) / 3), rad * Math.sin((k * Math.PI) / 3), z);
+      const rings = [
+        [0.6, 0],
+        [1, 0.45],
+        [0.55, 0.85],
+      ].map(([f, u]) => [0, 1, 2, 3, 4, 5].map((k) => ringAt(k, r * f!, crownBaseM + span * u!)));
+      const base = p(0, 0, crownBaseM);
+      for (let j = 0; j < 6; j++) {
+        const n = (j + 1) % 6;
+        tri(rings[0]![n]!, rings[0]![j]!, base, col);
+        for (let b = 0; b < 2; b++)
+          quad(rings[b]![j]!, rings[b]![n]!, rings[b + 1]![n]!, rings[b + 1]![j]!, col);
+        tri(rings[2]![j]!, rings[2]![n]!, top, col);
       }
     }
   }

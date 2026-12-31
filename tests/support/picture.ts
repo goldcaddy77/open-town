@@ -170,3 +170,42 @@ export function pictureTest(
     timeout,
   );
 }
+
+export interface Pinhole {
+  at: { e: number; n: number; u: number };
+  yaw_deg: number;
+  /** Positive looks up. */
+  pitch_deg: number;
+  vfov_deg: number;
+  width: number;
+  height: number;
+}
+
+/** The pixel a point shows in, by pixel centres (floor), or null when it is behind the camera. */
+export function project(
+  cam: Pinhole,
+  p: { e: number; n: number; u: number },
+): { x: number; y: number } | null {
+  const rad = Math.PI / 180;
+  const focal = cam.height / 2 / Math.tan((cam.vfov_deg / 2) * rad);
+  const [de, dn, du] = [p.e - cam.at.e, p.n - cam.at.n, p.u - cam.at.u];
+  const ahead = de * Math.sin(cam.yaw_deg * rad) + dn * Math.cos(cam.yaw_deg * rad);
+  const right = de * Math.cos(cam.yaw_deg * rad) - dn * Math.sin(cam.yaw_deg * rad);
+  const sin = Math.sin(cam.pitch_deg * rad);
+  const cos = Math.cos(cam.pitch_deg * rad);
+  const depth = ahead * cos + du * sin;
+  const up = -ahead * sin + du * cos;
+  if (depth <= 0) return null;
+  return {
+    x: Math.floor(cam.width / 2 + (focal * right) / depth),
+    y: Math.floor(cam.height / 2 - (focal * up) / depth),
+  };
+}
+
+/** Road grey: little colour, not dark, and not the lawn's green (nor sky blue, haze or a brown trunk). */
+export function isRoadGrey(png: PNG, x: number, y: number): boolean {
+  const i = (y * png.width + x) * 4;
+  const [r, g, b] = [png.data[i]!, png.data[i + 1]!, png.data[i + 2]!];
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  return chroma <= 40 && g - (r + b) / 2 <= 12 && Math.min(r, g, b) >= 50;
+}
