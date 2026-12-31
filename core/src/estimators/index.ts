@@ -158,16 +158,38 @@ export function longAxisBearing(ring: [number, number][]): number {
   return best?.bearing ?? 0;
 }
 
-/** The finishes the palette gives a building: wall material and colour, trim and roof colour, from its stable key and build year. */
+export type BuildingLook = "storefront" | "school" | "apartment" | "house";
+
+/**
+ * The look the town's property type asks for: the setting `estimate.look_by_type` maps the type's words (compared
+ * without case or surrounding space) to a look. A type the setting does not name, or no type, gives null, so the
+ * building keeps the house palette it has today.
+ */
+export function lookOfType(s: Record<string, unknown>, type: unknown): BuildingLook | null {
+  if (typeof type !== "string") return null;
+  const map = (s["estimate.look_by_type"] ?? {}) as Record<string, string>;
+  const word = type.trim().toLowerCase();
+  const hit = Object.entries(map).find(([k]) => k.trim().toLowerCase() === word)?.[1];
+  return hit === "storefront" || hit === "school" || hit === "apartment" || hit === "house" ? hit : null;
+}
+
+/**
+ * The finishes the palette gives a building: wall material and colour, trim and roof colour, from its stable key
+ * and build year. A property type that maps to a look with its own swatches (`estimate.palette_by_look`) draws
+ * from those instead of the house palette. Always a guess: it is never written as a claim.
+ */
 export function palettePick(
   s: Record<string, unknown>,
   stableKey: string,
   year: number | null,
+  type?: unknown,
 ): Record<string, unknown> {
   const palette = (s["estimate.palette"] ?? []) as Swatch[];
   const byEra = (s["estimate.palette_by_era"] ?? []) as { until_year: number; palette: Swatch[] }[];
   const era = year !== null ? byEra.find((e) => year <= e.until_year)?.palette : undefined;
-  const swatches = era?.length ? era : palette;
+  const look = lookOfType(s, type);
+  const own = look ? ((s["estimate.palette_by_look"] ?? {}) as Record<string, Swatch[]>)[look] : undefined;
+  const swatches = own?.length ? own : era?.length ? era : palette;
   if (!swatches.length) return {};
   const total = swatches.reduce((t, w) => t + (w.weight ?? 1), 0);
   let r = (fnv(stableKey) / 4294967296) * total;
@@ -338,7 +360,9 @@ export function estimate(input: EstimateInput): Estimate[] {
     // Guessed colours come before the house, which fills a home's missing finishes from them. A palette
     // pick is a pure function of the building's stable key, so the viewer recomputes it from that key: it
     // fills the house's finishes here but is never written as a claim.
-    for (const [key, value] of Object.entries(palettePick(s, b.stable_key, num(v["built.year"]))))
+    for (const [key, value] of Object.entries(
+      palettePick(s, b.stable_key, num(v["built.year"]), v["building.style"]),
+    ))
       if (v[key] === undefined) {
         v[key] = value;
         mine.add(key);

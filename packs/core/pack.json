@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
@@ -99,6 +99,24 @@
       ]
     },
     "estimate.walk": { "material": "concrete", "color": "#c9c9c4", "width_m": 1 },
+    "estimate.look_by_type": {
+      "retail": "storefront", "store": "storefront", "shop": "storefront", "commercial": "storefront",
+      "school": "school",
+      "apartment": "apartment", "apartments": "apartment", "multi-family": "apartment", "multifamily": "apartment"
+    },
+    "estimate.palette_by_look": {
+      "storefront": [
+        { "wall_material": "brick", "wall_color": "#a65a45", "trim_color": "#2f3338", "roof_color": "#4a4c50", "weight": 2 },
+        { "wall_material": "stucco", "wall_color": "#d9d2c3", "trim_color": "#2f3338", "roof_color": "#4a4c50", "weight": 1 }
+      ],
+      "school": [
+        { "wall_material": "brick", "wall_color": "#9c4f3c", "trim_color": "#e8e4da", "roof_color": "#55575c", "weight": 1 }
+      ],
+      "apartment": [
+        { "wall_material": "brick", "wall_color": "#b0644c", "trim_color": "#d9d4c8", "roof_color": "#505257", "weight": 2 },
+        { "wall_material": "stucco", "wall_color": "#cfc7b6", "trim_color": "#ffffff", "roof_color": "#505257", "weight": 1 }
+      ]
+    },
     "estimate.palette": [
       { "wall_material": "wood", "wall_color": "#e9e4d8", "trim_color": "#ffffff", "roof_color": "#4d4f55", "weight": 3 },
       { "wall_material": "wood", "wall_color": "#c9d3d6", "trim_color": "#f6f4ee", "roof_color": "#3f4146", "weight": 2 },
