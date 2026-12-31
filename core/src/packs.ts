@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, normalize, relative } from "node:path";
 import { type LayerSpec, PackManifest } from "@opentown/contracts";
+import { describeFinding, scanColumns } from "./privacy/values";
+import { termsFindings } from "./terms";
 
 export interface LoadedPack {
   dir: string;
@@ -41,6 +43,17 @@ export function layerFields(l: LayerSpec): string[] {
     ...(l.true_date && "column" in l.true_date ? [l.true_date.column] : []),
     ...Object.values(l.conflate?.fields ?? {}).filter((x): x is string => Boolean(x)),
   ];
+}
+
+/** The properties of each feature of a GeoJSON file in a pack folder. */
+function featureProps(file: string, packFile: string): Record<string, unknown>[] {
+  let doc: { features?: { properties?: Record<string, unknown> | null }[] };
+  try {
+    doc = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`${packFile}: ${file} is not readable JSON`);
+  }
+  return (doc.features ?? []).map((f) => f.properties ?? {});
 }
 
 function hashDir(dir: string): string {
@@ -91,7 +104,20 @@ export function loadPack(dir: string): LoadedPack {
       throw new Error(`${path}: source ${s.key} path ${s.path} must stay inside the pack folder`);
     if (hasFile && !existsSync(join(dir, s.path!)))
       throw new Error(`${path}: source ${s.key} file ${s.path} is missing`);
+    // The values of a file are read too: a phone number, an email address or a person's name in an innocent column.
+    if (s.connector === "geojson-file" && s.path && existsSync(join(dir, s.path)) && fields.length) {
+      const found = scanColumns(featureProps(join(dir, s.path), path), fields);
+      if (found.length)
+        throw new Error(
+          `${path}: source ${s.key} holds personal details: ${found.map(describeFinding).join("; ")}`,
+        );
+    }
   }
+  const { refused } = termsFindings(manifest);
+  if (refused.length)
+    throw new Error(
+      `${path}: ${refused.map((r) => `source ${r.source} is refused: ${r.reason}`).join("; ")}`,
+    );
   return {
     dir,
     manifest,

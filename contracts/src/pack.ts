@@ -31,9 +31,19 @@ export const License = z.object({
   url: z.string().url().optional(),
   attribution_required: z.boolean().default(true),
   share_alike: z.boolean().default(false),
+  /** A license that asks for share-alike is held until the pack says, in a sentence, who read it and what they found. */
+  share_alike_reviewed: z.string().min(1).optional(),
   redistribution: z.enum(REDISTRIBUTION),
 });
 export type License = z.infer<typeof License>;
+
+/** A source that is made from others: who made each one and under which of the pack's licenses. */
+export const MadeFrom = z.object({
+  publisher: z.string().min(1),
+  title: z.string().min(1),
+  license: z.string().min(1),
+});
+export type MadeFrom = z.infer<typeof MadeFrom>;
 
 export const Source = z
   .object({
@@ -49,6 +59,26 @@ export const Source = z
     attribution: z.string().min(1),
     /** A source-side filter in the source's own query language (arcgis: a SQL where clause). */
     where: z.string().optional(),
+    /** The source card. A link is `url`; when there is none, a plain reason it has none. */
+    no_link_reason: z.string().min(1).optional(),
+    /** The true date of the data, `YYYY-MM-DD`, or the word `unknown`: never a guess. */
+    source_date: z.union([isoDate, z.literal("unknown")]).optional(),
+    /** The sha256 of the original as saved. Ingest records the hash it measured beside it. */
+    original_sha256: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/, "64 hex digits")
+      .optional(),
+    /** Why there is no saved original (a thing seen on site). */
+    no_original_reason: z.string().min(1).optional(),
+    /** The sources this one was made from. The strictest license among them and its own is the one that holds. */
+    made_from: z.array(MadeFrom).optional(),
+    /**
+     * Terms not confirmed yet, so a public release leaves every fact of this source out and a private copy shows
+     * them. One change here turns it on or off everywhere; only the pack's active version counts.
+     */
+    private_copy_only: z.boolean().optional(),
+    /** Why the terms are what they are, for a source moved to a stricter license or marked private copy only. */
+    terms_note: z.string().min(1).optional(),
   })
   .refine(
     (s) =>
@@ -437,6 +467,21 @@ export const PackManifest = z
           message: `claim ${i} is seen: it needs \`source\` (who), \`as_of\` (when) and \`note\` (why)`,
         });
     });
+    const licenseIds = new Set(p.licenses.map((l) => l.id));
+    // A source's terms are read from its own pack, never from a license another pack happens to define.
+    for (const s of p.sources)
+      if (!licenseIds.has(s.license))
+        ctx.addIssue({
+          code: "custom",
+          message: `source ${s.key} cites license ${s.license}, which the pack does not define`,
+        });
+    for (const s of p.sources)
+      for (const m of s.made_from ?? [])
+        if (!licenseIds.has(m.license))
+          ctx.addIssue({
+            code: "custom",
+            message: `source ${s.key} is made from ${m.title} under license ${m.license}, which the pack does not define`,
+          });
     if (p.town && !sourceKeys.has(p.town.boundary.from))
       ctx.addIssue({ code: "custom", message: `boundary reads unknown source ${p.town.boundary.from}` });
   });

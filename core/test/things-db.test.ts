@@ -1,11 +1,13 @@
 // What a pack says about single things, through resolve and publish in the invented town: gone, moved, turned,
 // resized, put in, and the town back as it was when a newer version of the pack leaves the claim out or says the
 // opposite. Also the list of things and the ids it prints. Needs a database (the pull request's check has one).
+
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, type ChunkFeature, projector, ReleaseManifest } from "@opentown/contracts";
+import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { publishTown } from "../src/publish";
 import { backdropInput } from "../src/publish/backdrop";
@@ -38,9 +40,11 @@ const source = (key: string) => ({
   key,
   connector: "geojson-file",
   path: `data/${key}.geojson`,
+  title: key,
   publisher: "Testville Parks",
   license: "testville-open",
   attribution: "Testville Parks",
+  ...CARD,
 });
 const layer = (key: string, kind: string, geometry: string, render: object) => ({
   key,
@@ -121,14 +125,18 @@ function writeClosed(root: string): string {
       kind: "core",
       title: "A source that may not be redistributed (invented)",
       applies_to: { towns: [TOWN] },
-      licenses: [{ id: "zz-closed-licence", name: "Closed (invented)", redistribution: "forbidden" }],
+      licenses: [
+        { id: "zz-closed-licence", name: "Closed (invented)", url: TERMS_URL, redistribution: "forbidden" },
+      ],
       sources: [
         {
           key: "zz-closed-src",
           connector: "observation",
+          title: "A closed source (invented)",
           publisher: "Testville Parks",
           license: "zz-closed-licence",
           attribution: "Testville Parks",
+          ...CARD,
         },
       ],
       claims: [

@@ -156,6 +156,28 @@ test("the wrong kind of value in a word, yes/no or number column is refused", ()
   ).toContain("crosswalk.width_m has 100 values of the wrong type");
 });
 
+test("the check and the converter accept the same yes/no spellings", () => {
+  const col = (word: string) =>
+    checkLayerFile({
+      layer: LayerSpec.parse({ ...layer, fields: { "crosswalk.lit": { from: "S", type: "boolean" } } }),
+      records: Array.from({ length: 20 }, (_, i) => rec(i, { S: word })),
+      bbox: BOX,
+      attrTypes: new Map(),
+      history: [],
+      convert: convertValue,
+    }).reasons;
+  const f = { from: "S", type: "boolean" } as never;
+  for (const w of ["y", "yes", "true", "t", "1", "T", " Yes "]) {
+    expect(col(w)).toEqual([]);
+    expect(convertValue(w, f, "boolean")).toBe(true);
+  }
+  for (const w of ["n", "no", "false", "f", "0", "F"]) {
+    expect(col(w)).toEqual([]);
+    expect(convertValue(w, f, "boolean")).toBe(false);
+  }
+  expect(col("maybe").join()).toContain("wrong type");
+});
+
 test("an unclosed polygon ring is a broken shape", () => {
   const ring = [
     [-71.15, 42.45],
@@ -277,6 +299,8 @@ test("a length column is judged by the attribute's unit when the mapping names n
     make("road.row_width_m", (i) => (i ? 12 : 40), new Map([["road.row_width_m", "m"]])).reasons,
   ).toEqual([]);
   expect(said(make("tree.height_m", (i) => (i ? 9 : -2), m))).toContain("below nothing");
+  // Every value below nothing gives the one reason, not a second one about a ratio to a negative median.
+  expect(make("tree.height_m", () => -2, m).reasons).toHaveLength(1);
   const prior = make("tree.height_m", () => 9, m);
   expect(said(make("tree.height_m", () => 30, m, [prior.counts]))).toContain("the unit m cannot be right");
 });
@@ -302,4 +326,13 @@ test("a refusal is held like a doubled sync, so the sync puts the version back",
   const e = new RefusedFile("stripes", ["x"]);
   expect(e).toBeInstanceOf(HeldSync);
   expect(e.message).toBe("layer stripes: refused, nothing was changed: x");
+});
+
+test("an id column that holds a phone number or an email address stops the file, with the column and a count", () => {
+  const c = file(100, [], (i) =>
+    rec(i, { ID: i < 2 ? "555-010-0143" : i === 2 ? "zebulon@quillon.invalid" : `a${i}` }),
+  );
+  expect(c.reasons).toContain("column stripes.ID holds 2 values that read as a phone number");
+  expect(c.reasons).toContain("column stripes.ID holds 1 value that reads as an email address");
+  expect(said(c)).not.toContain("quillon.invalid");
 });

@@ -35,6 +35,7 @@ import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
 import { loadRedactor } from "../privacy/redactions";
 import { readThingClaims } from "../publish/corrections";
+import { sourceRefs, standingSources, withheldOf } from "../terms";
 import { estimateRecipe, INPUTS_MARK, noteWithInputs, type OutlineInput } from "../trace";
 import { newestDate, storedTrueDate, storedTrueDateText } from "../true-date";
 import {
@@ -131,8 +132,16 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
   return mergeSettings(versions);
 }
 
+/** The refs of the sources that share a key with another pack's source and differ in what may be published: `pack:key`. */
+async function qualifiedRefs(sql: Sql, townId: string): Promise<Map<string, string>> {
+  const standing = await standingSources(sql, townId);
+  const key = new Map(standing.map((r) => [r.id, r.key]));
+  return new Map([...sourceRefs(standing)].filter(([id, ref]) => ref !== key.get(id)));
+}
+
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
-  return sql<ClaimRow[]>`
+  const refs = await qualifiedRefs(sql, townId);
+  const rows = await sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(${storedTrueDate(sql, "c", "v")}, 'YYYY-MM-DD') AS as_of,
       to_char(CASE WHEN p.name = ${SEEDER_DERIVED} THEN GREATEST(s.source_updated_at, (
           SELECT max(ps.source_updated_at) FROM claim_derivations d
@@ -148,6 +157,9 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
     LEFT JOIN sources s ON s.id = c.source_id
     WHERE NOT (${excludeSeeders} AND p.kind = 'core' AND (p.name = ${SEEDER_DERIVED} OR p.name = ${SEEDER_ESTIMATES}))
       AND (p.name <> ${SEEDER_ESTIMATES} OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
+  if (refs.size)
+    for (const r of rows) if (r.source_id && refs.has(r.source_id)) r.source_key = refs.get(r.source_id)!;
+  return rows;
 }
 
 /**
@@ -996,14 +1008,14 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
     const rank = `array_position(ARRAY[${METHODS.map((m) => `'${m}'`).join(",")}], g.method)`;
     await tx.unsafe(
       `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
-       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, s.key, $2::uuid
+       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, COALESCE($3::jsonb ->> s.id::text, s.key), $2::uuid
        FROM geometry_claims g
        JOIN entities e ON e.id = g.entity_id AND e.town_id = $1 AND e.valid_to_window IS NULL
        JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
        JOIN town_packs tp ON tp.town_id = $1 AND tp.pack_id = v.pack_id AND tp.enabled AND ${GEOMETRY_COUNTS_TEXT("g", "tp")}
        LEFT JOIN sources s ON s.id = g.source_id
        ORDER BY g.entity_id, g.role, ${rank}, tp.precedence DESC, ${stored} DESC NULLS LAST, g.id`,
-      [townId, runId],
+      [townId, runId, JSON.stringify(Object.fromEntries(await qualifiedRefs(tx as unknown as Sql, townId)))],
     );
   });
 }
@@ -1279,19 +1291,11 @@ function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
 }
 
 /**
- * Every standing source of the town's enabled packs whose key has a licence forbidding redistribution
- * in any standing version of that pack: unchanged claims keep the source row of the version that wrote them.
+ * The ids of every standing source whose facts a public release leaves out: its license forbids republishing in any
+ * standing version of its pack, or its pack's active version marks it private copy only.
  */
 export async function forbiddenSources(sql: Sql, townId: string): Promise<Set<string>> {
-  const rows = await sql<{ id: string }[]>`
-    SELECT s.id FROM sources s
-    JOIN pack_versions pv ON pv.id = s.pack_version_id AND pv.status <> 'revoked'
-    JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = pv.pack_id AND tp.enabled
-    WHERE EXISTS (
-      SELECT 1 FROM sources f JOIN licenses li ON li.id = f.license_id AND li.redistribution = 'forbidden'
-      JOIN pack_versions fv ON fv.id = f.pack_version_id AND fv.status <> 'revoked' AND fv.pack_id = pv.pack_id
-      WHERE f.key = s.key)`;
-  return new Set(rows.map((r) => r.id));
+  return withheldOf(await standingSources(sql, townId)).ids;
 }
 
 async function estimateInput(

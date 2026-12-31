@@ -36,6 +36,7 @@ import {
   losesTooMuch,
   RENUMBER_MOVE_M,
   RefusedFile,
+  TRUE_WORDS,
 } from "./ingest-checks";
 import { sourceFieldsOf } from "./packs";
 import { ADDRESS_KEY } from "./privacy/normalize";
@@ -104,7 +105,7 @@ export function convertValue(raw: unknown, f: FieldMapping, type: string): unkno
     case "string":
       return String(v);
     case "boolean":
-      return v === true || v === 1 || /^(y|yes|true|1)$/i.test(String(v));
+      return v === true || v === 1 || TRUE_WORDS.test(String(v).trim());
     case "date": {
       const d = typeof v === "number" ? new Date(v) : new Date(String(v));
       return Number.isNaN(d.getTime()) ? undefined : d.toISOString().slice(0, 10);
@@ -176,8 +177,8 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
         missing[`missing_${field}`] = (missing[`missing_${field}`] ?? 0) + accounts.length;
         ctx.log?.(`${s.key}: no ${field} for ${accounts.length}: ${accounts.join(", ")}`);
       }
-      await sql`UPDATE sources SET retrieved_at = ${r.retrievedAt}, source_updated_at = ${r.editedAt},
-        raw_sha256 = ${r.rawSha256}, raw_uri = ${s.url ?? s.path ?? null} WHERE id = ${sourceIds.get(s.key)!}`;
+      await sql`UPDATE sources SET retrieved_at = ${r.retrievedAt}, source_updated_at = COALESCE(${r.editedAt}, source_updated_at),
+        raw_sha256 = COALESCE(${r.rawSha256}, raw_sha256), raw_uri = ${s.url ?? s.path ?? null} WHERE id = ${sourceIds.get(s.key)!}`;
     }
     return r;
   };

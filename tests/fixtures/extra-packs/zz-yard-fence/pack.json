@@ -11,7 +11,8 @@
       "id": "testville-open",
       "name": "Testville Open Data (invented)",
       "redistribution": "allowed",
-      "attribution_required": false
+      "attribution_required": false,
+      "url": "https://testville.invalid/open-data-terms"
     }
   ],
   "sources": [
@@ -21,7 +22,11 @@
       "path": "data/fences.geojson",
       "publisher": "Testville Works",
       "license": "testville-open",
-      "attribution": "Testville Works"
+      "attribution": "Testville Works",
+      "title": "Fences (Testville, invented)",
+      "no_link_reason": "an invented source: there is no web page",
+      "source_date": "unknown",
+      "original_sha256": "089802e064337fa9f22d136a099ccf6c85f219b0dd9456afbb6926f9567d487b"
     }
   ],
   "attributes": [

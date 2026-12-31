@@ -12,6 +12,30 @@ export type PrivacyLevel = "hidden" | "detail_cap";
 export interface PrivacyPolicy {
   hidden: ReadonlySet<string>;
   capped: ReadonlySet<string>;
+  /**
+   * `kind:stable_key` of each hidden entity. A wire's entry is named `building:<stable_key>:service_drop`: the
+   * entity's id is inside a longer string, so the id alone would never match it.
+   */
+  hiddenKeys?: ReadonlySet<string>;
+}
+
+const UUID_IN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+/** Whether a string is a hidden entity's id, holds one, or holds its `kind:stable_key` as colon-separated parts. */
+export function namesHidden(policy: PrivacyPolicy, text: string): boolean {
+  if (policy.hidden.has(text)) return true;
+  if (policy.hidden.size && text.length > 35)
+    for (const m of text.match(UUID_IN) ?? []) if (policy.hidden.has(m.toLowerCase())) return true;
+  const keys = policy.hiddenKeys;
+  if (!keys?.size || !text.includes(":")) return false;
+  // The same reading the canary scan makes: the whole `kind:stable_key`, any case, not inside a longer word or number.
+  const low = text.toLowerCase();
+  for (const k of keys) {
+    const at = k.toLowerCase();
+    for (let i = low.indexOf(at); i >= 0; i = low.indexOf(at, i + 1))
+      if (!/[a-z0-9_-]/.test(low[i - 1] ?? "") && !/[a-z0-9_-]/.test(low[i + at.length] ?? "")) return true;
+  }
+  return false;
 }
 
 export const EMPTY_POLICY: PrivacyPolicy = { hidden: new Set(), capped: new Set() };
@@ -67,7 +91,7 @@ export function propagateLineage(
   return out;
 }
 
-const toPolicy = (levels: Map<string, PrivacyLevel>): PrivacyPolicy => {
+const toPolicy = (levels: Map<string, PrivacyLevel>): Omit<PrivacyPolicy, "hiddenKeys"> => {
   const hidden = new Set<string>();
   const capped = new Set<string>();
   for (const [id, l] of levels) (l === "hidden" ? hidden : capped).add(id);
@@ -137,7 +161,11 @@ export async function loadPrivacyPolicy(sql: Sql, townId: string): Promise<Priva
   >`SELECT l.from_entity_id AS "from", l.to_entity_id AS "to"
     FROM entity_lineage l JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${townId}
     WHERE l.kind IN ${sql([...LINEAGE_KINDS])}`;
-  return toPolicy(propagateLineage(seeds, edges));
+  const policy = toPolicy(propagateLineage(seeds, edges));
+  if (!policy.hidden.size) return policy;
+  const named = await sql<{ kind: string; stable_key: string }[]>`
+    SELECT kind, stable_key FROM entities WHERE town_id = ${townId} AND id = ANY(${[...policy.hidden]}::uuid[])`;
+  return { ...policy, hiddenKeys: new Set(named.map((e) => `${e.kind}:${e.stable_key}`)) };
 }
 
 type Json = null | boolean | number | string | Json[] | { [k: string]: Json };
@@ -190,15 +218,14 @@ export function capProperties(props: Obj): Obj {
  */
 export function applyPrivacyFirewall<T>(policy: PrivacyPolicy, artifact: T): T {
   if (!policy.hidden.size && !policy.capped.size) return artifact;
-  const hiddenItem = (x: unknown) => isObj(x) && idsOf(x).some((i) => policy.hidden.has(i));
+  const named = (v: unknown) => typeof v === "string" && namesHidden(policy, v);
+  const hiddenItem = (x: unknown) => isObj(x) && idsOf(x).some((i) => namesHidden(policy, i));
   const walk = (x: Json): Json => {
-    if (Array.isArray(x))
-      return x.filter((i) => !hiddenItem(i) && !(typeof i === "string" && policy.hidden.has(i))).map(walk);
+    if (Array.isArray(x)) return x.filter((i) => !hiddenItem(i) && !named(i)).map(walk);
     if (!isObj(x)) return x;
     const out: Obj = {};
     for (const [k, v] of Object.entries(x))
-      if (!policy.hidden.has(k) && !hiddenItem(v) && !(typeof v === "string" && policy.hidden.has(v)))
-        out[k] = walk(v);
+      if (!namesHidden(policy, k) && !hiddenItem(v) && !named(v)) out[k] = walk(v);
     if (
       isObj(out.properties) &&
       typeof out.properties._id === "string" &&

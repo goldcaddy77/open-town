@@ -6,6 +6,7 @@
 import type { PackManifest } from "@opentown/contracts";
 import type { Sql } from "./db";
 import { type LoadedPack, sourceFieldsOf } from "./packs";
+import { licenseChange, termsFindings } from "./terms";
 
 export interface Installed {
   packId: string;
@@ -48,10 +49,23 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
         status: existing.status,
       };
     }
+    const { refused } = termsFindings(m);
+    if (refused.length)
+      throw new Error(
+        `pack ${m.name}: ${refused.map((r) => `source ${r.source} is refused: ${r.reason}`).join("; ")}`,
+      );
+    // A license id's terms are shared by every pack that names it: a pack may not change them under the others.
+    for (const l of m.licenses) {
+      const [prior] = await tx<
+        { id: string; redistribution: string; attribution_required: boolean; share_alike: boolean }[]
+      >`SELECT id, redistribution, attribution_required, share_alike FROM licenses WHERE id = ${l.id}`;
+      const why = prior && licenseChange(prior as never, l);
+      if (why) throw new Error(`pack ${m.name}@${version}: ${why}`);
+    }
     for (const l of m.licenses)
       await tx`INSERT INTO licenses (id, name, url, attribution_required, share_alike, redistribution)
         VALUES (${l.id}, ${l.name}, ${l.url ?? null}, ${l.attribution_required}, ${l.share_alike}, ${l.redistribution})
-        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, url = EXCLUDED.url,
+        ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, url = COALESCE(EXCLUDED.url, licenses.url),
           attribution_required = EXCLUDED.attribution_required, share_alike = EXCLUDED.share_alike,
           redistribution = EXCLUDED.redistribution`;
     for (const a of m.attributes) {
@@ -100,9 +114,11 @@ async function installSources(sql: Sql, m: PackManifest, versionId: string) {
   for (const s of m.sources) {
     const allow = sourceFieldsOf(m, s.key);
     const [row] = await sql<{ id: string }[]>`
-      INSERT INTO sources (pack_version_id, key, title, publisher, url, connector, license_id, attribution, field_allowlist)
+      INSERT INTO sources (pack_version_id, key, title, publisher, url, connector, license_id, attribution, field_allowlist,
+        source_updated_at, raw_sha256)
       VALUES (${versionId}, ${s.key}, ${s.title ?? s.key}, ${s.publisher}, ${s.url ?? null}, ${s.connector}, ${s.license},
-        ${s.attribution}, ${allow})
+        ${s.attribution}, ${allow}, ${s.source_date && s.source_date !== "unknown" ? `${s.source_date}T00:00:00Z` : null},
+        ${s.original_sha256 ?? null})
       RETURNING id`;
     sourceIds.set(s.key, row!.id);
   }

@@ -1,8 +1,10 @@
 // Defects the review of CAD-3256 found in building labels and homes, one test each.
+
 import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { ingestPackForTown } from "../src/ingest";
 import { attachWidePack, installPack } from "../src/install";
@@ -110,15 +112,17 @@ function pointPack(version: string, at: [number, number]): string {
       title: "More Testville points",
       applies_to: { towns: [TOWN] },
       precedence: 20,
-      licenses: [{ id: "tvp", name: "Invented", redistribution: "allowed" }],
+      licenses: [{ id: "tvp", name: "Invented", url: TERMS_URL, redistribution: "allowed" }],
       sources: [
         {
           key: "p",
           connector: "geojson-file",
           path: "data/p.geojson",
+          title: "More Testville points",
           publisher: "T",
           license: "tvp",
           attribution: "T",
+          ...CARD,
         },
       ],
       layers: [

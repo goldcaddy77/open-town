@@ -9,7 +9,8 @@
       "id": "testville-open",
       "name": "Testville Open Data (invented)",
       "redistribution": "allowed",
-      "attribution_required": false
+      "attribution_required": false,
+      "url": "https://testville.invalid/open-data-terms"
     }
   ],
   "sources": [
@@ -21,7 +22,9 @@
       "title": "Testville property cards",
       "publisher": "Testville Assessor",
       "license": "testville-open",
-      "attribution": "Testville Assessor property cards"
+      "attribution": "Testville Assessor property cards",
+      "source_date": "unknown",
+      "original_sha256": "dfc2b7fb3dc065085cc4c19b399fdb15c44b6192009877c0756bc2110eb0436d"
     }
   ],
   "layers": [

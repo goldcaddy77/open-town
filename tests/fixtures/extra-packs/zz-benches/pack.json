@@ -5,10 +5,10 @@
   "title": "Benches (invented), the layer that proves a layer needs no code",
   "applies_to": { "towns": "*" },
   "licenses": [
-    { "id": "testville-open", "name": "Testville Open Data (invented)", "redistribution": "allowed", "attribution_required": false }
+    { "id": "testville-open", "name": "Testville Open Data (invented)", "url": "https://testville.invalid/open-data-terms", "redistribution": "allowed", "attribution_required": false }
   ],
   "sources": [
-    { "key": "benches", "connector": "geojson-file", "path": "data/benches.geojson", "publisher": "Testville Parks", "license": "testville-open", "attribution": "Testville Parks" }
+    { "key": "benches", "connector": "geojson-file", "path": "data/benches.geojson", "publisher": "Testville Parks", "license": "testville-open", "attribution": "Testville Parks", "title": "Benches (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "6d2eab09ba23682a69d48201a94cd453e552e3ad839220df2b2510e69e2e67f4" }
   ],
   "attributes": [
     { "key": "bench.seats", "type": "integer", "label": "Seats" },

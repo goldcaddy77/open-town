@@ -1,11 +1,13 @@
 // Conflation inside ingest, on Testville: packs written on the fly are synced into one database, and
 // the town's entities, claims, aliases and lineage are read back. Needs a database
 // (OPENTOWN_TEST_DATABASE_URL); the pure rules are covered in conflation.test.ts.
+
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, ReleaseManifest } from "@opentown/contracts";
+import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
@@ -92,15 +94,25 @@ function writePack(root: string, p: PackDef) {
       title: p.name,
       applies_to: { towns: [TOWN] },
       precedence: p.precedence,
-      licenses: [{ id: "testville-open", name: "Testville Open Data (invented)", redistribution: "allowed" }],
+      licenses: [
+        {
+          id: "testville-open",
+          name: "Testville Open Data (invented)",
+          url: TERMS_URL,
+          redistribution: "allowed",
+          attribution_required: false,
+        },
+      ],
       sources: [
         {
           key: p.source,
           connector: "geojson-file",
           path: "data/f.geojson",
+          title: "Testville council data (invented)",
           publisher: "Testville Council",
           license: "testville-open",
           attribution: "Testville Council",
+          ...CARD,
         },
       ],
       attributes: (p.defines ?? p.attrs).map((a) => ({ key: a.key, type: a.type, label: a.key })),

@@ -1,8 +1,10 @@
 // By-entry keys keep every pack's entries through resolve; a claim naming nothing fails the sync.
+
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { resolveTown } from "../src/resolve";
 import { syncPacks } from "../src/sync";
@@ -52,14 +54,16 @@ test("two packs' entries under one key both survive resolve", async () => {
     claims: [claim("TV-100", { "*/front.w1": { kind: "window" } }, "recorded")],
   });
   const b = pack(root, "zz-parts-b", {
-    licenses: [{ id: "CC0-1.0", name: "CC0 1.0", redistribution: "allowed" }],
+    licenses: [{ id: "CC0-1.0", name: "CC0 1.0", url: TERMS_URL, redistribution: "allowed" }],
     sources: [
       {
         key: "zz-observation",
         connector: "observation",
+        title: "Test observations",
         publisher: "Test",
         license: "CC0-1.0",
         attribution: "Test",
+        ...CARD,
       },
     ],
     claims: [

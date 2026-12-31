@@ -1,12 +1,14 @@
 // What a pack can say about one thing in the town: it is not there, it stands somewhere else, it has another
 // size or finish, or it is a new one. Read from the `thing.*` claims and applied while a town is published, so a
 // newer version of the pack that leaves a claim out puts the town back. Pure except `listThings`, which only reads.
+
 import { type ChunkFeature, projector, type RenderSpec, TREE_HABITS } from "@opentown/contracts";
 import { isBarrierKind, isFinish } from "../../../engine/src/recipes/barrier";
 import { MATERIAL_COLOR } from "../../../engine/src/recipes/prop";
 import { round7 } from "../compose/published";
 import type { Sql } from "../db";
 import { loadPrivacyPolicy } from "../privacy";
+import { standingSources, withheldOf } from "../terms";
 import { spanEnd } from "./poles";
 
 type Projection = ReturnType<typeof projector>;
@@ -795,12 +797,8 @@ export async function listThings(sql: Sql, townId: string): Promise<ThingRow[]> 
       l.render?.recipe !== "building",
   );
   const policy = await loadPrivacyPolicy(sql, townId);
-  const forbidden = new Set(
-    (
-      await sql<{ key: string }[]>`
-        SELECT s.key FROM sources s JOIN licenses l ON l.id = s.license_id WHERE l.redistribution = 'forbidden'`
-    ).map((r) => r.key),
-  );
+  // What a public release leaves out, by the name its facts carry: the list never names what the release does not.
+  const forbidden = withheldOf(await standingSources(sql, townId)).refSet;
   const keys = rowKeys(things.map((l) => l.render!));
   const out: ThingRow[] = [];
   for (const l of things) {

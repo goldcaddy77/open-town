@@ -5,7 +5,9 @@ import { HeldSync } from "./conflation/store";
 import type { Sql } from "./db";
 import { ingestPackForTown, linkTown } from "./ingest";
 import { attachWidePack, installPack } from "./install";
+import { gatePacks, type HeldPack, type IncompleteCard } from "./pack-gate";
 import { discoverPacks, installOrder, KIND_ORDER, type LoadedPack } from "./packs";
+import { publishedFilesOf } from "./terms";
 
 export interface SyncResult {
   installed: string[];
@@ -13,6 +15,12 @@ export interface SyncResult {
   links: number;
   /** Packs a town did not take this time: a version that would double what it already has. Nothing of them was written. */
   held: { town: string; pack: string; layer: string; minted: number; matched: number; message: string }[];
+  /** Packs not stored this time: a license asks for share-alike and the pack does not say it was reviewed. */
+  heldForTerms: HeldPack[];
+  /** Sources whose card is not full, listed. They load unless the source is new to a database that holds packs. */
+  incompleteCards: IncompleteCard[];
+  /** Sources whose terms now keep them off a public release, with every published file their facts are in. */
+  withdrawn: { pack: string; source: string; reason: string; files: string[] }[];
 }
 
 export async function syncPacks(
@@ -20,7 +28,10 @@ export async function syncPacks(
   roots: string[],
   log: (m: string) => void = () => {},
 ): Promise<SyncResult> {
-  const packs = installOrder(discoverPacks(roots));
+  const gate = await gatePacks(sql, installOrder(discoverPacks(roots)));
+  const packs = gate.packs;
+  for (const h of gate.held) log(`held ${h.pack}: ${h.reason}`);
+  for (const c of gate.incomplete) log(`card of ${c.pack}/${c.source} is not full: ${c.gaps.join("; ")}`);
   const byName = new Map<string, LoadedPack>(packs.map((p) => [p.manifest.name, p]));
   const installed: string[] = [];
   // The exact version row each pack on disk was stored as, so a town's active row is matched by id.
@@ -40,6 +51,14 @@ export async function syncPacks(
       log(`installed ${p.manifest.name}@${r.version}`);
     }
     if (p.manifest.applies_to) await attachWidePack(sql, r, p.manifest);
+  }
+  const withdrawn: SyncResult["withdrawn"] = [];
+  for (const c of gate.changed) {
+    const files = await publishedFilesOf(sql, c.pack, c.source);
+    withdrawn.push({ ...c, files });
+    log(
+      `${c.pack}/${c.source} leaves the public site: ${c.reason}; the private record is kept; published in ${files.length} file(s)${files.length ? `: ${files.join(", ")}` : ""}`,
+    );
   }
   const ingested: SyncResult["ingested"] = [];
   const held: SyncResult["held"] = [];
@@ -97,7 +116,15 @@ export async function syncPacks(
         geometry_claim_retractions, entity_link_retractions`;
     links += await linkTown(sql, t.id);
   }
-  return { installed, ingested, links, held };
+  return {
+    installed,
+    ingested,
+    links,
+    held,
+    heldForTerms: gate.held,
+    incompleteCards: gate.incomplete,
+    withdrawn,
+  };
 }
 
 /**
