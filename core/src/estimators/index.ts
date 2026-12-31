@@ -2,7 +2,15 @@
 // Generic rules only; every table and number comes from settings (core defaults, overridden by the
 // town pack). A pick that needs variety is seeded by the entity's stable key, so it holds across
 // releases. Measured values are never touched: an estimate is written only where nothing else is.
-import { type Confidence, House, MAX_RISER_M, type Method, type Projector } from "@opentown/contracts";
+import {
+  type Confidence,
+  floorHeightM,
+  House,
+  hasBlocks,
+  MAX_RISER_M,
+  type Method,
+  type Projector,
+} from "@opentown/contracts";
 import {
   doorsFromHouse,
   finishesFrom,
@@ -219,7 +227,7 @@ export function estimate(input: EstimateInput): Estimate[] {
   const bay = num(s["estimate.window_bay_m"]) ?? 2.6;
   const defaultTop = num(s["estimate.default_height_m"]) ?? 7;
   const eaveShare = num(s["estimate.eave_share_of_height"]) ?? 0.72;
-  const foundation = num(s["estimate.foundation_m"]) ?? 0.6;
+  const foundationSet = num(s["estimate.foundation_m"]) ?? 0.6;
   const byStyle = (s["estimate.roof_form_by_style"] ?? {}) as Record<string, string>;
   const out: Estimate[] = [];
   const ctx = houseContext(input);
@@ -288,6 +296,8 @@ export function estimate(input: EstimateInput): Estimate[] {
         from(["height.base_elevation_m", "height.top_elevation_m"]),
       );
     }
+    // A low house with blocks sits lower, so its wall is tall enough for a door and windows (as the engine does).
+    const foundation = floorHeightM(foundationSet, eave - base, hasBlocks(v["form.blocks"]));
     const style =
       typeof v["building.style"] === "string" ? byStyle[v["building.style"] as string] : undefined;
     add(
@@ -312,7 +322,7 @@ export function estimate(input: EstimateInput): Estimate[] {
       "eave height over storey height",
       null,
       undefined,
-      from(["height.base_elevation_m", "height.eave_elevation_m"]),
+      from(["height.base_elevation_m", "height.eave_elevation_m", "form.blocks"]),
     );
     if (b.front_bearing_deg !== null)
       add(
@@ -396,7 +406,7 @@ export function estimate(input: EstimateInput): Estimate[] {
     // A composed house is a claim of its own here: what it was worked out from carries to what reads it.
     if (house && houseInputs && !won.has("house")) via.set("house", houseInputs);
     if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
-      addEntrances(b, input.frame, s, add, house, from);
+      addEntrances(b, input.frame, s, add, house, from, foundation);
     const front = num(v["frame.front_bearing_deg"]);
     // A building marked not standing is not published, so nothing hangs from a pole to it.
     if (
@@ -663,6 +673,7 @@ function addEntrances(
   add: Add,
   house: HouseRun | null,
   from: (keys: string[], outlines?: string[], things?: string[]) => EstimateInputs,
+  foundation: number,
 ): Door[] {
   const v = b.values;
   const site = b.site!;
@@ -695,7 +706,7 @@ function addEntrances(
       0.3,
       Number((s["estimate.walk"] as WalkStyle | undefined)?.width_m) || DEFAULT_WALK.width_m,
     ),
-    foundation_m: num(s["estimate.foundation_m"]) ?? 0.6,
+    foundation_m: foundation,
     step_rise_m: num(s["estimate.step_rise_m"]) ?? MAX_RISER_M,
     default_surface_m: num(s["estimate.road_surface_m"]) ?? 7,
   };

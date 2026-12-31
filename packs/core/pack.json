@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.14",
+  "version": "1.0.15",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
@@ -31,6 +31,7 @@
     { "key": "wall.material", "type": "string", "label": "Wall material", "contributable": true },
     { "key": "wall.color", "type": "string", "label": "Wall colour", "contributable": true },
     { "key": "trim.color", "type": "string", "label": "Trim colour", "contributable": true },
+    { "key": "form.blocks", "type": "json", "label": "House blocks", "contributable": true },
     { "key": "frame.front_bearing_deg", "type": "number", "unit": "deg", "label": "Facing", "contributable": true },
     { "key": "openings.front", "type": "json", "label": "Windows and door (front)", "contributable": true },
     { "key": "door.positions", "type": "json", "label": "Front doors", "contributable": true },

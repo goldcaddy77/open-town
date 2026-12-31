@@ -1,0 +1,326 @@
+{
+  "name": "zz-blocks",
+  "version": "1.0.0",
+  "kind": "core",
+  "title": "Four invented houses drawn as overlapping blocks",
+  "applies_to": {
+    "towns": [
+      "zz-qq-testville"
+    ]
+  },
+  "entities": [],
+  "claims": [
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-103"
+      },
+      "key": "form.blocks",
+      "value": [
+        {
+          "ring": [
+            [
+              174.7795527,
+              -41.2903435
+            ],
+            [
+              174.7796804,
+              -41.2903435
+            ],
+            [
+              174.7796804,
+              -41.2902816
+            ],
+            [
+              174.7795527,
+              -41.2902816
+            ]
+          ],
+          "eave_m": 5.2,
+          "top_m": 7.6,
+          "roof": "gable",
+          "ridge_bearing_deg": 90
+        },
+        {
+          "ring": [
+            [
+              174.7795527,
+              -41.2902886
+            ],
+            [
+              174.7796804,
+              -41.2902886
+            ],
+            [
+              174.7796804,
+              -41.2902437
+            ],
+            [
+              174.7795527,
+              -41.2902437
+            ]
+          ],
+          "eave_m": 2.6,
+          "top_m": 3.6,
+          "roof": "gable",
+          "ridge_bearing_deg": 90
+        }
+      ],
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "invented: a two-storey house with a one-storey back room"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-103"
+      },
+      "key": "height.eave_elevation_m",
+      "value": 24.46,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a two-storey house with a one-storey back room"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-103"
+      },
+      "key": "height.top_elevation_m",
+      "value": 26.86,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a two-storey house with a one-storey back room"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-104"
+      },
+      "key": "form.blocks",
+      "value": [
+        {
+          "ring": [
+            [
+              174.7798294,
+              -41.2903409
+            ],
+            [
+              174.7799291,
+              -41.2903409
+            ],
+            [
+              174.7799291,
+              -41.29025
+            ],
+            [
+              174.7798294,
+              -41.29025
+            ]
+          ],
+          "eave_m": 2.5,
+          "top_m": 5.6,
+          "roof": "gable",
+          "ridge_bearing_deg": 90
+        }
+      ],
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "invented: a cape"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-104"
+      },
+      "key": "height.eave_elevation_m",
+      "value": 21.98,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a cape"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-104"
+      },
+      "key": "height.top_elevation_m",
+      "value": 25.08,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a cape"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
+      "key": "form.blocks",
+      "value": [
+        {
+          "ring": [
+            [
+              174.780084,
+              -41.290349
+            ],
+            [
+              174.7801997,
+              -41.290349
+            ],
+            [
+              174.7801997,
+              -41.290233
+            ],
+            [
+              174.780084,
+              -41.290233
+            ]
+          ],
+          "eave_m": 3.2,
+          "top_m": 6.0,
+          "roof": "hip",
+          "ridge_bearing_deg": 90
+        },
+        {
+          "ring": [
+            [
+              174.7801187,
+              -41.290349
+            ],
+            [
+              174.780165,
+              -41.290349
+            ],
+            [
+              174.780165,
+              -41.290233
+            ],
+            [
+              174.7801187,
+              -41.290233
+            ]
+          ],
+          "eave_m": 3.2,
+          "top_m": 6.8,
+          "roof": "gable",
+          "ridge_bearing_deg": 0
+        }
+      ],
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "invented: a hip roof with a cross gable"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
+      "key": "height.eave_elevation_m",
+      "value": 22.9,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a hip roof with a cross gable"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
+      "key": "height.top_elevation_m",
+      "value": 26.5,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a hip roof with a cross gable"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-102"
+      },
+      "key": "form.blocks",
+      "value": [
+        {
+          "ring": [
+            [
+              174.7792901,
+              -41.2903463
+            ],
+            [
+              174.7794178,
+              -41.2903463
+            ],
+            [
+              174.7794178,
+              -41.2902275
+            ],
+            [
+              174.7792901,
+              -41.2902275
+            ]
+          ],
+          "eave_m": 2.5,
+          "top_m": 4.2,
+          "roof": "gable",
+          "ridge_bearing_deg": 90
+        }
+      ],
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "invented: a low ranch"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-102"
+      },
+      "key": "height.eave_elevation_m",
+      "value": 21.54,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a low ranch"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-102"
+      },
+      "key": "height.top_elevation_m",
+      "value": 23.24,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a low ranch"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-104"
+      },
+      "key": "form.parts",
+      "value": {
+        "*/front.dormer1": {
+          "kind": "dormer",
+          "id": "front.dormer1",
+          "side": "front",
+          "u": 1.4,
+          "v": 2.6,
+          "w": 1.4,
+          "h": 1.1,
+          "form": "gable"
+        },
+        "*/front.dormer2": {
+          "kind": "dormer",
+          "id": "front.dormer2",
+          "side": "front",
+          "u": 5.6,
+          "v": 2.6,
+          "w": 1.4,
+          "h": 1.1,
+          "form": "gable"
+        }
+      },
+      "method": "recorded",
+      "confidence": "medium",
+      "note": "invented: two dormers on the cape"
+    }
+  ]
+}

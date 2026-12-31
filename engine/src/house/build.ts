@@ -4,6 +4,7 @@
 import {
   dropHidden,
   type FinishRole,
+  floorHeightM,
   type HomeFrame,
   House,
   type Part,
@@ -13,6 +14,7 @@ import {
 } from "@opentown/contracts";
 import { FOOT_M } from "../adapters/frame";
 import { type Level, SMALL } from "../scene/level";
+import { type BlockIssue, blocksRoof, eaveBehind, type LocalBlock } from "./blocks";
 import { type BuildingFrame, buildingFrame, FACING, sideAxes, type V2, wallAt } from "./frame";
 import { resolveFinishes } from "./materials";
 import { Mesher } from "./mesh";
@@ -51,6 +53,10 @@ export interface HouseInput {
   roof?: { form: RoofFormName; ridge_bearing_deg: number | null } | undefined;
   /** Detail: 0 every part (the default), 1 flat opening cards and box porches, 2 no parts (the shell and roof alone). */
   level?: Level;
+  /** The house's blocks in local metres, as `readBlocks` gives them: the roof height at a point is the tallest block there. */
+  blocks?: readonly LocalBlock[] | undefined;
+  /** What `readBlocks` refused, listed with the house's own issues. */
+  block_issues?: readonly BlockIssue[] | undefined;
   /** A phone: window frames and sills are one flat face each (a desktop raises them so they cast a shadow). */
   lowPower?: boolean;
 }
@@ -142,7 +148,8 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
   if (!parsed.success) return null;
   const house = parsed.data;
   const frame = buildingFrame(input.ring, input.bearing_deg);
-  const issues: HouseIssue[] = [...house.issues];
+  const issues: HouseIssue[] = [...house.issues, ...(input.block_issues ?? [])];
+  const blocks = input.blocks?.length ? input.blocks : null;
   const homeKeys = house.homes.map((h) => h.home);
   const frames = new Map<string, HomeFrame>();
   house.homes.forEach((h, i) => {
@@ -155,7 +162,10 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
     frames.set(h.home, {
       u0_m: given?.u0_m ?? fromSpan?.u0_m ?? 0,
       width_m: given?.width_m ?? fromSpan?.width_m ?? frame.W,
-      first_floor_m: given?.first_floor_m ?? input.foundation_m ?? 0,
+      // A low house with blocks sits lower, so its wall is tall enough for a door and windows.
+      // A claimed or measured first floor is kept as it is: the doors' steps are written to it.
+      first_floor_m:
+        given?.first_floor_m ?? floorHeightM(input.foundation_m ?? 0, input.wall_height_m, !!blocks),
       exposed: [...(explicit ? h.exposed : (input.frames?.[h.home]?.exposed ?? SIDES))],
     });
   });
@@ -165,13 +175,15 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
   const drawn: { home: string; part: Part; how: PartHow }[] = [];
   const homeOf = new Map(house.homes.map((h) => [h.home, h]));
   const top_m = Math.max(input.top_m ?? input.wall_height_m, input.wall_height_m);
-  const roof = roofModel(
-    frame.ring,
-    input.roof?.form ?? "flat",
-    input.wall_height_m,
-    top_m,
-    input.roof?.ridge_bearing_deg ?? null,
-  );
+  const roof = blocks
+    ? blocksRoof(blocks)
+    : roofModel(
+        frame.ring,
+        input.roof?.form ?? "flat",
+        input.wall_height_m,
+        top_m,
+        input.roof?.ridge_bearing_deg ?? null,
+      );
   let roofSeen = false;
 
   for (const entry of house.parts) {
@@ -202,6 +214,8 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
       for (const i of hidden) issues.push({ ...i, home });
       continue;
     }
+    // A roof part changes nothing on a house with blocks: each block has its own roof.
+    if (part.kind === "roof" && blocks) continue;
     if (part.kind === "roof") {
       // One roof to a building: the first is the one drawn; its form and ridge went to the shell.
       if (roofSeen) {
@@ -231,6 +245,19 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
         });
         continue;
       }
+    }
+    if (blocks && part.kind === "window" && entry.p[0] === "estimated") {
+      // A guessed window is left out where it would stand above the eave of the wall behind it.
+      // Both edges and the middle are looked at: a window half over a lower block would float in the air.
+      const top = frameOfHome.first_floor_m + part.v + part.h;
+      const stands = [part.u + 1e-3, part.u + part.w / 2, part.u + part.w - 1e-3].every((u) => {
+        const hit = wallAt(frame, part.side, u);
+        const behind = hit
+          ? eaveBehind(blocks, [hit.p[0] - hit.normal[0] * 0.05, hit.p[1] - hit.normal[1] * 0.05])
+          : null;
+        return behind !== null && top <= behind + 1e-6;
+      });
+      if (!stands) continue;
     }
     drawn.push({
       home,
