@@ -115,6 +115,10 @@ export interface PublishResult {
   bytes: number;
   /** For each kind drawn: the source count, the published count and the reason for each gap. */
   countCheck: KindCount[];
+  /** Every file of the release by its key in the store, sorted: a partial publish lists the same files a full one does. */
+  files: string[];
+  /** How many of those files this run sent to the store; a partial publish sends only the ones it did not hold. */
+  written: number;
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -282,6 +286,15 @@ export async function publishTown(
     packDirs?: string[];
     /** `private`: a copy kept off the public site, which also carries the facts of sources a public release leaves out. */
     copy?: "public" | "private";
+    /**
+     * `partial`: send only the files the store does not hold yet. Every file is named by its content, so one that
+     * is there cannot differ: the release lists exactly the files a full publish lists, and a change to one house
+     * sends the few files that house is in.
+     */
+    partial?: boolean;
+    /** The release's own id and time, for a run that must repeat byte for byte; each is made fresh when not given. */
+    releaseId?: string;
+    releasedAt?: Date;
   } = {},
 ): Promise<PublishResult> {
   const [town] = await sql`SELECT * FROM towns WHERE id = ${townId}`;
@@ -1228,7 +1241,7 @@ export async function publishTown(
     (await sql`SELECT COALESCE(MAX(seq), 0) + 1 AS seq FROM releases WHERE town_id = ${townId}`) as unknown as [
       { seq: number },
     ];
-  const releaseId = crypto.randomUUID();
+  const releaseId = opts.releaseId ?? crypto.randomUUID();
   const features =
     await sql`SELECT feature_id, settings FROM town_features WHERE town_id = ${townId} AND enabled ORDER BY feature_id`;
   const allEnds = [...walkEndsOf.values()]
@@ -1267,7 +1280,7 @@ export async function publishTown(
           WHERE town_id = ${townId}`) as unknown as [{ s: string }]
       )[0].s
     : await allocateSeq(sql);
-  const releaseEventAt = new Date();
+  const releaseEventAt = opts.releasedAt ?? new Date();
   const [{ hw }] = (await sql`SELECT GREATEST(
       (SELECT max(seq) FROM world_events WHERE town_id = ${townId}),
       (SELECT max(high_water_seq) FROM releases),
@@ -1310,7 +1323,7 @@ export async function publishTown(
   const manifest = ReleaseManifest.parse({
     schema: RELEASE_SCHEMA,
     town: { id: town.id, slug: town.slug, name: town.name },
-    release: { id: releaseId, seq, created_at: new Date().toISOString() },
+    release: { id: releaseId, seq, created_at: releaseEventAt.toISOString() },
     frame: {
       origin: { lon: town.origin_lon, lat: town.origin_lat, h_m: town.origin_h_m ?? 0 },
       working_srid: town.working_srid,
@@ -1360,17 +1373,30 @@ export async function publishTown(
   // Last gate before anything is written or flipped: no hidden entity and no erased value in any file.
   const blobs = [...emitted.values()];
   runCanaryScan(blobs, { hiddenIds: policy.hidden, hiddenKeys: policy.hiddenKeys, redactor });
-  let skipped = 0;
+  const keyOfBlob = (b: EmittedBlob) => `data/blobs/${b.hash}.${b.bytes ? "bin" : "json"}`;
+  // A binary file already stored is never sent again; a partial publish holds every file to that.
+  const skippable = (b: EmittedBlob) => Boolean(b.bytes) || opts.partial === true;
+  const held = new Set<string>();
+  const PER_BATCH = 32;
+  const checkable = blobs.filter(skippable);
+  for (let i = 0; i < checkable.length; i += PER_BATCH)
+    await Promise.all(
+      checkable.slice(i, i + PER_BATCH).map(async (b) => {
+        if (await store.has?.(keyOfBlob(b))) held.add(b.hash);
+      }),
+    );
+  let written = 0;
   for (const b of blobs) {
-    // A file named by its content that is already stored cannot have changed: an unchanged superchunk is not sent again.
-    const key = `data/blobs/${b.hash}.${b.bytes ? "bin" : "json"}`;
-    if (b.bytes && (await store.has?.(key))) {
-      skipped++;
-      continue;
-    }
-    await store.put(key, b.bytes ?? b.text, b.bytes ? "application/octet-stream" : "application/json");
+    if (held.has(b.hash)) continue;
+    await store.put(
+      keyOfBlob(b),
+      b.bytes ?? b.text,
+      b.bytes ? "application/octet-stream" : "application/json",
+    );
+    written++;
   }
-  if (skipped) log?.(`${skipped} binary files already stored, not sent again`);
+  const skipped = blobs.length - written;
+  if (skipped) log?.(`${skipped} files already stored, not sent again`);
   // A private copy only writes its files and pointer to its own store: the public releases, the live pointer,
   // the town's story and the index of which file holds which entity stay exactly as they were.
   if (!privateCopy)
@@ -1391,7 +1417,16 @@ export async function publishTown(
     JSON.stringify({ town: town.slug, seq, manifest: ref, high_water_seq: Number(hw) }),
     "application/json",
   );
-  return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes: bytes + binaryBytes, countCheck };
+  return {
+    seq,
+    releaseId,
+    manifestUrl: ref.url,
+    areas: counts,
+    bytes: bytes + binaryBytes,
+    countCheck,
+    files: blobs.map(keyOfBlob).sort(),
+    written,
+  };
 }
 
 /** Takes a town off the web: its pointer says withdrawn and no release is live. */

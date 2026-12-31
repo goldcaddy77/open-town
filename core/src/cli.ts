@@ -10,7 +10,7 @@
 //   opentown terms [--packs DIR]...          every source with its license, what a public release may carry, and what its card still lacks
 //   opentown terms --published PACK/SOURCE    every published file a source's facts are in (needs the database)
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
-//   opentown publish [--town ID] [--packs DIR]... [--private-copy]   write a release to ARTIFACT_STORE_URL and flip live.json;
+//   opentown publish [--town ID] [--packs DIR]... [--private-copy] [--partial]   write a release to ARTIFACT_STORE_URL and flip live.json;
 //                                            a private copy also carries sources a public release leaves out
 //   opentown plan-candidates FILE [--json]  groups of look-alike homes as one plan, with the proof still missing (writes nothing)
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
@@ -219,15 +219,14 @@ async function main(argv: string[]) {
       if (!store) throw new Error("set ARTIFACT_STORE_URL");
       const sql = connect(databaseUrl());
       try {
-        for (const t of await towns(sql, arg(all, "--town")))
-          console.log(
-            JSON.stringify(
-              await publishTown(sql, t, storeFromUrl(store), log, {
-                packDirs: packDirs(args_(all, "--packs")),
-                copy: all.includes("--private-copy") ? "private" : "public",
-              }),
-            ),
-          );
+        for (const t of await towns(sql, arg(all, "--town"))) {
+          const { files, ...result } = await publishTown(sql, t, storeFromUrl(store), log, {
+            packDirs: packDirs(args_(all, "--packs")),
+            copy: all.includes("--private-copy") ? "private" : "public",
+            partial: all.includes("--partial"),
+          });
+          console.log(JSON.stringify({ ...result, fileCount: files.length }));
+        }
       } finally {
         await sql.end();
       }
