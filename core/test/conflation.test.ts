@@ -798,3 +798,58 @@ test("a record from another source never lands on a hidden duplicate of a spot",
   const r = conflate([tree("scan", "S1", 0.5, 0, { tree_authority: "refiner" })], [hidden, shown]);
   expect(r.matches.map((m) => m.entity_id)).toEqual(["z-shown"]);
 });
+
+// ---- a record that fits two things nearly as well ----
+test("a record that overlaps two buildings almost equally is listed, not matched and not added", () => {
+  const existing = [
+    ent("a", { kind: "building", geom: { type: "polygon", ring: sq(0, 0, 10, 10) } }),
+    ent("b", { kind: "building", geom: { type: "polygon", ring: sq(0.2, 0, 10, 10) } }),
+  ];
+  const r = conflate([bldg("gis", "x", sq(0.1, 0, 10, 10))], existing);
+  expect(r.ambiguous).toEqual([{ source_namespace: "gis", external_id: "x", candidates: ["a", "b"] }]);
+  expect(r.matches).toEqual([]);
+  expect(r.minted).toEqual([]);
+  expect(r.dropped.map((d) => d.reason)).toEqual(["ambiguous"]);
+  // One clearly better fit is matched as before.
+  const clear = conflate(
+    [bldg("gis", "y", sq(0, 0, 10, 10))],
+    [existing[0]!, ent("c", { kind: "building", geom: { type: "polygon", ring: sq(3, 0, 10, 10) } })],
+  );
+  expect(clear.ambiguous).toEqual([]);
+  expect(clear.matches.map((m) => m.entity_id)).toEqual(["a"]);
+});
+
+test("the margin for a tree is set by kind: the same record is matched at the default and listed at a wider margin", () => {
+  const existing = [
+    ent("a", { geom: { type: "point", x: 0, y: 0 } }),
+    ent("b", { geom: { type: "point", x: 3, y: 0 } }),
+  ];
+  const inc = [tree("lidar", "x", 1.2, 0)];
+  const near = conflate(inc, existing);
+  expect(near.ambiguous).toEqual([]);
+  expect(near.matches.map((m) => m.entity_id)).toEqual(["a"]);
+  const wide = conflate(inc, existing, [], [], { ambiguity_margin: { tree: 1 } });
+  expect(wide.ambiguous.map((a) => a.candidates)).toEqual([["a", "b"]]);
+  expect(wide.matches).toEqual([]);
+  expect(wide.minted).toEqual([]);
+  // Halfway between two trees is a tie at the default margin as well.
+  const mid = conflate([tree("lidar", "m", 1.5, 0)], existing);
+  expect(mid.ambiguous.map((a) => a.candidates)).toEqual([["a", "b"]]);
+});
+
+test("a record a person took off a thing is never matched to it again", () => {
+  const existing = [ent("a", { geom: { type: "point", x: 0, y: 0 } })];
+  const alias = (by_hand: boolean): Alias => ({
+    source_namespace: "lidar",
+    external_id: "x",
+    entity_id: "a",
+    detached: true,
+    detached_by_hand: by_hand,
+  });
+  const put = conflate([tree("lidar", "x", 1.5, 0)], existing, [alias(false)]);
+  expect(put.matches.map((m) => m.entity_id)).toEqual(["a"]);
+  const barred = conflate([tree("lidar", "x", 1.5, 0)], existing, [alias(true)]);
+  expect(barred.matches).toEqual([]);
+  expect(barred.minted.map((m) => m.external_id)).toEqual(["x"]);
+  expect(barred.cannot_link).toEqual([{ source_namespace: "lidar", external_id: "x", blocked_entity: "a" }]);
+});

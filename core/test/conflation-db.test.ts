@@ -139,11 +139,25 @@ function writePack(root: string, p: PackDef) {
 }
 
 /** Sync the given packs (each at the version it names) on top of Testville. */
-async function sync(...packs: PackDef[]) {
+async function syncWith(reviewed: string[], packs: PackDef[]) {
   const root = mkdtempSync(join(tmpdir(), "opentown-conflate-"));
   made.push(root);
   for (const p of packs) writePack(root, p);
-  return syncPacks(db.sql, [...BASE_PACKS, root]);
+  return syncPacks(db.sql, [...BASE_PACKS, root], () => {}, { reviewed });
+}
+const sync = (...packs: PackDef[]) => syncWith([], packs);
+/**
+ * A load that closes, replaces or splits a house waits for a look: this reads the list it was held with, as a person
+ * would, and loads it by naming the list as reviewed.
+ */
+async function syncLooked(...packs: PackDef[]) {
+  const held = await sync(...packs);
+  expect(held.heldForReview.length).toBeGreaterThan(0);
+  expect(held.ingested.filter((i) => packs.some((p) => p.name === i.pack))).toEqual([]);
+  return syncWith(
+    held.heldForReview.map((h) => h.reviewId),
+    packs,
+  );
 }
 const countsOf = (r: Awaited<ReturnType<typeof sync>>, pack: string) =>
   r.ingested.find((i) => i.pack === pack)!.counts;
@@ -333,7 +347,7 @@ const home = (version: string, ring: Feature["geometry"], built: number, asOf: s
 
 test("a house replaced by a duplex closes via replaced_by, and a reused old id routes to the duplex", async () => {
   await sync(home("1.0.0", box(0, 200, 12, 10), 1950, "2020-01-01"));
-  await sync(home("1.0.1", box(0, 200, 14, 10), 2024, "2024-06-01"));
+  await syncLooked(home("1.0.1", box(0, 200, 14, 10), 2024, "2024-06-01"));
   const homes =
     await db.sql`SELECT id, stable_key, lower(valid_to_window)::text AS closed, born_seq::int AS born
     FROM entities WHERE kind = 'gis_home' ORDER BY born_seq`;
@@ -428,7 +442,7 @@ test("replacing a home through intake, matching and resolving only retires its f
   const [note] = await db.sql`SELECT id FROM entities WHERE kind = 'gis_note' AND stable_key = 'N-1'`;
   await db.sql`INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
     VALUES (${oldId}::uuid, ${note!.id}::uuid, 'noted_by', ${nv!.id}::uuid, 'recorded', 'high')`;
-  await sync(dwelling("1.0.1", box(0, 250, 14, 10), 2024, "2024-06-01"), notes);
+  await syncLooked(dwelling("1.0.1", box(0, 250, 14, 10), 2024, "2024-06-01"), notes);
   const [dup] = await db.sql`SELECT id FROM entities WHERE kind = 'gis_dwelling' AND valid_to_window IS NULL`;
   const newId = dup!.id as string;
   expect(newId).not.toBe(oldId);

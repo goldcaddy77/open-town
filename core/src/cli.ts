@@ -2,7 +2,11 @@
 // opentown: the command line for running a town from its packs to a published site.
 //
 //   opentown db provision                     create the database if missing, enable PostGIS, migrate
-//   opentown sync [--packs DIR]...            install every pack found, ingest what is new, link
+//   opentown sync [--packs DIR]... [--reviewed ID]...   install every pack found, ingest what is new, link; a load that
+//                                            would close, replace or split a house, or move an id, is held and listed
+//                                            under heldForReview with the list's ID: name it here once it has been looked at
+//   opentown check-pack DIR --town ID         what loading a pack folder would do, nothing kept: per key, how it differs
+//                                            from the standing facts as strong or stronger, and why sync would hold it
 //   opentown house export --town ID --home LABEL [--out FILE]   one home's building as a house file
 //   opentown house check|compose|elevation|review FILE   the house composer on a JSON file, no database
 //   opentown house route FILE --home LABEL --part ID      where a fix to an inherited part goes
@@ -24,7 +28,12 @@
 //   opentown restore-dates --from BACKUP_URL [--dry-run] [--remap-source OLD=NEW]...
 //                                             put the dates, sources and notes the backfill folded away back on the
 //                                             surviving rows, read from a backup taken before it
-//   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
+//   opentown revoke NAME@VERSION --reason R   withdraw a pack version, closing its facts (kept as history); refused when
+//                                            a later version of the pack has loaded (then resolve and publish)
+//   opentown remove-pack NAME --reason R      take a whole pack out, so each town ends as if it had never been loaded;
+//                                            refused, with the list, when other data rests on it
+//   opentown detach --town ID --source KEY --record LAYER/ID --reason R   take one record off the thing it was wrongly
+//                                            matched to, with its facts, and match it again
 //   opentown retract --town ID --claim ID... --reason R   close claims at a new world event; the past keeps them
 //   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)
 //                  --reason R [--out FILE]   delete a fact and all derived from it for good; keeps only a keyed
@@ -41,6 +50,7 @@ import { writeFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { parseRemaps, runBackfill } from "./backfill";
 import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
+import { checkPack, formatCheckPack } from "./check-pack";
 import { connect, provision } from "./db";
 import { cleanEstimates } from "./estimate-cleanup";
 import { discoverPacks } from "./packs";
@@ -54,6 +64,7 @@ import { storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
 import { formatTerms, publishedFilesOf, termsReport } from "./terms";
 import { formatTrace, linkTrace, traceReport } from "./trace";
+import { detachRecord, RemoveRefused, removePack } from "./withdraw";
 
 const REPO = resolvePath(import.meta.dir, "../..");
 
@@ -170,8 +181,22 @@ async function main(argv: string[]) {
     case "sync": {
       const sql = connect(databaseUrl());
       try {
-        const r = await syncPacks(sql, packDirs(args_(all, "--packs")), log);
+        const r = await syncPacks(sql, packDirs(args_(all, "--packs")), log, {
+          reviewed: args_(all, "--reviewed"),
+        });
         console.log(JSON.stringify(r, null, 2));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "check-pack": {
+      const dir = sub && !sub.startsWith("--") ? sub : undefined;
+      const town = arg(all, "--town");
+      if (!dir || !town) throw new Error("usage: opentown check-pack DIR --town ID");
+      const sql = connect(databaseUrl());
+      try {
+        process.stdout.write(formatCheckPack(await checkPack(sql, resolvePath(dir), town, log)));
       } finally {
         await sql.end();
       }
@@ -306,7 +331,53 @@ async function main(argv: string[]) {
       if (!name || !version || !reason) throw new Error("usage: opentown revoke NAME@VERSION --reason TEXT");
       const sql = connect(databaseUrl());
       try {
-        await revokePackVersion(sql, name, version, reason);
+        const r = await revokePackVersion(sql, name, version, reason);
+        log(
+          `revoked ${name}@${version}: closed ${r.closed.claims} claims, ${r.closed.outlines} outlines and ${r.closed.links} links, kept as history; the pack stands on ${r.fellBackTo ?? "nothing"}`,
+        );
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "remove-pack": {
+      const reason = arg(rest, "--reason");
+      if (!sub || sub.startsWith("--") || !reason)
+        throw new Error("usage: opentown remove-pack NAME --reason TEXT");
+      const sql = connect(databaseUrl());
+      try {
+        const r = await removePack(sql, sub, reason);
+        log(
+          `removed ${r.pack}: closed ${r.closed.claims} claims, ${r.closed.outlines} outlines and ${r.closed.links} links, kept as history; ${r.aliasesDetached} ids detached; resolve and publish next`,
+        );
+      } catch (e) {
+        if (e instanceof RemoveRefused) {
+          console.error(e.message);
+          process.exit(1);
+        }
+        throw e;
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "detach": {
+      const only = arg(all, "--town");
+      const source = arg(all, "--source");
+      const record = arg(all, "--record");
+      const reason = arg(all, "--reason");
+      if (!only || !source || !record || !reason)
+        throw new Error("usage: opentown detach --town ID --source KEY --record LAYER/ID --reason TEXT");
+      const sql = connect(databaseUrl());
+      try {
+        const [town] = await towns(sql, only);
+        const r = await detachRecord(sql, { townId: town!, source, record, reason });
+        log(
+          `detached ${source} ${record} from ${r.entityId}: closed ${r.closed.claims} claims and ${r.closed.outlines} outlines, kept as history`,
+        );
+        // The load is marked unfinished: this sync matches the record again, with that thing ruled out.
+        const s = await syncPacks(sql, packDirs(args_(all, "--packs")), log);
+        console.log(JSON.stringify({ detached: r, sync: s }, null, 2));
       } finally {
         await sql.end();
       }
@@ -404,7 +475,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | plan-candidates | sync | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

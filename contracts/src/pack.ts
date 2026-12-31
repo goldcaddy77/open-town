@@ -314,6 +314,18 @@ export const LayerSpec = z.object({
   /** Match records to entities the town already holds, rather than adding one entity per record. */
   conflate: ConflateSpec.optional(),
   /**
+   * How far this source may stand from the facts the town already holds that are as strong as it or stronger
+   * before `sync` holds the load for a look. `numbers` gives, per attribute, the most the middle difference may
+   * be (in the attribute's unit); `word_share` the most the share of words that disagree may be, from 0 to 1.
+   * A key with no limit is shown by `opentown check-pack` and never holds a load.
+   */
+  drift_limit: z
+    .object({
+      numbers: z.record(attributeKey, z.number().nonnegative()).default({}),
+      word_share: z.number().min(0).max(1).optional(),
+    })
+    .optional(),
+  /**
    * The layer is the authority on whether its things exist. A record that leaves it is written as gone,
    * dated by the layer's own date; a layer with no true date flags the dropped things and writes nothing.
    */
