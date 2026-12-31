@@ -272,6 +272,25 @@ test("a tree of 30 m beside a median of 9 m is an impossible length", () => {
   expect(said(shifted)).toContain("the unit m cannot be right");
 });
 
+test("tree crowns have long tails: a crown of 20 m beside a median of 5 m passes, one of 40 m does not", () => {
+  const crown = (key: string, widest: number) =>
+    checkLayerFile({
+      layer: LayerSpec.parse({
+        ...layer,
+        key: "trees",
+        fields: { [key]: { from: "C", type: "number", unit: "m" } },
+      }),
+      records: Array.from({ length: 10 }, (_, i) => rec(i, { C: i === 0 ? widest : 5 })),
+      bbox: BOX,
+      attrTypes: new Map(),
+      history: [],
+      convert: convertValue,
+    });
+  expect(crown("tree.crown_spread_m", 20).reasons).toEqual([]);
+  expect(crown("tree.crown_base_m", 22).reasons).toEqual([]);
+  expect(said(crown("tree.crown_spread_m", 40))).toContain("a length of 40 m next to a median of 5 m");
+});
+
 test("a length column is judged by the attribute's unit when the mapping names none; elevations and wide roads pass", () => {
   const make = (
     key: string,
