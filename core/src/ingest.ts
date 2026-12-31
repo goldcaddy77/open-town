@@ -26,6 +26,15 @@ import {
   linkOpen,
   type Seq,
 } from "./db/intervals";
+import {
+  checkLayerFile,
+  checkRenumbered,
+  fullest,
+  HISTORY_LOADS,
+  losesTooMuch,
+  RENUMBER_MOVE_M,
+  RefusedFile,
+} from "./ingest-checks";
 import { sourceFieldsOf } from "./packs";
 import { ADDRESS_KEY } from "./privacy/normalize";
 import { loadRedactor, type Redactor } from "./privacy/redactions";
@@ -190,13 +199,39 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       (r) => [r.key, r.value_type] as const,
     ),
   );
+  const attrUnits = new Map(
+    (
+      await sql<{ key: string; unit: string }[]>`SELECT key, unit FROM attribute_defs WHERE unit IS NOT NULL`
+    ).map((r) => [r.key, r.unit] as const),
+  );
   const counts: Record<string, number> = missing;
+  // The last finished loads of this pack here: what a new version is judged against.
+  const history = (
+    await sql<{ counts: Record<string, number> | null }[]>`SELECT ir.counts FROM ingest_runs ir
+      JOIN pack_versions pv ON pv.id = ir.pack_version_id
+      WHERE ir.town_id = ${townId} AND pv.pack_id = ${packId} AND pv.status <> 'revoked' AND ir.finished_at IS NOT NULL
+        AND ir.pack_version_id <> ${versionId}
+      ORDER BY ir.finished_at DESC LIMIT ${HISTORY_LOADS}`
+  ).flatMap((r) => (r.counts ? [r.counts] : []));
+  const bbox = await townBbox(sql, townId);
   // Close removed layers first, so a fact moved to a new layer opens a fresh row under its own id.
   await retractRemovedLayers(sql, { townId, versionId, packId, seq, manifest });
   for (const layer of manifest.layers) {
     const s = source(layer.from);
     const r = await fetchSource(s);
-    const kept = r.records.filter((rec) => rec.geometry && matchesWhere(rec.props, layer.where));
+    // A damaged or short file is refused here, before the layer writes or retracts anything.
+    const check = checkLayerFile({
+      layer,
+      records: r.records.filter((rec) => matchesWhere(rec.props, layer.where)),
+      bbox,
+      attrTypes,
+      attrUnits,
+      history,
+      convert: convertValue,
+    });
+    if (check.reasons.length) throw new RefusedFile(layer.key, check.reasons);
+    Object.assign(counts, check.counts);
+    const kept = check.usable;
     const asOf =
       layer.geometry_as_of === "source_edit_date"
         ? (r.editedAt?.toISOString().slice(0, 10) ?? null)
@@ -217,6 +252,13 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       redactor,
       log: ctx.log,
     });
+    // What the town holds of this layer must not shrink past the limit either, whatever the file says
+    // (a file whose places are all outside the town loses every entity at once).
+    const heldBefore = fullest(history, layer.key);
+    if (heldBefore !== undefined && losesTooMuch(heldBefore, counts[layer.key]!))
+      throw new RefusedFile(layer.key, [
+        `${counts[layer.key]} things are left in the town where it held ${heldBefore}`,
+      ]);
     ctx.log?.(`layer ${layer.key}: ${counts[layer.key]} entities in town of ${kept.length} records`);
   }
   // Entities the manifest declares (a thing with no outline, such as a house plan) exist before any claim names them.
@@ -375,6 +417,36 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       WHERE e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
   }
   await tx`UPDATE stage_claims c SET eid = s.eid FROM stage s WHERE s.k = c.k`;
+  // Ids already in the town that moved far or changed most of their values are a renumbered file.
+  // (A conflating layer matches by place, not by id, so it has no ids to compare.)
+  if (!layer.conflate) {
+    const [moved] = await tx<{ matched: number; moved: number }[]>`SELECT count(*)::int AS matched,
+        count(*) FILTER (WHERE ST_Distance(ST_Centroid(s.g)::geography, ST_Centroid(x.geom)::geography) > ${RENUMBER_MOVE_M})::int AS moved
+      FROM stage s JOIN LATERAL (
+        SELECT g.geom FROM geometry_claims g
+        JOIN pack_versions gv ON gv.id = g.pack_version_id AND gv.pack_id = ${job.packId}::uuid AND gv.status <> 'revoked'
+        WHERE g.entity_id = s.eid AND g.role = ${role} AND g.source_namespace = ${job.namespace}
+          AND g.asserted_seq IS NOT NULL AND starts_with(g.external_id, ${prefix}) AND ${geometryOpen(sql, "g")}
+        LIMIT 1) x ON true
+      WHERE s.keep_geom`;
+    const [vals] = await tx<{ claims: number; changed: number }[]>`SELECT count(*)::int AS claims,
+        count(*) FILTER (WHERE NOT EXISTS (
+          SELECT 1 FROM claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
+          WHERE x.entity_id = c.eid AND x.key = c.key AND x.value_hash = c.vh AND x.asserted_seq IS NOT NULL
+            AND x.source_namespace = ${job.namespace} AND starts_with(x.external_id, ${prefix}) AND NOT x.asserted_absent AND ${claimOpen(sql, "x")}))::int AS changed
+      FROM stage_claims c
+      WHERE EXISTS (SELECT 1 FROM claims y JOIN pack_versions yv ON yv.id = y.pack_version_id AND yv.pack_id = ${job.packId}::uuid AND yv.status <> 'revoked'
+        WHERE y.entity_id = c.eid AND y.key = c.key AND y.asserted_seq IS NOT NULL AND y.source_namespace = ${job.namespace}
+          AND starts_with(y.external_id, ${prefix}) AND ${claimOpen(sql, "y")})`;
+    const r = checkRenumbered(layer.key, {
+      matched: moved?.matched ?? 0,
+      moved: moved?.moved ?? 0,
+      claims: vals?.claims ?? 0,
+      changed: vals?.changed ?? 0,
+    });
+    Object.assign(job.counts, r.counts);
+    if (r.reasons.length) throw new RefusedFile(layer.key, r.reasons);
+  }
   // A value erased on one entity only is known by the entity now, so it is left out here.
   if (job.redactor.size) {
     const staged = await tx<{ eid: string; key: string; v: unknown }[]>`SELECT eid, key, v FROM stage_claims`;
