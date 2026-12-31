@@ -1,6 +1,6 @@
 {
  "name": "entry",
- "title": "A door, turning steps, porch, deck and number",
+ "title": "A door, turning steps, porch, deck and number, and a second house with shutters, a set-back porch entry and straight steps",
  "houses": [
   {
    "id": "a",
@@ -12,6 +12,20 @@
    },
    "at": [
     0,
+    0
+   ],
+   "yaw_deg": 0
+  },
+  {
+   "id": "b",
+   "file": "set-back.json",
+   "box": {
+    "width_m": 10,
+    "depth_m": 8,
+    "height_m": 5.5
+   },
+   "at": [
+    14,
     0
    ],
    "yaw_deg": 0

@@ -11,6 +11,7 @@ import { type Pt as GroundPt, insidePolygon } from "../ground";
 import { buildHouse, type HouseBuilt } from "../house/build";
 import { Mesher } from "../house/mesh";
 import { buildModels, modelDrive, type PlacedModel } from "../house/model";
+import { setBackOutline } from "../house/outline";
 import { houseShell } from "../house/shell";
 import { partEstimated, partSentence, partTitle } from "../house/words";
 import type { TilePattern } from "../materials";
@@ -204,8 +205,10 @@ export const building = defineRecipe({
       const ridge =
         typeof p["roof.ridge_bearing_deg"] === "number" ? (p["roof.ridge_bearing_deg"] as number) : null;
       const outbuilding = p["structure.kind"] === "outbuilding";
-      for (const ring of ringsOf(f, ctx.frame)) {
-        if (ring.length < 4) continue;
+      for (const town of ringsOf(f, ctx.frame)) {
+        if (town.length < 4) continue;
+        // A porch that sets its wall back takes itself out of the town's outline.
+        const ring = notchedRing(p, town);
         // A `roof` part on the house overrides the estimated form and ridge; with none the shell is as before.
         const { model, roof: roofOf } = houseShell({
           ring,
@@ -574,6 +577,20 @@ export function sidingOf(p: Record<string, any>): unknown {
   return word !== undefined && word !== null && (!m0 || m0 === "recorded" || m0 === "estimated")
     ? word
     : p["wall.material"];
+}
+
+/** The outline a described house stands on: the town's, less the depth each porch sets its wall back. */
+function notchedRing(p: Record<string, unknown>, ring: [number, number][]): [number, number][] {
+  const bearing = p["frame.front_bearing_deg"];
+  if (p.house == null || typeof bearing !== "number" || !Number.isFinite(bearing)) return ring;
+  const out = setBackOutline(ring, bearing, p.house);
+  // Unchanged keeps the town's own closed ring; a cut one is closed again.
+  const was =
+    ring.length > 1 && ring[0]![0] === ring.at(-1)![0] && ring[0]![1] === ring.at(-1)![1]
+      ? ring.slice(0, -1)
+      : ring;
+  const same = out.length === was.length && out.every((q, i) => q[0] === was[i]![0] && q[1] === was[i]![1]);
+  return same ? ring : ([...out, out[0]!] as [number, number][]);
 }
 
 /** A building with a `house` value is drawn from it; without one it is untouched. */

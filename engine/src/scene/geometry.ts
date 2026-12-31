@@ -8,6 +8,7 @@ import type { House, Part } from "@opentown/contracts";
 import { buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FOOT_M } from "../adapters/frame";
 import { buildHouse, type HouseBuilt } from "../house/build";
+import { setBackOutline } from "../house/outline";
 import { BUILDERS } from "../house/parts";
 import { FLOOR_M } from "../house/parts/porch";
 import { houseShell } from "../house/shell";
@@ -73,13 +74,18 @@ export function buildSceneHouse(
   level: Level = 0,
   lowPower = false,
 ): { built: HouseBuilt; solid: ReturnType<typeof houseShell> } | null {
-  const ring: [number, number][] = [
-    [0, 0],
-    [b.width_m, 0],
-    [b.width_m, b.depth_m],
-    [0, b.depth_m],
-  ];
   const bearing = 180;
+  // Porches that set their wall back cut the box, as in the building recipe.
+  const ring = setBackOutline(
+    [
+      [0, 0],
+      [b.width_m, 0],
+      [b.width_m, b.depth_m],
+      [0, b.depth_m],
+    ],
+    bearing,
+    house,
+  );
   const roof = house.parts.find(({ part }) => part.kind === "roof")?.part;
   const estimate: RoofForm = roof?.kind === "roof" && roof.form !== "flat" ? "gable" : "flat";
   const top = topOf(house, b);

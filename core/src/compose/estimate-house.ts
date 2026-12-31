@@ -6,6 +6,7 @@ import {
   type FinishRole,
   HomeFrame,
   type House,
+  MAX_RISER_M,
   type Method,
   type PlanSize,
   SIDES,
@@ -361,7 +362,7 @@ export function doorsFromHouse(
   ids: readonly string[],
   stepRiseAsked: number,
 ): HouseDoor[] {
-  const stepRise = Math.min(MAX_STEP_RISE_M, Math.max(MIN_STEP_RISE_M, stepRiseAsked || MIN_STEP_RISE_M));
+  const stepRise = Math.min(MAX_STEP_RISE_M, Math.max(MIN_STEP_RISE_M, stepRiseAsked || MAX_RISER_M));
   const f = buildingFrame(ring, front_bearing_deg);
   const out: HouseDoor[] = [];
   const parts = house.parts;

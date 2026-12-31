@@ -2,7 +2,7 @@
 // Generic rules only; every table and number comes from settings (core defaults, overridden by the
 // town pack). A pick that needs variety is seeded by the entity's stable key, so it holds across
 // releases. Measured values are never touched: an estimate is written only where nothing else is.
-import { type Confidence, House, type Method, type Projector } from "@opentown/contracts";
+import { type Confidence, House, MAX_RISER_M, type Method, type Projector } from "@opentown/contracts";
 import {
   doorsFromHouse,
   finishesFrom,
@@ -527,7 +527,7 @@ function addEntrances(
       Number((s["estimate.walk"] as WalkStyle | undefined)?.width_m) || DEFAULT_WALK.width_m,
     ),
     foundation_m: num(s["estimate.foundation_m"]) ?? 0.6,
-    step_rise_m: num(s["estimate.step_rise_m"]) ?? 0.18,
+    step_rise_m: num(s["estimate.step_rise_m"]) ?? MAX_RISER_M,
     default_surface_m: num(s["estimate.road_surface_m"]) ?? 7,
   };
   let doors: Door[];

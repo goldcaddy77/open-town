@@ -14,3 +14,6 @@ export const LENGTH_UNIT_NAMES = Object.keys(LENGTH_UNITS) as LengthUnit[];
 export function toMetres(value: number, unit: LengthUnit): number {
   return value * LENGTH_UNITS[unit];
 }
+
+/** The tallest one step may rise, metres: the drawing's limit, and the count of steps published beside it. */
+export const MAX_RISER_M = 0.19;

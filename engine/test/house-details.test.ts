@@ -96,14 +96,20 @@ test("shutters sit outside the trim, one each side, the window's height", () => 
   expect(shut.mesh.size - plain.mesh.size).toBe(4);
   const w = bounds(plain, 0);
   const s = bounds(shut, 0);
-  // The window is x 10..11 (u 1..2). Shutters are half its width (0.5 m) with a 0.03 m gap from the trim.
+  // The window is x 10..11 (u 1..2). Shutters are 0.4 of its width (0.4 m) with a 0.03 m gap from the trim.
   expect(w.lo[0]).toBeCloseTo(9.97, 6);
   expect(w.hi[0]).toBeCloseTo(11.03, 6);
-  expect(s.lo[0]).toBeCloseTo(10 - 0.03 - 0.5, 6);
-  expect(s.hi[0]).toBeCloseTo(11 + 0.03 + 0.5, 6);
+  expect(s.lo[0]).toBeCloseTo(10 - 0.03 - 0.4, 6);
+  expect(s.hi[0]).toBeCloseTo(11 + 0.03 + 0.4, 6);
   expect(s.lo[1]).toBeCloseTo(w.lo[1]!, 6);
   expect(s.hi[1]).toBeCloseTo(w.hi[1]!, 6);
   expect(s.hi[2]).toBeCloseTo(8.016 + 0.045, 6);
+});
+
+test("a described shutter width replaces the default", () => {
+  const s = bounds(build([win("w", 1, { shutters: true, shutter_w: 0.3 })]), 0);
+  expect(s.lo[0]).toBeCloseTo(10 - 0.03 - 0.3, 6);
+  expect(s.hi[0]).toBeCloseTo(11 + 0.03 + 0.3, 6);
 });
 
 test("a shutter never reaches over a neighbour window, a door or the home's edge", () => {

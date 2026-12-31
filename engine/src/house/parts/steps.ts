@@ -1,12 +1,13 @@
 // Steps: solid treads from the door's floor down to the ground, straight or turning, with an optional
 // platform at the door and railings. `stairLayout` is the whole geometry as numbers, so a test can ask where
 // a run ends. The stair stays off every door on its wall: one that would cover a door is dropped and listed.
+import { MAX_RISER_M } from "@opentown/contracts";
 import { placeOnWall, sideAxes } from "../frame";
 import { rgb } from "../materials";
 import { bar, box, type Color, type Local, localOf, railLine } from "./solid";
 import type { Builder } from "./types";
 
-export const MAX_RISER_M = 0.19;
+export { MAX_RISER_M };
 export const TREAD_M = 0.28;
 export const RAIL_M = 0.9;
 const STEP_TOL_M = 0.01;
