@@ -25,8 +25,9 @@ const HAZE_FULL_M = 1500;
 
 const WALLS = ["#d9cfc0", "#c9c2b5", "#cdb9a0", "#bfc6c9", "#d8d2c4", "#b9b1a3", "#cfc4c4", "#c4cbb8"];
 const ROOFS = ["#7b6a63", "#6d6f74", "#8a6b5a", "#5f6670", "#7d7b72", "#74605a"];
-const LEAVES = ["#587a47", "#4e7040", "#668553", "#4a6b46", "#5f7d4b"];
-const CONIFERS = ["#2f5a41", "#3a6347", "#2c5238"];
+// The same hues as the area's own far trees (`treeColor`) and a spread round them.
+const LEAVES = ["#5e803c", "#5d723b", "#5c8f3d", "#4c6a34", "#739744"];
+const CONIFERS = ["#2d583e", "#2a4b33", "#2f654b"];
 const WOOD = "#587048";
 const TRUNK = "#5b4a3a";
 const LAND = "#7c9a5a";
@@ -76,10 +77,10 @@ export function sectorSoup(
   const w = file.sectors[s]!;
   const [ae, an] = file.at;
   const lin = (hex: string) => new THREE.Color(hex).toArray() as [number, number, number];
-  const tone = (hex: string, d: number): [number, number, number] => {
+  const tone = (hex: string, d: number, base = 0.12): [number, number, number] => {
     const c = lin(hex);
-    // Softened by distance from the area's edge, and all the way to haze at the file's far end.
-    const k = Math.max(0.12 + 0.5 * smooth(0, HAZE_FULL_M, d), smooth(900, HAZE_FULL_M, d));
+    // Softened by distance from the area's edge (trees start with none, to match the area's own), and all the way to haze at the file's far end.
+    const k = Math.max(base + 0.5 * smooth(0, HAZE_FULL_M, d), smooth(900, HAZE_FULL_M, d));
     return [c[0] + (haze[0] - c[0]) * k, c[1] + (haze[1] - c[1]) * k, c[2] + (haze[2] - c[2]) * k];
   };
   const away = (x: number, y: number) => Math.max(0, Math.hypot(x / 10, y / 10) - file.radius_m);
@@ -237,6 +238,7 @@ export function sectorSoup(
     const col = tone(
       conifer ? CONIFERS[pick % CONIFERS.length]! : LEAVES[pick]!,
       away(w.trees[i]!, w.trees[i + 1]!),
+      0,
     );
     const p = (dx: number, dy: number, z: number): P3 => [x + dx, y + dy, g + z];
     const top = p(0, 0, h);
@@ -246,7 +248,7 @@ export function sectorSoup(
     // The trunk runs on up into the crown, so its open top is hidden inside it.
     const trunkTopM = h * (conifer ? 0.4 : 0.55);
     const t = Math.max(0.15, Math.min(0.5, r * 0.12));
-    const bark = tone(TRUNK, away(w.trees[i]!, w.trees[i + 1]!));
+    const bark = tone(TRUNK, away(w.trees[i]!, w.trees[i + 1]!), 0);
     const corners = [
       [t, t],
       [-t, t],
@@ -296,12 +298,24 @@ export function sectorSoup(
     const col = tone(WOOD, away(cx * 10, cy * 10));
     const dark: [number, number, number] = [col[0] * 0.86, col[1] * 0.86, col[2] * 0.86];
     const c = (sx: number, sy: number, h: number): P3 => [cx + sx * half, cy + sy * half, h];
-    quad(c(-1, -1, z), c(1, -1, z), c(1, 1, z), c(-1, 1, z), col);
+    // An uneven top: each corner is raised or lowered by a hash of its own place, so blocks that meet share the
+    // same fraction (their heights differ) and the canopy has no flat lid. Up to a fifth of the block's height either way.
+    const lift = (sx: number, sy: number) => {
+      const gx = w.wood[i]! + sx / 2;
+      const gy = w.wood[i + 1]! + sy / 2;
+      const hsh =
+        Math.imul((Math.round(gx * 2) * 73856093) ^ (Math.round(gy * 2) * 19349663), 2654435761) >>> 0;
+      return z + ((hsh & 1023) / 1023 - 0.5) * 0.4 * (z - g);
+    };
+    const top = (sx: number, sy: number) => c(sx, sy, lift(sx, sy));
+    const [a, b, d, e] = [top(-1, -1), top(1, -1), top(1, 1), top(-1, 1)];
+    quad(a, b, d, e, col);
     const m = sides[n]!;
-    if (m & 1) quad(c(1, 1, base), c(-1, 1, base), c(-1, 1, z), c(1, 1, z), dark);
-    if (m & 2) quad(c(1, -1, base), c(1, 1, base), c(1, 1, z), c(1, -1, z), dark);
-    if (m & 4) quad(c(-1, -1, base), c(1, -1, base), c(1, -1, z), c(-1, -1, z), dark);
-    if (m & 8) quad(c(-1, 1, base), c(-1, -1, base), c(-1, -1, z), c(-1, 1, z), dark);
+    const low = (p: P3): P3 => [p[0], p[1], base];
+    if (m & 1) quad(low(d), low(e), e, d, dark);
+    if (m & 2) quad(low(b), low(d), d, b, dark);
+    if (m & 4) quad(low(a), low(b), b, a, dark);
+    if (m & 8) quad(low(e), low(a), a, e, dark);
   }
 
   for (let i = 0; i < w.roads.length; i += 5) {

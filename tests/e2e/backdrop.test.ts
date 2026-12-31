@@ -5,10 +5,10 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Backdrop, type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
+import { BACKDROP_WOOD_CELL_M, Backdrop, type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
 import { type Browser, chromium } from "playwright-core";
 import { PNG } from "pngjs";
-import { WOOD_LAYER } from "../../core/src/publish/backdrop";
+import { backdropInput, buildBackdrop, WOOD_LAYER } from "../../core/src/publish/backdrop";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
@@ -17,6 +17,18 @@ import { isRoadGrey, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
+/** The far road: the street's line carried on east from where the recorded street ends, in local metres. */
+const FAR_ROAD_LINE: [number, number][] = [
+  [170, 4],
+  [400, 10],
+];
+const FAR_ROAD_WIDTH_M = 7.5;
+/** A second road, wholly more than the near zone (300 m) from the area, across the big wood, north of the houses (the last row of them ends 118 m from the street's line). */
+const OUTER_ROAD_LINE: [number, number][] = [
+  [640, 180],
+  [1000, 180],
+];
+const OUTER_ROAD_WIDTH_M = 9;
 const P = projector({ lon: 174.7805, lat: -41.2905, h_m: 0 });
 
 let db: TestDb;
@@ -102,7 +114,7 @@ beforeAll(async () => {
         properties: {
           tree_no: `FE-${side}-${k}`,
           habit: k % 3 === 0 ? "conifer" : "round",
-          height: 12,
+          height: 7.5,
           spread: 6,
         },
         geometry: { type: "Point", coordinates: ll(25 + k * 18, (4 / 170) * (25 + k * 18) + side * 10) },
@@ -119,10 +131,34 @@ beforeAll(async () => {
       [560, 220],
     ]),
   };
+  // The street carries on east past the area as a road of its own (7.5 m wide, going 230 m on, beyond the near zone),
+  // and a wood is laid over it where no house stands. The blocks keep off the road, so it stays open between them,
+  // with blocks on both sides in view of the edge camera.
+  const farRoad = {
+    type: "Feature",
+    properties: { seg: "FR-1", label: "ZZ FAR LANE", carriage_m: FAR_ROAD_WIDTH_M },
+    geometry: { type: "LineString", coordinates: FAR_ROAD_LINE.map(([e, n]) => ll(e, n)) },
+  };
+  const roadWood = {
+    type: "Feature",
+    properties: { cover_no: "WOOD-2", mean_h: 37 },
+    geometry: poly([
+      [170, -100],
+      [255, -100],
+      [255, 100],
+      [170, 100],
+    ]),
+  };
+  const outerRoad = {
+    type: "Feature",
+    properties: { seg: "FR-2", label: "ZZ OUTER LANE", carriage_m: OUTER_ROAD_WIDTH_M },
+    geometry: { type: "LineString", coordinates: OUTER_ROAD_LINE.map(([e, n]) => ll(e, n)) },
+  };
   const fc = (features: unknown[]) => JSON.stringify({ type: "FeatureCollection", features });
   writeFileSync(join(pack, "data/houses.geojson"), fc(houses));
   writeFileSync(join(pack, "data/trees.geojson"), fc(trees));
-  writeFileSync(join(pack, "data/cover.geojson"), fc([wood]));
+  writeFileSync(join(pack, "data/cover.geojson"), fc([wood, roadWood]));
+  writeFileSync(join(pack, "data/road.geojson"), fc([farRoad, outerRoad]));
   const source = (key: string) => ({
     key,
     connector: "geojson-file",
@@ -147,7 +183,7 @@ beforeAll(async () => {
           attribution_required: false,
         },
       ],
-      sources: [source("houses"), source("trees"), source("cover")],
+      sources: [source("houses"), source("trees"), source("cover"), source("road")],
       attributes: [
         { key: "tree.habit", type: "string", label: "Habit" },
         { key: "tree.height_m", type: "number", label: "Height" },
@@ -190,6 +226,21 @@ beforeAll(async () => {
           clip_to_town: false,
         },
         {
+          key: "far-road",
+          title: "Far road",
+          entity_kind: "road",
+          geometry: "line",
+          from: "road",
+          id: "seg",
+          fields: {
+            "road.name": { from: "label" },
+            "road.surface_width_m": { from: "carriage_m" },
+          },
+          method: "recorded",
+          render: { recipe: "ribbon" },
+          clip_to_town: false,
+        },
+        {
           key: WOOD_LAYER,
           title: "Tree cover",
           entity_kind: "tree_cover",
@@ -229,7 +280,9 @@ test("the release carries one background file for the area, with buildings, tree
   expect(file.sectors.some((s) => s.trees.length)).toBe(true);
   expect(file.sectors.some((s) => s.wood.length)).toBe(true);
   // No name, label or address is in it.
-  expect(JSON.stringify(file)).not.toMatch(/FAR-|FT-|FE-|WOOD-1|ORCHARD|KILN|testville/i);
+  expect(JSON.stringify(file)).not.toMatch(
+    /FAR-|FT-|FE-|WOOD-1|WOOD-2|FR-1|FR-2|FAR LANE|OUTER LANE|ORCHARD|KILN|testville/i,
+  );
 });
 
 test("the published streets layer keeps Orchard Way's whole recorded line, to its end", () => {
@@ -247,6 +300,80 @@ test("the published streets layer keeps Orchard Way's whole recorded line, to it
     });
   expect(ends).toContainEqual([174.7805, -41.2905]);
 });
+
+/** The wood blocks of a built file, as centres in local metres. */
+function woodBlocks(input: Parameters<typeof buildBackdrop>[0]): [number, number][] {
+  const { file } = buildBackdrop(input);
+  const g = BACKDROP_WOOD_CELL_M;
+  return file.sectors.flatMap((s) =>
+    Array.from(
+      { length: s.wood.length / 3 },
+      (_, k) => [file.at[0] + s.wood[3 * k]! * g, file.at[1] + s.wood[3 * k + 1]! * g] as [number, number],
+    ),
+  );
+}
+
+test("a road past the near zone is read from the database and keeps a wood block off it, without a picture", async () => {
+  const [town] = await db.sql<{ id: string; lon: number; lat: number }[]>`
+    SELECT id, origin_lon AS lon, origin_lat AS lat FROM towns LIMIT 1`;
+  const [area] = await db.sql<{ id: string }[]>`
+    SELECT id::text AS id FROM coverage_areas WHERE town_id = ${town!.id} AND published ORDER BY is_default DESC, slug LIMIT 1`;
+  const layers = await db.sql<{ key: string; entity_kind: string; render: { recipe?: string } | null }[]>`
+    SELECT key, entity_kind, render FROM layers
+    WHERE pack_version_id IN (SELECT active_version_id FROM town_packs WHERE town_id = ${town!.id} AND enabled)`;
+  const input = await backdropInput(
+    db.sql,
+    town!.id,
+    area!.id,
+    projector({ lon: town!.lon, lat: town!.lat, h_m: 0 }),
+    layers,
+    new Set(),
+    new Set(),
+  );
+  // The far road's end lies more than the near zone (300 m) from the area, yet it is read; so is the outer road,
+  // which lies wholly past it.
+  const nearEnd = input.roads.filter((r) => r.lines.some((ln) => ln.some((p) => p[0] > 395 && p[0] < 450)));
+  const outer = input.roads.filter(
+    (r) => r.lines.length > 0 && r.lines.every((ln) => ln.length > 0 && ln.every((p) => p[0] > 600)),
+  );
+  expect(nearEnd).toHaveLength(1);
+  expect(nearEnd[0]!.width_m).toBe(FAR_ROAD_WIDTH_M);
+  expect(outer).toHaveLength(1);
+  expect(outer[0]!.width_m).toBe(OUTER_ROAD_WIDTH_M);
+
+  const g = BACKDROP_WOOD_CELL_M / 2;
+  /** The block's square against a road's line: its middle is nearer than half a block plus half the road. */
+  const onRoad =
+    (line: [number, number][], width: number) =>
+    ([x, y]: [number, number]) => {
+      const [a, b] = line as [[number, number], [number, number]];
+      const t = Math.max(
+        0,
+        Math.min(
+          1,
+          ((x - a[0]) * (b[0] - a[0]) + (y - a[1]) * (b[1] - a[1])) /
+            ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2),
+        ),
+      );
+      const [px, py] = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+      return Math.abs(px - x) < g + width / 2 && Math.abs(py - y) < g + width / 2;
+    };
+  const onFar = onRoad(FAR_ROAD_LINE, FAR_ROAD_WIDTH_M);
+  const onOuter = onRoad(OUTER_ROAD_LINE, OUTER_ROAD_WIDTH_M);
+  const inWood = ([x, y]: [number, number]) => x > 170 && x < 255 && Math.abs(y) < 100;
+  const inBigWood = ([x]: [number, number]) => x > 650 && x < 990;
+
+  const withRoad = woodBlocks(input);
+  expect(withRoad.filter(inWood).some(([, y]) => y > 20)).toBe(true);
+  expect(withRoad.filter(inWood).some(([, y]) => y < -20)).toBe(true);
+  expect(withRoad.filter(onFar)).toEqual([]);
+  expect(withRoad.filter(onOuter)).toEqual([]);
+  // Without a road, the block that stood on it comes back (the outer one proves the read reaches past the near zone).
+  const without = (road: (typeof input.roads)[number]) =>
+    woodBlocks({ ...input, roads: input.roads.filter((r) => r !== road) });
+  expect(without(nearEnd[0]!).filter(inWood).filter(onFar).length).toBeGreaterThan(0);
+  expect(without(outer[0]!).filter(inBigWood).filter(onOuter).length).toBeGreaterThan(0);
+}, 120_000);
 
 async function render(light: "light" | "dark", at = { e: -150, n: 0 }, pitch_deg = 4): Promise<PNG> {
   const page = await browser.newPage({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 1 });
@@ -279,6 +406,7 @@ pictureTest("backdrop-street-dark.png", () => render("dark"));
 // Pitched 12 degrees up so the near road, whose grain the machines draw differently, is a thin band at the bottom
 // and the picture is mostly grass, trees and sky, while the trunks still meet the ground in view.
 pictureTest("backdrop-edge-trees.png", () => render("light", { e: -10, n: 0 }, 12));
+pictureTest("backdrop-edge-trees-dark.png", () => render("dark", { e: -10, n: 0 }, 12));
 
 // Along the middle line of the far road (the street running from the area's centre out to the far end), nothing but
 // the road shows: the lawn never cuts through it at any distance. Points are projected from the street's own

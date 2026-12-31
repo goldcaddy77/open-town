@@ -475,6 +475,15 @@ export function buildBackdrop(input: BackdropInput): BackdropResult {
     );
   }
 
+  // Things a wood block must never cover: roads (with half their width), buildings and the area's outline.
+  const blockers: Blocker[] = [];
+  for (const r of input.roads)
+    for (const line of r.lines)
+      for (let i = 0; i + 1 < line.length; i++)
+        blockers.push(blocker([line[i]!, line[i + 1]!], false, r.width_m / 2 + WOOD_CLEAR_M));
+  for (const b of input.buildings) if (b.ring.length >= 3) blockers.push(blocker(b.ring, true, WOOD_CLEAR_M));
+  for (const r of rings) blockers.push(blocker(r, true, 0));
+
   const woodCells = new Set<string>();
   for (const w of [...input.woods].sort((a, z) => (a.id < z.id ? -1 : 1))) {
     if (!usable(w.id)) continue;
@@ -492,6 +501,9 @@ export function buildBackdrop(input: BackdropInput): BackdropResult {
         if (!ringsOfWood.some((r) => inRing(p, r))) continue;
         const dist = away(p);
         if (dist === 0 || dist > BACKDROP_REACH_M) continue;
+        // Never on a road, a building or the area's outline, nor in the first stretch past the edge.
+        if (squareDist(p, g / 2, rings) < WOOD_EDGE_CLEAR_M) continue;
+        if (blockers.some((k) => touchesSquare(k, p, g / 2))) continue;
         // Two overlapping woods give one block a cell: the first by id.
         if (woodCells.has(`${gx},${gy}`)) continue;
         woodCells.add(`${gx},${gy}`);
@@ -674,6 +686,89 @@ export function buildBackdrop(input: BackdropInput): BackdropResult {
   };
 }
 
+/** No wood block stands closer than this to the area's edge. */
+export const WOOD_EDGE_CLEAR_M = 150;
+/** A wood block keeps this far from a road's side and a building's wall. */
+const WOOD_CLEAR_M = 2;
+
+interface Blocker {
+  pts: Pt[];
+  closed: boolean;
+  /** Metres the shape is thickened by. */
+  padM: number;
+  box: [number, number, number, number];
+}
+const blocker = (pts: Pt[], closed: boolean, padM: number): Blocker => ({
+  pts,
+  closed,
+  padM,
+  box: [
+    Math.min(...pts.map((p) => p[0])) - padM,
+    Math.min(...pts.map((p) => p[1])) - padM,
+    Math.max(...pts.map((p) => p[0])) + padM,
+    Math.max(...pts.map((p) => p[1])) + padM,
+  ],
+});
+
+/** Whether segment a-b crosses or lies in the axis-aligned square [x0,x1] x [y0,y1] (Liang-Barsky). */
+function segmentInBox(a: Pt, b: Pt, x0: number, y0: number, x1: number, y1: number): boolean {
+  let t0 = 0;
+  let t1 = 1;
+  const d = [b[0] - a[0], b[1] - a[1]];
+  const lim: [number, number][] = [
+    [-d[0]!, a[0] - x0],
+    [d[0]!, x1 - a[0]],
+    [-d[1]!, a[1] - y0],
+    [d[1]!, y1 - a[1]],
+  ];
+  for (const [p, q] of lim) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const t = q / p;
+      if (p < 0) t0 = Math.max(t0, t);
+      else t1 = Math.min(t1, t);
+      if (t0 > t1) return false;
+    }
+  }
+  return true;
+}
+
+/** Whether the shape, thickened by its padM, touches the square of half-side `half` round `c`. */
+function touchesSquare(k: Blocker, c: Pt, half: number): boolean {
+  const [x0, y0, x1, y1] = [c[0] - half, c[1] - half, c[0] + half, c[1] + half];
+  if (k.box[2] < x0 || k.box[0] > x1 || k.box[3] < y0 || k.box[1] > y1) return false;
+  const n = k.pts.length;
+  const grown = k.padM;
+  for (let i = 0; i < (k.closed ? n : n - 1); i++)
+    if (segmentInBox(k.pts[i]!, k.pts[(i + 1) % n]!, x0 - grown, y0 - grown, x1 + grown, y1 + grown))
+      return true;
+  // A square wholly inside a closed shape touches no edge of it.
+  return k.closed && inRing(c, k.pts);
+}
+
+/** Metres from the area to the nearest point of the square round `c`: 0 when they touch. */
+function squareDist(c: Pt, half: number, rings: readonly Pt[][]): number {
+  const [x0, y0, x1, y1] = [c[0] - half, c[1] - half, c[0] + half, c[1] + half];
+  const corners: Pt[] = [
+    [x0, y0],
+    [x1, y0],
+    [x1, y1],
+    [x0, y1],
+  ];
+  let best = distToArea(c, rings);
+  for (const p of corners) best = Math.min(best, distToArea(p, rings));
+  // An outline vertex inside the square, or an edge crossing it, is a touch.
+  for (const r of rings)
+    for (let i = 0; i < r.length; i++) {
+      if (segmentInBox(r[i]!, r[(i + 1) % r.length]!, x0, y0, x1, y1)) return 0;
+      // A vertex facing the middle of a side is nearer than any corner.
+      const v = r[i]!;
+      best = Math.min(best, Math.hypot(Math.max(0, x0 - v[0], v[0] - x1), Math.max(0, y0 - v[1], v[1] - y1)));
+    }
+  return best;
+}
+
 /** The parts of segment a-b that lie outside every ring, cut exactly where it crosses one. */
 function outsideOf(a: Pt, b: Pt, rings: readonly (readonly Pt[])[]): [Pt, Pt][] {
   const ts = [0, 1];
@@ -772,7 +867,8 @@ export async function backdropInput(
       : [];
   const buildings = await near(kinds("building"), BACKDROP_REACH_M);
   const trees = await near(kinds("tree"), BACKDROP_REACH_M);
-  const roads = await near(kinds("ribbon"), BACKDROP_NEAR_M);
+  // Roads out as far as woods stand (and a block more), so a wood block never covers one; only the near ones are drawn.
+  const roads = await near(kinds("ribbon"), BACKDROP_REACH_M + BACKDROP_WOOD_CELL_M);
   const woodKinds = [...new Set(layers.filter((l) => l.key === WOOD_LAYER).map((l) => l.entity_kind))];
   const woods = await near(woodKinds, BACKDROP_REACH_M);
   const everyone = [...buildings, ...trees, ...roads, ...woods].map((r) => r.id);
