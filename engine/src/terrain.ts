@@ -131,7 +131,13 @@ export class Terrain {
   }
 
   private build(l: Leaf, extra: SideNodes): Piece {
-    const m = this.ground.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, extra);
+    const m = this.ground.mesh(
+      l.min,
+      [l.min[0] + l.size, l.min[1] + l.size],
+      l.size / l.cells,
+      extra,
+      l.simplify ?? 0,
+    );
     return { grass: m.ground, concrete: [...m.floor, ...m.walls], paving: m.paving };
   }
 
@@ -146,6 +152,7 @@ export class Terrain {
       (m, s, d) =>
         !this.ground.touches(m, [m[0] + s, m[1] + s]) &&
         isFlat((a, b) => this.ground.landHeight(a, b), m, s, flatWithin(d)),
+      (m, s, tol) => this.ground.simplifiable(m, [m[0] + s, m[1] + s], tol),
     );
     const next = new Set<string>();
     // A piece beside a different neighbour holds other nodes on that side, so it is another mesh: the key says so.
