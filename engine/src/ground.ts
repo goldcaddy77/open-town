@@ -87,7 +87,77 @@ export function convexParts(outline: readonly Pt[]): Pt[][] {
   return parts.map((idx) => idx.map((k) => ring[k]!));
 }
 
-type PavingItem = Paving & { ring: Pt[]; parts: Pt[][]; lo: Pt; hi: Pt };
+type PavingItem = Paving & {
+  ring: Pt[];
+  lo: Pt;
+  hi: Pt;
+  /** Where it stands in `pavings` (lowest rank first). */
+  order: number;
+  /** Its convex parts by simplification (metres), made when first drawn at that level; `null` is "too small to draw". */
+  levels: Map<number, Pt[][] | null>;
+};
+
+/** A paving whose box is under this many times the simplification is a few pixels across: it joins the grass. */
+const DROP_BOX_FACTOR = 12;
+
+/**
+ * A closed ring with the corners dropped that move it less than `tol` from the line between the corners kept
+ * (Douglas-Peucker from the first corner and the corner farthest from it).
+ */
+export function simplifyRing(ring: readonly Pt[], tol: number): Pt[] {
+  if (tol <= 0 || ring.length <= 3) return [...ring];
+  let far = 0;
+  for (let i = 1; i < ring.length; i++)
+    if (
+      Math.hypot(ring[i]![0] - ring[0]![0], ring[i]![1] - ring[0]![1]) >
+      Math.hypot(ring[far]![0] - ring[0]![0], ring[far]![1] - ring[0]![1])
+    )
+      far = i;
+  const keep = new Set<number>([0, far]);
+  const run = (from: number, to: number) => {
+    // `from` and `to` are indices into the ring; `to` may wrap past the end.
+    const n = ring.length;
+    const [a, b] = [ring[from % n]!, ring[to % n]!];
+    let worst = -1;
+    let at = -1;
+    for (let k = from + 1; k < to; k++) {
+      const d = segDistance(ring[k % n]!, a, b);
+      if (d > worst) [worst, at] = [d, k];
+    }
+    if (worst > tol) {
+      keep.add(at % n);
+      run(from, at);
+      run(at, to);
+    }
+  };
+  run(0, far);
+  run(far, ring.length);
+  return ring.filter((_, i) => keep.has(i));
+}
+
+/** Whether a closed ring is simple (does not cross or touch itself): no two sides that are not neighbours meet. */
+export function isSimpleRing(ring: readonly Pt[]): boolean {
+  const n = ring.length;
+  const side = (o: Pt, a: Pt, b: Pt) => Math.sign(cross(o, a, b));
+  for (let i = 0; i < n; i++) {
+    const [a, b] = [ring[i]!, ring[(i + 1) % n]!];
+    for (let j = i + 2; j < n; j++) {
+      if (i === 0 && j === n - 1) continue;
+      const [c, d] = [ring[j]!, ring[(j + 1) % n]!];
+      const [s1, s2, s3, s4] = [side(a, b, c), side(a, b, d), side(c, d, a), side(c, d, b)];
+      if (s1 === 0 && s2 === 0) {
+        // On one line: they meet only where their spans overlap.
+        const k = Math.abs(b[0] - a[0]) >= Math.abs(b[1] - a[1]) ? 0 : 1;
+        if (
+          Math.max(Math.min(a[k], b[k]), Math.min(c[k], d[k])) <=
+          Math.min(Math.max(a[k], b[k]), Math.max(c[k], d[k]))
+        )
+          return false;
+      } else if (s1 * s2 <= 0 && s3 * s4 <= 0) return false;
+    }
+  }
+  return true;
+}
 
 /** The paving of a point: its tag and the material it is drawn in. */
 export interface PavingHit {
@@ -398,9 +468,7 @@ export class Ground {
     for (const { p } of ranked) {
       const ring = ringCcw(p.polygon);
       if (ring.length < 3 || polygonArea(ring) < 1e-6) continue;
-      // Convex parts, so each can cut a convex triangle of ground cleanly.
-      const parts = convexParts(ring);
-      const item = { ...p, ring, parts, ...boxOf(ring) };
+      const item: PavingItem = { ...p, ring, order: this.pavings.length, levels: new Map(), ...boxOf(ring) };
       this.pavings.push(item);
       this.pavingIndex.add(item, item.lo, item.hi);
     }
@@ -408,11 +476,35 @@ export class Ground {
 
   /** The paving over a point, the winning one where outlines overlap, or null. */
   pavingAt(e: number, n: number): PavingHit | null {
+    // The lowest rank wins, as in `mesh`: the bucket's list is not in that order when a wide outline is kept apart.
+    let win: PavingItem | null = null;
     for (const p of this.pavingIndex.at(e, n)) {
+      if (win && win.order < p.order) continue;
       if (e < p.lo[0] || e > p.hi[0] || n < p.lo[1] || n > p.hi[1]) continue;
-      if (insideSimple(p.ring, e, n)) return { tag: p.tag, group: p.group };
+      if (insideSimple(p.ring, e, n)) win = p;
     }
-    return null;
+    return win ? { tag: win.tag, group: win.group } : null;
+  }
+
+  /**
+   * The convex parts of a paving drawn at a simplification (metres; 0 is the whole outline), or null when it is only a few
+   * pixels across and joins the grass. Kept by level, so each outline is simplified and cut up once a level.
+   */
+  private partsAt(p: PavingItem, simplify: number): Pt[][] | null {
+    const seen = p.levels.get(simplify);
+    if (seen !== undefined) return seen;
+    let parts: Pt[][] | null;
+    if (simplify > 0 && Math.max(p.hi[0] - p.lo[0], p.hi[1] - p.lo[1]) < DROP_BOX_FACTOR * simplify)
+      parts = null;
+    else {
+      const ring = simplify > 0 ? simplifyRing(p.ring, simplify) : p.ring;
+      // A simplified outline that crosses itself cannot be cut up: the whole outline is drawn.
+      if (simplify > 0 && ring.length < p.ring.length && !isSimpleRing(ring)) parts = this.partsAt(p, 0);
+      // Convex parts, so each can cut a convex triangle of ground cleanly.
+      else parts = ring.length >= 3 && polygonArea(ring) >= 1e-6 ? convexParts(ring) : null;
+    }
+    p.levels.set(simplify, parts);
+    return parts;
   }
 
   /** The scan itself: no cut, no way, no lot. */
@@ -507,6 +599,18 @@ export class Ground {
       this.lotIndex.within(min, max).some(hit) ||
       this.waterIndex.within(min, max).some(hit)
     );
+  }
+
+  /**
+   * Whether a paving reaching a square can look different when simplified by `tol` metres: a curved or notched outline, or
+   * one small enough to be left to the grass at that level. Straight, large outlines draw the same at every level, so a piece with only those
+   * need not be rebuilt as the walker moves.
+   */
+  simplifiable(min: Pt, max: Pt, tol: number): boolean {
+    return this.pavingIndex.within(min, max).some((p) => {
+      if (p.hi[0] < min[0] || p.lo[0] > max[0] || p.hi[1] < min[1] || p.lo[1] > max[1]) return false;
+      return p.ring.length > 4 || Math.max(p.hi[0] - p.lo[0], p.hi[1] - p.lo[1]) < DROP_BOX_FACTOR * tol;
+    });
   }
 
   /** The outlines the ground is left open under (every way's strip) that reach a square. */
@@ -652,8 +756,11 @@ export class Ground {
    * with an edge on that side is split at them, so both pieces of a seam hold the same vertices, each at the true
    * base height. A point a cut adds on such a side takes the height on the straight line between the two side
    * nodes round it, for the ground, the wall tops and the floor alike. With none the mesh is the plain grid.
+   *
+   * `simplify` (metres, 0 near the walker) is how far a paving's outline may move: corners that move it less are dropped, and
+   * a paving a few pixels across is left to the grass. Grass and paving are cut by the same simplified line.
    */
-  mesh(min: Pt, max: Pt, cell: number, shared: SharedSides = {}): GroundMesh {
+  mesh(min: Pt, max: Pt, cell: number, shared: SharedSides = {}, simplify = 0): GroundMesh {
     const ground: number[] = [];
     const floor: number[] = [];
     const walls: number[] = [];
@@ -784,6 +891,7 @@ export class Ground {
           pieces = pieces.flatMap((t) => subtractConvex(t, hole).outside);
         pieces = this.layPaving(
           pavingsInRect.filter((p) => !(e1 < p.lo[0] || e0 > p.hi[0] || n1 < p.lo[1] || n0 > p.hi[1])),
+          simplify,
           pieces,
           (group, poly) => emit((paving[group] ??= []), poly, top),
         );
@@ -857,6 +965,7 @@ export class Ground {
    */
   private layPaving(
     pavings: readonly PavingItem[],
+    simplify: number,
     pieces: Pt[][],
     lay: (group: number, poly: Pt[]) => void,
   ): Pt[][] {
@@ -888,7 +997,7 @@ export class Ground {
     };
     for (const t of pieces) put(t);
     for (const p of pavings)
-      for (const part of p.parts) {
+      for (const part of this.partsAt(p, simplify) ?? []) {
         const box = boxOf(part);
         const near = new Set<number>();
         for (const k of cellsOf(box.lo, box.hi)) for (const id of grid.get(k) ?? []) near.add(id);

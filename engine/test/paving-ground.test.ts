@@ -7,13 +7,14 @@ import { expect, test } from "bun:test";
 import { type ChunkFeature, projector } from "@opentown/contracts";
 import type * as THREE from "three";
 import { insideSimple, ringCcw } from "../src/driveway";
-import { Ground, type Paving, type Pt } from "../src/ground";
+import { Ground, isSimpleRing, type Paving, type Pt, segDistance, simplifyRing } from "../src/ground";
 import { PAVING_RANK, pavingsOf, SURFACE_LIFT_M, surface, surfaceTriangles } from "../src/recipes/surface";
 import { entranceMeshes } from "../src/recipes/entrances";
 import { ribbon, roadWays } from "../src/recipes/ribbon";
 import type { RecipeContext } from "../src/recipes/types";
 import { healSeams } from "../src/seams";
-import { flatWithin, isFlat, type Leaf, selectLeaves, sharedNodes } from "../src/terrain-lod";
+import { flatWithin, isFlat, type Leaf, selectLeaves, sharedNodes, simplifyWithin } from "../src/terrain-lod";
+import { Terrain } from "../src/terrain";
 import { openEdges, type Tri } from "./open-edges";
 
 const frame = projector({ lon: 12, lat: 48, h_m: 0 });
@@ -117,7 +118,13 @@ function drawn(g: Ground, min: Pt, max: Pt, walker: Pt): Drawn {
   const grass: number[] = [];
   const paving: number[] = [];
   leaves.forEach((l, i) => {
-    const m = g.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, shared[i]!);
+    const m = g.mesh(
+      l.min,
+      [l.min[0] + l.size, l.min[1] + l.size],
+      l.size / l.cells,
+      shared[i]!,
+      l.simplify ?? 0,
+    );
     for (const v of m.ground) grass.push(v);
     for (const v of m.paving[0] ?? []) paving.push(v);
   });
@@ -386,13 +393,20 @@ test("the block repeated to about 1,500 outlines stays under 45,000 triangles of
       walker,
       (m, s, d) =>
         !g.touches(m, [m[0] + s, m[1] + s]) && isFlat((a, b) => g.landHeight(a, b), m, s, flatWithin(d)),
+      (m, s, tol) => g.simplifiable(m, [m[0] + s, m[1] + s], tol),
     );
     const shared = sharedNodes(leaves);
     let sum = 0;
     leaves.forEach((l, i) => {
-      const key = `${l.min},${l.size},${l.cells},${JSON.stringify(shared[i])}`;
+      const key = `${l.min},${l.size},${l.cells},${l.simplify},${JSON.stringify(shared[i])}`;
       if (!memo.has(key)) {
-        const m = g.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, shared[i]!);
+        const m = g.mesh(
+          l.min,
+          [l.min[0] + l.size, l.min[1] + l.size],
+          l.size / l.cells,
+          shared[i]!,
+          l.simplify ?? 0,
+        );
         memo.set(key, (m.ground.length + (m.paving[0]?.length ?? 0)) / 9);
       }
       sum += memo.get(key)!;
@@ -400,6 +414,188 @@ test("the block repeated to about 1,500 outlines stays under 45,000 triangles of
     worst = Math.max(worst, sum);
   }
   expect(worst).toBeLessThan(45_000);
+});
+
+/** A tiny deterministic hash in [-1, 1]. */
+const jitter = (a: number, b: number) => {
+  const x = Math.sin(a * 91.7 + b * 17.3) * 24634.6345;
+  return 2 * (x - Math.floor(x)) - 1;
+};
+
+/** A walk 1.2 m wide, 8 m long, along a gently curving line of `points` points a side, its corners jittered by the scan's few centimetres. */
+function winding(e: number, n: number, points: number, id: number): Pt[] {
+  const left: Pt[] = [];
+  const right: Pt[] = [];
+  for (let k = 0; k < points; k++) {
+    const t = k / (points - 1);
+    const c: Pt = [e + 8 * t, n + 0.5 * Math.sin(t * Math.PI + id)];
+    const [dx, dy] = [8, 0.5 * Math.PI * Math.cos(t * Math.PI + id)];
+    const len = Math.hypot(dx, dy);
+    const [nx, ny] = [(-dy / len) * 0.6, (dx / len) * 0.6];
+    const j = (s: number): Pt => [0.02 * jitter(id * 100 + k, s), 0.02 * jitter(id * 100 + k, s + 1)];
+    left.push([c[0] + nx + j(1)[0], c[1] + ny + j(1)[1]]);
+    right.push([c[0] - nx + j(3)[0], c[1] - ny + j(3)[1]]);
+  }
+  return [...right, ...left.reverse()];
+}
+
+/** A block as real as the town's: 1,450 curved outlines of 20 to 60 corners each, on noisy ground. */
+function curvedBlock(): Outline[] {
+  const out: Outline[] = [];
+  for (let a = 0; a < 50; a++)
+    for (let b = 0; b < 29; b++) {
+      const id = a * 29 + b;
+      const points = 10 + (id % 21);
+      out.push({ ring: winding(a * 26, b * 13, points, id), kind: id % 3 === 0 ? "driveway" : "walk" });
+    }
+  return out;
+}
+
+test("1,450 curved outlines of 20 to 60 corners on noisy ground stay under 45,000 triangles of grass and paving from three views", () => {
+  const all = curvedBlock();
+  expect(all.length).toBeGreaterThanOrEqual(1400);
+  expect(Math.min(...all.map((o) => o.ring.length))).toBeGreaterThanOrEqual(20);
+  expect(Math.max(...all.map((o) => o.ring.length))).toBeLessThanOrEqual(60);
+  const g = new Ground({ base: steepLand, pavings: paved(all, steepLand) });
+  const min: Pt = [-32, -32];
+  const max: Pt = [1300, 400];
+  const memo = new Map<string, number>();
+  let worst = 0;
+  for (const walker of [
+    [20, 20],
+    [400, 150],
+    [1280, 380],
+  ] as Pt[]) {
+    const leaves = selectLeaves(
+      min,
+      max,
+      walker,
+      (m, s, d) =>
+        !g.touches(m, [m[0] + s, m[1] + s]) && isFlat((a, b) => g.landHeight(a, b), m, s, flatWithin(d)),
+      (m, s, tol) => g.simplifiable(m, [m[0] + s, m[1] + s], tol),
+    );
+    const shared = sharedNodes(leaves);
+    let sum = 0;
+    leaves.forEach((l, i) => {
+      const key = `${l.min},${l.size},${l.cells},${l.simplify},${JSON.stringify(shared[i])}`;
+      if (!memo.has(key)) {
+        const m = g.mesh(
+          l.min,
+          [l.min[0] + l.size, l.min[1] + l.size],
+          l.size / l.cells,
+          shared[i]!,
+          l.simplify ?? 0,
+        );
+        memo.set(key, (m.ground.length + (m.paving[0]?.length ?? 0)) / 9);
+      }
+      sum += memo.get(key)!;
+    });
+    worst = Math.max(worst, sum);
+  }
+  expect(worst).toBeLessThan(45_000);
+});
+
+test("simplifying an outline drops corners within the allowance, keeps the rest, and leaves a small paving to the grass far away", () => {
+  const ring = winding(0, 0, 30, 7);
+  const simple = simplifyRing(ring, 0.1);
+  expect(simple.length).toBeLessThan(ring.length);
+  // Every corner dropped lies within the allowance of the line kept.
+  for (const p of ring)
+    expect(
+      Math.min(...simple.map((a, i) => segDistance(p, a, simple[(i + 1) % simple.length]!))),
+    ).toBeLessThanOrEqual(0.1 + 1e-9);
+  expect(simplifyRing(ring, 0)).toEqual(ring);
+  expect(simplifyWithin(8)).toBe(0);
+  expect(simplifyWithin(512)).toBeGreaterThan(simplifyWithin(64));
+  const g = new Ground({
+    base: steepLand,
+    pavings: [{ polygon: rect(10, 10, 0.5, 0.5), rank: 0, group: 0, tag: 1 }],
+  });
+  expect(g.mesh([8, 8], [16, 16], 8, {}, 0).paving[0]?.length).toBeGreaterThan(0);
+  expect(g.mesh([8, 8], [16, 16], 8, {}, 0.4).paving[0]).toBeUndefined();
+  // An outline is the same one a tap names, however it is drawn.
+  expect(g.pavingAt(10.2, 10.2)?.tag).toBe(1);
+});
+
+test("an outline whose simplification would cross itself is drawn whole, so no paving lands on the grass of a notch", () => {
+  const ring: Pt[] = [
+    [0, 0],
+    [5, -0.6],
+    [10, 0],
+    [10, 4],
+    [5.2, 4],
+    [5.2, -0.3],
+    [4.8, -0.3],
+    [4.8, 4],
+    [0, 4],
+  ];
+  expect(isSimpleRing(ring)).toBe(true);
+  expect(isSimpleRing(simplifyRing(ring, 0.8))).toBe(false);
+  const g = new Ground({ pavings: [{ polygon: ring, rank: 0, group: 0, tag: 1 }] });
+  const tris = g.mesh([-2, -2], [12, 6], 16, {}, 0.8).paving[0] ?? [];
+  const covers = (e: number, n: number) => {
+    let hits = 0;
+    for (let k = 0; k < tris.length; k += 9) {
+      const v = (i: number): Pt => [tris[k + 3 * i]!, -tris[k + 3 * i + 2]!];
+      const [a, b, c] = [v(0), v(1), v(2)];
+      const s = (p: Pt, q: Pt) => (q[0] - p[0]) * (n - p[1]) - (q[1] - p[1]) * (e - p[0]);
+      const [x, y, z] = [s(a, b), s(b, c), s(c, a)];
+      if ((x >= 0 && y >= 0 && z >= 0) || (x <= 0 && y <= 0 && z <= 0)) hits++;
+    }
+    return hits;
+  };
+  // (5, 3) is the grass of the notch; (2, 2) is paving.
+  expect(covers(5, 3)).toBe(0);
+  expect(covers(2, 2)).toBeGreaterThan(0);
+});
+
+test("walking the terrain builds each piece at one level, whatever paving it holds", () => {
+  const g = new Ground({
+    base: steepLand,
+    pavings: [
+      { polygon: rect(140, 10, 1, 9), rank: 1, group: 0, tag: 1 },
+      { polygon: rect(300, 0, 0.5, 0.5), rank: 0, group: 0, tag: 2 },
+      { polygon: winding(60, 0, 12, 3), rank: 0, group: 0, tag: 3 },
+    ],
+  });
+  const levels = new Map<string, Set<number>>();
+  const mesh = g.mesh.bind(g);
+  g.mesh = (min, max, step, extra, simplify = 0) => {
+    const k = `${min},${max[0] - min[0]}`;
+    levels.set(k, (levels.get(k) ?? new Set()).add(simplify));
+    return mesh(min, max, step, extra, simplify);
+  };
+  const mat = {} as THREE.Material;
+  const terrain = new Terrain(
+    { add: () => {} } as unknown as THREE.Scene,
+    g,
+    [-512, -512],
+    [512, 512],
+    mat,
+    mat,
+    [],
+    null,
+    [],
+  );
+  for (let e = -44; e <= 100; e += 4) terrain.update(e, 0);
+  // A piece of one side is one level for as long as it is drawn: walking rebuilds nothing for the outline alone.
+  expect([...levels.values()].every((v) => v.size === 1)).toBe(true);
+  // Straight pavings of 9 m and under stay whole in the pieces that hold them; the far one is level 0 near and simplified far.
+  expect([...levels.values()].some((v) => [...v].some((x) => x > 0))).toBe(true);
+  // A straight paving that the leaf's level does not drop or simplify is not flagged.
+  expect(g.simplifiable([128, 0], [192, 64], simplifyWithin(64))).toBe(false);
+  expect(g.simplifiable([0, 0], [8, 16], 0.2)).toBe(false);
+  expect(g.simplifiable([296, 0], [304, 8], 0.04)).toBe(false);
+  expect(g.simplifiable([296, 0], [304, 8], 0.05)).toBe(true);
+  expect(g.simplifiable([56, -4], [72, 4], 0.05)).toBe(true);
+  expect(g.simplifiable([100, 100], [116, 116], 1)).toBe(false);
+});
+
+test("pavingAt names the lowest rank where a wide outline and a narrow one overlap", () => {
+  const wide: Paving = { polygon: rect(-4000, 0, 8000, 6), rank: 2, group: 0, tag: 20 };
+  const drive: Paving = { polygon: rect(0, 0, 3, 3), rank: 0, group: 0, tag: 10 };
+  expect(new Ground({ pavings: [wide, drive] }).pavingAt(1, 1)?.tag).toBe(10);
+  expect(new Ground({ pavings: [drive, wide] }).pavingAt(1, 1)?.tag).toBe(10);
 });
 
 test("one rebuild near a street of 40 outlines clips each outline once against the few pieces beside it, and looks up few heights", () => {

@@ -9,6 +9,8 @@ export interface Leaf {
   size: number;
   /** Cells along a side. */
   cells: number;
+  /** How far a paving's outline may move in this piece, metres (0 near the walker): see `simplifyWithin` (by the piece's side). Zero for a piece no simplifying changes. */
+  simplify?: number;
 }
 
 /** The smallest piece: 8 m across, drawn in 2 m cells. */
@@ -30,6 +32,26 @@ const COARSE_M = 90;
 
 /** How far a piece may stray from a plane and still be flat, at a distance from the walker, metres. */
 export const flatWithin = (dist: number) => FLAT_M + FLAT_GROWTH * Math.max(0, dist - NEAR_M);
+
+/** One pixel on a phone: the metres across it per metre of distance (a 60 degree view over 800 pixels). */
+const PIXEL_PER_M = 0.0014;
+/** How many times its nearest distance a piece typically reaches: the parent was split, so a piece lies up to about this far. */
+const FAR_REACH = 2;
+/** The smallest simplification, metres; each level is twice the last, so pieces share levels and their meshes are kept. */
+const SIMPLIFY_MIN_M = 0.05;
+
+/**
+ * How far an outline may move in a piece of this side, metres: about one pixel on a phone at the distance a piece of that
+ * side typically lies (`FAR_REACH` times the nearest it can be: a piece is not split once it is within `SPLIT` of its side), in steps. It depends on the side alone, so a piece keeps
+ * its level for as long as it is drawn and walking never rebuilds it for the outline. Nothing for a piece too small to
+ * reach one step, and none within `NEAR_M`, so up close the outline is the whole one.
+ */
+export function simplifyWithin(size: number): number {
+  if (size / SPLIT <= NEAR_M) return 0;
+  const px = ((PIXEL_PER_M * size) / SPLIT) * FAR_REACH;
+  if (px < SIMPLIFY_MIN_M) return 0;
+  return SIMPLIFY_MIN_M * 2 ** Math.floor(Math.log2(px / SIMPLIFY_MIN_M));
+}
 
 const near = (a: Pt, min: Pt, size: number) =>
   Math.hypot(
@@ -65,6 +87,8 @@ export function selectLeaves(
   max: Pt,
   at: Pt,
   flat: (min: Pt, size: number, dist: number) => boolean = () => false,
+  /** Whether simplifying an outline can change a piece at that level (it holds a curved or small paving). Default: always. */
+  changes: (min: Pt, size: number, simplify: number) => boolean = () => true,
 ): Leaf[] {
   let root = LEAF_MIN_M;
   while (root < Math.max(max[0] - min[0], max[1] - min[1])) root *= 2;
@@ -91,7 +115,11 @@ export function selectLeaves(
         : dist > COARSE_M
           ? 2
           : CELLS;
-    out.push({ min: m, size, cells });
+    // Only a piece with an outline that simplifying changes carries a level: any other is the same mesh at every
+    // distance, so walking does not rebuild it for the outline alone.
+    const tol = dist <= NEAR_M ? 0 : simplifyWithin(size);
+    const simplify = tol > 0 && changes(m, size, tol) ? tol : 0;
+    out.push({ min: m, size, cells, simplify });
   };
   walk(min, root);
   return out;
@@ -192,4 +220,4 @@ export const leafTriangles = (l: Leaf, extra?: SideNodes) =>
 
 /** A name for a piece and its extra nodes: the same piece beside a different neighbour is a different mesh. */
 export const leafKey = (l: Leaf, extra: SideNodes) =>
-  `${l.min[0]},${l.min[1]},${l.size},${l.cells}|${(["s", "e", "n", "w"] as const).map((k) => extra[k]?.map((v) => v.toFixed(6)).join(",") ?? "-").join("|")}`;
+  `${l.min[0]},${l.min[1]},${l.size},${l.cells},${l.simplify ?? 0}|${(["s", "e", "n", "w"] as const).map((k) => extra[k]?.map((v) => v.toFixed(6)).join(",") ?? "-").join("|")}`;
