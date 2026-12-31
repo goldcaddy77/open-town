@@ -211,9 +211,9 @@ test("glass carries no stucco tile", () => {
   expect(windowFaces).toBeGreaterThan(0);
 });
 
-test("two houses draw as many meshes as twenty", () => {
-  const count = (n: number) => {
-    const built = build(Array.from({ length: n }, (_, i) => feature(`h${i}`, "clapboard", 90, i * 20)));
+test("two houses in one 50 m cell draw as many meshes as twenty, and a cell far away adds its own", () => {
+  const count = (n: number, gap = 1) => {
+    const built = build(Array.from({ length: n }, (_, i) => feature(`h${i}`, "clapboard", 90, i * gap)));
     let meshes = 0;
     built.object.traverse((o) => {
       if (o instanceof THREE.Mesh) meshes++;
@@ -221,6 +221,7 @@ test("two houses draw as many meshes as twenty", () => {
     return meshes;
   };
   expect(count(20)).toBe(count(2));
+  expect(count(2, 500)).toBeGreaterThan(count(2));
 });
 
 test("a carded wood house takes the tile of the town's siding word, unless something seen outranks it", () => {

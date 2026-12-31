@@ -51,6 +51,8 @@ export interface HouseInput {
   roof?: { form: RoofFormName; ridge_bearing_deg: number | null } | undefined;
   /** Detail: 0 every part (the default), 1 flat opening cards and box porches, 2 no parts (the shell and roof alone). */
   level?: Level;
+  /** A phone: window frames and sills are one flat face each (a desktop raises them so they cast a shadow). */
+  lowPower?: boolean;
 }
 
 /** The builder for a part at a detail level, or none when that level leaves the part out. */
@@ -298,6 +300,7 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
       overhang_m: roof.pitched ? (drawnRoof?.overhang_m ?? 0) : 0,
       finishes: resolveFinishes(finishes.get(home) ?? [], input.colors),
       mesh,
+      lowPower: input.lowPower ?? false,
       issue: (code, message) => issues.push({ code, home, id: part.id, message }),
     };
     build(part, ctx);

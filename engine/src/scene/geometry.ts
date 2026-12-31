@@ -71,6 +71,7 @@ export function buildSceneHouse(
   house: House,
   b: HouseBox,
   level: Level = 0,
+  lowPower = false,
 ): { built: HouseBuilt; solid: ReturnType<typeof houseShell> } | null {
   const ring: [number, number][] = [
     [0, 0],
@@ -107,6 +108,7 @@ export function buildSceneHouse(
     top_m: top,
     roof: solid.roof,
     level,
+    lowPower,
   });
   return built ? { built, solid } : null;
 }
@@ -128,9 +130,10 @@ export function sceneMesh(
   b: HouseBox,
   placed: Placed = { at: [0, 0], yaw_deg: 0 },
   level: Level = 0,
+  lowPower = false,
 ): SceneMesh {
   const notDrawn = undrawnKinds(house);
-  const made = buildSceneHouse(house, b, level);
+  const made = buildSceneHouse(house, b, level, lowPower);
   if (!made) return { groups: [], notDrawn, issues: house.issues.length };
   const { built, solid } = made;
   const a = (placed.yaw_deg * Math.PI) / 180;
@@ -187,11 +190,23 @@ export function sceneMesh(
 }
 
 /** The triangles of a house grouped by the part kind that made them (`wall` and `roof` are the shell). */
-export function houseGroups(house: House, b: HouseBox, placed?: Placed, level: Level = 0): Group[] {
-  return sceneMesh(house, b, placed, level).groups;
+export function houseGroups(
+  house: House,
+  b: HouseBox,
+  placed?: Placed,
+  level: Level = 0,
+  lowPower = false,
+): Group[] {
+  return sceneMesh(house, b, placed, level, lowPower).groups;
 }
 
 /** Every triangle of a house, three corners each, placed in the scene and rounded to a millimetre. */
-export function houseTriangles(house: House, b: HouseBox, placed?: Placed, level: Level = 0): Vec3[] {
-  return houseGroups(house, b, placed, level).flatMap((g) => g.tris);
+export function houseTriangles(
+  house: House,
+  b: HouseBox,
+  placed?: Placed,
+  level: Level = 0,
+  lowPower = false,
+): Vec3[] {
+  return houseGroups(house, b, placed, level, lowPower).flatMap((g) => g.tris);
 }

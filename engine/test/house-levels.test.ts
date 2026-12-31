@@ -4,7 +4,7 @@ import type { House } from "@opentown/contracts";
 import * as THREE from "three";
 import { buildHouse } from "../src/house/build";
 import type { V2 } from "../src/house/frame";
-import { HouseLevels } from "../src/recipes/house-levels";
+import { HouseLevels, type LevelledHouse } from "../src/recipes/house-levels";
 
 const RING: V2[] = [
   [0, 0],
@@ -38,6 +38,7 @@ const house = {
   ],
   issues: [],
 } as unknown as House;
+const frames = { a: { u0_m: 0, width_m: 12, first_floor_m: 0.5 } };
 const at = (level: 0 | 1 | 2) =>
   buildHouse({
     ring: RING,
@@ -88,3 +89,57 @@ test("picking answers for the house at the level drawn", () => {
   expect(one!.part!(0)?.id).toBe("w1");
   expect(one!.owner(99)).toBe(-1);
 });
+
+/** The triangles of every shadow-casting mesh that a shadow camera's frustum reaches (the others are skipped by the renderer). */
+function shadowTriangles(root: THREE.Object3D, cam: THREE.OrthographicCamera): number {
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(
+    new THREE.Matrix4().multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse),
+  );
+  let n = 0;
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.visible || !m.castShadow) return;
+    if (m.frustumCulled && !frustum.intersectsObject(m)) return;
+    n += m.geometry.drawRange.count / 3;
+  });
+  return n;
+}
+
+test("a house 500 m outside the near shadow box is not drawn into its map, and both are drawn in the picture", () => {
+  const shifted = (dx: number): LevelledHouse => {
+    const ring = RING.map(([x, z]) => [x + dx, z] as V2);
+    const b = [0, 1, 2].map(
+      (l) => buildHouse({ ring, bearing_deg: 0, house, frames, wall_height_m: 5, level: l as 0 | 1 | 2 })!,
+    ) as LevelledHouse["built"];
+    return {
+      owner: dx,
+      built: b,
+      parts: b.map((x) =>
+        x.drawn.map(() => ({ id: "w1", title: "window", how: "", estimated: false })),
+      ) as never,
+    };
+  };
+  // The inside house is second in the list: the far one must not take its place in any buffer.
+  const l = new HouseLevels([shifted(500), shifted(0)], new THREE.MeshBasicMaterial(), false);
+  l.partition(null);
+  const alone = new HouseLevels([shifted(0)], new THREE.MeshBasicMaterial(), false);
+  alone.partition(null);
+  const mine = shadowTriangles(alone, nearBox(6));
+  expect(mine).toBeGreaterThan(0);
+  // The picture: both houses are drawn.
+  expect(drawn(l).reduce((a, b) => a + b, 0)).toBe(2 * mine);
+  // The shadow pass: only the house inside the 24 m box.
+  expect(shadowTriangles(l, nearBox(6))).toBe(mine);
+  // And the one 500 m east gets its own box, the other house then being outside.
+  expect(shadowTriangles(l, nearBox(506))).toBe(mine);
+});
+
+/** A 24 m box looking straight down, centred 6 m east of the house's own corner. */
+function nearBox(x: number) {
+  const cam = new THREE.OrthographicCamera(-12, 12, 12, -12, 1, 100);
+  cam.position.set(x, 50, 4);
+  cam.lookAt(x, 0, 4);
+  cam.updateMatrixWorld();
+  return cam;
+}

@@ -20,6 +20,7 @@ import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { eraTile } from "../render/tile-era";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
+import { cellKey } from "../scene/detail";
 import type { Level } from "../scene/level";
 import {
   shellColours,
@@ -229,8 +230,8 @@ export const building = defineRecipe({
         const eaveM = (eave ?? top) - base;
         const foundation = ctx.settings["estimate.foundation_m"];
         const clay = unstatedClay(p, ctx.hash(p._id));
-        const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0, clay);
-        const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1, clay);
+        const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0, clay, ctx.lowPower);
+        const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1, clay, ctx.lowPower);
         // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
         const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
         if (built && near && far) {
@@ -319,10 +320,34 @@ export const building = defineRecipe({
       versions[i * 2 + 1] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.roof) };
     });
     /** The tile triangles by pattern, in metres: positions, vertex colours and the feature each belongs to. */
-    const tileGroups = new Map<TilePattern, { pos: number[]; col: number[]; owners: number[] }>();
-    const addTiles = (pattern: TilePattern, pos: Float32Array, col: Float32Array, who: number) => {
-      let g = tileGroups.get(pattern);
-      if (!g) tileGroups.set(pattern, (g = { pos: [], col: [], owners: [] }));
+    const tileGroups = new Map<
+      string,
+      { pattern: TilePattern; pos: number[]; col: number[]; owners: number[] }
+    >();
+    /** The 50 m cell of each shell input row, from the middle of its triangles: a cell is one mesh with its own bounds. */
+    const cellOfRow = new Map<number, string>();
+    for (const [row, r] of rows) {
+      let x = 0;
+      let z = 0;
+      for (let t = r.start; t < r.end; t++) {
+        x += v[t * TRIANGLE_FLOATS]!;
+        z += v[t * TRIANGLE_FLOATS + 2]!;
+      }
+      const k = Math.max(1, r.end - r.start);
+      cellOfRow.set(row, cellKey((x / k) * FOOT_M, (z / k) * FOOT_M));
+    }
+    /** The cell of each triangle of the merged shell mesh. */
+    const triCell: string[] = [];
+    const addTiles = (
+      pattern: TilePattern,
+      pos: Float32Array,
+      col: Float32Array,
+      who: number,
+      cell: string,
+    ) => {
+      const key = `${pattern}|${cell}`;
+      let g = tileGroups.get(key);
+      if (!g) tileGroups.set(key, (g = { pattern, pos: [], col: [], owners: [] }));
       for (const x of pos) g.pos.push(x);
       for (const x of col) g.col.push(x);
       for (let k = 0; k < pos.length; k += 9) g.owners.push(who);
@@ -356,6 +381,7 @@ export const building = defineRecipe({
         tris.layer[n] = surfaceLayer(look.kind, look.variant, surface);
         tris.wall[n] = i * 2;
         owner.push(owners[row]!);
+        triCell.push(cellOfRow.get(row)!);
         n++;
         drawn++;
       }
@@ -363,7 +389,13 @@ export const building = defineRecipe({
       if (roofPos.length) {
         // Roofs take the sun's light alone, as in the scene book.
         const pos = new Float32Array(roofPos);
-        addTiles("asphalt_shingle", pos, shellColours(pos, rgb(look.roof), -Infinity, null), owners[row]!);
+        addTiles(
+          "asphalt_shingle",
+          pos,
+          shellColours(pos, rgb(look.roof), -Infinity, null),
+          owners[row]!,
+          cellOfRow.get(row)!,
+        );
         drawn += pos.length / 9;
       }
       if (wallPos.length && look.pattern) {
@@ -374,7 +406,13 @@ export const building = defineRecipe({
           floor + 0.4,
           ...(eave === null ? [] : [eave - 0.6]),
         ]);
-        addTiles(look.pattern, wall, shellColours(wall, rgb(look.wall), floor, eave), owners[row]!);
+        addTiles(
+          look.pattern,
+          wall,
+          shellColours(wall, rgb(look.wall), floor, eave),
+          owners[row]!,
+          cellOfRow.get(row)!,
+        );
         drawn += wall.length / 9;
       }
       shellOf.set(row, drawn);
@@ -387,9 +425,6 @@ export const building = defineRecipe({
     group.scale.setScalar(FOOT_M);
     const pickables: Built["pickables"] = [];
     if (count) {
-      const built = buildChunk(tris, [0, 0, 0], pool);
-      const g = chunkGeometry(built.opaque);
-      g.computeVertexNormals();
       const timeData = packVersions(versions);
       const { time, color } = createTimeTextures(timeData);
       const atlas = facadeTextures(
@@ -398,23 +433,50 @@ export const building = defineRecipe({
           | undefined,
       );
       const textures = { time, color, facades: atlas.facades, shared: sharedUniforms };
-      const mesh = new THREE.Mesh(g, chunkMaterial(textures));
-      mesh.customDepthMaterial = chunkDepthMaterial({
-        time,
-        seq: sharedUniforms.seq,
-        era: sharedUniforms.era,
+      const material = chunkMaterial(textures);
+      const depth = chunkDepthMaterial({ time, seq: sharedUniforms.seq, era: sharedUniforms.era });
+      // One mesh per 50 m cell, each with its own bounds, so a shadow camera skips the cells outside its box.
+      const cellTris = new Map<string, number[]>();
+      triCell.forEach((c, t) => {
+        cellTris.set(c, [...(cellTris.get(c) ?? []), t]);
       });
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      mesh.name = "building-chunk";
-      group.add(mesh);
-      // The merged mesh keeps triangles in input order, so a face index is a triangle index.
-      pickables.push({ mesh, owner: (face) => owner[face] ?? -1 });
+      for (const pick of cellTris.values()) {
+        const part = {
+          position: new Float32Array(pick.length * 9),
+          uv: new Float32Array(pick.length * 6),
+          version: new Uint32Array(pick.length),
+          layer: new Uint32Array(pick.length),
+          wall: new Uint32Array(pick.length),
+          glass: new Uint8Array(pick.length),
+          shade: new Float32Array(pick.length * 3),
+        };
+        pick.forEach((t, i) => {
+          part.position.set(tris.position.subarray(t * 9, t * 9 + 9), i * 9);
+          part.uv.set(tris.uv.subarray(t * 6, t * 6 + 6), i * 6);
+          part.version[i] = tris.version[t]!;
+          part.layer[i] = tris.layer[t]!;
+          part.wall[i] = tris.wall[t]!;
+          part.glass[i] = tris.glass[t]!;
+          part.shade.set(tris.shade.subarray(t * 3, t * 3 + 3), i * 3);
+        });
+        const built = buildChunk(part, [0, 0, 0], pool);
+        const g = chunkGeometry(built.opaque);
+        g.computeVertexNormals();
+        g.computeBoundingSphere();
+        const mesh = new THREE.Mesh(g, material);
+        mesh.customDepthMaterial = depth;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        mesh.name = "building-chunk";
+        group.add(mesh);
+        // The cell's mesh keeps its triangles in input order, so a face index is a place in `pick`.
+        pickables.push({ mesh, owner: (face) => owner[pick[face]!] ?? -1 });
+      }
     }
     // One mesh per tile pattern drawn, in metres beside the scaled group: draw calls follow the patterns, not the houses.
     const tileRoot = new THREE.Group();
     tileRoot.name = "building-tiles";
-    for (const [pattern, g] of tileGroups) {
+    for (const { pattern, ...g } of tileGroups.values()) {
       const pos = new Float32Array(g.pos);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -425,6 +487,7 @@ export const building = defineRecipe({
         geo,
         eraTile(surfaceMaterial(ctx.lowPower, pattern, false), pattern === "asphalt_shingle"),
       );
+      geo.computeBoundingSphere();
       mesh.name = `building-tiles-${pattern}`;
       mesh.userData.pattern = pattern;
       mesh.castShadow = true;
@@ -523,6 +586,7 @@ function houseOf(
   foundation_m: unknown,
   level: Level,
   clay: string | null,
+  lowPower: boolean,
 ): HouseBuilt | null {
   const p = f.properties;
   if (p.house === undefined || p.house === null) return null;
@@ -555,6 +619,7 @@ function houseOf(
     ),
     foundation_m: typeof foundation_m === "number" ? foundation_m : 0.6,
     level,
+    lowPower,
   });
 }
 

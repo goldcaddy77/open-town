@@ -6,7 +6,7 @@ import type { SceneHouse } from "./snapshot";
 /** Where each level starts, metres from the eye: L0 under 60, L1 from 60 to 150, L2 beyond. */
 export const LEVEL_FROM_M = [60, 150] as const;
 export const HYSTERESIS_M = 10;
-/** Merged meshes are cut into square cells this wide, metres. */
+/** Merged meshes are cut into square cells this wide, metres, so a camera (the sun's shadow box too) skips the cells it cannot see. */
 export const CELL_M = 50;
 
 /**
@@ -22,6 +22,11 @@ export function levelAt(distance_m: number, current: Level | null = null): Level
     if (distance_m >= up) level = (i + 1) as Level;
   }
   return level;
+}
+
+/** The square cell a point (metres east and south) falls in, as a key: what is merged into one mesh shares it. */
+export function cellKey(x: number, z: number): string {
+  return `${Math.floor(x / CELL_M)},${Math.floor(z / CELL_M)}`;
 }
 
 /** Every row of the budget table, phone then desktop where the table has both. */
@@ -56,17 +61,21 @@ export interface SceneCounts {
   levels: Level[];
 }
 
-/** Counts a scene whose homes are each seen from `levelOf` at the level that distance gives. */
-export function countScene(houses: readonly SceneHouse[], levelOf: (h: SceneHouse) => Level): SceneCounts {
+/** Counts a scene whose homes are each seen from `levelOf` at the level that distance gives; `lowPower` is a phone's build. */
+export function countScene(
+  houses: readonly SceneHouse[],
+  levelOf: (h: SceneHouse) => Level,
+  lowPower = false,
+): SceneCounts {
   const cells = new Set<string>();
   const homes: number[] = [];
   const levels: Level[] = [];
   for (const h of houses) {
     const level = levelOf(h);
     levels.push(level);
-    const groups = houseGroups(h.house, h.box, h.placed, level);
+    const groups = houseGroups(h.house, h.box, h.placed, level, lowPower);
     homes.push(groups.reduce((n, g) => n + g.tris.length / 3, 0));
-    const cell = `${Math.floor(h.placed.at[0] / CELL_M)},${Math.floor(h.placed.at[1] / CELL_M)}`;
+    const cell = cellKey(h.placed.at[0], h.placed.at[1]);
     for (const g of groups) if (g.tris.length) cells.add(`${cell}:${g.kind}`);
   }
   const triangles = homes.reduce((a, b) => a + b, 0);
