@@ -347,3 +347,27 @@ export function planIntervals(rows: LegacyRow[], order: string[]): IntervalPlan 
   }
   return plan;
 }
+
+// ---------------------------------------------------------------------------------------------
+// What a folded run keeps
+// ---------------------------------------------------------------------------------------------
+
+/** The date, source and note one duplicate row carried; `as_of` is `YYYY-MM-DD`. */
+export interface FactStamp {
+  as_of: string | null;
+  source_id: string | null;
+  note: string | null;
+}
+
+/**
+ * What the one row standing for a run of duplicates carries. `members` are the run's rows, oldest version
+ * first. The date is the newest any of them held; the source and the note are those of the latest version that
+ * held one (a later row with no date still wins them), so a row folded away never takes its date, source or note with it. Pure.
+ */
+export function foldedStamp(members: readonly FactStamp[]): FactStamp {
+  const last = <K extends "source_id" | "note">(k: K) =>
+    [...members].reverse().find((m) => m[k] !== null)?.[k] ?? null;
+  let as_of: string | null = null;
+  for (const m of members) if (m.as_of !== null && (as_of === null || m.as_of > as_of)) as_of = m.as_of;
+  return { as_of, source_id: last("source_id"), note: last("note") };
+}

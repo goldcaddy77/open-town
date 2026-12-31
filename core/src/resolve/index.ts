@@ -191,6 +191,7 @@ async function closeEstimates(
   versionId: string,
   changed: { entity_id: string; key: string }[],
   seq: () => Promise<string>,
+  replacedIds: string[] = [],
 ): Promise<Set<string>> {
   const closed = new Set<string>();
   if (!changed.length) return closed;
@@ -206,13 +207,36 @@ async function closeEstimates(
       WHERE c.asserted_seq IS NOT NULL AND ${claimOpen(sql, "c")}`;
     if (!open.length) continue;
     const at = await seq();
-    for (const r of open) closed.add(estimateId(r.entity_id, r.key));
+    for (const r of open) {
+      closed.add(estimateId(r.entity_id, r.key));
+      replacedIds.push(r.id);
+    }
     await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
       SELECT id, ${at}::bigint, 'estimate changed', ${versionId}::uuid FROM unnest(${open.map((r) => r.id)}::uuid[]) AS t(id)
       ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
         pack_version_id = EXCLUDED.pack_version_id`;
   }
   return closed;
+}
+
+/**
+ * Deletes the estimates a run replaced, once the resolved rows no longer name them. A guess that something
+ * still points at (a pin) stays, closed. The cleanup switch is on for this transaction only, and only a
+ * claim of the estimates pack passes the append-only guard (see 0003_estimate_cleanup.sql).
+ */
+export async function dropReplacedEstimates(tx: Sql, ids: readonly string[]): Promise<number> {
+  if (!ids.length) return 0;
+  await tx`SELECT set_config('opentown.estimate_cleanup', 'on', true)`;
+  let dropped = 0;
+  for (let i = 0; i < ids.length; i += 5000) {
+    const gone = await tx`DELETE FROM claims c WHERE c.id = ANY(${ids.slice(i, i + 5000)}::uuid[])
+      AND NOT EXISTS (SELECT 1 FROM resolved r WHERE r.claim_id = c.id)
+      AND NOT EXISTS (SELECT 1 FROM resolution_pins x WHERE x.claim_id = c.id)
+      RETURNING c.id`;
+    dropped += gone.length;
+  }
+  await tx`SELECT set_config('opentown.estimate_cleanup', 'off', true)`;
+  return dropped;
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
@@ -697,6 +721,8 @@ export async function resolveTown(
   await resolveGeometry(sql, townId, run!.id);
   await placeOnRoads(sql, townId, versions, settings, pins, byEntry, log);
 
+  // The estimates this run replaced: a replaced guess is not a fact, so it is not kept as history.
+  const replacedEstimateIds: string[] = [];
   // Seeders: derived values, then estimates, each only when their fingerprint is new.
   const fp = createHash("sha256").update(code).update(inputs).digest("hex");
   // A seeder version and its claims are written together: a crash between them would leave a
@@ -810,7 +836,7 @@ export async function resolveTown(
           title: "estimates",
           packVersionId: estimates.id,
         });
-        const closed = await closeEstimates(tx, townId, estimates.id, write, at);
+        const closed = await closeEstimates(tx, townId, estimates.id, write, at, replacedEstimateIds);
         // An estimate came from what its entity's other claims say: those are its parents.
         // The homes of a building come from the address points inside it as much as from its own claims.
         const inside = new Map<string, string[]>();
@@ -881,6 +907,7 @@ export async function resolveTown(
           ${b.map((r) => r.w.confidence)}::text[], ${b.map((r) => r.w.source_key)}::text[],
           ${b.map((r) => ("entries" in r.w ? JSON.stringify(r.w.entries) : null))}::text[]) AS t(e, k, c, v, m, cf, s, en)`;
     }
+    await dropReplacedEstimates(tx as unknown as Sql, replacedEstimateIds);
   });
   const flagged = await currencyCheck(sql, townId);
   await cardPhotoCheck(sql, townId, log);

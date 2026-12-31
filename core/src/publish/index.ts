@@ -29,7 +29,7 @@ import {
 import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
 import { round7 } from "../compose/published";
 import type { Sql } from "../db";
-import { claimOpen, envHighWaterSeq, geometryOpen } from "../db/intervals";
+import { allocateSeq, claimOpen, envHighWaterSeq, geometryOpen } from "../db/intervals";
 import { isStreetThing } from "../estimators/road-place";
 import type { Tri } from "../estimators/wires";
 import {
@@ -1073,10 +1073,15 @@ export async function publishTown(
   }));
   // The highest world event number this release carries: the floor every later allocation stays above,
   // taken also from OPENTOWN_HIGH_WATER_SEQ when the database was restored from an older backup.
+  // The release's own beat in the story takes its number now, so the pyramid lists it and the mark covers it.
+  const releaseEventSeq = await allocateSeq(sql);
+  const releaseEventAt = new Date();
   const [{ hw }] = (await sql`SELECT GREATEST(
       (SELECT max(seq) FROM world_events WHERE town_id = ${townId}),
       (SELECT max(high_water_seq) FROM releases),
-      ${envHighWaterSeq()}::bigint, 0)::text AS hw`) as unknown as [{ hw: string }];
+      ${envHighWaterSeq()}::bigint, ${releaseEventSeq}::bigint, 0)::text AS hw`) as unknown as [
+    { hw: string },
+  ];
   const pyramid = await compileTown({
     sql,
     townId,
@@ -1089,6 +1094,14 @@ export async function publishTown(
     originH,
     policy,
     hw: Number(hw),
+    pendingEvent: {
+      seq: Number(releaseEventSeq),
+      kind: "era_upgrade",
+      title: `release ${seq}`,
+      occurred_at: releaseEventAt.toISOString(),
+      era_level: 1,
+      era_extras: null,
+    },
     startAt: areas.find((a) => a.default)?.start_camera.position
       ? ([
           areas.find((a) => a.default)!.start_camera.position.e,
@@ -1167,6 +1180,9 @@ export async function publishTown(
     await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
     await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status, high_water_seq)
       VALUES (${releaseId}, ${townId}, ${seq}, ${run.id}, ${RELEASE_SCHEMA}, ${ref.sha256}, ${ref.url}, 'live', ${hw}::bigint)`;
+    // Every release is its own beat in the town's story, as the backfill writes for the ones before it.
+    await tx`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, release_id, order_hint, era_level)
+      VALUES (${releaseEventSeq}::bigint, ${townId}, ${releaseEventAt}, 'era_upgrade', ${`release ${seq}`}, ${releaseId}, 1, 1)`;
     await recordArtifactEntities(tx as unknown as Sql, townId, blobs, hw);
     for (const v of versions)
       await tx`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${releaseId}, ${v.id}, ${v.precedence})`;
@@ -1327,6 +1343,8 @@ async function compileTown(a: {
   originH: number;
   policy: Awaited<ReturnType<typeof loadPrivacyPolicy>>;
   hw: number;
+  /** The release's own event, not yet stored: listed with the others so the manifest carries it. */
+  pendingEvent: WorldEventRow;
   forbidden: Set<string>;
   startAt: [number, number] | null;
   put: (
@@ -1525,6 +1543,8 @@ async function compileTown(a: {
       era_extras: e.era_extras ?? null,
     }),
   );
+  events.push(a.pendingEvent);
+  events.sort((x, y) => x.seq - y.seq);
 
   const ids = numericIds([...features.map((f) => f.id), ...past.keys(), ...lineage.map((l) => l.to)]);
   const blobs = compilePyramid({

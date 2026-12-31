@@ -15,6 +15,9 @@
 //   opentown backfill-intervals [--dry-run] [--remap-source OLD=NEW]... [--vacuum-full]
 //                                             collapse duplicate claim, outline and link rows into intervals and
 //                                             backfill the world events; back the database up first
+//   opentown restore-dates --from BACKUP_URL [--dry-run] [--remap-source OLD=NEW]...
+//                                             put the dates, sources and notes the backfill folded away back on the
+//                                             surviving rows, read from a backup taken before it
 //   opentown revoke NAME@VERSION --reason R   withdraw a pack version (then resolve and publish)
 //   opentown retract --town ID --claim ID... --reason R   close claims at a new world event; the past keeps them
 //   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)
@@ -39,6 +42,7 @@ import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { listThings } from "./publish/corrections";
 import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
+import { restoreDates } from "./restore-dates";
 import { storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
 
@@ -229,6 +233,29 @@ async function main(argv: string[]) {
       console.log(JSON.stringify(r, null, 2));
       return;
     }
+    case "restore-dates": {
+      const from = arg(all, "--from");
+      if (!from) throw new Error("usage: opentown restore-dates --from BACKUP_URL [--dry-run]");
+      const sql = connect(databaseUrl());
+      const backup = connect(from);
+      try {
+        console.log(
+          JSON.stringify(
+            await restoreDates(sql, backup, {
+              remap: parseRemaps(args_(all, "--remap-source")),
+              dryRun: all.includes("--dry-run"),
+              log,
+            }),
+            null,
+            2,
+          ),
+        );
+      } finally {
+        await backup.end();
+        await sql.end();
+      }
+      return;
+    }
     case "revoke": {
       const [name, version] = (sub ?? "").split("@");
       const reason = arg(rest, "--reason");
@@ -333,7 +360,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | sync | resolve | flagged | publish | things | clean-estimates | backfill-intervals | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | sync | resolve | flagged | publish | things | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
