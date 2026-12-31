@@ -18,6 +18,8 @@ import {
 interface Piece {
   grass: number[];
   concrete: number[];
+  /** The paving, by material group. */
+  paving: Record<number, number[]>;
 }
 
 /** Pieces kept after they leave sight, so walking back needs no rebuild. */
@@ -29,47 +31,66 @@ export class Terrain {
   private at: Pt | null = null;
   private readonly grassMesh: THREE.Mesh;
   private readonly concreteMesh: THREE.Mesh;
+  /** One mesh per paving material, made when the first piece with it is drawn. */
+  private readonly pavingMeshes = new Map<number, THREE.Mesh>();
 
   /**
    * `pickable` is kept equal to the meshes now drawn. `grass` and `concrete` are the materials of the ground
    * and of cut floors and walls; `uv` is set on the ground's own pieces.
    */
   constructor(
-    scene: THREE.Scene,
+    private readonly scene: THREE.Scene,
     private readonly ground: Ground,
     private readonly min: Pt,
     private readonly max: Pt,
     private readonly grass: THREE.Material,
     private readonly concrete: THREE.Material,
+    private readonly pavingMaterials: readonly THREE.Material[],
     private readonly uv: ((e: number, n: number) => [number, number]) | null,
     private readonly pickable: THREE.Mesh[],
   ) {
-    // Coarse pieces cut the corner of a hill by a few centimetres: paving a centimetre above the true ground wins anyway.
+    // Coarse pieces cut the corner of a hill by a few centimetres: a road's strip a few centimetres above the land wins anyway.
     grass.polygonOffset = true;
     grass.polygonOffsetFactor = 1;
     grass.polygonOffsetUnits = 1;
     this.grassMesh = new THREE.Mesh(new THREE.BufferGeometry(), grass);
     this.concreteMesh = new THREE.Mesh(new THREE.BufferGeometry(), concrete);
-    for (const m of [this.grassMesh, this.concreteMesh]) {
-      m.receiveShadow = true;
-      m.visible = false;
-      // The whole town is one mesh, so its box is the town's: culling it by the walker's view would gain nothing.
-      m.frustumCulled = false;
-      scene.add(m);
-    }
+    for (const m of [this.grassMesh, this.concreteMesh]) this.place(m);
+  }
+
+  private place(m: THREE.Mesh): void {
+    m.receiveShadow = true;
+    m.visible = false;
+    // The whole town is one mesh, so its box is the town's: culling it by the walker's view would gain nothing.
+    m.frustumCulled = false;
+    this.scene.add(m);
+  }
+
+  /** Whether a mesh is one of the paving's. */
+  isPaving(m: THREE.Object3D): boolean {
+    return [...this.pavingMeshes.values()].includes(m as THREE.Mesh);
   }
 
   /** The pieces now drawn, joined into one mesh a material: the ground is a single draw call, not one per piece. */
   private join(keys: Iterable<string>): void {
     const joined: number[] = [];
     const concrete: number[] = [];
+    const joinedPaving = new Map<number, number[]>();
     for (const k of keys) {
       const p = this.pieces.get(k)!;
       for (const v of p.grass) joined.push(v);
       for (const v of p.concrete) concrete.push(v);
+      for (const [g, list] of Object.entries(p.paving)) {
+        const into = joinedPaving.get(Number(g)) ?? [];
+        for (const v of list) into.push(v);
+        joinedPaving.set(Number(g), into);
+      }
     }
     // Where a vertex of one piece lies on an edge of another (a road's opening cuts across pieces), both hold it.
-    const grass = healSeams(joined);
+    // Paving holds the vertices the grass beside it holds, and the grass those of the paving: no hairline between them.
+    const witness: number[] = [];
+    for (const list of joinedPaving.values()) for (const v of list) witness.push(v);
+    const grass = healSeams(joined, witness);
     const uv: number[] = [];
     if (this.uv) for (let k = 0; k < grass.length; k += 3) uv.push(...this.uv(grass[k]!, -grass[k + 2]!));
     const geometry = (pos: number[], uvs: number[] | null) => {
@@ -86,13 +107,32 @@ export class Terrain {
     };
     set(this.grassMesh, grass, this.uv ? uv : null);
     set(this.concreteMesh, concrete, null);
+    // A paving holds the points of the grass and of every other paving beside it, not the grass's alone.
+    const neighbours = joined.concat(witness);
+    for (const [g, list] of joinedPaving) {
+      let m = this.pavingMeshes.get(g);
+      if (!m) {
+        m = new THREE.Mesh(new THREE.BufferGeometry(), this.pavingMaterials[g] ?? this.concrete);
+        this.pavingMeshes.set(g, m);
+        this.place(m);
+      }
+      set(m, healSeams(list, neighbours), null);
+    }
+    // A material no piece in sight uses now draws nothing.
+    for (const [g, m] of this.pavingMeshes)
+      if (!joinedPaving.has(g)) {
+        m.geometry.dispose();
+        m.geometry = new THREE.BufferGeometry();
+        m.visible = false;
+      }
     this.pickable.length = 0;
-    for (const m of [this.grassMesh, this.concreteMesh]) if (m.visible) this.pickable.push(m);
+    for (const m of [this.grassMesh, this.concreteMesh, ...this.pavingMeshes.values()])
+      if (m.visible) this.pickable.push(m);
   }
 
   private build(l: Leaf, extra: SideNodes): Piece {
     const m = this.ground.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, extra);
-    return { grass: m.ground, concrete: [...m.floor, ...m.walls] };
+    return { grass: m.ground, concrete: [...m.floor, ...m.walls], paving: m.paving };
   }
 
   /** Chooses the pieces for a walker at `(e, n)`; true when the set changed and a frame must be drawn. */

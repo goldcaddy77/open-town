@@ -35,7 +35,12 @@ let browser: Browser;
 const views: Record<string, string> = {};
 // Walk mode ignores a start height under render=1, so a view that stands higher is lifted after the page opens:
 // [height above the ground in metres, pitch in degrees, down negative].
-const lifts: Record<string, [number, number]> = { street: [5, -2], bank: [4, -8], drop: [3.2, -7] };
+const lifts: Record<string, [number, number]> = {
+  street: [5, -2],
+  bank: [4, -8],
+  drop: [3.2, -7],
+  paving: [2.5, -14],
+};
 
 const cameraAt = (e: number, n: number, yaw: number, pitch = 4) =>
   JSON.stringify({
@@ -85,6 +90,26 @@ function writeBlockPack(dir: string) {
   writeFileSync(
     join(dir, "data/drives.geojson"),
     geojson([drive("D1", -41.5, -38.5), drive("D2", -36, -33)]),
+  );
+  // A walk that bends 3 m sideways on its way up the slope from the lane's north sidewalk, 1.2 m wide, beside the drives.
+  const bend: [number, number][] = [];
+  for (let k = 0; k <= 6; k++) bend.push([-30 + 3 * Math.sin((k / 6) * Math.PI), -76 + (k * 16) / 6]);
+  // Like the drives, the walk's first points lie on the road's north edge, so it runs through the sidewalk
+  // and meets the roadway with no strip of grass between.
+  const side = (dir: 1 | -1) =>
+    bend.map(([e, n], k): [number, number] => [e + dir * 0.6, k === 0 ? south(e + dir * 0.6) : n]);
+  writeFileSync(
+    join(dir, "data/walks.geojson"),
+    geojson([
+      {
+        type: "Feature",
+        properties: { walk_no: "W1" },
+        geometry: {
+          type: "Polygon",
+          coordinates: [[...side(-1), ...side(1).reverse(), side(-1)[0]!].map(([e, n]) => lonLat(e, n))],
+        },
+      },
+    ]),
   );
   const [bw, bs, be, bn] = [-300, -100, 300, 420];
   writeFileSync(
@@ -184,6 +209,14 @@ function writeBlockPack(dir: string) {
           attribution: "Testville Council",
         },
         {
+          key: "walks",
+          connector: "geojson-file",
+          path: "data/walks.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+        {
           key: "lanes",
           connector: "geojson-file",
           path: "data/lanes.geojson",
@@ -215,6 +248,17 @@ function writeBlockPack(dir: string) {
           fields: {},
           method: "recorded",
           render: { recipe: "surface", color: "#6b6a66" },
+        },
+        {
+          key: "walks",
+          title: "Walks",
+          entity_kind: "walk",
+          geometry: "polygon",
+          from: "walks",
+          id: "walk_no",
+          fields: {},
+          method: "recorded",
+          render: { recipe: "surface", color: "#a39f96" },
         },
         {
           key: "lanes",
@@ -332,6 +376,8 @@ beforeAll(async () => {
   // The eye is lifted after load (see lifts): the bank there falls 1.4 m, so at walking height the south sidewalk and
   // the road crown would hide the far curb. About 1.2 m above the crown it sees over them.
   views.drop = cameraAt(-37, -94.5, 0, -7);
+  // The two drives and the bent walk beside them, from the grass north of them looking down the slope at them.
+  views.paving = cameraAt(-34, -52, 185, -10);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -382,7 +428,7 @@ test("the release carries the pond whole, the crowned lane, the bridge and the f
   expect((e1 - e0) * (n1 - n0)).toBeGreaterThanOrEqual(150_000);
 }, 60_000);
 
-for (const view of ["street", "house", "pond", "shore", "bank", "drop"]) {
+for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving"]) {
   for (const light of ["light", "dark"] as const)
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
       const { page, errors } = await open(view, light);
@@ -405,6 +451,7 @@ for (const [name, view] of [
   ["pond-from-shore", "shore"],
   ["road-on-bank", "bank"],
   ["curb-drop", "drop"],
+  ["paving-on-slope", "paving"],
 ] as const)
   for (const light of ["light", "dark"] as const)
     pictureTest(`${name}-${light}.png`, () => render(light, view));

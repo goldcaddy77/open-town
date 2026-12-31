@@ -30,6 +30,8 @@ export interface RecipeContext {
   modelStands?: ReadonlyMap<string, number>;
   /** Driveway outlines in local metres: a road's curb drops where one crosses it. */
   driveways?: readonly (readonly (readonly [number, number])[])[];
+  /** The ground draws flat paving itself (it is part of the land, split along each outline): `surface` draws only water. */
+  groundPaves?: boolean;
   /** Finished house models by feature id: each is drawn instead of its building's estimated shape. */
   models?: ReadonlyMap<string, LoadedModel>;
 }

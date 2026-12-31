@@ -1,6 +1,6 @@
 // The ground: one height function, lowered by local cuts. See docs/ground.md.
 // Pure geometry, no three.js: the viewer turns the arrays into meshes.
-import { ringCcw, triangulate } from "./driveway";
+import { insideSimple, ringCcw, triangulate } from "./driveway";
 import { Buckets } from "./spatial";
 import type { Way } from "./way";
 
@@ -37,6 +37,64 @@ export const WATER_SINK_M = 0.05;
 /** The ground beside a pond is blended back to the scan over this distance, metres. */
 export const WATER_BLEND_M = 1.5;
 
+/**
+ * Paving that is part of the ground: a driveway, walk or patio laid on land. The ground's own triangles are split along
+ * its outline, the part inside is drawn as paving and the part outside as grass, both from the same points, so neither
+ * can lie above the other at any distance.
+ */
+export interface Paving {
+  /** The outline, metres east/north, either winding. It may bend (a curved walk). */
+  polygon: readonly Pt[];
+  /** Which paving wins where outlines overlap: the lower rank (driveway 0, walk 1, patio 2), then the earlier one. */
+  rank: number;
+  /** Which material draws it (an index the caller chooses). */
+  group: number;
+  /** What the caller calls it: `pavingAt` gives it back, so a tap names the paving. */
+  tag: number;
+}
+
+/**
+ * An outline as few convex parts as a greedy merge finds: its triangles, joined along a shared edge while the two make a
+ * convex polygon. Fewer parts cut the ground into fewer pieces.
+ */
+export function convexParts(outline: readonly Pt[]): Pt[][] {
+  const ring = ringCcw(outline);
+  const parts: number[][] = triangulate(ring).map((t) => [...t]);
+  const convex = (idx: readonly number[]) =>
+    idx.every(
+      (_, k) =>
+        cross(ring[idx[k]!]!, ring[idx[(k + 1) % idx.length]!]!, ring[idx[(k + 2) % idx.length]!]!) >= -1e-9,
+    );
+  for (let merged = true; merged; ) {
+    merged = false;
+    for (let i = 0; i < parts.length && !merged; i++)
+      for (let j = i + 1; j < parts.length && !merged; j++) {
+        const [p, q] = [parts[i]!, parts[j]!];
+        for (let pi = 0; pi < p.length && !merged; pi++) {
+          const [a, b] = [p[pi]!, p[(pi + 1) % p.length]!];
+          const qi = q.findIndex((v, k) => v === b && q[(k + 1) % q.length] === a);
+          if (qi < 0) continue;
+          const rot = (list: number[], from: number) => list.map((_, k) => list[(from + k) % list.length]!);
+          // P from b round to a, then Q's own vertices between a and b.
+          const joined = [...rot(p, pi + 1), ...rot(q, qi + 2).slice(0, q.length - 2)];
+          if (!convex(joined)) continue;
+          parts[i] = joined;
+          parts.splice(j, 1);
+          merged = true;
+        }
+      }
+  }
+  return parts.map((idx) => idx.map((k) => ring[k]!));
+}
+
+type PavingItem = Paving & { ring: Pt[]; parts: Pt[][]; lo: Pt; hi: Pt };
+
+/** The paving of a point: its tag and the material it is drawn in. */
+export interface PavingHit {
+  tag: number;
+  group: number;
+}
+
 export interface Cut {
   /** Convex outline, metres east/north, either winding. */
   polygon: readonly Pt[];
@@ -66,6 +124,8 @@ export interface GroundMesh {
   floor: number[];
   /** The retaining walls of the cuts. */
   walls: number[];
+  /** The paving, by material group: the ground's own triangles inside each outline. */
+  paving: Record<number, number[]>;
 }
 
 export const WALL_MIN_M = 0.15;
@@ -301,8 +361,11 @@ export class Ground {
   private readonly landMemo = new Map<string, number>();
   private readonly heightMemo = new Map<string, number>();
   private heightMemoCuts = -1;
-  /** What the lookups did: uncached `landHeight` lookups, and the road pieces, lots, ponds and cuts each one looked at. */
-  readonly work = { lookups: 0, candidates: 0 };
+  /** What the lookups did: uncached `landHeight` lookups, and the road pieces, lots, ponds and cuts each one looked at. `clips` counts the paving triangles `mesh` cut ground pieces with. */
+  readonly work = { lookups: 0, candidates: 0, clips: 0 };
+  /** The paving, lowest rank first, each with its outline's convex parts and box. */
+  readonly pavings: PavingItem[] = [];
+  private readonly pavingIndex = new Buckets<PavingItem>();
 
   constructor(
     opts: {
@@ -311,6 +374,7 @@ export class Ground {
       ways?: readonly Way[];
       lots?: readonly Lot[];
       waters?: readonly Water[];
+      pavings?: readonly Paving[];
     } = {},
   ) {
     this.base = opts.base ?? flat;
@@ -327,6 +391,28 @@ export class Ground {
       return { ...l, ring, ...boxOf(ring, l.blend_m ?? LOT_BLEND_M) };
     });
     for (const l of this.lots) this.lotIndex.add(l, l.lo, l.hi);
+    // Lowest rank first (the sort is stable, so the earlier of two equals), the order they take ground from the grass.
+    const ranked = (opts.pavings ?? [])
+      .map((p, i) => ({ p, i }))
+      .sort((a, b) => a.p.rank - b.p.rank || a.i - b.i);
+    for (const { p } of ranked) {
+      const ring = ringCcw(p.polygon);
+      if (ring.length < 3 || polygonArea(ring) < 1e-6) continue;
+      // Convex parts, so each can cut a convex triangle of ground cleanly.
+      const parts = convexParts(ring);
+      const item = { ...p, ring, parts, ...boxOf(ring) };
+      this.pavings.push(item);
+      this.pavingIndex.add(item, item.lo, item.hi);
+    }
+  }
+
+  /** The paving over a point, the winning one where outlines overlap, or null. */
+  pavingAt(e: number, n: number): PavingHit | null {
+    for (const p of this.pavingIndex.at(e, n)) {
+      if (e < p.lo[0] || e > p.hi[0] || n < p.lo[1] || n > p.hi[1]) continue;
+      if (insideSimple(p.ring, e, n)) return { tag: p.tag, group: p.group };
+    }
+    return null;
   }
 
   /** The scan itself: no cut, no way, no lot. */
@@ -571,6 +657,7 @@ export class Ground {
     const ground: number[] = [];
     const floor: number[] = [];
     const walls: number[] = [];
+    const paving: Record<number, number[]> = {};
     // Town frame: x east, y up, z = -north. Counter-clockwise in (e, n) faces up.
     const emit = (into: number[], poly: readonly Pt[], h: (p: Pt) => number) => {
       for (let i = 1; i + 1 < poly.length; i++) {
@@ -660,6 +747,7 @@ export class Ground {
       holeBoxes
         .filter((h) => !(e1 < h.lo[0] || e0 > h.hi[0] || n1 < h.lo[1] || n0 > h.hi[1]))
         .map((h) => h.poly);
+    const pavingsInRect = this.pavingIndex.within(min, max);
     for (let i = 0; i < nx; i++) {
       for (let j = 0; j < ny; j++) {
         const e0 = min[0] + ((max[0] - min[0]) * i) / nx;
@@ -694,6 +782,11 @@ export class Ground {
         // Under a road, curb or sidewalk the ground is left open: the strip is drawn there, and no coarse triangle can lie above it.
         for (const hole of holesHere(e0, n0, e1, n1))
           pieces = pieces.flatMap((t) => subtractConvex(t, hole).outside);
+        pieces = this.layPaving(
+          pavingsInRect.filter((p) => !(e1 < p.lo[0] || e0 > p.hi[0] || n1 < p.lo[1] || n0 > p.hi[1])),
+          pieces,
+          (group, poly) => emit((paving[group] ??= []), poly, top),
+        );
         for (const t of pieces) emit(ground, t, top);
       }
     }
@@ -753,7 +846,70 @@ export class Ground {
         walls.push(A[0], ta, A[1], B[0], tb, B[1], B[0], tb - db, B[1]);
       }
     }
-    return { ground, floor, walls };
+    return { ground, floor, walls, paving };
+  }
+
+  /**
+   * Takes each paving's part of the ground pieces: what lies inside an outline goes to `lay` (with its material group),
+   * what lies outside stays and is returned. Outlines go lowest rank first, each taking only what the ones before left, so
+   * where two overlap one wins the same way every time. A piece is found through a grid of its box, so a cell holding
+   * many outlines tests each against the few pieces near it, not against all of them.
+   */
+  private layPaving(
+    pavings: readonly PavingItem[],
+    pieces: Pt[][],
+    lay: (group: number, poly: Pt[]) => void,
+  ): Pt[][] {
+    if (!pavings.length || !pieces.length) return pieces;
+    const GRID_M = 4;
+    const live = new Map<number, { poly: Pt[]; lo: Pt; hi: Pt }>();
+    const grid = new Map<string, Set<number>>();
+    let next = 0;
+    const cellsOf = (lo: Pt, hi: Pt) => {
+      const out: string[] = [];
+      for (let a = Math.floor(lo[0] / GRID_M); a <= Math.floor(hi[0] / GRID_M); a++)
+        for (let b = Math.floor(lo[1] / GRID_M); b <= Math.floor(hi[1] / GRID_M); b++) out.push(`${a},${b}`);
+      return out;
+    };
+    const put = (poly: Pt[]) => {
+      const box = boxOf(poly);
+      const id = next++;
+      live.set(id, { poly, ...box });
+      for (const k of cellsOf(box.lo, box.hi)) {
+        const cell = grid.get(k);
+        if (cell) cell.add(id);
+        else grid.set(k, new Set([id]));
+      }
+    };
+    const drop = (id: number) => {
+      const piece = live.get(id)!;
+      live.delete(id);
+      for (const k of cellsOf(piece.lo, piece.hi)) grid.get(k)?.delete(id);
+    };
+    for (const t of pieces) put(t);
+    for (const p of pavings)
+      for (const part of p.parts) {
+        const box = boxOf(part);
+        const near = new Set<number>();
+        for (const k of cellsOf(box.lo, box.hi)) for (const id of grid.get(k) ?? []) near.add(id);
+        this.work.clips++;
+        for (const id of [...near].sort((a, b) => a - b)) {
+          const piece = live.get(id)!;
+          if (
+            piece.hi[0] < box.lo[0] ||
+            piece.lo[0] > box.hi[0] ||
+            piece.hi[1] < box.lo[1] ||
+            piece.lo[1] > box.hi[1]
+          )
+            continue;
+          const cut = subtractConvex(piece.poly, part);
+          if (!cut.inside) continue;
+          drop(id);
+          lay(p.group, cut.inside);
+          for (const o of cut.outside) put(o);
+        }
+      }
+    return [...live.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => v.poly);
   }
 
   /** Retaining walls of every cut where it is deeper than 15 cm. */

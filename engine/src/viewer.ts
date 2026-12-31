@@ -40,7 +40,7 @@ import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
-import { watersOf } from "./recipes/surface";
+import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { attachBackdrop } from "./render/backdrop";
@@ -416,6 +416,28 @@ export async function createViewer(opts: ViewerOptions) {
           : [],
       )
     : [];
+  // Flat paving on real ground is part of the ground: it is split along each outline, so grass never covers it. A tap
+  // on it names the feature through `pavingTags`; its material (`pavingMats`) is the layer's colour.
+  const pavingTags: { layer: (typeof manifest.layers)[number]; index: number }[] = [];
+  const pavingMats: THREE.Material[] = [];
+  const pavings = field
+    ? manifest.layers.flatMap((l) => {
+        if (l.render?.recipe !== "surface") return [];
+        const group = pavingMats.length;
+        pavingMats.push(
+          new THREE.MeshLambertMaterial({
+            color: typeof l.render.color === "string" ? l.render.color : "#8d8b86",
+            side: THREE.DoubleSide,
+          }),
+        );
+        return pavingsOf(loaded.layers.get(l.key) ?? [], l.render, frame).map((p) => ({
+          polygon: p.polygon,
+          rank: PAVING_RANK[l.entity_kind] ?? PAVING_RANK_OTHER,
+          group,
+          tag: pavingTags.push({ layer: l, index: p.index }) - 1,
+        }));
+      })
+    : [];
   // A model stands to the street as it is drawn: where its front lies on a way, the way's surface, else the scan.
   const standAt = (e: number, n: number) => {
     for (const w of roadWayMap.values()) {
@@ -431,6 +453,7 @@ export async function createViewer(opts: ViewerOptions) {
     ...(field ? { base: field } : {}),
     ways: [...roadWayMap.values()],
     waters,
+    pavings,
     lots: lots.map(([, l]) => l),
     cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
   });
@@ -480,6 +503,7 @@ export async function createViewer(opts: ViewerOptions) {
         [cx + half, cn + half],
         groundMat,
         concrete,
+        pavingMats,
         (e, n) => [e / ((mats.grass?.w ?? 1) * 0.3048), n / ((mats.grass?.h ?? 1) * 0.3048)],
         groundMeshes,
       )
@@ -501,6 +525,7 @@ export async function createViewer(opts: ViewerOptions) {
     hash: fnv,
     lowPower,
     groundHeight: (e: number, n: number) => groundModel.height(e, n),
+    groundPaves: field !== null,
     baseHeight: (e: number, n: number) => groundModel.landHeight(e, n),
     ...(field ? { scanHeight: (e: number, n: number) => groundModel.baseHeight(e, n) } : {}),
     standHeight: (e: number, n: number) => groundModel.standHeight(e, n),
@@ -645,6 +670,13 @@ export async function createViewer(opts: ViewerOptions) {
         const h = hits[0];
         if (!h) return null;
         const p: [number, number, number] = [h.point.x, -h.point.z, h.point.y];
+        if (terrain?.isPaving(h.object)) {
+          // Paving is the ground's own triangles: the outline it lies in names it.
+          const tag = groundModel.pavingAt(p[0], p[1]);
+          const named = tag ? pavingTags[tag.tag] : undefined;
+          const f = named ? loaded.layers.get(named.layer.key)?.[named.index] : undefined;
+          return { entityId: f?.properties._id ?? "", layer: f ? named!.layer.key : "", point: p };
+        }
         if (groundMeshes.includes(h.object as THREE.Mesh)) return { entityId: "", layer: "", point: p };
         const pk = pickables.find((q) => q.mesh === h.object);
         // An instanced mesh owns by instance; every other mesh by triangle.
@@ -1096,7 +1128,8 @@ export async function createViewer(opts: ViewerOptions) {
       areaTitle: area.title,
       groundHeight: (e, n) => groundModel.height(e, n),
       groundMeshes: () => groundMeshes,
-      groundKind: (m) => (m.material === concrete ? "paving" : "lawn"),
+      groundKind: (m) =>
+        m.material === concrete || pavingMats.includes(m.material as THREE.Material) ? "paving" : "lawn",
       pickables,
       mode: () => view,
       sun: () => {

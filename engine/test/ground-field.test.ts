@@ -404,6 +404,7 @@ test("walking away and back changes a neighbour's step and the drawn pieces stay
     AREA[1],
     new THREE.MeshBasicMaterial(),
     new THREE.MeshBasicMaterial(),
+    [],
     null,
     drawn,
   );
