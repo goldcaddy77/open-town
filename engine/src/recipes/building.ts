@@ -1,7 +1,7 @@
 // The `building` recipe: measured footprint and heights, an estimated or recorded roof form, and
 // facade textures by wall material. Each building sits on its own ground, so heights are measured
 // from its base. Built with the carried shell builder, which keeps per-building triangle ranges.
-import { type ChunkFeature, hasBlocks, House, type RenderSpec } from "@opentown/contracts";
+import { type ChunkFeature, House, hasBlocks, type RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FACADE_KINDS } from "../../oc/facades.js";
@@ -257,10 +257,43 @@ export const building = defineRecipe({
           const [cx, cz] = centroid(ring);
           const make = (): LevelledHouse | null => {
             const all = memo(
-              houseKey(p, ring, eaveM, top - base, roofOf, foundation, clay, ctx.lowPower, blocks, read?.issues),
+              houseKey(
+                p,
+                ring,
+                eaveM,
+                top - base,
+                roofOf,
+                foundation,
+                clay,
+                ctx.lowPower,
+                blocks,
+                read?.issues,
+              ),
               () => {
-                const l0 = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0, clay, ctx.lowPower, withBlocks);
-                const l1 = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1, clay, ctx.lowPower, withBlocks);
+                const l0 = houseOf(
+                  f,
+                  ring,
+                  eaveM,
+                  top - base,
+                  roofOf,
+                  foundation,
+                  0,
+                  clay,
+                  ctx.lowPower,
+                  withBlocks,
+                );
+                const l1 = houseOf(
+                  f,
+                  ring,
+                  eaveM,
+                  top - base,
+                  roofOf,
+                  foundation,
+                  1,
+                  clay,
+                  ctx.lowPower,
+                  withBlocks,
+                );
                 // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
                 const l2 = l1 ? { ...l1, mesh: new Mesher(), drawn: [] } : null;
                 return l0 && l1 && l2 ? ([l0, l1, l2] as LevelledHouse["built"]) : null;
