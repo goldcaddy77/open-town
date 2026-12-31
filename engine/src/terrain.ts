@@ -215,6 +215,9 @@ export class Terrain {
     let same = drawn.size === this.shown.size;
     for (const k of drawn) if (!this.shown.has(k)) same = false;
     if (same) return false;
+    // Ground already drawn stays until the far pieces are made: `buildWaiting` then swaps the whole set at once, so
+    // no hole opens in the distance while he walks. Only the first picture is drawn with the far ground missing.
+    if (this.waiting.length && this.shown.size) return false;
     this.shown = drawn;
     this.join(drawn);
     // Pieces long out of sight are let go, the oldest first.

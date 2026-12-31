@@ -62,7 +62,9 @@ test("a foundation far from the walker is made after the near one, and all of th
       // After one job: only the near house has a foundation, and a tap on it names that house.
       expect(near).toBeDefined();
       const pick = picks.find((p) => p.mesh === near)!;
-      expect(new Set(Array.from({ length: triangles(near!) }, (_, f) => pick.owner(f)))).toEqual(new Set([1]));
+      expect(new Set(Array.from({ length: triangles(near!) }, (_, f) => pick.owner(f)))).toEqual(
+        new Set([1]),
+      );
     }
   }
   expect(steps).toBe(jobs);
@@ -112,4 +114,53 @@ test("the ground within the near distance is drawn at once, the rest after, and 
   expect(joined).toBe(true);
   expect(slices).toBeGreaterThan(1);
   expect(count(lazy.drawn)).toBe(count(eager.drawn));
+});
+
+/** Plan area drawn, square metres. */
+const planArea = (drawn: THREE.Mesh[]) => {
+  let sum = 0;
+  for (const m of drawn) {
+    const p = m.geometry.getAttribute("position").array;
+    for (let k = 0; k + 8 < p.length; k += 9)
+      sum +=
+        Math.abs(
+          (p[k + 3]! - p[k]!) * (p[k + 8]! - p[k + 2]!) - (p[k + 6]! - p[k]!) * (p[k + 5]! - p[k + 2]!),
+        ) / 2;
+  }
+  return sum;
+};
+const walkTerrain = () => {
+  const ground = new Ground({ base: (e, n) => 3 * Math.sin(e / 40) * Math.cos(n / 55) });
+  const drawn: THREE.Mesh[] = [];
+  const mat = new THREE.MeshBasicMaterial();
+  const t = new Terrain(new THREE.Scene(), ground, [-1024, -1024], [1024, 1024], mat, mat, [], null, drawn);
+  return { t, drawn };
+};
+
+test("a walk never opens a hole in ground already drawn, as the viewer steps it after the first picture", () => {
+  const { t, drawn } = walkTerrain();
+  t.update(0, 0, true, 120);
+  while (t.pending()) t.buildWaiting(0, [0, 0]);
+  const full = planArea(drawn);
+  for (let e = 1; e <= 200; e++) {
+    t.update(e, 0, false);
+    expect(t.pending()).toBe(0);
+    expect(planArea(drawn)).toBeCloseTo(full, 0);
+  }
+});
+
+test("a walk never opens a hole in ground already drawn while far pieces wait", () => {
+  const { t, drawn } = walkTerrain();
+  t.update(0, 0, true, 120);
+  while (t.pending()) t.buildWaiting(0, [0, 0]);
+  const full = planArea(drawn);
+  let waited = 0;
+  for (let e = 1; e <= 200; e++) {
+    t.update(e, 0, false, 120);
+    if (t.pending()) waited++;
+    expect(planArea(drawn)).toBeCloseTo(full, 0);
+    if (t.pending()) t.buildWaiting(0, [e, 0]);
+    expect(planArea(drawn)).toBeCloseTo(full, 0);
+  }
+  expect(waited).toBeGreaterThan(0);
 });

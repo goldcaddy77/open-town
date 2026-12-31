@@ -158,11 +158,6 @@ const SKIRT_LOOK: readonly (readonly [number, number])[] = [
   [0.75, 7],
 ];
 
-/**
- * How far below `y` a skirt must reach to meet the ground, however steep the land falls: the lowest ground within the
- * blend all round the corner `(e, n)`, less a margin; never less than `SKIRT_M`. Every face that meets at a corner
- * (a skirt along an edge, the face across an end) reaches the same depth there, so no slit is left between them.
- */
 /** How far a skirt hanging from height `y` reaches when the lowest ground beside it is `low`. */
 function depthFrom(low: number, y: number): number {
   return Math.max(SKIRT_M, y - low + SKIRT_BELOW_M);
