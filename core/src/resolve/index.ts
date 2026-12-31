@@ -30,7 +30,7 @@ import {
 } from "../db/intervals";
 import { type EstimateInput, estimate, type PoleInput } from "../estimators";
 import { diffEstimates, type EstimateState, estimateId } from "../estimators/diff";
-import { type NearRoad, pointInRing } from "../estimators/entrances";
+import { pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
@@ -50,6 +50,7 @@ import { GONE_KEYS, GONE_NOTE, settleGone } from "./gone";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
+import { buildRoadGrid, nearRoads, type RoadRow } from "./roads";
 import { isSeederPack, mergeSettings, SEEDER_DERIVED, SEEDER_ESTIMATES } from "./seeders";
 
 export interface ResolveResult {
@@ -74,6 +75,7 @@ const CODE_FILES = [
   "resolve/pick.ts",
   "resolve/join.ts",
   "resolve/grid.ts",
+  "resolve/roads.ts",
   "resolve/corrections.ts",
   "resolve/seeders.ts",
   "resolve/entries.ts",
@@ -1559,13 +1561,13 @@ async function roadsGrid(
   P: ReturnType<typeof projector>,
 ) {
   const local = (c: number[][]) => c.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as Pt);
-  const roads: { road: NearRoad; box: ReturnType<typeof boxOf> }[] = [];
-  const roadGrid = new Grid<(typeof roads)[number]>(100);
+  const rows: RoadRow[] = [];
   if (roadKinds.length)
-    for (const r of await sql<{ id: string; geom: string }[]>`
-      SELECT rg.entity_id AS id, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom
+    for (const r of await sql<{ id: string; stable_key: string; kind: string; geom: string }[]>`
+      SELECT rg.entity_id AS id, e.stable_key, e.kind, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom
       FROM resolved_geometry rg
-      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(roadKinds)}`) {
+      JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(roadKinds)}
+      ORDER BY e.stable_key, e.kind, rg.entity_id`) {
       const g = r.geom
         ? (JSON.parse(r.geom) as { type: string; coordinates: number[][] | number[][][] })
         : null;
@@ -1580,23 +1582,17 @@ async function roadsGrid(
         const v = base.get(r.id)?.get(k)?.value;
         return typeof v === "number" && Number.isFinite(v) ? v : null;
       };
-      for (const l of lines) {
-        const line = local(l);
-        const item = {
-          road: {
-            entity_id: r.id,
-            line,
-            surface_width_m: w("road.surface_width_m"),
-            sidewalk_left_m: w("road.sidewalk_left_m"),
-            sidewalk_right_m: w("road.sidewalk_right_m"),
-          },
-          box: boxOf(line),
-        };
-        roads.push(item);
-        roadGrid.add(item, item.box);
-      }
+      rows.push({
+        id: r.id,
+        stable_key: r.stable_key,
+        kind: r.kind,
+        lines: lines.map(local),
+        surface_width_m: w("road.surface_width_m"),
+        sidewalk_left_m: w("road.sidewalk_left_m"),
+        sidewalk_right_m: w("road.sidewalk_right_m"),
+      });
     }
-  return roadGrid;
+  return buildRoadGrid(rows);
 }
 
 type RoadGrid = Awaited<ReturnType<typeof roadsGrid>>;
@@ -1667,7 +1663,7 @@ async function siteInput(
         .filter((j) => j !== i)
         .map((j) => ids[j]!),
       // The roads whose boxes come within reach of any part of the building, not just its middle.
-      roads: roadGrid.near(boxes[i]!, SITE_M).map((x) => x.road),
+      roads: nearRoads(roadGrid, boxes[i]!, SITE_M),
       lots: lotsAround.flatMap((l) => l.rings),
       lot_ids: lotsAround.map((l) => l.id),
     };
