@@ -20,6 +20,10 @@ export interface RecipeContext {
   groundHeight(e: number, n: number): number;
   /** Base ground height, before driveway cuts, metres. Streets and curbs follow it. */
   baseHeight?(e: number, n: number): number;
+  /** The scan itself, with no cut, way, lot or water: a pond's level is the height of its low shore here. */
+  scanHeight?(e: number, n: number): number;
+  /** Where a person, pole, hydrant or sign stands: the land, or the top of a curb or sidewalk. Props use it. */
+  standHeight?(e: number, n: number): number;
   /** The roads' own heights, by feature id and line (`id#0`): the ground gives way to these. Strips build their own with none. */
   ways?: ReadonlyMap<string, Way>;
   /** The height each finished model stands at, by feature id: what fits its walk and drive to the street. */
