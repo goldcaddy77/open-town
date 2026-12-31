@@ -67,6 +67,15 @@ const perLevel = (b: ReturnType<typeof build>): number[] =>
       .reduce((n, m) => n + m.geometry.attributes.position!.count / 3, 0),
   );
 
+/** The nearest job that is not a foundation (those only grow a mesh already standing). */
+const nextHouse = (b: ReturnType<typeof build>, focus: [number, number]) => {
+  for (let j = b.deferred!.next(focus); j; j = b.deferred!.next(focus)) {
+    if (!j.touches) return j;
+    j.finish();
+  }
+  return null;
+};
+
 const run = (b: ReturnType<typeof build>, focus: [number, number]) =>
   headless(() => {
     const out = [];
@@ -87,16 +96,16 @@ test("a cell's houses are drawn together once the last of them is made, and the 
   const b = build([at("a", 0), at("b", 20), at("c", 500)]);
   headless(() => {
     // The walker stands at the far house: its job comes first, and it is alone in its cell, so its parts appear at once.
-    const far = b.deferred!.next([505, -4])!;
+    const far = nextHouse(b, [505, -4])!;
     expect(far.finish().length).toBeGreaterThan(0);
     expect(levelsOf(b)).toHaveLength(1);
     // The near cell has two houses: nothing is drawn after the first, both after the second.
-    expect(b.deferred!.next([0, 0])!.finish()).toEqual([]);
+    expect(nextHouse(b, [0, 0])!.finish()).toEqual([]);
     expect(levelsOf(b)).toHaveLength(1);
-    expect(b.deferred!.next([0, 0])!.finish().length).toBeGreaterThan(0);
+    expect(nextHouse(b, [0, 0])!.finish().length).toBeGreaterThan(0);
     expect(levelsOf(b)).toHaveLength(2);
+    expect(nextHouse(b, [0, 0])).toBeNull();
     expect(b.deferred!.remaining()).toBe(0);
-    expect(b.deferred!.next([0, 0])).toBeNull();
   });
 });
 

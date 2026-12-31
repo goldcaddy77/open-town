@@ -40,15 +40,13 @@ test("no cell mesh exists when the layer is built, and the far cell waits while 
   const b = build();
   expect(b.pickables.some((p) => p.mesh.name === "building-chunk")).toBe(false);
   expect(chunkMeshes(b)!.children.length).toBe(0);
-  expect(b.deferred!.remaining()).toBe(2);
+  // Two cell meshes and two foundation jobs (one per 50 m cell, no triangles on flat ground) wait.
+  expect(b.deferred!.remaining()).toBe(4);
   // The walker stands at the second building (500 m east, three.js x): its cell comes first.
-  const first = b.deferred!.step(0, [500, 0]);
-  expect(first.length).toBe(1);
-  expect(b.deferred!.remaining()).toBe(1);
-  expect(first[0]!.owner(0)).toBe(1);
-  const rest = b.deferred!.step(0, [500, 0]);
-  expect(rest[0]!.owner(0)).toBe(0);
-  expect(b.deferred!.remaining()).toBe(0);
+  const cells: ReturnType<typeof b.deferred.step> = [];
+  while (b.deferred!.remaining())
+    cells.push(...b.deferred!.step(0, [500, 0]).filter((p) => p.mesh.name === "building-chunk"));
+  expect(cells.map((p) => p.owner(0))).toEqual([1, 0]);
   expect(chunkMeshes(b)!.children.length).toBe(2);
 });
 

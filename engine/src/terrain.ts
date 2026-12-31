@@ -28,6 +28,10 @@ const KEEP = 600;
 export class Terrain {
   private readonly pieces = new Map<string, Piece>();
   private shown = new Set<string>();
+  /** Every piece the walker's place wants, built or not. */
+  private wanted = new Set<string>();
+  /** Pieces wanted but not yet built: far from the walker, built in slices by `build`. */
+  private waiting: { key: string; leaf: Leaf; extra: SideNodes }[] = [];
   private at: Pt | null = null;
   private readonly grassMesh: THREE.Mesh;
   private readonly concreteMesh: THREE.Mesh;
@@ -130,7 +134,7 @@ export class Terrain {
       if (m.visible) this.pickable.push(m);
   }
 
-  private build(l: Leaf, extra: SideNodes): Piece {
+  private makePiece(l: Leaf, extra: SideNodes): Piece {
     const m = this.ground.mesh(
       l.min,
       [l.min[0] + l.size, l.min[1] + l.size],
@@ -141,8 +145,46 @@ export class Terrain {
     return { grass: m.ground, concrete: [...m.floor, ...m.walls], paving: m.paving };
   }
 
-  /** Chooses the pieces for a walker at `(e, n)`; true when the set changed and a frame must be drawn. */
-  update(e: number, n: number, force = false): boolean {
+  /** Pieces wanted that are not built yet. */
+  pending(): number {
+    return this.waiting.length;
+  }
+
+  /**
+   * Builds the pieces nearest `focus` that are still waiting until `budgetMs` is spent (at least one). The ground is
+   * joined again once, when the last is built; true then, when a frame must be drawn.
+   */
+  buildWaiting(budgetMs: number, focus: Pt): boolean {
+    const from = performance.now();
+    let ran = 0;
+    while (this.waiting.length && (!ran || performance.now() - from < budgetMs)) {
+      let best = 0;
+      let bestD = Number.POSITIVE_INFINITY;
+      this.waiting.forEach((w, i) => {
+        const d = Math.hypot(
+          w.leaf.min[0] + w.leaf.size / 2 - focus[0],
+          w.leaf.min[1] + w.leaf.size / 2 - focus[1],
+        );
+        if (d < bestD) {
+          bestD = d;
+          best = i;
+        }
+      });
+      const [w] = this.waiting.splice(best, 1);
+      this.pieces.set(w!.key, this.makePiece(w!.leaf, w!.extra));
+      ran++;
+    }
+    if (!ran || this.waiting.length) return false;
+    this.shown = new Set(this.wanted);
+    this.join(this.shown);
+    return true;
+  }
+
+  /**
+   * Chooses the pieces for a walker at `(e, n)`; true when the set drawn changed and a frame must be drawn. A piece
+   * further than `nearM` from the walker is left to `buildWaiting` (none is, by default), so it is not a hole near him.
+   */
+  update(e: number, n: number, force = false, nearM = Number.POSITIVE_INFINITY): boolean {
     if (!force && this.at && Math.hypot(e - this.at[0], n - this.at[1]) < LEAF_MIN_M / 2) return false;
     this.at = [e, n];
     const leaves = selectLeaves(
@@ -155,20 +197,26 @@ export class Terrain {
       (m, s, tol) => this.ground.simplifiable(m, [m[0] + s, m[1] + s], tol),
     );
     const next = new Set<string>();
+    this.waiting = [];
     // A piece beside a different neighbour holds other nodes on that side, so it is another mesh: the key says so.
     const shared = sharedNodes(leaves);
     for (const [i, l] of leaves.entries()) {
       const key = leafKey(l, shared[i]!);
       next.add(key);
-      if (!this.pieces.has(key)) {
-        this.pieces.set(key, this.build(l, shared[i]!));
-      }
+      if (this.pieces.has(key)) continue;
+      const far =
+        Math.hypot(l.min[0] + l.size / 2 - e, l.min[1] + l.size / 2 - n) - l.size * Math.SQRT1_2 > nearM;
+      if (far) this.waiting.push({ key, leaf: l, extra: shared[i]! });
+      else this.pieces.set(key, this.makePiece(l, shared[i]!));
     }
-    let same = next.size === this.shown.size;
-    for (const k of next) if (!this.shown.has(k)) same = false;
+    this.wanted = next;
+    const drawn = new Set<string>();
+    for (const k of next) if (this.pieces.has(k)) drawn.add(k);
+    let same = drawn.size === this.shown.size;
+    for (const k of drawn) if (!this.shown.has(k)) same = false;
     if (same) return false;
-    this.shown = next;
-    this.join(next);
+    this.shown = drawn;
+    this.join(drawn);
     // Pieces long out of sight are let go, the oldest first.
     for (const k of this.pieces.keys()) {
       if (this.pieces.size <= KEEP) break;

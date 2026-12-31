@@ -266,6 +266,10 @@ const WALL_CLEARANCE_M = 0.6;
 
 /** Cells built before the first frame, and per slice after it, milliseconds. A slice stays well under a 50 ms task. */
 const FIRST_FRAME_CELLS_MS = 30;
+/** The ground within this far of the walker is built before the first frame; the rest after it, metres. */
+const TERRAIN_NEAR_M = 120;
+/** A first-frame allowance this large means "build everything first", as the proof render does. */
+const EVERYTHING_FIRST_MS = 100_000;
 const CELL_SLICE_MS = 8;
 
 export async function createViewer(opts: ViewerOptions) {
@@ -519,6 +523,7 @@ export async function createViewer(opts: ViewerOptions) {
     groundMeshes.push(mesh);
   };
   const concrete = new THREE.MeshLambertMaterial({ color: "#8d8b86", side: THREE.DoubleSide });
+  const terrainNearM = det || (opts.firstFrameMs ?? 0) >= EVERYTHING_FIRST_MS ? undefined : TERRAIN_NEAR_M;
   const terrain = field
     ? new Terrain(
         scene,
@@ -900,10 +905,16 @@ export async function createViewer(opts: ViewerOptions) {
     renderer.shadowMap.needsUpdate = true;
   };
 
+  /** What waits for the next drawn frame: the far detail saying it is drawn and counted. */
+  let afterFrame: (() => void) | null = null;
   let movingNow = false;
   let shadowSeq = sharedUniforms.seq.value;
   let shadowEra = sharedUniforms.era.value;
+  /** Frames drawn, and the count when far detail was last added: the page says it is built only after a frame drew the last. */
+  let draws = 0;
+  let drawsAtLastDetail = 0;
   const drawFrame = (afterFirstRender?: () => void) => {
+    draws++;
     skyDome.position.copy(camera.position);
     const redrewShadow = renderer.shadowMap.needsUpdate;
     renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
@@ -1044,7 +1055,14 @@ export async function createViewer(opts: ViewerOptions) {
     }
     // A water in view ripples with the clock; one out of view does nothing. A proof render holds the clock at 0.
     for (const { result } of built) if (result.animate?.(now / 1000, camera)) dirty = true;
-    if (terrain?.update(camera.position.x, -camera.position.z)) dirty = true;
+    if (terrain?.update(camera.position.x, -camera.position.z, false, terrainNearM)) dirty = true;
+    // After the first build is settled nothing else slices the far ground: it comes a few ms a frame.
+    if (
+      !resolveCells &&
+      terrain?.pending() &&
+      terrain.buildWaiting(4, [camera.position.x, -camera.position.z])
+    )
+      dirty = true;
     if (eraMoving(now)) {
       stepEra(now);
       dirty = true;
@@ -1063,6 +1081,7 @@ export async function createViewer(opts: ViewerOptions) {
       drawFrame();
       drawingWhileMoving = false;
       dirty = false;
+      afterFrame?.();
       frames++;
       if (perf) {
         // Frame times count only while moving, and not across a pause where nothing was drawn.
@@ -1094,19 +1113,26 @@ export async function createViewer(opts: ViewerOptions) {
   }
   // Far detail left to build: the nearest is built before the first frame, the rest in slices after it. Cell
   // geometry goes to a module worker when one starts, and is built here, in slices, when none does.
-  const deferredLeft = () => built.reduce((n, b) => n + (b.result.deferred?.remaining() ?? 0), 0);
+  const deferredLeft = () =>
+    built.reduce((n, b) => n + (b.result.deferred?.remaining() ?? 0), terrain?.pending() ?? 0);
   let chunkWorker = det || opts.worker === false ? null : startChunkWorker();
   let inFlight = 0;
   let resolveCells: (() => void) | null = null;
-  const addDeferred = (layer: (typeof built)[number]["layer"], result: Built, made: Built["pickables"]) => {
+  const addDeferred = (
+    layer: (typeof built)[number]["layer"],
+    result: Built,
+    made: Built["pickables"],
+    touched = false,
+  ) => {
     // A job that made nothing leaves the scene as it was: no shadow redraw, no second draw on the next frame.
-    if (!made.length) return;
+    if (!made.length && !touched) return;
     for (const p of made) {
       pickables.push({ ...p, layer, features: result.features });
       meshes.push(p.mesh);
       if (layer.render?.recipe === "building") buildingMeshes.push(p.mesh);
     }
-    // The new meshes stand in the scene already: their world matrices and the counts of the picture are made fresh now.
+    drawsAtLastDetail = draws;
+    // The new meshes stand in the scene already: their world matrices are made fresh now.
     result.object.updateMatrixWorld(true);
     if (perf) {
       result.object.traverse((o) => {
@@ -1123,21 +1149,35 @@ export async function createViewer(opts: ViewerOptions) {
     if (!resolveCells || deferredLeft() > 0 || inFlight > 0) return;
     const done = resolveCells;
     resolveCells = null;
-    if (!disposed) {
-      // While the walker moves the next animation frame draws it all in; a draw here would be a second, doubled one.
-      if (!movingNow) {
-        drawFrame();
-        dirty = false;
-      }
-      publish();
+    const settled = () => {
+      afterFrame = null;
+      if (!disposed) publish();
+      performance.mark("opentown:detail-built", {
+        detail: { drawsSinceLastDetail: draws - drawsAtLastDetail },
+      });
+      done();
+    };
+    if (movingNow && !disposed) {
+      // While the walker moves, the next animation frame draws it all in, once; it is built, drawn and counted only then.
+      afterFrame = settled;
+      dirty = true;
+      return;
     }
-    performance.mark("opentown:detail-built");
-    done();
+    if (!disposed) {
+      drawFrame();
+      dirty = false;
+    }
+    settled();
   };
   /** Starts the nearest jobs until `budgetMs` is spent (at least one when any is left); true while more are left. */
   const buildCells = (budgetMs: number): boolean => {
     const focus: [number, number] = [camera.position.x, camera.position.z];
     const from = performance.now();
+    // The ground far from the walker comes first: it is one step the rest do not wait on. Its pieces are joined once, at the end.
+    if (terrain?.pending()) {
+      if (terrain.buildWaiting(budgetMs, [camera.position.x, -camera.position.z])) dirty = true;
+      if (performance.now() - from >= budgetMs) return deferredLeft() > 0;
+    }
     let ran = 0;
     for (
       let b = built.find((x) => x.result.deferred?.remaining());
@@ -1162,10 +1202,10 @@ export async function createViewer(opts: ViewerOptions) {
           )
           .then((made) => {
             inFlight--;
-            if (!disposed) addDeferred(b.layer, b.result, job.finish(made));
+            if (!disposed) addDeferred(b.layer, b.result, job.finish(made), job.touches);
             settleCells();
           });
-      } else addDeferred(b.layer, b.result, job.finish());
+      } else addDeferred(b.layer, b.result, job.finish(), job.touches);
     }
     return deferredLeft() > 0;
   };
@@ -1174,7 +1214,7 @@ export async function createViewer(opts: ViewerOptions) {
   else if (deferredLeft()) buildCells(opts.firstFrameMs ?? FIRST_FRAME_CELLS_MS);
 
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
-  terrain?.update(camera.position.x, -camera.position.z, true);
+  terrain?.update(camera.position.x, -camera.position.z, true, terrainNearM);
   pickTiers();
   followShadow();
   // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.

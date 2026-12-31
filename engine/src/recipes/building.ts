@@ -35,7 +35,7 @@ import {
 import { BufferPool, buildChunk, type Triangles } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
-import { type Door, footing } from "./footing";
+import { type Door, floorOf, skirtOf } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
 import {
   type Built,
@@ -179,13 +179,10 @@ export const building = defineRecipe({
     const models: PlacedModel[] = [];
     // Each building stands at the ground under its front door; a foundation reaches down to the ground round it.
     const stand = ctx.baseHeight ?? ctx.groundHeight;
-    const skirts: number[] = [];
-    /** The feature each foundation triangle belongs to, so a tap on it opens its building. */
-    const skirtOwners: number[] = [];
-    const addSkirt = (tris: number[], owner: number) => {
-      skirts.push(...tris);
-      for (let k = 0; k < tris.length; k += 9) skirtOwners.push(owner);
-    };
+    /** Foundations not yet made: they are the largest step of the layer, so they are built after the first frame, nearest first. */
+    const skirtWaits: SkirtWait[] = [];
+    const addSkirt = (ring: [number, number][], y: number, owner: number, open?: SkirtWait["open"]) =>
+      skirtWaits.push({ ring, y, owner, open, at: centroid(ring) });
     // The floor height of each building's first footprint, where its doors and steps are set.
     const floors = new Map<number, number>();
     const lifts: number[] = [];
@@ -203,7 +200,7 @@ export const building = defineRecipe({
             solids.push({ id: p._id, ring });
             // No foundation closes the garage opening where the drive meets the house.
             const open = drive && ((e: number, n: number) => nearPolygon(drive.cut.polygon, e, n, 0.5));
-            addSkirt(footing(ring, undefined, stand, ground, open || undefined).skirt, i);
+            addSkirt(ring, ground, i, open || undefined);
           }
         return;
       }
@@ -244,16 +241,9 @@ export const building = defineRecipe({
           blocks,
         });
         if (!model.vertices.length) continue;
-        const fp = footing(
-          ring,
-          p["frame.front_bearing_deg"],
-          stand,
-          undefined,
-          undefined,
-          footingDoors(f, ctx),
-        );
-        if (!floors.has(i)) floors.set(i, fp.y);
-        addSkirt(fp.skirt, i);
+        const floorY = floorOf(ring, p["frame.front_bearing_deg"], stand, undefined, footingDoors(f, ctx));
+        if (!floors.has(i)) floors.set(i, floorY);
+        addSkirt(ring, floorY, i);
         const eaveM = (eave ?? top) - base;
         const foundation = ctx.settings["estimate.foundation_m"];
         const clay = unstatedClay(p, ctx.hash(p._id));
@@ -263,7 +253,7 @@ export const building = defineRecipe({
         const built = described(p);
         if (built) {
           const row = inputs.length;
-          const lift = fp.y;
+          const lift = floorY;
           const [cx, cz] = centroid(ring);
           const make = (): LevelledHouse | null => {
             const all = memo(
@@ -300,7 +290,7 @@ export const building = defineRecipe({
           forceBlank: built ? () => true : undefined,
         });
         owners.push(i);
-        lifts.push(fp.y);
+        lifts.push(floorY);
         // An unstated finish is the house's own wall or roof finish, so the shell and its parts agree.
         const wallFinish = houseFinish(p, "wall");
         const roofFinish = houseFinish(p, "roof");
@@ -482,7 +472,9 @@ export const building = defineRecipe({
       // One mesh per 50 m cell, each with its own bounds, so a shadow camera skips the cells outside its box.
       const cellTris = new Map<string, number[]>();
       triCell.forEach((c, t) => {
-        cellTris.set(c, [...(cellTris.get(c) ?? []), t]);
+        const list = cellTris.get(c);
+        if (list) list.push(t);
+        else cellTris.set(c, [t]);
       });
       for (const [cell, pick] of cellTris) {
         const [cx, cz] = cell.split(",").map(Number) as [number, number];
@@ -567,20 +559,6 @@ export const building = defineRecipe({
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
-    if (skirts.length) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(skirts, 3));
-      g.computeVertexNormals();
-      const foundation = new THREE.Mesh(
-        g,
-        new THREE.MeshLambertMaterial({ color: "#8d8a84", side: THREE.DoubleSide }),
-      );
-      foundation.name = "foundation";
-      foundation.receiveShadow = true;
-      foundation.castShadow = !ctx.lowPower;
-      root.add(foundation);
-      pickables.push({ mesh: foundation, owner: (face) => skirtOwners[face] ?? -1 });
-    }
     // The parts of a described house are built after the first frame, each 50 m cell's houses into one `HouseLevels`
     // once the last of them is made: the meshes are the ones a single build would have made, cell by cell.
     const byCell = new Map<string, { houses: LevelledHouse[]; left: number }>();
@@ -610,6 +588,7 @@ export const building = defineRecipe({
         }),
       });
     }
+    foundationJobs(skirtWaits, stand, ctx.lowPower, root, waiting);
     if (models.length) {
       const drawn = buildModels(models, ctx.frame, undefined, stand);
       root.add(drawn.object);
@@ -746,6 +725,87 @@ function pickedParts(built: HouseBuilt): PickedPart[] {
       estimated: partEstimated(d.how),
     }),
   );
+}
+
+/** A building's foundation, waiting to be made: its footprint, its floor height and the feature it belongs to. */
+interface SkirtWait {
+  ring: [number, number][];
+  y: number;
+  owner: number;
+  open?: (e: number, n: number) => boolean;
+  /** x and z of the scene, metres. */
+  at: [number, number];
+}
+
+/**
+ * Queues the foundations, one job per 50 m cell. They all go into the layer's one `foundation` mesh, which stands in
+ * the scene from the first job that makes a triangle and grows with each after it, so the finished mesh holds the
+ * triangles one build of every foundation would have made, in the same single draw call.
+ */
+function foundationJobs(
+  skirtWaits: SkirtWait[],
+  ground: (e: number, n: number) => number,
+  lowPower: boolean,
+  root: THREE.Object3D,
+  waiting: Waiting[],
+): void {
+  const cells = new Map<string, SkirtWait[]>();
+  for (const w of skirtWaits) {
+    const key = cellKey(w.at[0], w.at[1]);
+    cells.set(key, [...(cells.get(key) ?? []), w]);
+  }
+  const positions: number[] = [];
+  const normals: number[] = [];
+  /** The feature each foundation triangle belongs to, so a tap on it opens its building. */
+  const owners: number[] = [];
+  let mesh: THREE.Mesh | null = null;
+  for (const group of cells.values()) {
+    const sum: [number, number] = [0, 0];
+    for (const w of group) {
+      sum[0] += w.at[0];
+      sum[1] += w.at[1];
+    }
+    waiting.push({
+      at: [sum[0] / group.length, sum[1] / group.length],
+      make: () => ({
+        touches: true,
+        finish: () => {
+          const fresh: number[] = [];
+          for (const w of group) {
+            const { skirt } = skirtOf(w.ring, w.y, ground, w.open);
+            for (let k = 0; k < skirt.length; k++) fresh.push(skirt[k]!);
+            for (let k = 0; k < skirt.length; k += 9) owners.push(w.owner);
+          }
+          if (!fresh.length) return [];
+          // Normals are made for the new triangles only; the old ones keep theirs.
+          const part = new THREE.BufferGeometry();
+          part.setAttribute("position", new THREE.Float32BufferAttribute(fresh, 3));
+          part.computeVertexNormals();
+          for (let k = 0; k < fresh.length; k++) positions.push(fresh[k]!);
+          const made = part.getAttribute("normal").array;
+          for (let k = 0; k < made.length; k++) normals.push(made[k]!);
+          part.dispose();
+          const g = new THREE.BufferGeometry();
+          g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+          g.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+          if (mesh) {
+            mesh.geometry.dispose();
+            mesh.geometry = g;
+            return [];
+          }
+          mesh = new THREE.Mesh(
+            g,
+            new THREE.MeshLambertMaterial({ color: "#8d8a84", side: THREE.DoubleSide }),
+          );
+          mesh.name = "foundation";
+          mesh.receiveShadow = true;
+          mesh.castShadow = !lowPower;
+          root.add(mesh);
+          return [{ mesh, owner: (face: number) => owners[face] ?? -1 }];
+        },
+      }),
+    });
+  }
 }
 
 /** A piece of the layer's detail not yet built, and where it stands (x and z of the scene, metres). */

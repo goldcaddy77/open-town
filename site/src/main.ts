@@ -51,6 +51,13 @@ declare global {
 }
 
 /** A share link's camera, or null when it is missing or malformed (the area's start camera is used). */
+/** `?firstframems=`: a number of ms of at least 0; empty, blank or non-numeric is ignored. */
+function firstFrameMs(raw: string | null): number | undefined {
+  if (raw === null || raw.trim() === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
 function parseCamera(text: string | null): CameraSpec | null {
   if (!text) return null;
   try {
@@ -234,10 +241,7 @@ async function openTown(slug: string) {
     // `noworker=1` builds the far detail on the page's own thread, as a browser without workers does.
     worker: params.get("noworker") !== "1",
     // For browser tests: how long far detail may build before the first frame (0 builds one job; a large number builds it all).
-    firstFrameMs:
-      Number.isFinite(Number(params.get("firstframems") ?? "x")) && Number(params.get("firstframems")) >= 0
-        ? Number(params.get("firstframems"))
-        : undefined,
+    firstFrameMs: firstFrameMs(params.get("firstframems")),
     perf: perfOn,
     // `phone=1` pins the phone's quality (half-size wall pictures, smaller sky) for pictures that must repeat anywhere.
     stable: (perfOn && params.get("perfstable") === "1") || params.get("phone") === "1",
@@ -331,7 +335,11 @@ async function openTown(slug: string) {
   // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
   // Ready means everything is built: the far detail comes after the first frame.
   await viewer.detailReady;
-  if (det || params.get("perfstable") === "1") await viewer.backdrop;
+  if (det || params.get("perfstable") === "1") {
+    await viewer.backdrop;
+    // The town past the area is in the scene but not yet in a drawn frame: count it too.
+    if (!det) viewer.render();
+  }
   window.__opentown = {
     ...window.__opentown,
     ready: true,

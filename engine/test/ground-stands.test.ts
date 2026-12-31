@@ -119,8 +119,10 @@ test("a tap on each exposed foundation opens its own building when several are b
       ctx as never,
     ),
   );
+  const made = [...built.pickables];
+  while (built.deferred?.remaining()) made.push(...built.deferred.step(0, [0, 0]));
   const skirt = built.object.getObjectByName("foundation") as THREE.Mesh;
-  const pick = built.pickables.find((q) => q.mesh === skirt)!;
+  const pick = made.find((q) => q.mesh === skirt)!;
   const owners = new Set<number>();
   const count =
     (skirt.geometry.index ? skirt.geometry.index.count : skirt.geometry.getAttribute("position").count) / 3;
@@ -133,7 +135,8 @@ test("every building's floor is at the ground under its front door, and a skirt 
   for (const { f, ring, bearing } of buildings()) {
     const fp = footing(ring, bearing, ground);
     const built = headless(() => building.build([f], { recipe: "building" }, ctx as never));
-    while (built.deferred?.remaining()) built.deferred.step(Infinity, [0, 0]);
+    const made = [...built.pickables];
+    while (built.deferred?.remaining()) made.push(...built.deferred.step(Infinity, [0, 0]));
     const shell = built.object.getObjectByName("building-chunk") as THREE.Mesh | undefined;
     expect(shell).toBeDefined();
     shell!.geometry.computeBoundingBox();
@@ -146,7 +149,7 @@ test("every building's floor is at the ground under its front door, and a skirt 
       // A house on a slope: the foundation runs down to the ground at its lowest corner.
       expect(skirt).toBeDefined();
       // Tapping the exposed foundation opens its building.
-      const pick = built.pickables.find((q) => q.mesh === skirt);
+      const pick = made.find((q) => q.mesh === skirt);
       expect(pick).toBeDefined();
       expect(pick!.owner(0)).toBe(0);
       const pos = skirt!.geometry.getAttribute("position") as THREE.BufferAttribute;

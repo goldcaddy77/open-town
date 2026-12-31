@@ -60,6 +60,8 @@ export interface DeferredJob {
   chunk?: { tris: Triangles; eye: [number, number, number] };
   /** Makes the meshes on the main thread, from the worker's buffers when they came back, else building them itself. */
   finish(built?: BuiltChunk): Built["pickables"];
+  /** True when the job changes a mesh already standing, so a draw is wanted even when it hands out no new mesh. */
+  touches?: boolean;
 }
 
 /** Meshes a recipe left to build after the first frame. */
