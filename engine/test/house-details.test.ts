@@ -103,7 +103,7 @@ test("shutters sit outside the trim, one each side, the window's height", () => 
   expect(s.hi[0]).toBeCloseTo(11 + 0.03 + 0.5, 6);
   expect(s.lo[1]).toBeCloseTo(w.lo[1]!, 6);
   expect(s.hi[1]).toBeCloseTo(w.hi[1]!, 6);
-  expect(s.hi[2]).toBeCloseTo(8.016, 6);
+  expect(s.hi[2]).toBeCloseTo(8.016 + 0.045, 6);
 });
 
 test("a shutter never reaches over a neighbour window, a door or the home's edge", () => {
@@ -122,7 +122,7 @@ test("a shutter never reaches over a neighbour window, a door or the home's edge
   // Too close for any shutter between them: dropped and listed, the outer ones stay.
   const tight = build([win("a", 1, { shutters: true }), win("b", 2.2, { shutters: true })]);
   expect(tight.issues.map((i) => i.code)).toEqual(["shutter_no_room", "shutter_no_room"]);
-  expect(bounds(tight, 0).tris).toBe(16 + 2);
+  expect(bounds(tight, 0).tris).toBe(56 + 2);
   // The end of the home's share (u 6): a window at u 4.9..5.9 is narrowed to the wall that is left.
   const end = build([win("e", 4.9, { shutters: true })]);
   expect(bounds(end, 0).lo[0]).toBeGreaterThanOrEqual(6 - 1e-9);
@@ -195,20 +195,20 @@ test("a bay is built square, canted or round, at its size, the same twice", () =
 test("a window on a bay sits on the bay's face", () => {
   const onBay = (form: string, u: number, w: number) =>
     build([bayPart(form), win("w", u, { v: 0.6, w, h: 1.2 })]);
-  // Square: the face is 0.6 m out; the window is flat on it, 3.8..4.8 along u (x 7.2..8.2).
+  // Square: the face is 0.6 m out; the window's glass is on it, 3.8..4.8 along u (x 7.2..8.2).
   const sq = onBay("square", 3.9, 1);
   expect(sq.issues).toEqual([]);
   const w = bounds(sq, 1);
   expect(w.lo[2]).toBeCloseTo(8.6 + 0.016, 6);
-  expect(w.hi[2]).toBeCloseTo(8.6 + 0.016, 6);
+  expect(w.hi[2]).toBeCloseTo(8.6 + 0.016 + 0.045, 6);
   expect(w.lo[0]).toBeCloseTo(12 - 4.9 - 0.0, 1);
-  expect(w.tris).toBe(16);
+  expect(w.tris).toBe(56);
   // Canted: the middle face is 0.6 out and 3 - 2 * 0.6 = 1.8 m wide (u 3.6..5.4).
   const ca = onBay("canted", 4, 1.2);
   expect(ca.issues).toEqual([]);
   const c = bounds(ca, 1);
   expect(c.lo[2]).toBeCloseTo(8.6 + 0.016, 6);
-  expect(c.hi[2]).toBeCloseTo(8.6 + 0.016, 6);
+  expect(c.hi[2]).toBeCloseTo(8.6 + 0.016 + 0.045, 6);
   // A window in the angled face sits on that face: out between 0 and 0.6, turned 45 degrees.
   const ang = onBay("canted", 3.1, 0.5);
   expect(ang.issues).toEqual([]);
@@ -222,10 +222,10 @@ test("a window on a bay sits on the bay's face", () => {
   // Round: every facet is a face; a narrow window on one is drawn on it.
   const rd = onBay("round", 4, 0.4);
   expect(rd.issues).toEqual([]);
-  expect(bounds(rd, 1).tris).toBe(16);
-  // A window above the bay is on the wall, flush.
+  expect(bounds(rd, 1).tris).toBe(56);
+  // A window above the bay is on the wall, glass in its plane.
   const above = build([bayPart("square"), win("w", 3.9, { v: 3, w: 1, h: 1 })]);
-  expect(bounds(above, 1).hi[2]).toBeCloseTo(8.016, 6);
+  expect(bounds(above, 1).hi[2]).toBeCloseTo(8.016 + 0.045, 6);
 });
 
 test("an overhanging floor is built at its size, the same twice", () => {
@@ -246,7 +246,7 @@ test("a shutter near a side-wall corner is narrowed, not dropped", () => {
   const near = build([win("w", 6.7, { side: "left", shutters: true })]);
   // 8 m deep: 0.3 m from the corner leaves 0.27 m for a shutter after the gap.
   expect(near.issues).toEqual([]);
-  expect(bounds(near, 0).tris).toBe(16 + 4);
+  expect(bounds(near, 0).tris).toBe(56 + 4);
 });
 
 test("a window on a bay gets no shutters and no issue, and a bayed window is no neighbour", () => {
