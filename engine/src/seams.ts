@@ -9,10 +9,6 @@ const CELL_M = 2;
 const CELL_OFFSET = 2 ** 25;
 const CELL_SPAN = 2 ** 26;
 
-function* cellPoints(bucket: number[] | undefined): Generator<[number[], number]> {
-  if (bucket) for (let i = 0; i < bucket.length; i += 3) yield [bucket, i];
-}
-
 /**
  * Splits every triangle of a flat list (x, y, z per vertex, three vertices a triangle) at the vertices that lie on its
  * edges, in the plane of x and z, and returns the new list. The split keeps each triangle's winding. A list with no
@@ -21,6 +17,7 @@ function* cellPoints(bucket: number[] | undefined): Generator<[number[], number]
  */
 export function healSeams(pos: readonly number[], also: readonly number[] = []): number[] {
   const count = Math.floor(pos.length / 9);
+  if (count === 0) return pos as number[];
   // Cells are keyed by one number, and each holds its points flat (x, y, z): no string is made per vertex.
   const cells = new Map<number, number[]>();
   const cellId = (cx: number, cz: number) => (cx + CELL_OFFSET) * CELL_SPAN + (cz + CELL_OFFSET);
@@ -71,17 +68,20 @@ export function healSeams(pos: readonly number[], also: readonly number[] = []):
               Math.max(lo[1]!, Math.min(zAt(x0), zAt(x1)) - ON_EDGE_M),
               Math.min(hi[1]!, Math.max(zAt(x0), zAt(x1)) + ON_EDGE_M),
             ];
-      for (let cz = Math.floor(zlo / CELL_M); cz <= Math.floor(zhi / CELL_M); cz++)
-        for (const [bucket, i] of cellPoints(cells.get(cellId(cx, cz)))) {
-          const v: [number, number, number] = [bucket[i]!, bucket[i + 1]!, bucket[i + 2]!];
-          const s = ((v[0] - a[0]!) * ex + (v[2] - a[2]!) * ez) / len2;
+      for (let cz = Math.floor(zlo / CELL_M); cz <= Math.floor(zhi / CELL_M); cz++) {
+        const bucket = cells.get(cellId(cx, cz));
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i += 3) {
+          const s = ((bucket[i]! - a[0]!) * ex + (bucket[i + 2]! - a[2]!) * ez) / len2;
           if (s <= 0 || s >= 1) continue;
+          const v: [number, number, number] = [bucket[i]!, bucket[i + 1]!, bucket[i + 2]!];
           // Too near an end is that end.
           const len = Math.sqrt(len2);
           if (s * len < ON_EDGE_M || (1 - s) * len < ON_EDGE_M) continue;
           if (Math.hypot(a[0]! + ex * s - v[0], a[2]! + ez * s - v[2]) > ON_EDGE_M) continue;
           found.push({ s, v });
         }
+      }
     }
     found.sort((p, q) => p.s - q.s);
     return found.filter((f, i) => i === 0 || f.s - found[i - 1]!.s > 1e-9).map((f) => f.v);

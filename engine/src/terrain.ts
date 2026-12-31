@@ -92,37 +92,32 @@ export class Terrain {
     return [...this.pavingMeshes.values()].includes(m as THREE.Mesh);
   }
 
-  /** The keys of the drawn pieces whose squares touch each piece's (itself included), found through a grid of the squares. */
+  /**
+   * The keys of the drawn pieces whose squares touch each piece's (itself included): a sweep along east over the squares
+   * sorted by their west edge, so the cost follows the number of pieces, not the area they cover.
+   */
   private touching(keys: readonly string[]): Map<string, string[]> {
-    const grid = new Map<string, string[]>();
-    const cellOf = (v: number) => Math.floor(v / LEAF_MIN_M);
-    const cells = (p: Piece) => {
-      const out: string[] = [];
-      for (let i = cellOf(p.min[0] - TOUCH_M); i <= cellOf(p.min[0] + p.size + TOUCH_M); i++)
-        for (let j = cellOf(p.min[1] - TOUCH_M); j <= cellOf(p.min[1] + p.size + TOUCH_M); j++)
-          out.push(`${i},${j}`);
-      return out;
-    };
-    for (const k of keys)
-      for (const c of cells(this.pieces.get(k)!)) grid.set(c, [...(grid.get(c) ?? []), k]);
-    const result = new Map<string, string[]>();
-    for (const k of keys) {
-      const p = this.pieces.get(k)!;
-      const near = new Set<string>();
-      for (const c of cells(p))
-        for (const o of grid.get(c)!) {
-          const q = this.pieces.get(o)!;
-          if (
-            q.min[0] <= p.min[0] + p.size + TOUCH_M &&
-            p.min[0] <= q.min[0] + q.size + TOUCH_M &&
-            q.min[1] <= p.min[1] + p.size + TOUCH_M &&
-            p.min[1] <= q.min[1] + q.size + TOUCH_M
-          )
-            near.add(o);
+    const items = keys
+      .map((key) => ({ key, p: this.pieces.get(key)! }))
+      .sort((a, b) => a.p.min[0] - b.p.min[0]);
+    const near = new Map<string, string[]>(keys.map((k) => [k, []]));
+    for (let i = 0; i < items.length; i++) {
+      const { key, p } = items[i]!;
+      for (let j = i; j < items.length; j++) {
+        const { key: other, p: q } = items[j]!;
+        if (q.min[0] > p.min[0] + p.size + TOUCH_M) break;
+        if (
+          p.min[0] <= q.min[0] + q.size + TOUCH_M &&
+          q.min[1] <= p.min[1] + p.size + TOUCH_M &&
+          p.min[1] <= q.min[1] + q.size + TOUCH_M
+        ) {
+          near.get(key)!.push(other);
+          if (j !== i) near.get(other)!.push(key);
         }
-      result.set(k, [...near].sort());
+      }
     }
-    return result;
+    for (const list of near.values()) list.sort();
+    return near;
   }
 
   /**
@@ -145,9 +140,11 @@ export class Terrain {
     };
     const paving = new Map<number, number[]>();
     // A paving holds the points of the grass and of every other paving beside it, not the grass's alone.
-    const neighbours = piece.grass.concat(grassBeside, witness);
-    for (const [g, list] of Object.entries(piece.paving))
-      paving.set(Number(g), healSeams(count(list) as number[], neighbours));
+    const lists = Object.entries(piece.paving);
+    if (lists.length) {
+      const neighbours = piece.grass.concat(grassBeside, witness);
+      for (const [g, list] of lists) paving.set(Number(g), healSeams(count(list) as number[], neighbours));
+    }
     // Paving holds the vertices the grass beside it holds, and the grass those of the paving: no hairline between them.
     const grass = healSeams(count(piece.grass) as number[], grassBeside.concat(witness));
     return { touching: signature, grass, paving };
