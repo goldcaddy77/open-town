@@ -82,6 +82,8 @@ export interface FeatureContext {
     groundHeight(e: number, n: number): number;
     /** Moves a walker from (e, n) by (de, dn) without passing through any solid, metres. */
     move(e: number, n: number, de: number, dn: number): [number, number];
+    /** The drawn height of the water at a point (its level plus the ripple now), metres; null where there is no water. */
+    waterHeightAt(e: number, n: number): number | null;
     inside(e: number, n: number): boolean;
     nearestRoadPoint(
       e: number,

@@ -32,6 +32,10 @@ export interface RecipeContext {
   driveways?: readonly (readonly (readonly [number, number])[])[];
   /** The ground draws flat paving itself (it is part of the land, split along each outline): `surface` draws only water. */
   groundPaves?: boolean;
+  /** The scene's own sun, as it lights the town: a look that reflects the sky follows it. Unit vector in scene axes. */
+  /** The scene is drawn at night: water shows a night sky and no sun. */
+  dark?: boolean;
+  daylight?: { sunDir: readonly [number, number, number]; elevationDeg: number };
   /** Finished house models by feature id: each is drawn instead of its building's estimated shape. */
   models?: ReadonlyMap<string, LoadedModel>;
 }
@@ -63,6 +67,10 @@ export interface Built {
   features: ChunkFeature[];
   solids?: Solid[];
   walkways?: Walkway[];
+  /** Moves a look with the clock (seconds); true when something in view changed, so a frame is drawn. Costs nothing out of view. */
+  animate?(seconds: number, camera: THREE.Camera): boolean;
+  /** The height of a drawn water at a point, metres, or null where there is none: what rowing asks. */
+  waterHeightAt?(e: number, n: number): number | null;
 }
 
 export interface Recipe {

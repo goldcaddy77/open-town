@@ -10,6 +10,7 @@ import {
   GEOMETRY_ROLES,
   GEOMETRY_TYPES,
   LINK_RELS,
+  LOOKS,
   METHODS,
   PACK_KINDS,
   RECIPES,
@@ -135,6 +136,8 @@ export type LinkSpec = z.infer<typeof LinkSpec>;
 export const RenderSpec = z
   .object({
     recipe: z.enum(RECIPES),
+    /** A look the recipe draws its outlines with, for example `water`. */
+    look: z.enum(LOOKS).optional(),
   })
   .catchall(z.unknown());
 export type RenderSpec = z.infer<typeof RenderSpec>;

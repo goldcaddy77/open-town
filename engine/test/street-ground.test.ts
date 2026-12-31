@@ -116,7 +116,8 @@ const drives = [drive(20, 23), drive(26, 29), drive(44, 47), drive(61.5, 66)];
 const roadSpec = { recipe: "ribbon" } as never;
 const ways = roadWays(roads, roadSpec, frame, land, 0.06);
 const wayList = [...ways.values()];
-const waterSpec = { recipe: "surface", level: true } as never;
+// The water look, named without `level`: the pond is level and skirted because the look says it is water.
+const waterSpec = { recipe: "surface", look: "water" } as never;
 const pond = polygon("pond", pondRing);
 
 /** The pond's level from the scan, as the viewer works it out. */
@@ -323,6 +324,30 @@ test("every edge of ground, road, curb, skirt and water near the walker is shut,
           ]),
         ),
     ).toEqual([]);
+  }
+});
+
+test("the water look's shore stays shut and the ground stays under it from overhead and from far away", () => {
+  // The terrain picks coarser pieces for a walker far off; the shore must still close, and no ground rise above the water.
+  for (const walker of [
+    [POND[0], POND[1]],
+    [600, 400],
+    [-900, 300],
+  ] as Pt[]) {
+    const b = block(walker);
+    // Only the shore is held to this from far away: a coarse far piece may leave a gap at a road, which is not the water's.
+    const shore = openEdges([b.ground, b.ribbon, b.water]).filter((o) => {
+      const [e, , z] = (o as never as { at: V }).at;
+      return Math.hypot(e - POND[0], -z - POND[1]) < 40;
+    });
+    expect(shore.map((o) => JSON.stringify([walker, o]))).toEqual([]);
+    for (let k = 0; k < 140; k++) {
+      const [p, q] = [pondRing[k % 14]!, pondRing[(k + 1) % 14]!];
+      const f = (k % 10) / 10;
+      const top = topOver(b.ground, p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f);
+      // Ground at the shore lies under the water by a margin the depth buffer can tell apart (the lift is 2 cm).
+      if (top !== null) expect(top).toBeLessThanOrEqual(b.level + 1e-6);
+    }
   }
 });
 

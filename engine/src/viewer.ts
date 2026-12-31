@@ -548,6 +548,15 @@ export async function createViewer(opts: ViewerOptions) {
     modelStands: new Map(lots.map(([id, l]) => [id, l.h])),
     driveways: [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)],
     models,
+    dark,
+    daylight: {
+      sunDir: [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)] as [
+        number,
+        number,
+        number,
+      ],
+      elevationDeg: sun.elevation_deg,
+    },
   };
   for (const layer of manifest.layers) {
     const features = loaded.layers.get(layer.key) ?? [];
@@ -661,6 +670,13 @@ export async function createViewer(opts: ViewerOptions) {
     query: {
       // The walker's eye stands on the sidewalk's top where it walks one.
       groundHeight: (e, n) => groundModel.standHeight(e, n),
+      waterHeightAt(e, n) {
+        for (const { result } of built) {
+          const h = result.waterHeightAt?.(e, n);
+          if (h != null) return h;
+        }
+        return null;
+      },
       move: (e, n, de, dn) =>
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
@@ -1011,6 +1027,8 @@ export async function createViewer(opts: ViewerOptions) {
         renderer.shadowMap.needsUpdate = true;
       }
     }
+    // A water in view ripples with the clock; one out of view does nothing. A proof render holds the clock at 0.
+    for (const { result } of built) if (result.animate?.(now / 1000, camera)) dirty = true;
     if (terrain?.update(camera.position.x, -camera.position.z)) dirty = true;
     if (eraMoving(now)) {
       stepEra(now);

@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { planDriveway, triangulate } from "../driveway";
 import { polygonArea } from "../ground";
 import { type Built, defineRecipe, type RecipeContext, ringsOf } from "./types";
+import { buildWater, WATER_LOOK_NAME } from "./water";
 
 /** Paving sits this far above the ground so it never fights it, metres. */
 export const SURFACE_LIFT_M = 0.02;
@@ -127,9 +128,13 @@ export function surfaceTriangles(
   return pos;
 }
 
-/** Whether an outline is a body of water: the layer says `level`, or it is over 2,000 m² and the layer does not say otherwise. */
+/** Whether an outline is a body of water: the layer names the water look or says `level`, or it is over 2,000 m² and the layer does not say otherwise. */
 export function isWater(ring: readonly [number, number][], spec: RenderSpec): boolean {
-  return spec.level === true || (spec.level !== false && polygonArea(ring) > LEVEL_AREA_M2);
+  return (
+    spec.look === WATER_LOOK_NAME ||
+    spec.level === true ||
+    (spec.level !== false && polygonArea(ring) > LEVEL_AREA_M2)
+  );
 }
 
 /** The bodies of water a layer of `surface` features draws, as the ground must open and set itself to them. */
@@ -208,6 +213,17 @@ export const surface = defineRecipe({
     });
     const group = new THREE.Group();
     group.name = "surface";
+    if (pos.length && spec.look === WATER_LOOK_NAME) {
+      const water = buildWater(pos, ctx);
+      group.add(water.mesh);
+      return {
+        object: group,
+        pickables: [{ mesh: water.mesh, owner: (face) => owners[face] ?? -1 }],
+        features,
+        animate: water.animate,
+        waterHeightAt: water.heightAt,
+      };
+    }
     const pickables: Built["pickables"] = [];
     if (pos.length) {
       const g = new THREE.BufferGeometry();
