@@ -296,7 +296,11 @@ const meanOf = (wall: THREE.Mesh) => {
 };
 
 /** The house's estimated finish is a painted-wall guess; here a bright one that must not reach a brick wall. */
-function unstated(id: string, material: string): ChunkFeature {
+function unstated(
+  id: string,
+  material: string,
+  p: unknown[] = ["estimated", "medium", null, "own"],
+): ChunkFeature {
   const f = feature(id, material, 90);
   delete f.properties["wall.color"];
   f.properties["wall.color_word"] = "BRICK";
@@ -306,7 +310,7 @@ function unstated(id: string, material: string): ChunkFeature {
       ...house.parts,
       {
         part: { kind: "finish", id: "f1", side: "front", role: "wall", color: "#a4b19f", material },
-        p: ["seen", "high", null, "own"],
+        p,
       },
     ],
   } as never;
@@ -339,4 +343,39 @@ test("a brick house with a stated colour keeps it, and a clapboard house is not 
   // The sage-green estimate stays green on clapboard: green leads red.
   expect(cg).toBeGreaterThan(cr);
   expect(cg).toBeGreaterThan(cb);
+});
+
+test("an unstated brick house draws its wall-coloured parts in the shell's clay, not the painted estimate", () => {
+  const f = unstated("p1", "brick");
+  (f.properties.house as any).parts.push({
+    part: { kind: "bay", id: "b1", side: "front", u: 4, v: 0.5, w: 2, h: 2.5, depth_m: 0.6, form: "square" },
+    p: ["observed_photo", "high", null, "own"],
+  });
+  const root = headless(() => building.build([f], { recipe: "building" }, ctx as never)).object;
+  const [sr, sg] = meanOf(tileMeshes(root).get("brick")!);
+  expect(sr).toBeGreaterThan(sg * 1.25);
+  const sage = [0.371, 0.439, 0.347];
+  let parts = 0;
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !String(m.name).startsWith("house-parts")) return;
+    const col = m.geometry.getAttribute("color");
+    if (!col) return;
+    for (let i = 0; i < col.count; i++) {
+      parts++;
+      // Never the sage-green estimate: red leads green on every part vertex that carries the wall colour.
+      expect(Math.abs(col.getY(i) - sage[1]!) < 0.01 && Math.abs(col.getX(i) - sage[0]!) < 0.01).toBe(false);
+    }
+  });
+  expect(parts).toBeGreaterThan(0);
+});
+
+test("a confirmed wall finish on a brick house outranks clay", () => {
+  for (const method of ["seen", "observed_photo"]) {
+    const f = unstated("c1", "brick", [method, "high", null, "own"]);
+    const parts = (f.properties.house as any).parts;
+    parts[parts.length - 1].part.color = "#2020ff";
+    const [r, , b] = meanOf(tileMeshes(build([f]).object).get("brick")!);
+    expect(b).toBeGreaterThan(r * 2);
+  }
 });

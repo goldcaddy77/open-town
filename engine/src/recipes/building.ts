@@ -60,16 +60,36 @@ const color = (v: unknown, fallback: string) =>
 const pool = new BufferPool();
 
 /** The clay a brick tile takes when the stated colour is the legacy white of the pre-coloured brick textures. */
-const BRICK_CLAY = new THREE.Color("#a65a45");
 /** Natural clay tones for a brick wall whose colour nobody stated; one is chosen from the building's stable id. */
-const CLAY_TONES = ["#a65a45", "#9c4f3c", "#b0644c", "#8a4636", "#b87358"].map((h) => new THREE.Color(h));
-const clayOf = (hash: number): THREE.Color =>
-  CLAY_TONES[Math.abs(Math.trunc(hash)) % CLAY_TONES.length]!.clone();
+const CLAY_HEX = ["#a65a45", "#9c4f3c", "#b0644c", "#8a4636", "#b87358"];
+const BRICK_CLAY = new THREE.Color(CLAY_HEX[0]!);
+const clayHexOf = (hash: number): string => CLAY_HEX[Math.abs(Math.trunc(hash)) % CLAY_HEX.length]!;
 
-function tileWall(c: THREE.Color, pattern: TilePattern | null, stated: unknown, hash: number): THREE.Color {
-  // No stated colour: the estimate is a painted-wall guess, so brick takes a clay tone instead.
-  if (pattern === "brick" && (stated === undefined || stated === null || stated === "")) return clayOf(hash);
-  return pattern === "brick" && c.r > 0.9 && c.g > 0.9 && c.b > 0.9 ? BRICK_CLAY.clone() : c;
+/**
+ * The clay a described brick house is drawn in when nobody stated its wall colour, else null. A colour on the
+ * building, or a finish part that was seen, photographed or recorded, is stated; an estimated one is a
+ * painted-wall guess.
+ */
+function unstatedClay(p: Record<string, any>, hash: number): string | null {
+  if (p.house === undefined || p.house === null) return null;
+  const finish = houseFinish(p, "wall");
+  const stated =
+    (typeof p["wall.color"] === "string" && HEX.test(p["wall.color"])) || (finish && !finish.estimated);
+  if (stated) return null;
+  const material = p["wall.material"] ?? finish?.material;
+  return wallPattern(sidingOf({ ...p, "wall.material": material })) === "brick" ? clayHexOf(hash) : null;
+}
+
+function tileWall(
+  c: THREE.Color,
+  pattern: TilePattern | null,
+  clay: string | null,
+  method: unknown,
+): THREE.Color {
+  if (clay) return new THREE.Color(clay);
+  // The legacy white of the pre-coloured brick textures, unless someone confirmed it.
+  const legacy = method === undefined || method === null || method === "estimated";
+  return pattern === "brick" && legacy && c.r > 0.9 && c.g > 0.9 && c.b > 0.9 ? BRICK_CLAY.clone() : c;
 }
 
 /** The doors drawn on a building, in the shell builder's units, so no window is drawn behind one. */
@@ -208,8 +228,9 @@ export const building = defineRecipe({
         addSkirt(fp.skirt, i);
         const eaveM = (eave ?? top) - base;
         const foundation = ctx.settings["estimate.foundation_m"];
-        const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0);
-        const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1);
+        const clay = unstatedClay(p, ctx.hash(p._id));
+        const built = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 0, clay);
+        const near = houseOf(f, ring, eaveM, top - base, roofOf, foundation, 1, clay);
         // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
         const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
         if (built && near && far) {
@@ -247,8 +268,8 @@ export const building = defineRecipe({
           wall: tileWall(
             color(wallColor, "#e8e4da"),
             built ? wallPattern(sidingOf({ ...p, "wall.material": wallMaterial })) : null,
-            p["wall.color"],
-            ctx.hash(p._id),
+            built ? clay : null,
+            p._p?.["wall.color"]?.[0],
           ),
           // The stated roof colour tints the shingle tile.
           roof: color(p["roof.color"] ?? roofFinish?.color, "#4b4d52"),
@@ -461,14 +482,16 @@ export const building = defineRecipe({
 function houseFinish(
   p: Record<string, any>,
   role: "wall" | "roof",
-): { color?: string; material?: string } | undefined {
+): { color?: string; material?: string; estimated: boolean } | undefined {
   const parts: unknown = p.house?.parts;
   if (!Array.isArray(parts)) return undefined;
   for (const e of parts) {
-    const part = (e as { part?: Record<string, unknown> } | null)?.part;
+    const entry = e as { part?: Record<string, unknown>; p?: unknown[] } | null;
+    const part = entry?.part;
     if (part?.kind === "finish" && part.role === role && typeof part.color === "string")
       return {
         color: part.color,
+        estimated: entry?.p?.[0] === "estimated",
         ...(typeof part.material === "string" ? { material: part.material } : {}),
       };
   }
@@ -496,17 +519,31 @@ function houseOf(
   roof: { form: RoofForm; ridge_bearing_deg: number | null },
   foundation_m: unknown,
   level: Level,
+  clay: string | null,
 ): HouseBuilt | null {
   const p = f.properties;
   if (p.house === undefined || p.house === null) return null;
   const bearing = p["frame.front_bearing_deg"];
   if (typeof bearing !== "number" || !Number.isFinite(bearing)) return null;
+  // An unstated brick wall is clay on the shell and on every wall-coloured part: the estimated wall finish
+  // gives way to the clay tone.
+  const house =
+    clay && Array.isArray((p.house as any).parts)
+      ? {
+          ...(p.house as object),
+          parts: (p.house as any).parts.map((e: any) =>
+            e?.part?.kind === "finish" && e.part.role === "wall"
+              ? { ...e, part: { ...e.part, color: clay } }
+              : e,
+          ),
+        }
+      : p.house;
   return buildHouse({
     ring,
     bearing_deg: bearing,
-    house: p.house,
+    house,
     frames: p["form.frame"] as never,
-    colors: { wall: p["wall.color"], trim: p["trim.color"], roof: p["roof.color"] },
+    colors: { wall: clay ?? p["wall.color"], trim: p["trim.color"], roof: p["roof.color"] },
     wall_height_m: eave_m,
     top_m,
     roof,
