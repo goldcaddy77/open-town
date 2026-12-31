@@ -61,7 +61,14 @@ const pool = new BufferPool();
 
 /** The clay a brick tile takes when the stated colour is the legacy white of the pre-coloured brick textures. */
 const BRICK_CLAY = new THREE.Color("#a65a45");
-function tileWall(c: THREE.Color, pattern: TilePattern | null): THREE.Color {
+/** Natural clay tones for a brick wall whose colour nobody stated; one is chosen from the building's stable id. */
+const CLAY_TONES = ["#a65a45", "#9c4f3c", "#b0644c", "#8a4636", "#b87358"].map((h) => new THREE.Color(h));
+const clayOf = (hash: number): THREE.Color =>
+  CLAY_TONES[Math.abs(Math.trunc(hash)) % CLAY_TONES.length]!.clone();
+
+function tileWall(c: THREE.Color, pattern: TilePattern | null, stated: unknown, hash: number): THREE.Color {
+  // No stated colour: the estimate is a painted-wall guess, so brick takes a clay tone instead.
+  if (pattern === "brick" && (stated === undefined || stated === null || stated === "")) return clayOf(hash);
   return pattern === "brick" && c.r > 0.9 && c.g > 0.9 && c.b > 0.9 ? BRICK_CLAY.clone() : c;
 }
 
@@ -240,6 +247,8 @@ export const building = defineRecipe({
           wall: tileWall(
             color(wallColor, "#e8e4da"),
             built ? wallPattern(sidingOf({ ...p, "wall.material": wallMaterial })) : null,
+            p["wall.color"],
+            ctx.hash(p._id),
           ),
           // The stated roof colour tints the shingle tile.
           roof: color(p["roof.color"] ?? roofFinish?.color, "#4b4d52"),

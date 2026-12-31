@@ -283,3 +283,60 @@ test("a brick house stated with the legacy white colour is drawn in brick clay, 
   }
   expect(r).toBeGreaterThan(b * 1.2);
 });
+
+const meanOf = (wall: THREE.Mesh) => {
+  const col = attr(wall, "color");
+  const sum = [0, 0, 0];
+  for (let i = 0; i < col.count; i++) {
+    sum[0]! += col.getX(i);
+    sum[1]! += col.getY(i);
+    sum[2]! += col.getZ(i);
+  }
+  return sum.map((v) => v / col.count) as [number, number, number];
+};
+
+/** The house's estimated finish is a painted-wall guess; here a bright one that must not reach a brick wall. */
+function unstated(id: string, material: string): ChunkFeature {
+  const f = feature(id, material, 90);
+  delete f.properties["wall.color"];
+  f.properties["wall.color_word"] = "BRICK";
+  f.properties.house = {
+    ...house,
+    parts: [
+      ...house.parts,
+      {
+        part: { kind: "finish", id: "f1", side: "front", role: "wall", color: "#a4b19f", material },
+        p: ["seen", "high", null, "own"],
+      },
+    ],
+  } as never;
+  return f;
+}
+
+test("brick houses with the colour word BRICK and no wall colour are all drawn in a clay tone", () => {
+  const hashed = { ...ctx, hash: (s: string) => [...s].reduce((n, ch) => n * 31 + ch.charCodeAt(0), 7) };
+  const ids = ["a", "bb", "ccc", "dddd", "eeeee", "ffffff", "g7", "h88"];
+  const tones = new Set<string>();
+  for (const id of ids) {
+    const root = headless(() =>
+      building.build([unstated(id, "brick")], { recipe: "building" }, hashed as never),
+    ).object;
+    const [r, g, b] = meanOf(tileMeshes(root).get("brick")!);
+    // Clay is red-led: red clearly above green, green above blue.
+    expect(r).toBeGreaterThan(g * 1.25);
+    expect(g).toBeGreaterThan(b);
+    tones.add(r.toFixed(3));
+  }
+  expect(tones.size).toBeGreaterThan(1);
+});
+
+test("a brick house with a stated colour keeps it, and a clapboard house is not turned to clay", () => {
+  const stated = feature("h", "brick", 90);
+  stated.properties["wall.color"] = "#2020ff";
+  const [r, , b] = meanOf(tileMeshes(build([stated]).object).get("brick")!);
+  expect(b).toBeGreaterThan(r * 2);
+  const [cr, cg, cb] = meanOf(tileMeshes(build([unstated("c", "clapboard")]).object).get("clapboard")!);
+  // The sage-green estimate stays green on clapboard: green leads red.
+  expect(cg).toBeGreaterThan(cr);
+  expect(cg).toBeGreaterThan(cb);
+});
