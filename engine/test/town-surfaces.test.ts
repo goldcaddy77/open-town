@@ -379,3 +379,14 @@ test("a confirmed wall finish on a brick house outranks clay", () => {
     expect(b).toBeGreaterThan(r * 2);
   }
 });
+
+test("a confirmed white wall finish on a brick house stays white on the shell and is not turned to clay", () => {
+  for (const method of ["seen", "observed_photo"]) {
+    const f = unstated("w1", "brick", [method, "high", null, "own"]);
+    const parts = (f.properties.house as any).parts;
+    parts[parts.length - 1].part.color = "#ffffff";
+    const [r, g, b] = meanOf(tileMeshes(build([f]).object).get("brick")!);
+    expect(Math.abs(r - g)).toBeLessThan(0.02);
+    expect(Math.abs(g - b)).toBeLessThan(0.02);
+  }
+});

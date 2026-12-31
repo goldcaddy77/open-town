@@ -59,11 +59,11 @@ const color = (v: unknown, fallback: string) =>
 // entry (installWorker) serves callers that stream chunks.
 const pool = new BufferPool();
 
-/** The clay a brick tile takes when the stated colour is the legacy white of the pre-coloured brick textures. */
 /** Natural clay tones for a brick wall whose colour nobody stated; one is chosen from the building's stable id. */
-const CLAY_HEX = ["#a65a45", "#9c4f3c", "#b0644c", "#8a4636", "#b87358"];
-const BRICK_CLAY = new THREE.Color(CLAY_HEX[0]!);
-const clayHexOf = (hash: number): string => CLAY_HEX[Math.abs(Math.trunc(hash)) % CLAY_HEX.length]!;
+const CLAY_HEXES = ["#a65a45", "#9c4f3c", "#b0644c", "#8a4636", "#b87358"];
+/** The clay a brick tile takes when the stated colour is the legacy white of the pre-coloured brick textures. */
+const BRICK_CLAY = new THREE.Color(CLAY_HEXES[0]!);
+const clayHexOf = (hash: number): string => CLAY_HEXES[Math.abs(Math.trunc(hash)) % CLAY_HEXES.length]!;
 
 /**
  * The clay a described brick house is drawn in when nobody stated its wall colour, else null. A colour on the
@@ -269,7 +269,9 @@ export const building = defineRecipe({
             color(wallColor, "#e8e4da"),
             built ? wallPattern(sidingOf({ ...p, "wall.material": wallMaterial })) : null,
             built ? clay : null,
-            p._p?.["wall.color"]?.[0],
+            typeof p["wall.color"] === "string" && HEX.test(p["wall.color"])
+              ? p._p?.["wall.color"]?.[0]
+              : wallFinish?.method,
           ),
           // The stated roof colour tints the shingle tile.
           roof: color(p["roof.color"] ?? roofFinish?.color, "#4b4d52"),
@@ -482,7 +484,7 @@ export const building = defineRecipe({
 function houseFinish(
   p: Record<string, any>,
   role: "wall" | "roof",
-): { color?: string; material?: string; estimated: boolean } | undefined {
+): { color?: string; material?: string; method?: unknown; estimated: boolean } | undefined {
   const parts: unknown = p.house?.parts;
   if (!Array.isArray(parts)) return undefined;
   for (const e of parts) {
@@ -492,6 +494,7 @@ function houseFinish(
       return {
         color: part.color,
         estimated: entry?.p?.[0] === "estimated",
+        method: entry?.p?.[0],
         ...(typeof part.material === "string" ? { material: part.material } : {}),
       };
   }
@@ -532,7 +535,7 @@ function houseOf(
       ? {
           ...(p.house as object),
           parts: (p.house as any).parts.map((e: any) =>
-            e?.part?.kind === "finish" && e.part.role === "wall"
+            e?.part?.kind === "finish" && e.part.role === "wall" && e?.p?.[0] === "estimated"
               ? { ...e, part: { ...e.part, color: clay } }
               : e,
           ),
