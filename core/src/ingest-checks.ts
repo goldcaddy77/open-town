@@ -6,6 +6,7 @@
 import type { FieldMapping, LayerSpec } from "@opentown/contracts";
 import { HeldSync } from "./conflation/store";
 import type { SourceRecord } from "./connectors";
+import { describeFinding, type PersonalKind, readsAs, scanColumns } from "./privacy/values";
 
 /** A load that loses more than this share of a count is refused. */
 export const MAX_LOSS_SHARE = 0.1;
@@ -148,7 +149,10 @@ const median = (v: number[]) => {
 
 const ELEVATION = /elevation/;
 const WIDE_TAILED = /(width|dbh|diameter)/;
-const TRUTH_WORDS = /^(y|yes|true|t|1|n|no|false|f|0)$/i;
+/** The one list of yes/no spellings: the check below accepts these, and `convertValue` reads the first as true and the second as false. */
+export const TRUE_WORDS = /^(y|yes|true|t|1)$/i;
+export const FALSE_WORDS = /^(n|no|false|f|0)$/i;
+const TRUTH_WORDS = { test: (s: string) => TRUE_WORDS.test(s) || FALSE_WORDS.test(s) };
 
 /** True when a non-blank source value is the wrong kind of thing for the column's type, whatever it converts to. */
 function rawIsWrongType(raw: unknown, type: string): boolean {
@@ -209,6 +213,13 @@ export function checkLayerFile(file: LayerFile): FileCheck {
     if (hasId) usable.push(rec);
   }
   counts[`${k}_records`] = usable.length;
+  // The id column is read for personal details too, as loadPack reads it for a file in a pack folder.
+  if (!Object.values(layer.fields).some((f) => f.from === layer.id))
+    for (const f of scanColumns(
+      records.map((r) => r.props),
+      [layer.id],
+    ))
+      reasons.push(describeFinding({ ...f, column: `${k}.${layer.id}` }));
   if (missingIds) counts[`${k}_missing_ids`] = missingIds;
   if (broken) counts[`${k}_broken_shapes`] = broken;
   if (outOfRange) counts[`${k}_coordinates_out_of_range`] = outOfRange;
@@ -246,11 +257,14 @@ export function checkLayerFile(file: LayerFile): FileCheck {
     const plain = !f.map && !f.pattern && !f.leading_number;
     let values = 0;
     let wrongType = 0;
+    const personal = new Map<PersonalKind, number>();
     const lengths: number[] = [];
     const isLength = !!f.unit || file.attrUnits?.get(key) === "m";
     for (const rec of usable) {
       const raw = rec.props[f.from];
       const v = file.convert(raw, f, type);
+      const kind = readsAs(raw);
+      if (kind) personal.set(kind, (personal.get(kind) ?? 0) + 1);
       const blank =
         raw === null ||
         raw === undefined ||
@@ -267,6 +281,9 @@ export function checkLayerFile(file: LayerFile): FileCheck {
       )
         wrongType++;
     }
+    // A column that looks innocent may still hold a phone number, an email address or a person's name.
+    for (const [kind, count] of personal)
+      reasons.push(`${describeFinding({ column: `${k}.${key}`, kind, count })}`);
     counts[`${k}_col_${key}`] = values;
     if (wrongType) counts[`${k}_wrong_type_${key}`] = wrongType;
     const prior = fullest(history, `${k}_col_${key}`);
@@ -289,7 +306,7 @@ export function checkLayerFile(file: LayerFile): FileCheck {
         if (low < 0)
           reasons.push(`column ${k}.${key} has a length of ${low} m: a length cannot be below nothing`);
         const ratio = WIDE_TAILED.test(key) ? LENGTH_OUTLIER_RATIO_WIDE : LENGTH_OUTLIER_RATIO;
-        if (tall > med * ratio)
+        if (med > 0 && tall > med * ratio)
           reasons.push(
             `column ${k}.${key} has a length of ${tall} m next to a median of ${med} m: the unit ${unit} cannot be right`,
           );

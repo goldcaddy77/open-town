@@ -14,11 +14,14 @@ import {
   type GroundNodes,
   growBox,
   LIVE_SEQ,
+  type License,
+  type MadeFrom,
   nodesOf,
   type PackManifest,
   packLook,
   projector,
   RELEASE_SCHEMA,
+  type Redistribution,
   type ReleaseArea,
   type ReleaseLayer,
   ReleaseManifest,
@@ -48,6 +51,7 @@ import {
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { effectiveTerms, standingSources, storedLicense, strictest, withheldOf } from "../terms";
 import { assertTraceable } from "../trace";
 import { backdropInput, buildBackdrop } from "./backdrop";
 import {
@@ -186,6 +190,8 @@ interface LayerRow {
 }
 
 interface SourceRow {
+  /** The name facts carry for this source: its key, or `pack:key` where two packs share the key and differ in what may be published. */
+  ref?: string;
   key: string;
   title: string;
   publisher: string;
@@ -196,17 +202,36 @@ interface SourceRow {
   url: string | null;
 }
 
+interface CardRow {
+  id: string;
+  key: string;
+  title: string;
+  publisher: string;
+  url: string | null;
+  attribution: string;
+  license: string;
+  license_url: string | null;
+  license_name: string;
+  license_attribution_required: boolean;
+  license_share_alike: boolean;
+  redistribution: Redistribution;
+  licenses: License[] | null;
+  card: { made_from?: MadeFrom[] } | null;
+  current: boolean;
+}
+
 /** One credit per source key: two packs that read the same source (a public layer and a private copy of it) are credited once. */
 export function attributionOf(sources: SourceRow[], forbidden: Set<string>) {
   const seen = new Set<string>();
   return sources
     .filter((s) => {
-      if (forbidden.has(s.key) || seen.has(s.key)) return false;
-      seen.add(s.key);
+      const ref = s.ref ?? s.key;
+      if (forbidden.has(ref) || seen.has(ref)) return false;
+      seen.add(ref);
       return true;
     })
     .map((s) => ({
-      key: s.key,
+      key: s.ref ?? s.key,
       title: s.title,
       publisher: s.publisher,
       license: s.license,
@@ -253,7 +278,11 @@ export async function publishTown(
   store: Store,
   log?: (m: string) => void,
   /** `packDirs`: the folders the packs are installed from, where a pack's `data/ground` is read. */
-  opts: { packDirs?: string[] } = {},
+  opts: {
+    packDirs?: string[];
+    /** `private`: a copy kept off the public site, which also carries the facts of sources a public release leaves out. */
+    copy?: "public" | "private";
+  } = {},
 ): Promise<PublishResult> {
   const [town] = await sql`SELECT * FROM towns WHERE id = ${townId}`;
   if (!town) throw new Error(`no town ${townId}`);
@@ -283,9 +312,15 @@ export async function publishTown(
   const drawn = drawnLayersOf(layers, versionIds);
   // Interval claims stay open across a version bump with the source row of the version that wrote
   // them, so licences and credits are read from every standing version of the town's packs.
-  const sources =
-    await sql`SELECT s.key, s.title, s.publisher, s.url, s.attribution, l.id AS license, l.url AS license_url,
-      l.redistribution, (sv.id = stp.active_version_id OR EXISTS (
+  const standing = await standingSources(sql, townId);
+  const withheld = withheldOf(standing, opts.copy ?? "public");
+  const cards = await sql<
+    CardRow[]
+  >`SELECT s.id, s.key, s.title, s.publisher, s.url, s.attribution, l.id AS license, l.url AS license_url,
+      l.redistribution, l.name AS license_name, l.attribution_required AS license_attribution_required,
+      l.share_alike AS license_share_alike, sv.manifest -> 'licenses' AS licenses,
+      (SELECT x.value FROM jsonb_array_elements(sv.manifest -> 'sources') AS x WHERE x.value ->> 'key' = s.key LIMIT 1) AS card,
+      (sv.id = stp.active_version_id OR EXISTS (
         SELECT 1 FROM claims c JOIN entities ce ON ce.id = c.entity_id AND ce.town_id = ${townId}
           WHERE c.source_id = s.id AND c.asserted_seq IS NOT NULL AND ${claimOpen(sql, "c")}
         UNION ALL SELECT 1 FROM geometry_claims g JOIN entities ge ON ge.id = g.entity_id AND ge.town_id = ${townId}
@@ -295,9 +330,35 @@ export async function publishTown(
     JOIN pack_versions sv ON sv.id = s.pack_version_id AND sv.status <> 'revoked'
     JOIN town_packs stp ON stp.town_id = ${townId} AND stp.pack_id = sv.pack_id AND stp.enabled
     ORDER BY s.key, (sv.id = stp.active_version_id) DESC, sv.installed_at DESC, s.pack_version_id`;
-  const forbidden = new Set(
-    sources.filter((s) => s.redistribution === "forbidden").map((s) => s.key as string),
-  );
+  // The terms that hold for a source are the strictest of its own license and those of what it was made from,
+  // and every maker that must be credited is credited.
+  const sources = cards.map((c) => {
+    const t = effectiveTerms(
+      c.licenses ?? [],
+      { license: c.license, publisher: c.publisher, title: c.title, made_from: c.card?.made_from },
+      storedLicense({
+        id: c.license,
+        name: c.license_name,
+        url: c.license_url ?? undefined,
+        attribution_required: c.license_attribution_required,
+        share_alike: c.license_share_alike,
+        redistribution: c.redistribution,
+      }),
+    );
+    const others = t.credits.filter((x) => x.publisher !== c.publisher);
+    // A source made from a stricter one is filed under that one's license and terms link, not its own looser one.
+    const stricter = t.winner && t.winner.id !== c.license ? t.winner : undefined;
+    return {
+      ...c,
+      ...(stricter ? { license: stricter.id, license_url: stricter.url ?? null } : {}),
+      ref: withheld.refs.get(c.id) ?? c.key,
+      redistribution: strictest(c.redistribution, t.redistribution),
+      attribution: others.length
+        ? `${c.attribution}; made from ${others.map((x) => `${x.title ?? ""} by ${x.publisher}`.trim()).join(", ")}`
+        : c.attribution,
+    };
+  });
+  const forbidden = withheld.refSet;
   const attrs = await sql<
     { key: string; label: string; value_type: string; unit: string | null; public: boolean }[]
   >`
@@ -1198,7 +1259,14 @@ export async function publishTown(
   // The highest world event number this release carries: the floor every later allocation stays above,
   // taken also from OPENTOWN_HIGH_WATER_SEQ when the database was restored from an older backup.
   // The release's own beat in the story takes its number now, so the pyramid lists it and the mark covers it.
-  const releaseEventSeq = await allocateSeq(sql);
+  // A private copy takes no number from the town's story: it is never recorded, so nothing public moves.
+  const privateCopy = opts.copy === "private";
+  const releaseEventSeq = privateCopy
+    ? (
+        (await sql`SELECT (GREATEST(COALESCE(max(seq), 0), 0) + 1)::text AS s FROM world_events
+          WHERE town_id = ${townId}`) as unknown as [{ s: string }]
+      )[0].s
+    : await allocateSeq(sql);
   const releaseEventAt = new Date();
   const [{ hw }] = (await sql`SELECT GREATEST(
       (SELECT max(seq) FROM world_events WHERE town_id = ${townId}),
@@ -1210,6 +1278,7 @@ export async function publishTown(
     sql,
     townId,
     forbidden,
+    forbiddenIds: withheld.ids,
     P,
     chunks,
     drawn,
@@ -1290,7 +1359,7 @@ export async function publishTown(
   const ref = await put(manifest, "manifest");
   // Last gate before anything is written or flipped: no hidden entity and no erased value in any file.
   const blobs = [...emitted.values()];
-  runCanaryScan(blobs, { hiddenIds: policy.hidden, redactor });
+  runCanaryScan(blobs, { hiddenIds: policy.hidden, hiddenKeys: policy.hiddenKeys, redactor });
   let skipped = 0;
   for (const b of blobs) {
     // A file named by its content that is already stored cannot have changed: an unchanged superchunk is not sent again.
@@ -1302,18 +1371,21 @@ export async function publishTown(
     await store.put(key, b.bytes ?? b.text, b.bytes ? "application/octet-stream" : "application/json");
   }
   if (skipped) log?.(`${skipped} binary files already stored, not sent again`);
-  await sql.begin(async (tx) => {
-    await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
-    await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status, high_water_seq)
-      VALUES (${releaseId}, ${townId}, ${seq}, ${run.id}, ${RELEASE_SCHEMA}, ${ref.sha256}, ${ref.url}, 'live', ${hw}::bigint)`;
-    // Every release is its own beat in the town's story, as the backfill writes for the ones before it.
-    await tx`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, release_id, order_hint, era_level)
-      VALUES (${releaseEventSeq}::bigint, ${townId}, ${releaseEventAt}, 'era_upgrade', ${`release ${seq}`}, ${releaseId}, 1, 1)`;
-    await recordArtifactEntities(tx as unknown as Sql, townId, blobs, hw);
-    for (const v of versions)
-      await tx`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${releaseId}, ${v.id}, ${v.precedence})`;
-    await tx`UPDATE towns SET live_release_id = ${releaseId}, status = 'published' WHERE id = ${townId}`;
-  });
+  // A private copy only writes its files and pointer to its own store: the public releases, the live pointer,
+  // the town's story and the index of which file holds which entity stay exactly as they were.
+  if (!privateCopy)
+    await sql.begin(async (tx) => {
+      await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
+      await tx`INSERT INTO releases (id, town_id, seq, resolve_run_id, engine_schema, manifest_sha256, manifest_url, status, high_water_seq)
+        VALUES (${releaseId}, ${townId}, ${seq}, ${run.id}, ${RELEASE_SCHEMA}, ${ref.sha256}, ${ref.url}, 'live', ${hw}::bigint)`;
+      // Every release is its own beat in the town's story, as the backfill writes for the ones before it.
+      await tx`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, release_id, order_hint, era_level)
+        VALUES (${releaseEventSeq}::bigint, ${townId}, ${releaseEventAt}, 'era_upgrade', ${`release ${seq}`}, ${releaseId}, 1, 1)`;
+      await recordArtifactEntities(tx as unknown as Sql, townId, blobs, hw);
+      for (const v of versions)
+        await tx`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${releaseId}, ${v.id}, ${v.precedence})`;
+      await tx`UPDATE towns SET live_release_id = ${releaseId}, status = 'published' WHERE id = ${townId}`;
+    });
   await store.put(
     `data/${town.slug}/live.json`,
     JSON.stringify({ town: town.slug, seq, manifest: ref, high_water_seq: Number(hw) }),
@@ -1475,6 +1547,8 @@ async function compileTown(a: {
   /** The release's own event, not yet stored: listed with the others so the manifest carries it. */
   pendingEvent: WorldEventRow;
   forbidden: Set<string>;
+  /** Row ids of the sources whose facts a public release leaves out: the exact rows, where a bare key may be shared by two packs. */
+  forbiddenIds: Set<string>;
   startAt: [number, number] | null;
   /** The town's settings: the palette a colour nobody knows is guessed from. */
   settings: Record<string, unknown>;
@@ -1615,11 +1689,10 @@ async function compileTown(a: {
       FROM geometry_claims g
       JOIN pack_versions gv ON gv.id = g.pack_version_id AND gv.status <> 'revoked'
       JOIN town_packs gtp ON gtp.town_id = ${townId} AND gtp.pack_id = gv.pack_id AND gtp.enabled
-      LEFT JOIN sources gs ON gs.id = g.source_id
       JOIN geometry_claim_retractions rr ON rr.geometry_claim_id = g.id
       LEFT JOIN pack_versions rv ON rv.id = rr.pack_version_id
       WHERE g.role = 'footprint' AND g.asserted_seq IS NOT NULL AND (rv.id IS NULL OR rv.status <> 'revoked')
-        AND (gs.key IS NULL OR gs.key <> ALL(${[...a.forbidden]}::text[]))
+        AND (g.source_id IS NULL OR g.source_id <> ALL(${[...a.forbiddenIds]}::uuid[]))
         AND g.entity_id::text = ANY(${part}::text[]) ORDER BY g.entity_id, g.asserted_seq, g.id`;
     for (const r of closed) {
       const f = byId.get(r.id)!;

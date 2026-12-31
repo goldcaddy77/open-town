@@ -54,7 +54,11 @@ export type ValueType = (typeof VALUE_TYPES)[number];
 export const LINK_RELS = ["on_parcel", "address_of", "part_of", "same_as", "contains", "has_record"] as const;
 export type LinkRel = (typeof LINK_RELS)[number];
 
-export const REDISTRIBUTION = ["allowed", "with_attribution", "unconfirmed", "forbidden"] as const;
+/**
+ * What a license lets us do with a source, loosest first. `forbidden`: it may be read and kept on a private
+ * copy but never republished. `no_use`: its terms bar using it at all, so a pack that names it is refused.
+ */
+export const REDISTRIBUTION = ["allowed", "with_attribution", "unconfirmed", "forbidden", "no_use"] as const;
 export type Redistribution = (typeof REDISTRIBUTION)[number];
 
 export const RELEASE_STATUS = ["built", "live", "superseded", "rolled_back"] as const;

@@ -1,10 +1,12 @@
 // The data half of the steel thread on Testville: sync, resolve and publish from an empty database.
+
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type ChunkFeature, projector, ReleaseManifest } from "@opentown/contracts";
 import { inspectFeature } from "../../engine/src/inspect";
+import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { splitNumbers } from "../src/estimators/homes";
 import { publishTown } from "../src/publish";
@@ -278,7 +280,13 @@ test("a door and a walk from a corrections pack replace the estimates, and the t
 
 test("what someone has seen beats the town's record until the town catches up", async () => {
   const licenses = [
-    { id: "testville-open", name: "Testville Open Data (invented)", redistribution: "allowed" },
+    {
+      id: "testville-open",
+      name: "Testville Open Data (invented)",
+      url: TERMS_URL,
+      redistribution: "allowed",
+      attribution_required: false,
+    },
   ];
   const label = async (key: string) => {
     const [r] =
@@ -317,6 +325,7 @@ test("what someone has seen beats the town's record until the town catches up", 
           title: "Field visit",
           license: "testville-open",
           attribution: "Seen on site",
+          ...CARD,
         },
       ],
       claims: [
@@ -400,9 +409,11 @@ test("what someone has seen beats the town's record until the town catches up", 
           key: "structures",
           connector: "geojson-file",
           path: "data/structures.geojson",
+          title: "Testville structures (invented)",
           publisher: "Testville Council",
           license: "testville-open",
           attribution: "Testville Council",
+          ...CARD,
         },
       ],
       layers: [

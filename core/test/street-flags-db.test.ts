@@ -1,12 +1,14 @@
 // What the street pass writes about a move is saved as JSON objects, and rows holding the old text form are
 // put right by the next resolve. A finished house's driveway follows a moved road, and a tap says what was
 // moved. Needs a database (the pull request's check has one).
+
 import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, type ChunkFeature, HouseModel, ReleaseManifest } from "@opentown/contracts";
 import { inspectFeature, MOVED_OFF_ROAD, ROAD_ESTIMATED } from "../../engine/src/inspect";
+import { CARD } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { glbOf } from "../../tests/support/glb";
 import { publishTown } from "../src/publish";
@@ -115,9 +117,11 @@ function writePacks(root: string): string[] {
     key,
     connector: "geojson-file",
     path: `data/${key}.geojson`,
+    title: key,
     publisher: "Testville Parks",
     license: "testville-open",
     attribution: "Testville Parks",
+    ...CARD,
   });
   writeFileSync(
     join(streets, "pack.json"),

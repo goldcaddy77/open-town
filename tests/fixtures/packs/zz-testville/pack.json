@@ -4,15 +4,15 @@
   "kind": "town",
   "title": "Testville, an invented town for tests",
   "licenses": [
-    { "id": "testville-open", "name": "Testville Open Data (invented)", "redistribution": "allowed", "attribution_required": false }
+    { "id": "testville-open", "name": "Testville Open Data (invented)", "url": "https://testville.invalid/open-data-terms", "redistribution": "allowed", "attribution_required": false }
   ],
   "sources": [
-    { "key": "limits", "connector": "geojson-file", "path": "data/boundary.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
-    { "key": "structures", "connector": "geojson-file", "path": "data/structures.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council survey" },
-    { "key": "addresses", "connector": "geojson-file", "path": "data/addresses.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
-    { "key": "roll", "connector": "geojson-file", "path": "data/roll.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville rating roll" },
-    { "key": "lots", "connector": "geojson-file", "path": "data/lots.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" },
-    { "key": "streets", "connector": "geojson-file", "path": "data/streets.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council" }
+    { "key": "limits", "connector": "geojson-file", "path": "data/boundary.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council", "title": "Limits (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "25ba9a9691517ec59299041e5d504bae07197bf5272d73196b472d93cf3e2495" },
+    { "key": "structures", "connector": "geojson-file", "path": "data/structures.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council survey", "title": "Structures (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "56886b452f069edbd0f8ccba92acdd8f3667f787478696f725060c0a008a7b5c" },
+    { "key": "addresses", "connector": "geojson-file", "path": "data/addresses.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council", "title": "Addresses (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "e6b6590529589c828f8e2bdde34fdb68deef9c66312c0b5b5e29a031f7f7e4e9" },
+    { "key": "roll", "connector": "geojson-file", "path": "data/roll.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville rating roll", "title": "Roll (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "54057f8147ab00e44fb7b0778d4efa1ea29755b3a52249677c6da152136c59af" },
+    { "key": "lots", "connector": "geojson-file", "path": "data/lots.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council", "title": "Lots (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "511532670c648606ee9b1c959d3ffb74a0c69bd69bfa5084bb7e440faa1d456e" },
+    { "key": "streets", "connector": "geojson-file", "path": "data/streets.geojson", "publisher": "Testville Council", "license": "testville-open", "attribution": "Testville Council", "title": "Streets (Testville, invented)", "no_link_reason": "an invented source: there is no web page", "source_date": "unknown", "original_sha256": "f68f4d8b229a48606096b38ec99fcf1bfb25db70aaf7284d2cf9c42151a3b96d" }
   ],
   "town": {
     "id": "zz-qq-testville",

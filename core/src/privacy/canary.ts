@@ -49,15 +49,27 @@ export class CanaryLeakError extends Error {
 /** Every redacted value and hidden entity id found in the blobs. Empty when clean. */
 export function canaryHits(
   blobs: EmittedBlob[],
-  opts: { hiddenIds: Iterable<string>; redactor?: Redactor },
+  opts: { hiddenIds: Iterable<string>; hiddenKeys?: Iterable<string>; redactor?: Redactor },
 ): CanaryHit[] {
   const hidden = [...opts.hiddenIds].map((i) => i.toLowerCase());
+  // `kind:stable_key` inside a longer name (`building:123:service_drop`), but not inside `building:1234`.
+  const refs = [...(opts.hiddenKeys ?? [])].map((k) => ({
+    ref: k,
+    re: new RegExp(
+      `(?<![A-Za-z0-9_-])${k.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_-])`,
+    ),
+  }));
   const hits: CanaryHit[] = [];
   for (const b of blobs) {
     const lower = hidden.length ? b.text.toLowerCase() : "";
     for (const id of hidden)
       if (lower.includes(id) || b.entityIds?.some((e) => e.toLowerCase() === id))
         hits.push({ blob: b.hash, kind: b.kind, what: "hidden_entity", detail: id });
+    if (refs.length) {
+      const low = b.text.toLowerCase();
+      for (const r of refs)
+        if (r.re.test(low)) hits.push({ blob: b.hash, kind: b.kind, what: "hidden_entity", detail: r.ref });
+    }
     if (opts.redactor?.size)
       for (const scope of new Set(opts.redactor.scan(JSON.parse(b.text))))
         hits.push({ blob: b.hash, kind: b.kind, what: "redacted_value", detail: scope });
@@ -68,7 +80,7 @@ export function canaryHits(
 /** Throws a CanaryLeakError on any hit, so a publish that calls it before flipping `live.json` cannot go out leaking. */
 export function runCanaryScan(
   blobs: EmittedBlob[],
-  opts: { hiddenIds: Iterable<string>; redactor?: Redactor },
+  opts: { hiddenIds: Iterable<string>; hiddenKeys?: Iterable<string>; redactor?: Redactor },
 ): void {
   const hits = canaryHits(blobs, opts);
   if (hits.length) throw new CanaryLeakError(hits);

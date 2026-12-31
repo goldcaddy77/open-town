@@ -7,8 +7,11 @@
 //   opentown house check|compose|elevation|review FILE   the house composer on a JSON file, no database
 //   opentown house route FILE --home LABEL --part ID      where a fix to an inherited part goes
 //   opentown house promote FILE --home LABEL --plan ID    a checked home turned into a plan (prints, writes nothing)
+//   opentown terms [--packs DIR]...          every source with its license, what a public release may carry, and what its card still lacks
+//   opentown terms --published PACK/SOURCE    every published file a source's facts are in (needs the database)
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
-//   opentown publish [--town ID] [--packs DIR]...   write a release to ARTIFACT_STORE_URL and flip live.json
+//   opentown publish [--town ID] [--packs DIR]... [--private-copy]   write a release to ARTIFACT_STORE_URL and flip live.json;
+//                                            a private copy also carries sources a public release leaves out
 //   opentown plan-candidates FILE [--json]  groups of look-alike homes as one plan, with the proof still missing (writes nothing)
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
@@ -40,6 +43,7 @@ import { parseRemaps, runBackfill } from "./backfill";
 import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
 import { connect, provision } from "./db";
 import { cleanEstimates } from "./estimate-cleanup";
+import { discoverPacks } from "./packs";
 import { type EraseTarget, eraseTarget, purgeManifest, retractClaims } from "./privacy";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { listThings } from "./publish/corrections";
@@ -48,6 +52,7 @@ import { resolveTown } from "./resolve";
 import { restoreDates } from "./restore-dates";
 import { storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
+import { formatTerms, publishedFilesOf, termsReport } from "./terms";
 import { formatTrace, linkTrace, traceReport } from "./trace";
 
 const REPO = resolvePath(import.meta.dir, "../..");
@@ -172,6 +177,22 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "terms": {
+      const published = arg(all, "--published");
+      if (published) {
+        const [pack, source] = published.split("/");
+        if (!pack || !source) throw new Error("usage: opentown terms --published PACK/SOURCE");
+        const sql = connect(databaseUrl());
+        try {
+          for (const f of await publishedFilesOf(sql, pack, source)) console.log(f);
+        } finally {
+          await sql.end();
+        }
+        return;
+      }
+      console.log(formatTerms(termsReport(discoverPacks(packDirs(args_(all, "--packs"))))));
+      return;
+    }
     case "resolve": {
       const sql = connect(databaseUrl());
       try {
@@ -203,6 +224,7 @@ async function main(argv: string[]) {
             JSON.stringify(
               await publishTown(sql, t, storeFromUrl(store), log, {
                 packDirs: packDirs(args_(all, "--packs")),
+                copy: all.includes("--private-copy") ? "private" : "public",
               }),
             ),
           );
@@ -383,7 +405,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | plan-candidates | sync | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
