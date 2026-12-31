@@ -129,7 +129,7 @@ test.skipIf(!hasDb)(
         "road",
         "line",
         3000,
-        "ST_SetSRID(ST_MakeLine(ST_MakePoint(174.77 + random() * 0.03, -41.30 + random() * 0.03), ST_MakePoint(174.77 + random() * 0.03, -41.30 + random() * 0.03)), 4326)",
+        "(SELECT ST_SetSRID(ST_MakeLine(ST_MakePoint(x, y), ST_MakePoint(x + (random() - 0.5) * 0.003, y + (random() - 0.5) * 0.003)), 4326) FROM (SELECT 174.77 + random() * 0.03 AS x, -41.30 + random() * 0.03 AS y WHERE e.id IS NOT NULL) p)",
       ],
       [
         "tree",
@@ -144,6 +144,7 @@ test.skipIf(!hasDb)(
          SELECT $1, '${kind}', 'big-${kind}-' || g, ${pack} FROM generate_series(1, ${count}) g`,
         [TOWN],
       );
+      await db.sql`ANALYZE entities`;
       await db.sql.unsafe(
         `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, resolve_run_id)
          SELECT e.id, '${role}', ${claim}, ${geom}, 'recorded', 'high', ${run}
