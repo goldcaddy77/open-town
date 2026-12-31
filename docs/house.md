@@ -84,3 +84,7 @@ A tap returns the part under the pixel (`Hit.part`), and the panel shows it befo
 - when the position is known less well than the part: ", position estimated" follows
 
 An estimated part always starts with "Estimated". `as_of` is kept on a part only when its method is `observed_photo` or `seen`.
+
+## Look-alike homes
+
+`opentown plan-candidates FILE [--json]` (`core/src/compose/plan-candidates.ts`) reads a JSON array of homes (`id`, `ring`, `eave_m`, `peak_m`, `floors`, `year`, optional `front_bearing_deg`) and prints groups of homes that look alike in footprint shape (handed copies count), width (within 10%), depth (within 5%), eave and peak (within 50 cm, when both are known) and year (within 10 years). A home with an omitted field in the JSON counts as not on the record for it. Each pair is **a match on the record** only when width is within 2%, eave and peak are within 15 cm and the floors are the same; otherwise it is **only alike**, with the failed test named. Every pair also prints the proof still missing: a person's word, and windows and doors that match in a photo we may use. The command proposes only: it writes no claim and no file, and a reference to a plan still needs a person.
