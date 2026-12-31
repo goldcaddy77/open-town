@@ -1055,7 +1055,7 @@ export async function createViewer(opts: ViewerOptions) {
     }
     // A water in view ripples with the clock; one out of view does nothing. A proof render holds the clock at 0.
     for (const { result } of built) if (result.animate?.(now / 1000, camera)) dirty = true;
-    if (terrain?.update(camera.position.x, -camera.position.z, false, terrainNearM)) dirty = true;
+    if (terrain?.update(camera.position.x, -camera.position.z)) dirty = true;
     // After the first build is settled nothing else slices the far ground: it comes a few ms a frame.
     if (
       !resolveCells &&
@@ -1175,7 +1175,10 @@ export async function createViewer(opts: ViewerOptions) {
     const from = performance.now();
     // The ground far from the walker comes first: it is one step the rest do not wait on. Its pieces are joined once, at the end.
     if (terrain?.pending()) {
-      if (terrain.buildWaiting(budgetMs, [camera.position.x, -camera.position.z])) dirty = true;
+      if (terrain.buildWaiting(budgetMs, [camera.position.x, -camera.position.z])) {
+        dirty = true;
+        drawsAtLastDetail = draws;
+      }
       if (performance.now() - from >= budgetMs) return deferredLeft() > 0;
     }
     let ran = 0;
@@ -1472,6 +1475,7 @@ export async function createViewer(opts: ViewerOptions) {
     },
     dispose() {
       disposed = true;
+      afterFrame?.();
       chunkWorker?.stop();
       stopTaps?.();
       clearOutline();

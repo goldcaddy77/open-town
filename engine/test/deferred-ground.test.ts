@@ -58,10 +58,11 @@ test("a foundation far from the walker is made after the near one, and all of th
     picks.push(...built.deferred!.step(0, [500, 0]));
     steps++;
     near ??= built.object.getObjectByName("foundation") as THREE.Mesh | undefined;
-    if (near && steps === 1) {
+    if (steps === 1) {
       // After one job: only the near house has a foundation, and a tap on it names that house.
+      expect(near).toBeDefined();
       const pick = picks.find((p) => p.mesh === near)!;
-      expect(new Set(Array.from({ length: triangles(near) }, (_, f) => pick.owner(f)))).toEqual(new Set([1]));
+      expect(new Set(Array.from({ length: triangles(near!) }, (_, f) => pick.owner(f)))).toEqual(new Set([1]));
     }
   }
   expect(steps).toBe(jobs);

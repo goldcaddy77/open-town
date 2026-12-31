@@ -50,7 +50,6 @@ declare global {
   }
 }
 
-/** A share link's camera, or null when it is missing or malformed (the area's start camera is used). */
 /** `?firstframems=`: a number of ms of at least 0; empty, blank or non-numeric is ignored. */
 function firstFrameMs(raw: string | null): number | undefined {
   if (raw === null || raw.trim() === "") return undefined;
@@ -58,6 +57,7 @@ function firstFrameMs(raw: string | null): number | undefined {
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 }
 
+/** A share link's camera, or null when it is missing or malformed (the area's start camera is used). */
 function parseCamera(text: string | null): CameraSpec | null {
   if (!text) return null;
   try {
