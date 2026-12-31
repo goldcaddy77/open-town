@@ -117,6 +117,8 @@ export const PART_SHAPES = {
     posts: z.number().int().min(0).default(0),
     railing: z.boolean().default(false),
     skirt: z.boolean().default(false),
+    /** Stairs down to the ground on one edge, as seen from outside facing the wall; the railing leaves a gap there. Not given: none. */
+    steps: z.enum(["front", "left", "right"]).optional(),
     finish: role.default("porch_floor"),
   }),
   bay: z.object({ ...spot, depth_m: pos, form: z.enum(["square", "canted", "round"]).default("square") }),
@@ -143,7 +145,14 @@ export const PART_SHAPES = {
     element: z.enum(["corner_boards", "frieze", "water_table", "rake", "fascia"]),
     finish: role.default("trim"),
   }),
-  chimney: z.object({ ...spot, material: z.string().optional() }),
+  chimney: z.object({
+    ...spot,
+    material: z.string().optional(),
+    /** How far the stack's centre stands behind the wall, metres: it then rises through the roof. Not given: on the wall. */
+    in_m: pos.optional(),
+  }),
+  /** A panel lying on the roof: `u` and `w` along the wall under the slope, `in_m` from the wall to its lower edge and `depth_m` up the slope, both in plan. */
+  solar: z.object({ id: partId, side, u: m, w: pos, in_m: z.number().finite().min(0), depth_m: pos }),
   vent: z.object({ ...spot, type: z.string().optional() }),
   light: z.object({ ...spot, type: z.string().optional() }),
   number_plate: z.object({ ...spot }),
@@ -268,7 +277,7 @@ const flip = <T extends string>(v: T | undefined): T | undefined =>
 
 /**
  * The mirror image of a part. `length` is the length of the side it lands on (width for front and back,
- * depth for left and right). `u` maps to `length - u - w`; sides, turning steps, sidelights and railings swap.
+ * depth for left and right). `u` maps to `length - u - w`; sides, turning steps, a deck's stair edge, sidelights and railings swap.
  */
 export function mirrorPart<P extends PartialPart>(part: P, length: number): P {
   const out: Record<string, unknown> = { ...part };
@@ -278,7 +287,7 @@ export function mirrorPart<P extends PartialPart>(part: P, length: number): P {
     if (typeof p.w !== "number") throw new Error("cannot mirror a part with u but no w");
     out.u = length - p.u - p.w;
   }
-  for (const k of ["run", "sidelights", "railing"])
+  for (const k of ["run", "sidelights", "railing", "steps"])
     if (typeof p[k] === "string") out[k] = flip(p[k] as string);
   return out as P;
 }

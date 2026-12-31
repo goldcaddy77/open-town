@@ -21,6 +21,7 @@ export function patternOf(kind: string): TilePattern {
     case "trim":
     case "light":
     case "number_plate":
+    case "solar":
     case "fixture":
     case "vent":
       return "plain";

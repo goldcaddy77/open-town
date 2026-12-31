@@ -6,6 +6,7 @@ import { placeOnWall, sideAxes } from "../frame";
 import { glassAt, rgb } from "../materials";
 import type { P3 } from "../mesh";
 import { bar, box, type Color, type Local, localOf, railLine, solid, world } from "./solid";
+import { MAX_RISER_M, TREAD_M } from "./steps";
 import type { Builder, PartCtx } from "./types";
 
 export const FLOOR_M = 0.15;
@@ -18,6 +19,9 @@ const GABLE_SLOPE = 0.5;
 const GABLE_MAX_FRACTION = 0.3;
 const SKIRT_M = 0.02;
 const KNEE_M = 0.9;
+/** The width of a deck's stair, and the least floor height that needs one. */
+const DECK_STAIR_M = 1;
+const DECK_STAIR_MIN_RISE_M = 0.1;
 export const ROOF_FORMS = ["shed", "flat", "gable"] as const;
 
 /** Centres of `n` posts, evenly spaced from one end of a width to the other, each inside it. */
@@ -132,18 +136,35 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
       }
     }
   } else if (part.railing) {
-    railLine(
-      ctx.mesh,
-      l,
-      [-hw + POST_M / 2, d - POST_M / 2],
-      [hw - POST_M / 2, d - POST_M / 2],
-      y0,
-      top,
-      rail,
-    );
-    railLine(ctx.mesh, l, [-hw + POST_M / 2, 0.1], [-hw + POST_M / 2, d - POST_M / 2], y0, top, rail);
-    railLine(ctx.mesh, l, [hw - POST_M / 2, 0.1], [hw - POST_M / 2, d - POST_M / 2], y0, top, rail);
+    // The stair's edge: its centre along that edge (x on the front, z on a side) and its width; the rail leaves a gap there.
+    const stair = kind === "deck" ? deckStair(part as DeckPart, y0) : null;
+    const edge = (e: "front" | "left" | "right", a: [number, number], b: [number, number], k: 0 | 1) => {
+      const lo = Math.min(a[k], b[k]);
+      const hi = Math.max(a[k], b[k]);
+      const cuts =
+        stair && stair.edge === e
+          ? [
+              [lo, stair.at - stair.w / 2],
+              [stair.at + stair.w / 2, hi],
+            ]
+          : [[lo, hi]];
+      for (const [from, to] of cuts as [number, number][])
+        if (to - from > 0.01)
+          railLine(
+            ctx.mesh,
+            l,
+            k === 0 ? [from, a[1]] : [a[0], from],
+            k === 0 ? [to, a[1]] : [a[0], to],
+            y0,
+            top,
+            rail,
+          );
+    };
+    edge("front", [-hw + POST_M / 2, d - POST_M / 2], [hw - POST_M / 2, d - POST_M / 2], 0);
+    edge("left", [-hw + POST_M / 2, 0.1], [-hw + POST_M / 2, d - POST_M / 2], 1);
+    edge("right", [hw - POST_M / 2, 0.1], [hw - POST_M / 2, d - POST_M / 2], 1);
   }
+  if (kind === "deck") deckSteps(ctx, l, part as DeckPart, y0, floor as Color);
   if (!roofOk) return;
   const zs = [0, d + ROOF_OVERHANG_M] as const;
   // The slab's own underside is the ceiling, darker where it meets the wall's top, so a porch reads as roofed.
@@ -181,6 +202,40 @@ function build(kind: "porch" | "deck", part: PorchPart | DeckPart, ctx: PartCtx)
       c.push([x, i & 2 ? t : t - ROOF_M, z]);
     }
     slab(c);
+  }
+}
+
+/** Where a deck's stair stands: its edge, its centre along that edge and its width; null when it has none. */
+function deckStair(
+  part: DeckPart,
+  y0: number,
+): { edge: "front" | "left" | "right"; at: number; w: number } | null {
+  if (!part.steps || y0 < DECK_STAIR_MIN_RISE_M) return null;
+  const len = part.steps === "front" ? part.w : part.depth_m;
+  return {
+    edge: part.steps,
+    at: part.steps === "front" ? 0 : part.depth_m / 2,
+    w: Math.min(DECK_STAIR_M, len),
+  };
+}
+
+/** Solid treads from the deck's floor down to the ground on one edge, each at most `MAX_RISER_M` below the last. */
+function deckSteps(ctx: PartCtx, l: Local, part: DeckPart, y0: number, color: Color) {
+  const stair = deckStair(part, y0);
+  if (!stair) return;
+  const risers = Math.max(1, Math.ceil(y0 / MAX_RISER_M - 1e-9));
+  const hw = part.w / 2;
+  for (let i = 1; i < risers; i++) {
+    const top = y0 - (i * y0) / risers;
+    const out: [number, number] = [(i - 1) * TREAD_M, i * TREAD_M];
+    const across: [number, number] = [stair.at - stair.w / 2, stair.at + stair.w / 2];
+    if (stair.edge === "front")
+      box(ctx.mesh, l, across, [0, top], [part.depth_m + out[0], part.depth_m + out[1]], color);
+    else {
+      const sgn = stair.edge === "left" ? -1 : 1;
+      const x: [number, number] = [sgn * (hw + out[0]), sgn * (hw + out[1])];
+      box(ctx.mesh, l, [Math.min(...x), Math.max(...x)], [0, top], across, color);
+    }
   }
 }
 

@@ -13,6 +13,7 @@ import { number_plate } from "./number-plate";
 import { overhang } from "./overhang";
 import { deck, porch } from "./porch";
 import { roof } from "./roof";
+import { solar } from "./solar";
 import { steps } from "./steps";
 import { trim } from "./trim";
 import type { Builder } from "./types";
@@ -39,5 +40,6 @@ export const BUILDERS: { [K in PartKind]?: Builder<K> } = {
   gable,
   trim,
   chimney,
+  solar,
   vent,
 };

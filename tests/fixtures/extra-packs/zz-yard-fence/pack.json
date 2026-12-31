@@ -1,0 +1,59 @@
+{
+  "name": "zz-yard-fence",
+  "version": "1.0.0",
+  "kind": "layer",
+  "title": "A chain link fence (invented)",
+  "applies_to": {
+    "towns": "*"
+  },
+  "licenses": [
+    {
+      "id": "testville-open",
+      "name": "Testville Open Data (invented)",
+      "redistribution": "allowed",
+      "attribution_required": false
+    }
+  ],
+  "sources": [
+    {
+      "key": "fences",
+      "connector": "geojson-file",
+      "path": "data/fences.geojson",
+      "publisher": "Testville Works",
+      "license": "testville-open",
+      "attribution": "Testville Works"
+    }
+  ],
+  "attributes": [
+    {
+      "key": "barrier.kind",
+      "type": "string",
+      "label": "Kind"
+    }
+  ],
+  "layers": [
+    {
+      "key": "fences",
+      "title": "Fences",
+      "entity_kind": "fence",
+      "geometry": "line",
+      "from": "fences",
+      "id": "fence_no",
+      "fields": {
+        "barrier.kind": {
+          "from": "kind"
+        }
+      },
+      "method": "recorded",
+      "render": {
+        "recipe": "barrier"
+      },
+      "inspect": {
+        "title": "Fence",
+        "rows": [
+          "barrier.kind"
+        ]
+      }
+    }
+  ]
+}
