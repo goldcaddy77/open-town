@@ -62,6 +62,14 @@ closed). Beyond blocks, openings, porches, a fence and trees it can say:
   own width (`shutter_w`), balusters on steps, gutters, siding that starts below the first floor (`siding_from_m`),
   the wall round garage doors (`face`), a chain-link fence, mailboxes, meters and air conditioners (`fixtures`), and a
   second leaf colour (`leaf2`). `tests/fixtures/houses/plan-raised-cottage.json` uses all of these.
+- the walls beside a garage's drive can step down by courses (`garages`: `wall_h_m` at the house and `wall_h_end_m` at the
+  end of the slope, each 0.1 to 3 m over the street), carry a cap in its own finish on every step (`wall_cap`: `trim`,
+  `foundation`, `stone` or `block`) and run level on past the slope (`wall_run_m`, 0 to 20 m); the stepping is the
+  code a yard wall uses. A fence can run on past each end of its side (`yard.fence`: `run_start_m` and `run_end_m`, 0
+  to 30 m; a side runs left to right as seen from outside, so the start is the front end on a right side and the back
+  end on a left side). Every one is optional: without them a drive wall is one level wall
+  that ends with the drive and a fence is as long as its side. `tests/fixtures/houses/plan-drive-walls.json` uses
+  each of them.
 
 A description also says what nobody saw: `estimated` names finishes a tap must call estimated, and `seen_from_z`
 marks every surface behind it as in no photo.

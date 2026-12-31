@@ -360,3 +360,121 @@ test("a house with two trees and six shrubs stays inside the near budget, and th
   expect(tierMesh(a, 0).finish.length).toBeLessThan(NEAR_LIMIT);
   expect(Buffer.from(a.pos.buffer).equals(Buffer.from(compileHouse(p, desc()).mesh.pos.buffer))).toBe(true);
 });
+
+// Drive walls that step down with caps, and a fence that runs past its side: an invented house of its own.
+const driveHouse = () => ({ plan: load("plan-drive-walls.json"), desc: load("desc-drive-walls.json") });
+
+/** The extent [min, max] of x, y and z over a part's triangles, and the triangles themselves as their lowest and highest y per start in z. */
+function extent(mesh: ReturnType<typeof compileHouse>["mesh"], source: string, kind: string) {
+  const r = [
+    [Infinity, -Infinity],
+    [Infinity, -Infinity],
+    [Infinity, -Infinity],
+  ] as [number, number][];
+  const tris: { z0: number; z1: number; y0: number; y1: number }[] = [];
+  for (let t = 0; t < mesh.part.length; t++) {
+    const p = mesh.parts[mesh.part[t]!]!;
+    if (p.source !== source || p.kind !== kind) continue;
+    const z = [2, 5, 8].map((k) => mesh.pos[t * 9 + k]!);
+    const y = [1, 4, 7].map((k) => mesh.pos[t * 9 + k]!);
+    tris.push({ z0: Math.min(...z), z1: Math.max(...z), y0: Math.min(...y), y1: Math.max(...y) });
+    for (let a = 0; a < 3; a++)
+      for (let v = 0; v < 3; v++) {
+        const x = mesh.pos[t * 9 + v * 3 + a]!;
+        r[a]![0] = Math.min(r[a]![0], x);
+        r[a]![1] = Math.max(r[a]![1], x);
+      }
+  }
+  return { r, tris };
+}
+
+test("drive walls step down in courses with caps, run on past the slope, and leave no gap under any step", () => {
+  const { plan: p, desc: d } = driveHouse();
+  const { mesh } = compileHouse(p, d);
+  const wall = extent(mesh, "garage", "retaining_wall.body");
+  const cap = extent(mesh, "garage", "retaining_wall_cap.body");
+  const front = 7;
+  const [drop, drive] = [p.garages[0].drop_m, p.garages[0].drive_m];
+  // From the house to the end of the slope and then 3 m on.
+  expect(wall.r[2]![0]).toBeCloseTo(front, 3);
+  expect(wall.r[2]![1]).toBeCloseTo(front + drive + 3, 3);
+  // The tops step from 1.0 down to 0.3 m, a cap of 0.06 m on each in its own finish.
+  const tops = (e: typeof wall) =>
+    [...new Set(e.tris.filter((t) => t.y0 === t.y1).map((t) => Math.round(t.y0 * 100) / 100))].sort(
+      (a, b) => b - a,
+    );
+  const runTops = tops(wall).filter((y) => y > 0);
+  expect(runTops[0]).toBeCloseTo(1, 2);
+  expect(runTops.at(-1)).toBeCloseTo(0.3, 2);
+  expect(runTops.length).toBeGreaterThan(3);
+  // Each cap's own top is 0.06 m over the step it lies on.
+  const capTops = tops(cap).filter((y) => !runTops.includes(y));
+  expect(capTops.map((y) => Math.round((y - 0.06) * 100) / 100)).toEqual(runTops);
+  const finishes = new Set<string>();
+  for (let t = 0; t < mesh.part.length; t++)
+    if (mesh.parts[mesh.part[t]!]!.kind === "retaining_wall_cap.body")
+      finishes.add(FINISHES[mesh.finish[t]!]!);
+  expect([...finishes]).toEqual(["trim"]);
+  // The run-on carries a cap too.
+  expect(cap.r[2]![1]).toBeCloseTo(front + drive + 3, 3);
+  // No gap: every step's stones go 0.2 m below the drive at the step's low end, or under the ground past the slope.
+  const driveAt = (z: number) => -drop + (drop * Math.min(z - front, drive)) / drive;
+  const bottoms = new Map<number, number>();
+  for (const t of wall.tris)
+    if (t.z1 > t.z0) bottoms.set(t.z0, Math.min(bottoms.get(t.z0) ?? Infinity, t.y0));
+  for (const [z, y] of bottoms) {
+    if (z >= front + drive - 1e-6) expect(y).toBeLessThanOrEqual(-0.5);
+    else expect(y).toBeLessThanOrEqual(driveAt(z) - 0.2 + 1e-4);
+  }
+});
+
+test("a plan without the new drive wall values keeps its one level wall that ends with the drive", () => {
+  const { plan: p, desc: d } = driveHouse();
+  for (const k of ["wall_h_m", "wall_h_end_m", "wall_cap", "wall_run_m"]) delete p.garages[0][k];
+  const { mesh } = compileHouse(p, d);
+  const wall = extent(mesh, "garage", "retaining_wall.body");
+  expect(wall.r[2]).toEqual([7, 13]);
+  expect(wall.r[1]![1]).toBeCloseTo(0.1, 3);
+  expect(extent(mesh, "garage", "retaining_wall_cap.body").tris.length).toBe(0);
+});
+
+test("a fence runs on past each end of its side, and a gate stands open off the fence line only when it says so", () => {
+  const { plan: p, desc: d } = driveHouse();
+  // The side is 7 m long, from z = 0 to 7: 2.5 m on past the front and 4 m past the back.
+  const mesh = compileHouse(p, d).mesh;
+  const post = (pl: typeof p) => extent(compileHouse(pl, d).mesh, "right", "fence.posts").r;
+  const [x, , z] = extent(mesh, "right", "fence.posts").r;
+  expect(z![0]).toBeCloseTo(-4.05, 2);
+  expect(z![1]).toBeCloseTo(7 + 2.5 + 0.05, 2);
+  const plain = driveHouse().plan;
+  delete plain.yard.fence.run_start_m;
+  delete plain.yard.fence.run_end_m;
+  const [, , zPlain] = post(plain);
+  expect(zPlain![0]).toBeCloseTo(-0.05, 2);
+  expect(zPlain![1]).toBeCloseTo(7.05, 2);
+  // An open gate swings off the line of the fence (x = 11); a shut one stays on it.
+  const gate = (m: typeof mesh) => extent(m, "right.gate0", "gate.infill").r[0]!;
+  expect(x![1]).toBeCloseTo(11.05, 2);
+  const open = gate(mesh);
+  expect(Math.max(11 - open[0], open[1] - 11)).toBeGreaterThan(0.5);
+  p.yard.fence.gates[0].open = false;
+  const shut = gate(compileHouse(p, d).mesh);
+  expect(Math.max(11 - shut[0], shut[1] - 11)).toBeLessThan(0.1);
+});
+
+test("a wrong drive wall or fence value is refused with the part named", () => {
+  const bad = (edit: (p: ReturnType<typeof driveHouse>["plan"]) => void) => {
+    const { plan: p, desc: d } = driveHouse();
+    edit(p);
+    return () => compileHouse(p, d);
+  };
+  expect(bad((p) => (p.garages[0].wall_h_m = 0))).toThrow(
+    /garage: wall_h_m and wall_h_end_m are between 0.1 and 3 m/,
+  );
+  expect(bad((p) => (p.garages[0].wall_h_end_m = 4))).toThrow(/garage: wall_h_m and wall_h_end_m are between/);
+  expect(bad((p) => (p.garages[0].wall_run_m = -1))).toThrow(/garage: wall_run_m is between 0 and 20 m/);
+  expect(bad((p) => (p.garages[0].wall_cap = "gold"))).toThrow(/wall_cap/);
+  expect(bad((p) => (p.yard.fence.run_end_m = -2))).toThrow(
+    /the fence: run_start_m and run_end_m are between 0 and 30 m/,
+  );
+});

@@ -297,6 +297,15 @@ const Garage = z
     lights: z.number().int().min(0).max(8).default(0),
     /** What the walls beside the drive are made of. */
     walls: z.enum(["stone", "block"]).default("stone"),
+    /**
+     * The walls beside the drive stand `wall_h_m` above the street's ground at the house and `wall_h_end_m` at the end of
+     * the slope, stepping down by courses between, and run level `wall_run_m` on past the end of the slope. `wall_cap`
+     * is a course laid on top of every step in its own finish. None given: one level wall that ends with the drive.
+     */
+    wall_h_m: z.number().finite().optional(),
+    wall_h_end_m: z.number().finite().optional(),
+    wall_cap: z.enum(["trim", "foundation", "stone", "block"]).optional(),
+    wall_run_m: z.number().finite().optional(),
     /** What the wall round the doors is made of. Not given: the house's base, or block. `foundation` is smooth. */
     face: z.enum(["wall", "wall2", "stone", "block", "foundation"]).optional(),
     /**
@@ -325,6 +334,13 @@ const Garage = z
   .refine((g) => !g.doors.length || (g.lights === 0 && g.panels === 4), {
     error: (i) =>
       `${(i.input as { id: string }).id}: it lists its doors, so lights and panels are said of each door`,
+  })
+  .refine((q) => [q.wall_h_m, q.wall_h_end_m].every((v) => v === undefined || (v >= 0.1 && v <= 3)), {
+    error: (i) =>
+      `${(i.input as { id: string }).id}: wall_h_m and wall_h_end_m are between 0.1 and 3 m, above the street`,
+  })
+  .refine((q) => q.wall_run_m === undefined || (q.wall_run_m >= 0 && q.wall_run_m <= 20), {
+    error: (i) => `${(i.input as { id: string }).id}: wall_run_m is between 0 and 20 m`,
   });
 
 const Porch = z
@@ -361,6 +377,9 @@ const Yard = z
         setback: pos,
         height: pos.default(1.1),
         style: z.enum(["picket", "chain-link"]).default("picket"),
+        /** How far it runs on past the start and the end of its side; the side runs left to right as seen from outside (front to back on "right", back to front on "left"). */
+        run_start_m: z.number().finite().optional(),
+        run_end_m: z.number().finite().optional(),
         post_gap: pos.default(2),
         /** Gates in the fence: where (a fraction along it), how wide, and whether it stands open. */
         gates: z
@@ -368,6 +387,9 @@ const Yard = z
           .default([]),
       })
       .strict()
+      .refine((f) => [f.run_start_m, f.run_end_m].every((v) => v === undefined || (v >= 0 && v <= 30)), {
+        error: "the fence: run_start_m and run_end_m are between 0 and 30 m",
+      })
       .optional(),
     trees: z
       .array(
