@@ -900,6 +900,7 @@ export async function createViewer(opts: ViewerOptions) {
     renderer.shadowMap.needsUpdate = true;
   };
 
+  let movingNow = false;
   let shadowSeq = sharedUniforms.seq.value;
   let shadowEra = sharedUniforms.era.value;
   const drawFrame = (afterFirstRender?: () => void) => {
@@ -1029,6 +1030,7 @@ export async function createViewer(opts: ViewerOptions) {
     dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
+    movingNow = moving;
     if (pickTiers()) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
@@ -1097,6 +1099,8 @@ export async function createViewer(opts: ViewerOptions) {
   let inFlight = 0;
   let resolveCells: (() => void) | null = null;
   const addDeferred = (layer: (typeof built)[number]["layer"], result: Built, made: Built["pickables"]) => {
+    // A job that made nothing leaves the scene as it was: no shadow redraw, no second draw on the next frame.
+    if (!made.length) return;
     for (const p of made) {
       pickables.push({ ...p, layer, features: result.features });
       meshes.push(p.mesh);
@@ -1110,7 +1114,7 @@ export async function createViewer(opts: ViewerOptions) {
       });
       homeTriangles = undefined;
     }
-    pictureTriangles = null;
+    // `pictureTriangles` stays: walking frames stay single-pass, and the next still frame takes the picture fresh.
     dirty = true;
     renderer.shadowMap.needsUpdate = true;
   };
@@ -1120,8 +1124,11 @@ export async function createViewer(opts: ViewerOptions) {
     const done = resolveCells;
     resolveCells = null;
     if (!disposed) {
-      drawFrame();
-      dirty = false;
+      // While the walker moves the next animation frame draws it all in; a draw here would be a second, doubled one.
+      if (!movingNow) {
+        drawFrame();
+        dirty = false;
+      }
       publish();
     }
     performance.mark("opentown:detail-built");

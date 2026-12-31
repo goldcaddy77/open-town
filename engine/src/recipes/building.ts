@@ -67,8 +67,8 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const color = (v: unknown, fallback: string) =>
   new THREE.Color(typeof v === "string" && HEX.test(v) ? v : fallback);
 
-// Buffers for the merged arrays; the recipe is synchronous, so it builds on this thread and the worker
-// entry (installWorker) serves callers that stream chunks.
+// Buffers for the merged arrays on this thread: the fallback when no worker starts. With a worker, the
+// worker entry (installWorker) builds the cells' geometry instead.
 const pool = new BufferPool();
 
 /** Natural clay tones for a brick wall whose colour nobody stated; one is chosen from the building's stable id. */
