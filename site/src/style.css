@@ -152,6 +152,58 @@ button {
   transition: none;
 }
 
+.pads {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(var(--safe-b) + 26px);
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.pads[hidden] {
+  display: none;
+}
+.pad {
+  width: 112px;
+  height: 112px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--card) 70%, transparent);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.pad.held {
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+}
+.action {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--safe-b) + 26px);
+  transform: translateX(-50%);
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 22px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+.action[hidden] {
+  display: none;
+}
+
 .view-switch {
   position: absolute;
   left: 60px;

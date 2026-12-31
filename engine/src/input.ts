@@ -10,8 +10,20 @@ export const TAP_PX = 10;
  */
 export const WALK_INTENT = 0.7;
 
+/** A held control a mode asks for: a touch pad on screen and the keys that do the same. */
+export interface Pad {
+  id: string;
+  label: string;
+  /** Lower-case key names (`a`, `arrowleft`) that hold the pad the same as a thumb. */
+  keys: string[];
+}
+
 export interface Input {
   look(): [number, number];
+  /** True while the pad `id` is held by a thumb or one of its keys; a bare key name works too. */
+  held(name: string): boolean;
+  /** Shows these pads in place of the stick, or the stick again with null. */
+  setPads(pads: Pad[] | null): void;
   axes(): [number, number];
   taps(): { x: number; y: number }[];
   /** Off while another control (map mode) owns the canvas: no look, no taps, nothing held. */
@@ -21,7 +33,12 @@ export interface Input {
   dispose(): void;
 }
 
-export function createInput(target: HTMLElement, stick: HTMLElement | null, onChange: () => void): Input {
+export function createInput(
+  target: HTMLElement,
+  stick: HTMLElement | null,
+  onChange: () => void,
+  padsRoot: HTMLElement | null = null,
+): Input {
   let lookX = 0;
   let lookY = 0;
   const taps: { x: number; y: number }[] = [];
@@ -141,8 +158,51 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
     });
   }
 
+  // Touch pads: one button each, held while a finger is on it.
+  let pads: Pad[] = [];
+  const touched = new Map<string, Set<number>>();
+  const setPads = (list: Pad[] | null) => {
+    pads = list ?? [];
+    touched.clear();
+    if (stick) stick.hidden = pads.length > 0;
+    if (!padsRoot) return;
+    padsRoot.hidden = pads.length === 0;
+    padsRoot.replaceChildren(
+      ...pads.map((p) => {
+        const b = padsRoot.ownerDocument.createElement("button");
+        b.type = "button";
+        b.className = "pad";
+        b.dataset.pad = p.id;
+        b.textContent = p.label;
+        const release = (e: PointerEvent) => {
+          touched.get(p.id)?.delete(e.pointerId);
+          b.classList.toggle("held", !!touched.get(p.id)?.size);
+          onChange();
+        };
+        b.addEventListener("pointerdown", (e) => {
+          if (!enabled) return;
+          b.setPointerCapture(e.pointerId);
+          touched.set(p.id, (touched.get(p.id) ?? new Set()).add(e.pointerId));
+          b.classList.add("held");
+          e.preventDefault();
+          onChange();
+        });
+        b.addEventListener("pointerup", release);
+        b.addEventListener("pointercancel", release);
+        return b;
+      }),
+    );
+  };
+  const held = (name: string) => {
+    const pad = pads.find((p) => p.id === name);
+    if (!pad) return keys.has(name.toLowerCase());
+    return !!touched.get(pad.id)?.size || pad.keys.some((k) => keys.has(k));
+  };
+
   const on = (...k: string[]) => (k.some((x) => keys.has(x)) ? 1 : 0);
   return {
+    held,
+    setPads,
     look() {
       const out: [number, number] = [lookX, lookY];
       lookX = lookY = 0;
@@ -177,13 +237,14 @@ export function createInput(target: HTMLElement, stick: HTMLElement | null, onCh
         multi = false;
         keys.clear();
         resetStick();
+        touched.clear();
         taps.length = 0;
         lookX = lookY = 0;
       }
     },
     active() {
       const [f, r] = this.axes();
-      return f !== 0 || r !== 0 || drags.size > 0;
+      return f !== 0 || r !== 0 || drags.size > 0 || pads.some((p) => held(p.id));
     },
     dispose() {
       target.removeEventListener("pointerdown", down);

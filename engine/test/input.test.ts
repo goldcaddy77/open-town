@@ -97,3 +97,60 @@ test("turned off, held keys and the thumb stick are cleared and stay ignored", (
   expect(input.axes()).toEqual([0, 0]);
   input.dispose();
 });
+
+test("pads: a thumb on a pad or one of its keys holds it, the stick is swapped out, and two thumbs hold two pads", () => {
+  const win = new EventTarget();
+  Object.assign(globalThis, {
+    HTMLInputElement: class {},
+    addEventListener: win.addEventListener.bind(win),
+    removeEventListener: win.removeEventListener.bind(win),
+  });
+  const key = (type: string, k: string) => win.dispatchEvent(Object.assign(new Event(type), { key: k }));
+  const made: HTMLElement[] = [];
+  const root = {
+    hidden: true,
+    ownerDocument: {
+      createElement() {
+        const b = new EventTarget() as unknown as HTMLElement;
+        Object.assign(b, {
+          dataset: {},
+          setPointerCapture() {},
+          classList: { add() {}, toggle() {} },
+        });
+        made.push(b);
+        return b;
+      },
+    },
+    replaceChildren() {},
+  } as unknown as HTMLElement;
+  const stick = Object.assign(new EventTarget(), { hidden: false }) as unknown as HTMLElement;
+  const input = createInput(fakeCanvas(), stick, () => {}, root);
+  const pad = [
+    { id: "left", label: "Left oar", keys: ["a", "arrowleft"] },
+    { id: "right", label: "Right oar", keys: ["d"] },
+  ];
+  expect(input.held("left")).toBe(false);
+  input.setPads(pad);
+  expect(stick.hidden).toBe(true);
+  expect(root.hidden).toBe(false);
+  expect(made).toHaveLength(2);
+  const touch = (b: HTMLElement | undefined, type: string, id: number) =>
+    b!.dispatchEvent(Object.assign(new Event(type), { pointerId: id, preventDefault() {} }));
+  touch(made[0], "pointerdown", 1);
+  touch(made[1], "pointerdown", 2);
+  expect([input.held("left"), input.held("right")]).toEqual([true, true]);
+  touch(made[0], "pointerup", 1);
+  expect([input.held("left"), input.held("right")]).toEqual([false, true]);
+  key("keydown", "ArrowLeft");
+  expect(input.held("left")).toBe(true);
+  key("keyup", "ArrowLeft");
+  expect(input.held("left")).toBe(false);
+  // A bare key name, for keys no pad owns.
+  key("keydown", "Escape");
+  expect(input.held("escape")).toBe(true);
+  key("keyup", "Escape");
+  input.setPads(null);
+  expect(stick.hidden).toBe(false);
+  expect(root.hidden).toBe(true);
+  input.dispose();
+});

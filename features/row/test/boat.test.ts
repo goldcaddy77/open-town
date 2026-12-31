@@ -1,0 +1,80 @@
+import { expect, test } from "bun:test";
+import { BOAT, boatAt, stepBoat, stepOnWater } from "../src/boat";
+
+const run = (oars: { left: boolean; right: boolean }, seconds: number, from = boatAt(0, 0, 0)) => {
+  let b = from;
+  for (let i = 0; i < seconds * 60; i++) b = stepBoat(b, oars, 1 / 60);
+  return b;
+};
+const both = { left: true, right: true };
+const none = { left: false, right: false };
+
+test("both oars drive the boat straight along its bow (north at yaw 0)", () => {
+  const b = run(both, 3);
+  expect(b.n).toBeGreaterThan(3);
+  expect(Math.abs(b.e)).toBeLessThan(1e-9);
+  expect(b.yaw).toBe(0);
+});
+
+test("the left oar alone swings the bow right and the right oar alone swings it left", () => {
+  expect(run({ left: true, right: false }, 2).yaw).toBeGreaterThan(0.2);
+  expect(run({ left: false, right: true }, 2).yaw).toBeLessThan(-0.2);
+});
+
+test("with the oars up the boat glides on, slower each second, and never goes backwards", () => {
+  const fast = run(both, 4);
+  const a = run(none, 1, fast);
+  const b = run(none, 1, a);
+  expect(a.speed).toBeGreaterThan(0);
+  expect(a.speed).toBeLessThan(fast.speed);
+  expect(b.speed).toBeLessThan(a.speed);
+  expect(b.n).toBeGreaterThan(a.n);
+  expect(run(none, 60, fast).speed).toBeGreaterThanOrEqual(0);
+});
+
+test("a turn dies away on its own once the oar is up", () => {
+  const turning = run({ left: true, right: false }, 2);
+  const after = run(none, 5, turning);
+  expect(Math.abs(after.turn)).toBeLessThan(Math.abs(turning.turn) * 0.05);
+});
+
+test("speed levels off: ten seconds of rowing is not much faster than six", () => {
+  expect(run(both, 10).speed - run(both, 6).speed).toBeLessThan(0.5);
+  expect(run(both, 10).speed).toBeLessThan(BOAT.push_mps2 / BOAT.drag_per_s);
+});
+
+test("a long frame cannot reverse the boat or blow it up", () => {
+  const b = stepBoat({ ...boatAt(0, 0, 0), speed: 1 }, none, 5);
+  expect(b.speed).toBeGreaterThanOrEqual(0);
+  expect(Number.isFinite(b.n)).toBe(true);
+});
+
+// A pond is the box e in [-10, 10], n in [-10, 10].
+const inBox = (e: number, n: number) => Math.abs(e) <= 10 && Math.abs(n) <= 10;
+
+test("the shore stops the boat and it never ends up on land", () => {
+  let b = { ...boatAt(0, 0, 0), speed: 3 };
+  for (let i = 0; i < 600; i++) {
+    const next = stepBoat(b, both, 1 / 60);
+    b = stepOnWater(b, next, inBox);
+    expect(inBox(b.e, b.n)).toBe(true);
+  }
+  expect(b.n).toBeGreaterThan(9);
+  expect(b.speed).toBeLessThan(1);
+});
+
+test("a boat meeting the shore at a slant slides along it", () => {
+  const from = { ...boatAt(9.9, 0, Math.PI / 4), speed: 2 };
+  const to = stepBoat(from, none, 0.1);
+  expect(inBox(to.e, to.n)).toBe(false);
+  const after = stepOnWater(from, to, inBox);
+  expect(inBox(after.e, after.n)).toBe(true);
+  expect(after.n).toBeGreaterThan(from.n);
+  expect(after.speed).toBeLessThan(from.speed);
+});
+
+test("a boat hemmed in on both axes stops dead", () => {
+  const from = { ...boatAt(0, 0, 0), speed: 2, turn: 1 };
+  const after = stepOnWater(from, { ...from, e: 50, n: 50 }, () => false);
+  expect([after.e, after.n, after.speed, after.turn]).toEqual([0, 0, 0, 0]);
+});

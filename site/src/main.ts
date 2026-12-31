@@ -343,6 +343,18 @@ async function openTown(slug: string) {
     features,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
+    pads: det ? null : $("pads"),
+    // One button: the start of another mode near its start point ("Row"), or a mode's own ("Leave boat").
+    onAction(action) {
+      const b = $<HTMLButtonElement>("action");
+      b.hidden = det || !action;
+      b.textContent = action?.label ?? "";
+      b.onclick = action ? () => action.run() : null;
+    },
+    // The map switch suits walking only; a boat is left by its own button.
+    onMode: (_id, base) => {
+      $("view-switch").hidden = det || !base;
+    },
     start: det ? null : parseCamera(camera),
     startExact: !det && address.exact,
     startView: address.view,

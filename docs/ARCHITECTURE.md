@@ -42,7 +42,7 @@ engine/      the renderer: loader, recipes, viewer, input, inspect, sun
 engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
 engine/pascal/ Pascal's part code (walls, openings, roofs, fences, plants), copied from one pinned commit; see docs/pascal-parts.md
 engine/src/house/model.ts  a finished mesh drawn in place of a building's estimated shape; see docs/house-models.md
-features/    code features, one folder each (walk)
+features/    code features, one folder each (walk, row)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site
 tests/       guards, the invented test town, end-to-end and golden-image tests
@@ -380,6 +380,21 @@ no scheduler, cache or picker of its own.
   drawing, and starts again on the restore. The pixel ratio is capped at 2. A browser with no WebGL2
   calls `onNoWebGL2` and the open fails with `WebGL2Unavailable`, for the page to show its 2D map. The
   camera and the moment of the town are kept per tab and a reload resumes there; a camera in the address wins over the kept camera and moment.
+
+Other modes start from walking. A town lists a feature in `town.features` and its start points in the
+setting `<id>.start_points` (`{ lon, lat, label?, yaw_deg?, radius_m? }`, radius 12 m unless given;
+`engine/src/start-points.ts`). Within the radius of one, the viewer shows its button ("Row"); the feature's code
+is fetched only on the tap (the glob is lazy, and `tests/guards/lazy-features.test.ts` holds that nothing else
+imports it). The contract grew for this: `input.held` and `input.setPads` (held touch pads that replace the
+stick, each with the keys that do the same), `ui.setAction` (one button), and `modes.leave(to)` (back to walking
+at a point). The map switch is off while a non-walking mode runs.
+
+Row mode (`features/row`): the boat floats only where the drawn water is (`query.waterHeightAt`; an island is a
+hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):
+both drive it straight, one swings it away from that oar, and with the oars up it glides and slows
+(`features/row/src/boat.ts`). It launches on the nearest water to the start point, and Leave boat (or Escape)
+puts the walker on the nearest dry spot, an island's included, clear of buildings. The pond must lie within the
+published area, which loads whole before the first picture. A new pond needs only a `row.start_points` entry.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
