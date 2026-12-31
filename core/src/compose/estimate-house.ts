@@ -13,7 +13,7 @@ import {
   spanToU,
 } from "@opentown/contracts";
 import { MAX_STEP_RISE_M, MIN_STEP_RISE_M } from "../estimators/entrances";
-import { describedSides, estimateParts } from "../estimators/parts";
+import { describedSides, estimateParts, type SeenParts } from "../estimators/parts";
 import { type Candidate, pick } from "../resolve/pick";
 import { buildingFrame, wallAt } from "./frame";
 import { type Box, composeBuilding, issueOrder, type MirrorClaim, type PlanIn, type PlanRef } from "./house";
@@ -258,6 +258,7 @@ export function houseParts(input: HouseStepInput): HouseParts {
     plans[key] = { claims: partsClaims(p.claims, "plan"), ...(p.size ? { size: p.size } : {}) };
 
   const ownClaims = partsClaims(input.claims, "own");
+  const seen: SeenParts = { decks: new Map(), doors: new Map() };
   const described = describedSides(
     ownClaims,
     ids,
@@ -272,6 +273,7 @@ export function houseParts(input: HouseStepInput): HouseParts {
     frames,
     f.W,
     Object.fromEntries(Object.entries(mirrors).map(([home, m]) => [home, m.mirror])),
+    seen,
   );
   const doorless = new Set<string>();
   const estimated = input.guess
@@ -282,6 +284,7 @@ export function houseParts(input: HouseStepInput): HouseParts {
         width_m: f.W,
         depth_m: f.D,
         described,
+        seen,
         footprint: input.published_ring ? buildingFrame(input.published_ring, input.front_bearing_deg) : f,
         ...input.guess,
       })

@@ -29,7 +29,38 @@ export interface PartsInput {
   footprint?: BuildingFrame;
   /** Filled with the id of each home whose front door fits nowhere on its wall (so it gets no steps either). */
   doorless?: Set<string>;
+  /** What `describedSides` saw besides the sides: the decks, and the sides that have a described door. */
+  seen?: SeenParts;
 }
+
+/** A deck another source gives, in its own claim's space. */
+export interface SeenDeck {
+  side: Side;
+  u: number;
+  w: number;
+  /** Floor height above the home's first floor, metres. */
+  v: number;
+  /** The `u` is in the building frame (a whole-building entry), not the home's box. */
+  building: boolean;
+}
+
+export interface SeenParts {
+  decks: Map<string, SeenDeck[]>;
+  /** Sides with a described door, per home id. */
+  doors: Map<string, Set<Side>>;
+}
+
+/** Parts that say nothing about where windows are: they leave their side's estimated windows in place. */
+const SILENT_ON_WINDOWS: ReadonlySet<string> = new Set([
+  "deck",
+  "garage_door",
+  "dormer",
+  "cross_gable",
+  "chimney",
+  "solar",
+]);
+/** A deck this high above the ground (floor, metres) has a door onto it, where the wall has none. */
+const RAISED_DECK_M = 0.4;
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 const SILL_M = 0.9;
@@ -65,6 +96,8 @@ const isMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 
  * whole building's `*`, or a plan the home points at, which the caller passes in as that home's claims). A
  * part with no marker still means someone looked there, and a guess beside it would only overlap it. A part
  * written for the whole building belongs to the home whose box holds its middle (every home when it has no `u`).
+ * A deck, garage door, dormer, cross gable, chimney or solar panel says nothing about the windows of its wall, so
+ * it does not mark its side. `seen`, when given, is filled with the decks and the sides that have a door.
  */
 export function describedSides(
   claims: readonly Pick<PartsClaimIn, "value">[],
@@ -74,14 +107,28 @@ export function describedSides(
   width_m = 0,
   /** Homes drawn as the mirror image of their plan: the plan's left is their right. */
   mirrored: Readonly<Record<string, boolean>> = {},
+  seen?: SeenParts,
 ): Map<string, Set<Side>> {
   const out = new Map<string, Set<Side>>(ids.map((id) => [id, new Set<Side>()]));
-  const mark = (home: string, v: unknown, flip = false) => {
+  const mark = (home: string, v: unknown, building = false, planned = false) => {
     if (!isMap(v) || typeof v.kind !== "string" || v.kind === "finish") return;
     if (v.kind === "side" && v.described === false) return;
     if (!(SIDES as readonly unknown[]).includes(v.side)) return;
     const side = v.side as Side;
-    out.get(home)?.add(flip ? mirrorSide(side) : side);
+    if (seen && v.kind === "door") {
+      const l = seen.doors.get(home) ?? new Set<Side>();
+      seen.doors.set(home, l.add(side));
+    }
+    if (seen && v.kind === "deck" && typeof v.u === "number" && typeof v.w === "number") {
+      // A deck from a mirrored plan would need its `u` mirrored too: it is left out, so no door is guessed for it.
+      if (!(planned && mirrored[home] === true)) {
+        const l = seen.decks.get(home) ?? [];
+        seen.decks.set(home, l);
+        l.push({ side, u: v.u, w: v.w, v: typeof v.v === "number" ? v.v : 0, building });
+      }
+    }
+    if (SILENT_ON_WINDOWS.has(v.kind)) return;
+    out.get(home)?.add(side);
   };
   const owners = (v: unknown): readonly string[] => {
     if (!isMap(v) || typeof v.u !== "number") return ids;
@@ -170,7 +217,7 @@ export function describedSides(
     const i = k.indexOf("/");
     if (i < 0 || handled.has(k)) continue;
     const home = k.slice(0, i);
-    for (const id of home === "*" ? owners(v) : [home]) mark(id, v);
+    for (const id of home === "*" ? owners(v) : [home]) mark(id, v, home === "*");
   }
   for (const [home, plannedMap] of plannedBy)
     for (const [k, planned] of plannedMap) {
@@ -191,7 +238,7 @@ export function describedSides(
       const all = [...mine, ...base].sort((a, b) => a.rung - b.rung).map((x) => x.v);
       const v = fold(all, k);
       if (all[0] === null || (isMap(v) && v.kind === "side" && v.described === false)) continue;
-      mark(home, v);
+      mark(home, v, false, true);
     }
   return out;
 }
@@ -320,14 +367,74 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
       stack(f).flatMap((o) => (doors.has(o) ? [doors.get(o)!] : [])),
     );
   }
+  // A deck raised off the ground has a door onto it where the wall has none described; the windows keep clear.
+  // A whole-building deck gets one door for its stack, from the home whose storeys hold its floor; every home of
+  // a stack keeps clear of all the doors made.
+  type DeckDoor = { side: Side; u0: number; u1: number; v: number; id: string; own: string; entry: unknown };
+  const storeyRange = (group: readonly string[], rank: number): [number, number] => [
+    Math.floor((rank * storeys) / group.length),
+    Math.floor(((rank + 1) * storeys) / group.length),
+  ];
+  const madeDeckDoors = new Map<string, DeckDoor[]>();
+  for (const home of input.ids) {
+    const f = input.frames[home];
+    if (!f) continue;
+    const list: DeckDoor[] = [];
+    madeDeckDoors.set(home, list);
+    const doorSides = input.seen?.doors.get(home);
+    (input.seen?.decks.get(home) ?? []).forEach((deck, k) => {
+      const side = deck.side;
+      // The front has its own estimated door, and a front deck is its entry. A described wall keeps what it has.
+      if (side === "front" || !f.exposed.includes(side) || input.described.get(home)?.has(side)) return;
+      if (doorSides?.has(side)) return;
+      if (deck.building) {
+        const group = stack(f);
+        const s =
+          storey_m > 0 ? Math.max(0, Math.min(storeys - 1, Math.floor((deck.v + 0.5) / storey_m))) : 0;
+        const found = group.findIndex((_, r) => {
+          const [a, b] = storeyRange(group, r);
+          return s >= a && s < b;
+        });
+        if (group[found >= 0 ? found : 0] !== home) return;
+      }
+      if (f.first_floor_m + deck.v < RAISED_DECK_M - 1e-9) return;
+      const len = lengthOf(f, side, input.depth_m);
+      const at = deck.building && side === "back" ? span(f, side, input.width_m, 0).u0 : 0;
+      const w = Math.min(input.door.width_m, deck.w);
+      const want = Math.max(0, Math.min(len - w, deck.u - at + deck.w / 2 - w / 2));
+      const u = fit(f, side, len, want, w, () => true);
+      if (u === null) return;
+      const id = `${home}.${side}.deck${k + 1}.door`;
+      const entry = {
+        kind: "door",
+        id,
+        side,
+        u: round(u),
+        v: round(deck.v),
+        w: round(w),
+        h: input.door.height_m,
+        type: "panel",
+        glass: true,
+      };
+      list.push({ side, u0: u, u1: u + w, v: deck.v, id, own: home, entry });
+    });
+  }
+  const deckDoorsOf = new Map<string, DeckDoor[]>();
+  for (const home of input.ids) {
+    const f = input.frames[home];
+    if (f)
+      deckDoorsOf.set(
+        home,
+        stack(f).flatMap((o) => madeDeckDoors.get(o) ?? []),
+      );
+  }
   input.ids.forEach((home) => {
     const f = input.frames[home];
     if (!f) return;
     const group = stack(f);
     const rank = group.indexOf(home);
     // A stack taller than the house leaves its upper homes no storey of their own: no window is shared.
-    const lo = Math.floor((rank * storeys) / group.length);
-    const hi = Math.floor(((rank + 1) * storeys) / group.length);
+    const [lo, hi] = storeyRange(group, rank);
     const levels = Array.from({ length: Math.max(0, hi - lo) }, (_, k) => lo + k);
     const described = input.described.get(home);
     const door = doors.get(home);
@@ -343,6 +450,8 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
         type: "panel",
       };
     }
+    const deckDoors = deckDoorsOf.get(home) ?? [];
+    for (const d of deckDoors) if (d.own === home) value[`${home}/${d.id}`] = d.entry;
     for (const side of SIDES) {
       if (!f.exposed.includes(side) || described?.has(side)) continue;
       const len = lengthOf(f, side, input.depth_m);
@@ -351,10 +460,18 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
       const h = Math.min(WINDOW_H_M, storey_m - SILL_M - 0.2);
       if (!(w > 0) || !(h > 0)) continue;
       for (const s of levels) {
-        const doorsHere =
-          side === "front" && s * storey_m + SILL_M < input.door.height_m + DOOR_CLEAR_M
-            ? (doorsOf.get(home) ?? [])
-            : [];
+        const sill = s * storey_m + SILL_M;
+        const doorsHere: [number, number][] = [
+          ...(side === "front" && sill < input.door.height_m + DOOR_CLEAR_M ? (doorsOf.get(home) ?? []) : []),
+          ...deckDoors
+            .filter(
+              (d) =>
+                d.side === side &&
+                sill < d.v + input.door.height_m + DOOR_CLEAR_M &&
+                sill + h > d.v - DOOR_CLEAR_M,
+            )
+            .map((d): [number, number] => [d.u0, d.u1]),
+        ];
         const clearOfDoors = (u: number, ww: number) =>
           !doorsHere.some((d) => u + ww > d[0] - DOOR_CLEAR_M && u < d[1] + DOOR_CLEAR_M);
         const placed: ([number, number] | null)[] = Array.from({ length: bays }, () => null);

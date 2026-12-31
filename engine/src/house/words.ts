@@ -50,6 +50,7 @@ const KIND_WORDS: Record<string, string> = {
   garage_door: "Garage door",
   cross_gable: "Cross gable",
   number_plate: "Number plate",
+  solar: "Solar panel",
 };
 
 export function partTitle(part: Part): string {

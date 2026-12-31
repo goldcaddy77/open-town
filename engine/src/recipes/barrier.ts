@@ -30,6 +30,11 @@ interface KindInfo {
   color: string;
 }
 
+/** A chain link fence's top rail and bottom wire: how thick, and how high the wire hangs above the ground. */
+const CHAIN_RAIL_M = 0.05;
+const CHAIN_WIRE_M = 0.02;
+const CHAIN_GAP_M = 0.08;
+
 const KINDS: Record<BarrierKind, KindInfo> = {
   picket: { height: 1.0, thick: 0.03, postSpacing: 2.4, postSize: 0.1, solid: false, color: "#f2f0ea" },
   board: { height: 1.8, thick: 0.04, postSpacing: 2.4, postSize: 0.12, solid: false, color: "#a98a63" },
@@ -243,6 +248,21 @@ function bays(
   }));
 }
 
+/** A rail of height `h` and depth `d`, `len` long, as a front, a back and a top: six triangles, no ends and no underside. */
+function ribbon(len: number, h: number, d: number): THREE.BufferGeometry {
+  const [x, y, z] = [len / 2, h / 2, d / 2];
+  // Each face as two triangles, wound to look outward.
+  const quad = (a: number[], b: number[], c: number[], e: number[]) => [...a, ...b, ...c, ...a, ...c, ...e];
+  const pos = [
+    ...quad([-x, -y, z], [x, -y, z], [x, y, z], [-x, y, z]),
+    ...quad([x, -y, -z], [-x, -y, -z], [-x, y, -z], [x, y, -z]),
+    ...quad([-x, y, z], [x, y, z], [x, y, -z], [-x, y, -z]),
+  ];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  return g;
+}
+
 export const barrier = defineRecipe({
   name: "barrier",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
@@ -264,7 +284,7 @@ export const barrier = defineRecipe({
       for (const line of linesOf(f, ctx.frame)) {
         const plan = planBarrier(line, kind, typeof hv === "number" && Number.isFinite(hv) ? hv : undefined);
         const addBox = (g: THREE.BufferGeometry, at: [number, number]) => {
-          const ng = g.toNonIndexed();
+          const ng = g.index ? g.toNonIndexed() : g;
           const c = new THREE.Color(color);
           const n = ng.attributes.position!.count;
           ng.setAttribute(
@@ -303,7 +323,9 @@ export const barrier = defineRecipe({
               if (info.solid) {
                 box(len, plan.height, info.thick, plan.height / 2);
               } else if (kind === "chain_link") {
-                box(len, plan.height * 0.9, info.thick, plan.height * 0.5);
+                // See-through: a thin top rail and a thin bottom wire, no panel between the posts.
+                addBox(place(ribbon(len, CHAIN_RAIL_M, info.thick), plan.height - CHAIN_RAIL_M / 2), cell);
+                addBox(place(ribbon(len, CHAIN_WIRE_M, info.thick), CHAIN_GAP_M + CHAIN_WIRE_M / 2), cell);
               } else if (kind === "board") {
                 box(len, plan.height, info.thick, plan.height / 2);
                 if (vinyl) box(len, CAP_HEIGHT, info.thick + 0.06, plan.height + CAP_HEIGHT / 2);

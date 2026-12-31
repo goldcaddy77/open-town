@@ -1,0 +1,33 @@
+{
+ "type": "FeatureCollection",
+ "features": [
+  {
+   "type": "Feature",
+   "properties": {
+    "fence_no": "F1",
+    "kind": "chain_link"
+   },
+   "geometry": {
+    "type": "LineString",
+    "coordinates": [
+     [
+      174.7787536,
+      -41.29035
+     ],
+     [
+      174.7787536,
+      -41.2902
+     ],
+     [
+      174.7789037,
+      -41.2902
+     ],
+     [
+      174.7789037,
+      -41.29035
+     ]
+    ]
+   }
+  }
+ ]
+}
