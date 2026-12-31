@@ -474,7 +474,7 @@ test("what someone has seen beats the town's record until the town catches up", 
   expect(rebuilt.properties._p._geometry![0]).toBe("estimated");
   const note = inspectFeature(m2, m2.layers.find((l) => l.key === "structures")!, rebuilt).notes;
   expect(note).toContain("The town's outline may show the house that stood here before.");
-  expect(note).toContain("Outline: estimated, structures.");
+  expect(note).toContain("Outline: estimated, testville structures (invented).");
 });
 
 test("a pinned correction stays when the town catches up, and the review hears about the pin", async () => {
