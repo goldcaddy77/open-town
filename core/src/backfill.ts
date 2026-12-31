@@ -98,6 +98,28 @@ interface Group {
 }
 
 const zero = (): TableCounts => ({ before: 0, kept: 0, dropped: 0, retracted: 0 });
+const RETRACTION_TABLES = [
+  "claim_retractions",
+  "geometry_claim_retractions",
+  "entity_link_retractions",
+] as const;
+/**
+ * Every table the backfill deletes from or rewrites, directly or by cascade. `--vacuum-full` compacts
+ * all of them, so the space the work freed is given back and not only the three history tables'.
+ */
+export const BACKFILL_TABLES = [
+  "claims",
+  "geometry_claims",
+  "entity_links",
+  ...RETRACTION_TABLES,
+  "claim_derivations",
+  "world_events",
+  "resolved",
+  "resolved_geometry",
+  "resolution_pins",
+  "sources",
+  "layers",
+] as const;
 const GUARDED = [
   ["claims", "claims_append_only"],
   ["geometry_claims", "geometry_claims_append_only"],
@@ -123,6 +145,10 @@ export async function backfillIntervals(sql: Sql, opts: BackfillOptions = {}): P
       for (const [table, trigger] of GUARDED)
         await tx.unsafe(`ALTER TABLE ${table} DISABLE TRIGGER ${trigger}`);
       await tx`SELECT pg_advisory_xact_lock(hashtext('opentown_backfill_intervals'))`;
+      // Every delete from a history table cascades to its retraction table by key. A restored copy
+      // can carry row estimates that call those tables empty, and then each delete reads the whole
+      // table. Measuring them first keeps each one an index lookup (the tables are small to scan once).
+      await tx.unsafe(`ANALYZE ${RETRACTION_TABLES.join(", ")}`);
       // A pin or resolved row on an estimate a newer row of its version replaced follows the newer row,
       // so the replaced one can go; left behind it would stand again once the newer row is folded away.
       for (const t of ["resolved", "resolution_pins"])
@@ -800,23 +826,36 @@ async function backfillLinks(sql: Sql, g: Group, order: string[], seqOf: SeqOf, 
 export async function runBackfill(
   url: string,
   opts: BackfillOptions & { vacuumFull?: boolean },
-): Promise<BackfillResult & { bytes_before: number; bytes_after: number }> {
+): Promise<
+  BackfillResult & {
+    bytes_before: number;
+    bytes_after: number;
+    database_bytes_before: number;
+    database_bytes_after: number;
+  }
+> {
   const sql = connect(url);
-  const bytes = async () => {
-    const [r] = await sql<
-      { n: string }[]
-    >`SELECT (pg_total_relation_size('claims') + pg_total_relation_size('geometry_claims')
-      + pg_total_relation_size('entity_links'))::text AS n`;
-    return Number(r!.n);
+  const sizes = async () => {
+    const [r] = await sql<{ history: string; db: string }[]>`SELECT
+      (pg_total_relation_size('claims') + pg_total_relation_size('geometry_claims')
+        + pg_total_relation_size('entity_links'))::text AS history,
+      pg_database_size(current_database())::text AS db`;
+    return { history: Number(r!.history), db: Number(r!.db) };
   };
   try {
-    const bytes_before = await bytes();
+    const before = await sizes();
     const result = await backfillIntervals(sql, opts);
     if (!opts.dryRun) {
-      if (opts.vacuumFull) await sql.unsafe("VACUUM FULL claims, geometry_claims, entity_links");
-      else await sql.unsafe("VACUUM claims, geometry_claims, entity_links");
+      await sql.unsafe(`${opts.vacuumFull ? "VACUUM FULL" : "VACUUM"} ${BACKFILL_TABLES.join(", ")}`);
     }
-    return { ...result, bytes_before, bytes_after: await bytes() };
+    const after = await sizes();
+    return {
+      ...result,
+      bytes_before: before.history,
+      bytes_after: after.history,
+      database_bytes_before: before.db,
+      database_bytes_after: after.db,
+    };
   } finally {
     await sql.end();
   }
