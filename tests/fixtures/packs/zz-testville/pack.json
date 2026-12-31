@@ -43,7 +43,7 @@
       },
       "method": "measured",
       "confidence": "high",
-      "geometry_as_of": "2001-06-30",
+      "true_date": { "fixed": "2001-06-30" },
       "links": [
         { "rel": "contains", "to_kind": "address", "contains": true },
         { "rel": "has_record", "to_kind": "home", "match": "parcel.loc_id" },

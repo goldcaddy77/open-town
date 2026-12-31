@@ -32,8 +32,8 @@ export interface Incoming {
   geom: Geom;
   /** The declared accuracy of the position, in metres. */
   accuracy_m?: number;
-  /** The date of the pack's data. */
-  as_of: string;
+  /** The day this record was true, when its source says; null when it does not (never the day it was loaded). */
+  as_of: string | null;
   precedence: number;
   /** Who is credited for what this feature adds; defaults to the source namespace. */
   contributor?: string;
@@ -73,8 +73,8 @@ export interface ExistingEntity {
   class?: string;
   geom: Geom;
   accuracy_m?: number;
-  /** The date of the footprint or position this entity currently stands on. */
-  as_of: string;
+  /** The day the footprint or position this entity stands on was true; null when unknown. */
+  as_of: string | null;
   born_seq?: number;
   /** The day it stopped standing; null while it stands. */
   valid_to: string | null;
@@ -133,7 +133,8 @@ export interface Minted {
   kind: FeatureKind;
   geom_hash: string;
   born_seq: number;
-  valid_from: string;
+  /** The day it began to stand, or null when its source gives no date. */
+  valid_from: string | null;
 }
 
 export interface Dropped {

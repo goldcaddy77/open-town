@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { BACKFILL_TABLES, backfillIntervals, runBackfill } from "../src/backfill";
 import { allocateSeq, downstreamClaims } from "../src/db/intervals";
-import { resolveTown } from "../src/resolve";
+import { currencyCheck, resolveTown } from "../src/resolve";
 import { restoreDates } from "../src/restore-dates";
 import { revokePackVersion, syncPacks } from "../src/sync";
 
@@ -1020,4 +1020,98 @@ test("restore-dates leaves a derived claim's edit-day date blank when its source
   const [d] = await live.sql`SELECT as_of::text AS as_of FROM claims WHERE id = ${DERIVED_IDS[0]!}`;
   expect(d!.as_of).toBeNull();
   await guardIsOn(live.sql);
+});
+
+/** The Testville structures read each record's date from the `surveyed` column; `later` names the records dated again. */
+function surveyed(version: string, dates: Record<string, string>, fallback = "2020-05-01") {
+  return bumped(version, (dir, m) => {
+    (m.layers as Record<string, unknown>[])[0]!.true_date = { column: "surveyed", format: "iso" };
+    delete (m.layers as Record<string, unknown>[])[0]!.geometry_as_of;
+    const f = join(dir, "data/structures.geojson");
+    const gj = JSON.parse(readFileSync(f, "utf8"));
+    for (const ft of gj.features) ft.properties.surveyed = dates[ft.properties.ref] ?? fallback;
+    writeFileSync(f, JSON.stringify(gj));
+  });
+}
+
+test("a value repeated with a later date of its own is closed and opened again, and a pin follows it", async () => {
+  const db = await fresh("iv_newer");
+  await syncPacks(db.sql, [CORE, surveyed("1.0.1", {})]);
+  const find = () => db.sql`SELECT c.id, c.as_of::text AS as_of, c.asserted_seq::text AS opened,
+      EXISTS (SELECT 1 FROM claim_retractions r WHERE r.claim_id = c.id) AS closed
+    FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-100' AND c.key = 'built.year' ORDER BY c.created_at`;
+  const [first] = await find();
+  expect(first!.as_of).toBe("2020-05-01");
+  const [other] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-101' AND c.key = 'built.year'`;
+  const [ent] = await db.sql`SELECT id FROM entities WHERE stable_key = 'TV-100'`;
+  await db.sql`INSERT INTO resolution_pins (entity_id, key, claim_id, reason) VALUES (${ent!.id}, 'built.year', ${first!.id}, 'test')`;
+  const before = await rowCounts(db);
+
+  // The survey of TV-100 alone is newer: only its facts and its outline are opened again.
+  await syncPacks(db.sql, [CORE, surveyed("1.0.2", { "TV-100": "2021-06-01" })]);
+  const rows = await find();
+  expect(rows.map((r) => [r.as_of, r.closed])).toEqual([
+    ["2020-05-01", true],
+    ["2021-06-01", false],
+  ]);
+  const [pin] =
+    await db.sql`SELECT claim_id FROM resolution_pins WHERE entity_id = ${ent!.id} AND key = 'built.year'`;
+  expect(pin!.claim_id).toBe(rows[1]!.id);
+  const after = await rowCounts(db);
+  expect(after.geometry).toBe(before.geometry + 1);
+  expect(after.geometry_retractions).toBe(1);
+  const [still] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.stable_key = 'TV-101' AND c.key = 'built.year'`;
+  expect(still!.n).toBe(other!.n);
+
+  // The same dates again write nothing.
+  await syncPacks(db.sql, [CORE, surveyed("1.0.3", { "TV-100": "2021-06-01" })]);
+  expect(await rowCounts(db)).toEqual(after);
+  // An older date than the one held never reopens anything.
+  await syncPacks(db.sql, [CORE, surveyed("1.0.4", { "TV-100": "2019-01-01" })]);
+  expect(await rowCounts(db)).toEqual(after);
+});
+
+test("a date set for the whole layer never reopens a fact, and a version that says unknown changes no fact and is not shown", async () => {
+  const db = await fresh("iv_layerwide");
+  await syncPacks(db.sql, [CORE, TV]);
+  const before = await rowCounts(db);
+  await syncPacks(db.sql, [
+    CORE,
+    bumped("1.0.1", (_d, m) => {
+      (m.layers as Record<string, unknown>[])[0]!.true_date = { fixed: "2005-01-01" };
+    }),
+  ]);
+  expect(await rowCounts(db)).toEqual(before);
+
+  await syncPacks(db.sql, [
+    CORE,
+    bumped("1.0.2", (_d, m) => {
+      (m.layers as Record<string, unknown>[])[0]!.true_date = { unknown: true };
+    }),
+  ]);
+  expect(await rowCounts(db)).toEqual(before);
+  const events = await db.sql`SELECT title, visible FROM world_events WHERE town_id = ${TOWN} ORDER BY seq`;
+  expect(events.find((e) => e.title === "zz-testville 1.0.2")!.visible).toBe(false);
+  expect(events.find((e) => e.title === "zz-testville 1.0.1")!.visible).toBe(true);
+});
+
+test("a date stored by a version that declares none reads as unknown, and nothing stored is rewritten", async () => {
+  const db = await fresh("iv_oldedit");
+  await syncPacks(db.sql, [CORE, TV]);
+  await resolveTown(db.sql, TOWN);
+  // Testville declares a fixed day, so its outlines are known to be older than the homes built after it.
+  expect(await currencyCheck(db.sql, TOWN)).toBeGreaterThan(0);
+  const [stored] = await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE as_of IS NOT NULL`;
+  expect(stored!.n).toBeGreaterThan(0);
+
+  // The same rows, now read as written by a version that declares no true date (an edit or load day).
+  await db.sql`UPDATE pack_versions SET manifest = jsonb_set(manifest, '{layers}',
+    (SELECT jsonb_agg(l - 'true_date' - 'geometry_as_of') FROM jsonb_array_elements(manifest->'layers') AS l))
+    WHERE CASE WHEN jsonb_typeof(manifest->'layers') = 'array' THEN jsonb_array_length(manifest->'layers') > 0 ELSE false END`;
+  expect(await currencyCheck(db.sql, TOWN)).toBe(0);
+  const [kept] = await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE as_of IS NOT NULL`;
+  expect(kept!.n).toBe(stored!.n);
 });

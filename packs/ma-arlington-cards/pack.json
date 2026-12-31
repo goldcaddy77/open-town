@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-cards",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "layer",
   "title": "Arlington property cards: house colour, siding, storeys and basement garages",
   "description": "A fixed list of building fields from each home's public card, for homes in published areas only; read slowly, cached, and never owner, sale, value or mailing fields. The town's colour and siding words are kept beside the palette colour and drawing material. The shipped account list is empty and stays empty: a deployment keeps its own in a private pack (see README).",
@@ -106,7 +106,7 @@
       },
       "method": "recorded",
       "confidence": "medium",
-      "geometry_as_of": "source_edit_date"
+      "true_date": { "unknown": true }
     }
   ],
   "derive": [

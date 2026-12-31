@@ -105,7 +105,7 @@
       },
       "method": "recorded",
       "confidence": "medium",
-      "geometry_as_of": "source_edit_date"
+      "true_date": { "unknown": true }
     }
   ],
   "derive": [

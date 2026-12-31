@@ -183,6 +183,78 @@ export const ConflateSpec = z.object({
 });
 export type ConflateSpec = z.infer<typeof ConflateSpec>;
 
+export const TRUE_DATE_PRECISIONS = ["day", "month", "year", "range"] as const;
+export type TrueDatePrecision = (typeof TRUE_DATE_PRECISIONS)[number];
+/** How a source column writes its date: ISO text, a bare year, or milliseconds since 1970. */
+export const TRUE_DATE_FORMATS = ["iso", "year", "epoch_ms"] as const;
+const datePrecision = z.enum(TRUE_DATE_PRECISIONS).default("day");
+
+/**
+ * The day a layer's facts were true, and how exact that day is. A source's own edit day or the day it
+ * was loaded is never a true date: a layer that cannot name one says `unknown`.
+ *  - `unknown`: no fact of the layer carries a date.
+ *  - `fixed`: every fact of the layer is dated the same day (the survey's day). A layer-wide date never
+ *    makes a repeated value a newer fact.
+ *  - `column`: each record's own date, read strictly from a source field. A bare number is read only
+ *    when `format` says it is a year or milliseconds.
+ * For a precision of month, year or range, the first day of that span is the date stored; the precision
+ * stays here, in the manifest. A `range` column holds `start/end` and the start is stored.
+ */
+export const TrueDate = z.union([
+  z.object({ unknown: z.literal(true) }).strict(),
+  z
+    .object({ fixed: isoDate, precision: datePrecision })
+    .strict()
+    .superRefine((d, ctx) => {
+      const [, m, day] = d.fixed.split("-");
+      if (!isRealDay(d.fixed))
+        ctx.addIssue({ code: "custom", message: `${d.fixed} is not a day that exists` });
+      else if (d.precision === "month" && day !== "01")
+        ctx.addIssue({ code: "custom", message: "a month is dated its first day" });
+      else if (d.precision === "year" && !(m === "01" && day === "01"))
+        ctx.addIssue({ code: "custom", message: "a year is dated its first day, YYYY-01-01" });
+    }),
+  z
+    .object({
+      column: z.string().min(1),
+      format: z.enum(TRUE_DATE_FORMATS).default("iso"),
+      precision: datePrecision,
+    })
+    .strict(),
+]);
+export type TrueDate = z.infer<typeof TrueDate>;
+
+/** Whether `YYYY-MM-DD` names a day on the calendar (no 30 February). */
+export function isRealDay(d: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(d);
+  if (!m) return false;
+  const [y, mo, da] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const t = new Date(Date.UTC(y, mo - 1, da));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === da;
+}
+
+/** What a layer says about its facts' dates; a layer that says nothing is `unknown`. */
+export type LayerDate =
+  | { kind: "unknown" }
+  | { kind: "fixed"; date: string; precision: TrueDatePrecision }
+  | {
+      kind: "column";
+      column: string;
+      format: (typeof TRUE_DATE_FORMATS)[number];
+      precision: TrueDatePrecision;
+    };
+
+export function layerDateOf(layer: { true_date?: TrueDate; geometry_as_of?: string }): LayerDate {
+  const t = layer.true_date;
+  if (t && "fixed" in t) return { kind: "fixed", date: t.fixed, precision: t.precision };
+  if (t && "column" in t)
+    return { kind: "column", column: t.column, format: t.format, precision: t.precision };
+  // A fixed date of an older manifest; its `source_edit_date` is the source's edit day, never a true date.
+  if (!t && layer.geometry_as_of && isoDate.safeParse(layer.geometry_as_of).success)
+    return { kind: "fixed", date: layer.geometry_as_of, precision: "day" };
+  return { kind: "unknown" };
+}
+
 export const LayerSpec = z.object({
   key: slug,
   title: z.string().optional(),
@@ -197,9 +269,11 @@ export const LayerSpec = z.object({
   fields: z.record(attributeKey, FieldMapping).default({}),
   method: z.enum(METHODS),
   confidence: z.enum(CONFIDENCE).default("medium"),
+  /** The day each fact of this layer was true, or `unknown`. A layer that says nothing is `unknown`. */
+  true_date: TrueDate.optional(),
   /**
-   * The date the geometry is known to be current as of. `"source_edit_date"` reads it from the
-   * source's own edit metadata; a date pins it.
+   * Retired: read from manifests already published. A date is a fixed day; `source_edit_date` (the
+   * source's edit day) is read as `unknown`. New packs say `true_date`.
    */
   geometry_as_of: z.union([z.literal("source_edit_date"), isoDate]).optional(),
   links: z.array(LinkSpec).default([]),
@@ -348,6 +422,9 @@ export const PackManifest = z
     if (p.kind === "area" && !p.town_id)
       ctx.addIssue({ code: "custom", message: "an area pack needs `town_id`" });
     const sourceKeys = new Set(p.sources.map((s) => s.key));
+    for (const l of p.layers)
+      if (l.true_date && l.geometry_as_of)
+        ctx.addIssue({ code: "custom", message: `layer ${l.key} names both true_date and geometry_as_of` });
     for (const l of p.layers)
       if (!sourceKeys.has(l.from))
         ctx.addIssue({ code: "custom", message: `layer ${l.key} reads unknown source ${l.from}` });

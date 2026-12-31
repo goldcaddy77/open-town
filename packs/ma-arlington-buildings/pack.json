@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-buildings",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "kind": "building-set",
   "title": "Arlington building outlines and heights",
   "description": "Footprints with ground, eave and top elevations from the town's structures layer.",
@@ -44,7 +44,7 @@
       },
       "method": "measured",
       "confidence": "high",
-      "geometry_as_of": "source_edit_date",
+      "true_date": { "unknown": true },
       "links": [
         { "rel": "on_parcel", "to_kind": "parcel", "match": "parcel.loc_id" },
         { "rel": "contains", "to_kind": "address", "contains": true },

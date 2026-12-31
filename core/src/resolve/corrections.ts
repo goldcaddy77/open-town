@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import type { Confidence, Method } from "@opentown/contracts";
 import { stableStringify } from "../db/intervals";
+import { newestDate } from "../true-date";
 import { pick } from "./pick";
 import { SEEDER_ESTIMATES } from "./seeders";
 
@@ -16,6 +17,11 @@ export interface ReviewClaim {
   value: unknown;
   method: string;
   as_of: string | null;
+  /**
+   * The day the source last edited this record. It is not the day the fact was true, so it never dates
+   * the fact; it only tells the review that the record changed after a visit.
+   */
+  edited_on?: string | null;
   /** The pack that carries the claim; the town's own records come from other packs. */
   pack: string;
   /** The kind of that pack, when known: corrections and contributions are never the town's record. */
@@ -106,8 +112,8 @@ const NOT_TOWN_KINDS = new Set(["corrections", "contribution"]);
 /**
  * For each `seen` claim, the town's own record is what wins among the claims that are not seen,
  * estimated or photo-observed, on the same value. When that record is dated after the day it was
- * seen, it decides: agreeing retires the correction, otherwise it is a conflict. A record without
- * a date cannot be told from the stale one, so it never retires or contests anything. Judging by
+ * seen, it decides: agreeing retires the correction, otherwise it is a conflict. A record with neither
+ * a date of its own nor a source edit day cannot be told from the stale one, so it never retires or contests anything. Judging by
  * the record that actually wins means retiring never lets a weaker newer claim bring back an older one.
  */
 export function reviewCorrections(claims: ReviewClaim[], opts: ReviewOptions = {}): CorrectionReview {
@@ -153,8 +159,9 @@ export function reviewCorrections(claims: ReviewClaim[], opts: ReviewOptions = {
       })),
       { incarnation: s.incarnation ?? s.entity_id },
     );
-    if (!won || !won.as_of || won.as_of <= s.as_of) continue;
-    const latest = won.as_of;
+    // The record changed on the later of the day it says it was true and the day its source edited it.
+    const latest = won ? newestDate([won.as_of, won.edited_on]) : null;
+    if (!won || !latest || latest <= s.as_of) continue;
     if (sameValue(won.value, s.value))
       out.retired.push({
         correction_id: s.id,

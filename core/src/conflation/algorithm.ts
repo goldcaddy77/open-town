@@ -235,20 +235,23 @@ function geomOk(ent: CEnt, inc: CInc): boolean {
   return false;
 }
 
-/** The building was torn down and rebuilt: the data says it was built, or permitted, after the footprint we hold. */
+/**
+ * The building was torn down and rebuilt: the data says it was built, or permitted, after the footprint we
+ * hold. Only dated outlines can say so: with no date for the held outline, or none for the new record
+ * (which is what closes the old one), nothing is decided, and the day a thing was loaded stands in for neither.
+ */
 export function teardown(ent: CEnt, inc: CInc): boolean {
   if (ent.e.kind !== "building") return false;
+  const held = ent.e.as_of;
+  if (held === null || inc.f.as_of === null) return false;
   const { built_year, permit_date } = inc.f;
-  return (
-    (built_year != null && built_year > yearOf(ent.e.as_of)) ||
-    (permit_date != null && permit_date > ent.e.as_of)
-  );
+  return (built_year != null && built_year > yearOf(held)) || (permit_date != null && permit_date > held);
 }
 
 /** Why an alias hit cannot be trusted, or null when geometry and time both agree. */
 function aliasFailure(ent: CEnt, inc: CInc): string | null {
   if (ent.e.kind !== inc.f.kind) return "kind_changed";
-  if (ent.valid_to !== null && inc.f.as_of > ent.valid_to) return "entity_closed";
+  if (ent.valid_to !== null && inc.f.as_of !== null && inc.f.as_of > ent.valid_to) return "entity_closed";
   if (teardown(ent, inc)) return "teardown";
   if (!geomOk(ent, inc)) return "geometry_moved";
   return null;
@@ -394,8 +397,9 @@ function matchBuildings(st: State, feats: CInc[], out: Decision[]): void {
     for (const o of olds) {
       torn.add(o.id);
       if (o.valid_to === null) {
-        o.valid_to = inc.f.as_of;
-        st.res.closed.push({ entity_id: o.id, valid_to: inc.f.as_of });
+        // `teardown` only holds for a dated record, so the day it closes on is known.
+        o.valid_to = inc.f.as_of!;
+        st.res.closed.push({ entity_id: o.id, valid_to: inc.f.as_of! });
       }
       addLineage(st, o.id, id, "replaced_by");
       successorCount.set(o.id, [...(successorCount.get(o.id) ?? []), id]);
@@ -477,7 +481,7 @@ function matchBuildings(st: State, feats: CInc[], out: Decision[]): void {
 
 /** The lower (precedence, as_of, id) of two overlapping shells is hidden; nothing is deleted. */
 function suppressLower(st: State, a: CEnt, b: CEnt): void {
-  const rank = (c: CEnt) => [c.e.precedence ?? 0, c.e.as_of] as const;
+  const rank = (c: CEnt) => [c.e.precedence ?? 0, c.e.as_of ?? ""] as const;
   const [pa, da] = rank(a);
   const [pb, db] = rank(b);
   const aWins = pa !== pb ? pa > pb : da !== db ? da > db : a.id < b.id;

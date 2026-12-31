@@ -35,6 +35,7 @@ import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
 import { loadRedactor } from "../privacy/redactions";
 import { estimateRecipe, INPUTS_MARK, noteWithInputs, type OutlineInput } from "../trace";
+import { newestDate, storedTrueDate, storedTrueDateText } from "../true-date";
 import {
   type CorrectionReview,
   type ReviewClaim,
@@ -64,6 +65,7 @@ const CODE_OUTSIDE = ["../../contracts/src/house.ts"];
 const CODE_FILES = [
   "areas.ts",
   "trace.ts",
+  "true-date.ts",
   "resolve/index.ts",
   "resolve/pick.ts",
   "resolve/join.ts",
@@ -99,6 +101,8 @@ interface ClaimRow {
   method: Method;
   confidence: Confidence;
   as_of: string | null;
+  /** The day the source last edited the record: when a correction is reviewed, never what the fact's date is. */
+  edited_on?: string | null;
   pack_kind?: string;
   precedence: number;
   source_key: string | null;
@@ -128,7 +132,11 @@ export async function townSettings(sql: Sql, townId: string): Promise<Record<str
 
 async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   return sql<ClaimRow[]>`
-    SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
+    SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(${storedTrueDate(sql, "c", "v")}, 'YYYY-MM-DD') AS as_of,
+      to_char(CASE WHEN p.name = ${SEEDER_DERIVED} THEN GREATEST(s.source_updated_at, (
+          SELECT max(ps.source_updated_at) FROM claim_derivations d
+          JOIN claims pc ON pc.id = d.parent_claim_id JOIN sources ps ON ps.id = pc.source_id
+          WHERE d.child_claim_id = c.id)) ELSE s.source_updated_at END AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS edited_on,
       tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent,
       c.value_hash, c.base_value_hash
     FROM claims c
@@ -431,18 +439,23 @@ async function writeDerived(
       seen.set(k, at);
     } else if (r.parents?.length) {
       const have = rows[at]!;
-      rows[at] = { ...have, parents: [...new Set([...(have.parents ?? []), ...r.parents])] };
+      rows[at] = {
+        ...have,
+        as_of: newestDate([have.as_of, r.as_of]),
+        parents: [...new Set([...(have.parents ?? []), ...r.parents])],
+      };
     }
     return at;
   });
   await sql`DROP TABLE IF EXISTS pg_temp.stage_derived`;
-  await sql`CREATE TEMP TABLE stage_derived (i int, vh text, e uuid, k text, m text, c text) ON COMMIT DROP`;
+  await sql`CREATE TEMP TABLE stage_derived (i int, vh text, e uuid, k text, m text, c text, d date) ON COMMIT DROP`;
   for (let i = 0; i < rows.length; i += 5000) {
     const b = rows.slice(i, i + 5000);
-    await sql`INSERT INTO stage_derived (i, vh, e, k, m, c)
-      SELECT i, opentown_value_hash(v::jsonb), e, k, m, c
+    await sql`INSERT INTO stage_derived (i, vh, e, k, m, c, d)
+      SELECT i, opentown_value_hash(v::jsonb), e, k, m, c, d
       FROM unnest(${b.map((_, j) => i + j)}::int[], ${b.map((r) => JSON.stringify(r.value))}::text[], ${b.map((r) => r.entity_id)}::uuid[],
-        ${b.map((r) => r.key)}::text[], ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[]) AS t(i, v, e, k, m, c)`;
+        ${b.map((r) => r.key)}::text[], ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[],
+        ${b.map((r) => r.as_of ?? null)}::date[]) AS t(i, v, e, k, m, c, d)`;
   }
   await sql`CREATE INDEX ON stage_derived (e, k, vh)`;
   const open = sql`
@@ -452,22 +465,32 @@ async function writeDerived(
     JOIN entities ex ON ex.id = x.entity_id AND ex.town_id = ${townId}
     WHERE x.asserted_seq IS NOT NULL AND x.source_namespace = 'resolve'
       AND ${claimOpen(sql, "x")}`;
+  // Rows already open that the new run repeats, with the same date, are kept; the others are retracted.
+  // A derived fact takes the newest date of the facts it came from, so a newer date closes it and opens it again.
+  const keep = await sql<{ i: number }[]>`
+    SELECT s.i FROM stage_derived s WHERE EXISTS (
+      SELECT 1 FROM claims x WHERE x.id IN (${open}) AND x.entity_id = s.e AND x.key = s.k
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c AND x.as_of IS NOT DISTINCT FROM s.d)`;
+  const kept = new Set(keep.map((r) => r.i));
+  const closing = await sql<{ n: number; same_value: number }[]>`
+    SELECT count(*)::int AS n,
+      count(*) FILTER (WHERE EXISTS (SELECT 1 FROM stage_derived s WHERE x.entity_id = s.e AND x.key = s.k
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c))::int AS same_value
+    FROM claims x WHERE x.id IN (${open}) AND NOT EXISTS (
+      SELECT 1 FROM stage_derived s WHERE x.entity_id = s.e AND x.key = s.k
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c AND x.as_of IS NOT DISTINCT FROM s.d)`;
+  // Only dates moved (every row opened again closes one of the same value): no beat of the town's story, so it is not shown.
+  const dateOnly =
+    closing[0]!.n > 0 &&
+    closing[0]!.same_value === closing[0]!.n &&
+    rows.length - kept.size === closing[0]!.n;
   const seq = lazyEvent(sql, {
     townId,
     kind: "estimator_update",
     title: "derived values",
     packVersionId: versionId,
+    visible: !dateOnly,
   });
-  // Rows already open that the new run repeats are kept; the others are retracted.
-  const keep = await sql<{ i: number }[]>`
-    SELECT s.i FROM stage_derived s WHERE EXISTS (
-      SELECT 1 FROM claims x WHERE x.id IN (${open}) AND x.entity_id = s.e AND x.key = s.k
-        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c)`;
-  const kept = new Set(keep.map((r) => r.i));
-  const closing = await sql<{ n: number }[]>`
-    SELECT count(*)::int AS n FROM claims x WHERE x.id IN (${open}) AND NOT EXISTS (
-      SELECT 1 FROM stage_derived s WHERE x.entity_id = s.e AND x.key = s.k
-        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c)`;
   const fresh = rows.filter((_, i) => !kept.has(i));
   // The real id of the open claim for each value, whether kept or just written: estimates and
   // corrections name these as parents.
@@ -475,6 +498,7 @@ async function writeDerived(
     const found = await sql<{ i: number; id: string }[]>`
       SELECT DISTINCT ON (s.i) s.i, x.id FROM stage_derived s
       JOIN claims x ON x.entity_id = s.e AND x.key = s.k AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c
+        AND x.as_of IS NOT DISTINCT FROM s.d
       WHERE x.id IN (${open})`;
     const byRow = new Map(found.map((f) => [f.i, f.id]));
     return { byRow, ids: slot.map((i) => byRow.get(i) ?? null) };
@@ -499,10 +523,17 @@ async function writeDerived(
   const r = await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
     SELECT x.id, ${at}::bigint, 'no longer derived', ${versionId}::uuid FROM claims x WHERE x.id IN (${open}) AND NOT EXISTS (
       SELECT 1 FROM stage_derived s WHERE x.entity_id = s.e AND x.key = s.k
-        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c)
+        AND x.value_hash = s.vh AND x.method = s.m AND x.confidence = s.c AND x.as_of IS NOT DISTINCT FROM s.d)
     ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
   await writeClaims(sql, versionId, fresh, recipe, seq);
+  // A pin on a derived fact that was closed and opened again with a newer date moves to the new one.
+  await sql`UPDATE resolution_pins p SET claim_id = n.id
+    FROM claim_retractions rr JOIN claims o ON o.id = rr.claim_id, claims n
+    WHERE p.claim_id = o.id AND rr.retracted_seq = ${at}::bigint
+      AND n.entity_id = o.entity_id AND n.key = o.key AND n.value_hash = o.value_hash AND n.method = o.method
+      AND n.confidence = o.confidence AND n.source_namespace = o.source_namespace AND n.asserted_seq = ${at}::bigint
+      AND n.pack_version_id = ${versionId}::uuid`;
   return { written: fresh.length, retracted: r.count, ids: await linkKept() };
 }
 
@@ -587,6 +618,7 @@ export function applyDerive(
     note?: string;
     source_id?: string | null;
     as_of?: string | null;
+    edited_on?: string | null;
     /** The claims this value was copied or joined from, and a hash of their values. */
     parents?: string[];
     base_hash?: string;
@@ -639,8 +671,9 @@ export function applyDerive(
         note: `${rule.rule} over ${vals.length} ${rule.via} link(s)${strong ? ", as strong as its source" : ""}`,
         // A derived value keeps the source it came from: for credit, and for licence checks.
         source_id: vals[0]!.source_id ?? null,
-        // ...and its date, so a newer town record can be told from an older one.
-        as_of: vals[0]!.as_of ?? null,
+        // ...and the newest of the dates of the records it was joined from, so a newer town record can be told from an older one.
+        as_of: newestDate(vals.map((w) => w.as_of)),
+        edited_on: newestDate(vals.map((w) => w.edited_on)),
         parents: [...new Set(vals.map((w) => w.id).filter(Boolean))],
         base_hash: sha256Hex(stableStringify(vals.map((w) => [w.id, w.value]))),
       });
@@ -725,7 +758,7 @@ export async function resolveTown(
     { id: string }[]
   >`INSERT INTO resolve_runs (town_id, inputs_fingerprint, code_fingerprint)
     VALUES (${townId}, ${inputs}, ${code}) RETURNING id`;
-  const pins = await loadPins(sql, townId);
+  let pins = await loadPins(sql, townId);
   const kinds = new Map(
     (await sql<{ id: string; kind: string }[]>`SELECT id, kind FROM entities WHERE town_id = ${townId}`).map(
       (r) => [r.id, r.kind] as const,
@@ -768,6 +801,7 @@ export async function resolveTown(
       );
       // Reconciling is a no-op when nothing changed, and yields the real id of every derived claim.
       const w = await writeDerived(tx, townId, derived.id, d, code.slice(0, 16));
+      if (w.retracted) pins = await loadPins(tx, townId);
       if (derived.fresh) log?.(`derived: ${w.written} written, ${w.retracted} retracted`);
       const dIds = w.ids;
       // A seen value the town has caught up with is retired; the rest still count for the estimates.
@@ -957,6 +991,7 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
   await sql.begin(async (tx) => {
     await tx`DELETE FROM resolved_geometry r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
     // Geometry: same precedence, in SQL. Strongest method, then pack precedence, newest, claim id.
+    const stored = storedTrueDateText("g", "v");
     const rank = `array_position(ARRAY[${METHODS.map((m) => `'${m}'`).join(",")}], g.method)`;
     await tx.unsafe(
       `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
@@ -966,7 +1001,7 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
        JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
        JOIN town_packs tp ON tp.town_id = $1 AND tp.pack_id = v.pack_id AND tp.enabled AND ${GEOMETRY_COUNTS_TEXT("g", "tp")}
        LEFT JOIN sources s ON s.id = g.source_id
-       ORDER BY g.entity_id, g.role, ${rank}, tp.precedence DESC, g.as_of DESC NULLS LAST, g.id`,
+       ORDER BY g.entity_id, g.role, ${rank}, tp.precedence DESC, ${stored} DESC NULLS LAST, g.id`,
       [townId, runId],
     );
   });
@@ -980,14 +1015,14 @@ export async function currencyCheck(sql: Sql, townId: string): Promise<number> {
   const r = await sql`
     UPDATE resolved_geometry rg SET flags = jsonb_build_object(
         'currency', 'possibly_outdated',
-        'geometry_as_of', to_char(g.as_of, 'YYYY-MM-DD'),
+        'geometry_as_of', to_char(${storedTrueDate(sql, "g", "gv")}, 'YYYY-MM-DD'),
         'built_year', (r.value #>> '{}')::int,
         'claims', jsonb_build_array(rg.geometry_claim_id, r.claim_id))
-    FROM geometry_claims g, resolved r, entities e
+    FROM geometry_claims g JOIN pack_versions gv ON gv.id = g.pack_version_id, resolved r, entities e
     WHERE g.id = rg.geometry_claim_id AND r.entity_id = rg.entity_id AND r.key = 'built.year'
       AND e.id = rg.entity_id AND e.town_id = ${townId}
-      AND g.as_of IS NOT NULL AND jsonb_typeof(r.value) = 'number'
-      AND extract(year FROM g.as_of) <= (r.value #>> '{}')::int`;
+      AND ${storedTrueDate(sql, "g", "gv")} IS NOT NULL AND jsonb_typeof(r.value) = 'number'
+      AND extract(year FROM ${storedTrueDate(sql, "g", "gv")}) <= (r.value #>> '{}')::int`;
   return r.count;
 }
 

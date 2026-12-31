@@ -168,6 +168,16 @@ For each entity and key: a pin wins; else the strongest method (`surveyed`, `mea
 then the newest `as_of`; then the claim id. An estimate in a high-precedence pack can never beat a
 measurement in a lower one. Equally ranked claims that disagree mark the winner `disputed`.
 
+`as_of` is the day a fact was true, or null when that is unknown. A layer says where it comes from with
+`true_date`: a `column` (each record's own date, read strictly: a bare number is a year or milliseconds only
+when the layer says so, and a day that does not exist or comes after the fetch day is counted unreadable), a
+`fixed` day for the whole layer, or `unknown`. The first day of a month, year or range is stored and the
+precision stays in the manifest. The source's edit day and the day a file was loaded are never an `as_of`; the
+edit day only reaches the correction review (`edited_on`). A value a column-dated layer repeats with a later
+date closes the old fact and opens it again (pins move with it, and a fact derived from several takes the
+newest of their dates); a layer-wide date never does. A date stored by a version that declares no true date
+for its layer reads as unknown; nothing stored is rewritten.
+
 Derived values and estimates are derived data. They are written as claims of seeder pack versions
 (`core-derived`, `core-estimates`) keyed by a fingerprint of their inputs and code, so a rule fix
 re-derives everywhere, a rerun with nothing changed writes nothing, and nothing is ever edited.
