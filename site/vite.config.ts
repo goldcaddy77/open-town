@@ -10,5 +10,7 @@ export default defineConfig({
     target: "es2022",
     chunkSizeWarningLimit: 900,
   },
+  // The chunk worker is a module worker, so the page and the worker share one format.
+  worker: { format: "es" },
   server: { fs: { allow: [".."] } },
 });

@@ -37,6 +37,8 @@ declare global {
       onPick?: (listener: (t: ViewTap) => void) => () => void;
       snapshot?: () => Promise<Blob>;
       highlight?: (id: string | null) => boolean;
+      /** Far detail jobs still to build; zero once everything is. */
+      detailLeft?: () => number;
     };
     __opentownWhere?: () => [number, number];
     __opentownCameraY?: () => number;
@@ -229,6 +231,10 @@ async function openTown(slug: string) {
     lighting: params.get("light") === "dark" ? "dark" : "light",
     showcase,
     canvas: $("scene") as HTMLCanvasElement,
+    // `noworker=1` builds the far detail on the page's own thread, as a browser without workers does.
+    worker: params.get("noworker") !== "1",
+    // For browser tests: how long far detail may build before the first frame (0 builds one job; a large number builds it all).
+    firstFrameMs: params.has("firstframems") ? Number(params.get("firstframems")) : undefined,
     perf: perfOn,
     // `phone=1` pins the phone's quality (half-size wall pictures, smaller sky) for pictures that must repeat anywhere.
     stable: (perfOn && params.get("perfstable") === "1") || params.get("phone") === "1",
@@ -320,8 +326,8 @@ async function openTown(slug: string) {
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
   // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
-  // Ready means everything is built: the far cells come in slices after the first frame.
-  await viewer.cells();
+  // Ready means everything is built: the far detail comes after the first frame.
+  await viewer.detailReady;
   if (det || params.get("perfstable") === "1") await viewer.backdrop;
   window.__opentown = {
     ...window.__opentown,
@@ -333,6 +339,7 @@ async function openTown(slug: string) {
     onPick: (listener) => viewer.onPick(listener),
     snapshot: () => viewer.snapshot(),
     highlight: (id) => viewer.highlight(id),
+    detailLeft: () => viewer.detailLeft(),
   };
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];

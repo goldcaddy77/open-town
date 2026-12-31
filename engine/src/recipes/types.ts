@@ -6,6 +6,7 @@ import type * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { LoadedModel } from "../house/model";
 import type { Way } from "../way";
+import type { BuiltChunk, Triangles } from "../worker/chunk-builder";
 
 export interface RecipeContext {
   frame: Projector;
@@ -53,10 +54,21 @@ export interface Walkway {
   line: [number, number][];
 }
 
+/** One piece of a layer's far detail, built after the first frame. */
+export interface DeferredJob {
+  /** Arrays for the chunk builder, which a module worker can turn into buffers; absent for work that is the main thread's. */
+  chunk?: { tris: Triangles; eye: [number, number, number] };
+  /** Makes the meshes on the main thread, from the worker's buffers when they came back, else building them itself. */
+  finish(built?: BuiltChunk): Built["pickables"];
+}
+
 /** Meshes a recipe left to build after the first frame. */
 export interface Deferred {
+  /** Jobs not yet handed out. */
   remaining(): number;
-  /** Builds the nearest left to `focus` (x and z of the scene, metres) until `budgetMs` is spent, at least one; returns what to pick. */
+  /** The job nearest `focus` (x and z of the scene, metres), or null when none is left. */
+  next(focus: [number, number]): DeferredJob | null;
+  /** The main-thread path (no worker): builds the nearest jobs until `budgetMs` is spent, at least one; returns what to pick. */
   step(budgetMs: number, focus: [number, number]): Built["pickables"];
 }
 

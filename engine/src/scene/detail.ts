@@ -252,6 +252,19 @@ export function frameRates(
   return { middle: 1000 / at(0.5), slow: 1000 / at(0.95) };
 }
 
+/**
+ * The numbers to show at `now`: the last ten seconds of the walk, counted back from the last frame walked (not
+ * from `now`), so stopping freezes them instead of sliding the window off the walk, and the last walk's
+ * numbers when no frames are left.
+ */
+export function walkRates(
+  samples: readonly FrameSample[],
+  now: number,
+  last: { middle: number; slow: number } | null,
+): { middle: number; slow: number } | null {
+  return keepRates(frameRates(samples, samples.at(-1)?.at ?? now), last);
+}
+
 /** The numbers to show: this walk's, or the last walk's when the window holds none (the walker stopped). */
 export function keepRates(
   now: { middle: number; slow: number } | null,

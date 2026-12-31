@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { type ChunkFeature, projector } from "@opentown/contracts";
 import { building } from "../src/recipes/building";
+import { headless } from "./headless";
 
 const frame = projector({ lon: 12, lat: 48, h_m: 0 });
 const house = (id: string, e: number) =>
@@ -29,30 +30,6 @@ const house = (id: string, e: number) =>
       "roof.form": "flat",
     },
   }) as unknown as ChunkFeature;
-
-function headless<T>(fn: () => T): T {
-  const saved = globalThis.document;
-  const blank = new Proxy(
-    {},
-    {
-      get: (_t, k) =>
-        typeof k === "string" && k.endsWith("Gradient")
-          ? () => ({ addColorStop() {} })
-          : k === "createImageData" || k === "getImageData"
-            ? (...a: number[]) => ({
-                data: new Uint8ClampedArray((a.length > 2 ? a[2]! * a[3]! : a[0]! * a[1]!) * 4),
-              })
-            : () => {},
-      set: () => true,
-    },
-  );
-  globalThis.document = { createElement: () => ({ getContext: () => blank }) } as unknown as Document;
-  try {
-    return fn();
-  } finally {
-    globalThis.document = saved;
-  }
-}
 
 const ctx = { frame, settings: {}, materials: {}, hash: () => 0, lowPower: false, groundHeight: () => 0 };
 const build = () =>

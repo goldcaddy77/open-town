@@ -184,8 +184,9 @@ export const VIEWS: Record<string, { e: number; u: number; yaw_deg: number; pitc
   above: { e: -150, u: 30, yaw_deg: 90, pitch_deg: -30 },
 };
 
-/** `exact=1` keeps the camera at the height given; without it the walker drops to eye height. */
-/** `stable` waits for the town past the area, so two counts agree; a timing load leaves it off, as a visitor's page is. */
+/**
+ * `exact=1` keeps the camera at the height given; without it the walker drops to eye height. `stable` waits for the town past the area, so two counts agree; a timing load leaves it off, as a visitor's page is.
+ */
 export const urlFor = (town: string, name: string, stable = true) => {
   const v = VIEWS[name]!;
   const camera = {

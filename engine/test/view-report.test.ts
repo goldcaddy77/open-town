@@ -130,7 +130,7 @@ function town(
     year: null,
     href: () => "http://localhost/testville/area?light=dark&render=1",
   });
-  return { camera, reporter };
+  return { camera, reporter, scene, pickables };
 }
 
 const SPEC: CameraSpec = {
@@ -189,6 +189,27 @@ test("a map-mode link says so, and heading wraps into 0 to 360", () => {
   const link = viewLink("http://localhost/t/a", cameraSpecOf(camera), "map");
   expect(new URL(link).searchParams.get("view")).toBe("map");
   expect(new URL(link).searchParams.get("exact")).toBe("1");
+});
+
+test("a building added to the pick list after the reporter was first used is still identified", () => {
+  const { camera, reporter, scene, pickables } = town();
+  applyPose(camera, SPEC);
+  // The reporter has been used: it has read the list once.
+  reporter.pick(W / 2, H / 2);
+  const later = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2));
+  later.position.set(1.5, 1, -4);
+  scene.add(later);
+  scene.updateMatrixWorld(true);
+  pickables.push({
+    mesh: later,
+    owner: () => 0,
+    layer: layer("buildings", "building", "building"),
+    features: [feature("built-later", "building", "Built later")],
+  });
+  const on = new THREE.Vector3(1.5, 1, -3);
+  const p = reporter.pick(screenOf(camera, on).x, screenOf(camera, on).y);
+  expect(p.thing?.id).toBe("built-later");
+  expect(p.ground).toBeNull();
 });
 
 test("a pick names the one thing, its part and the exact point, or the bare ground", () => {

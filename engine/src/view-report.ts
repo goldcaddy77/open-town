@@ -199,7 +199,12 @@ const toPart = (p: PickedPart | null | undefined): ViewPart | null =>
 
 export function createReporter(d: ReporterDeps) {
   const ray = new THREE.Raycaster();
-  const byMesh = new Map(d.pickables.map((p) => [p.mesh, p]));
+  // The list grows after the viewer opens (cells built later), so the lookup follows it.
+  let byMesh = new Map(d.pickables.map((p) => [p.mesh, p]));
+  const pickOf = (mesh: THREE.Mesh) => {
+    if (byMesh.size !== d.pickables.length) byMesh = new Map(d.pickables.map((p) => [p.mesh, p]));
+    return byMesh.get(mesh);
+  };
   const sources = new Map(d.manifest.attribution.map((a) => [a.key, a.title]));
   const originH = d.manifest.frame.origin.h_m;
   // Boxes of triangle meshes do not change; each is kept in the mesh's own space.
@@ -279,7 +284,7 @@ export function createReporter(d: ReporterDeps) {
     ray.setFromCamera(new THREE.Vector2((x / w) * 2 - 1, -(y / h) * 2 + 1), d.camera);
   };
   const identify = (h: THREE.Intersection) => {
-    const pk = byMesh.get(h.object as THREE.Mesh);
+    const pk = pickOf(h.object as THREE.Mesh);
     if (!pk) return null;
     const at = h.instanceId ?? h.faceIndex;
     const idx = at != null ? pk.owner(at) : -1;

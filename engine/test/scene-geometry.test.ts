@@ -6,6 +6,7 @@ import type * as THREE from "three";
 import { BUILDERS } from "../src/house/parts";
 import { building } from "../src/recipes/building";
 import { partLow, sceneMesh, snapshotScene, undrawnKinds } from "../src/scene";
+import { drained } from "./drain";
 import { loadScene, sceneNames } from "./scenes";
 
 const frame = projector({ lon: 12, lat: 48, h_m: 0 });
@@ -70,7 +71,7 @@ function recipeParts(house: House, box: { width_m: number; depth_m: number; heig
   );
   globalThis.document = { createElement: () => ({ getContext: () => blank }) } as unknown as Document;
   try {
-    const built = building.build([f], { recipe: "building" }, ctx as never);
+    const built = drained(building.build([f], { recipe: "building" }, ctx as never));
     const levels = built.object.children.find((c) => c.name === "house-parts");
     // Each pattern of the nearest level is its own mesh: together they hold every part triangle.
     const near = built.pickables.filter((p) => p.mesh.name.startsWith("house-parts-L0-")).map((p) => p.mesh);

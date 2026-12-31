@@ -55,17 +55,17 @@ import {
   type BufferDesc,
   FPS_WINDOW_MS,
   type FrameSample,
-  frameRates,
   geometryMemory,
-  keepRates,
   splitTriangles,
   type TextureDesc,
   textureMemory,
+  walkRates,
 } from "./scene/detail";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { applyPose, createReporter, lazy } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
+import { startChunkWorker } from "./worker/chunk-client";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1 texel radius keeps edges close to the old soft look. */
 const SHADOW_RADIUS = 1;
@@ -79,6 +79,10 @@ export const FLAT_GROUND_OFFSET_UNITS = 12;
 
 export interface ViewerOptions {
   canvas: HTMLCanvasElement;
+  /** How long far detail may be built before the first frame, milliseconds (30 when absent); a browser test sets it to put the first frame at either end. */
+  firstFrameMs?: number;
+  /** False builds the far detail on this thread, in slices, as a page does where no worker starts. */
+  worker?: boolean;
   dataBase: string;
   town: string;
   area?: string | null;
@@ -808,7 +812,8 @@ export async function createViewer(opts: ViewerOptions) {
   let homeTriangles: [number, number, number] | null | undefined;
   const readPerf = (): ViewerPerf => {
     // The last walk's numbers stay after the walker stops, until a new walk replaces them.
-    lastRates = keepRates(frameRates(samples, performance.now()), lastRates);
+    // The window ends at the last frame walked, so stopping freezes the walk's numbers instead of sliding them away.
+    lastRates = walkRates(samples, performance.now(), lastRates);
     const rates = lastRates;
     const tex = textureMemory(textureDescs(scene, renderer, nearLight ? [light, nearLight] : [light]));
     return {
@@ -1061,9 +1066,12 @@ export async function createViewer(opts: ViewerOptions) {
         // Frame times count only while moving, and not across a pause where nothing was drawn.
         // A sample needs the tick before to have been drawn while moving too, so a stop or a start never counts.
         // `now` was taken before this draw, so a frame that ran two draws shows up as the next tick's gap: skip that one.
-        if (moving && wasMoving && lastDrawMs !== null) samples.push({ at: now, ms: now - lastDrawMs });
+        if (moving && wasMoving && lastDrawMs !== null) {
+          samples.push({ at: now, ms: now - lastDrawMs });
+          // Old samples go only when a new one arrives, so a stop leaves the whole last window to read.
+          while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
+        }
         lastDrawMs = drewTwice ? null : now;
-        while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
       }
     }
     if (perf) wasMoving = moving;
@@ -1082,32 +1090,81 @@ export async function createViewer(opts: ViewerOptions) {
     if (opts.startView === "map") (map as MapMode | null)?.sync();
     shadowFollowDirty();
   }
-  // Building cells left to build: the nearest are built before the first frame, the rest in slices after it.
-  const triangleCount = (m: THREE.Mesh) =>
-    Math.min(m.geometry.index?.count ?? m.geometry.attributes.position!.count, m.geometry.drawRange.count) /
-    3;
+  // Far detail left to build: the nearest is built before the first frame, the rest in slices after it. Cell
+  // geometry goes to a module worker when one starts, and is built here, in slices, when none does.
   const deferredLeft = () => built.reduce((n, b) => n + (b.result.deferred?.remaining() ?? 0), 0);
-  /** Builds cells nearest the walker until `budgetMs` is spent (at least one when any is left); true while more are left. */
+  let chunkWorker = det || opts.worker === false ? null : startChunkWorker();
+  let inFlight = 0;
+  let resolveCells: (() => void) | null = null;
+  const addDeferred = (layer: (typeof built)[number]["layer"], result: Built, made: Built["pickables"]) => {
+    for (const p of made) {
+      pickables.push({ ...p, layer, features: result.features });
+      meshes.push(p.mesh);
+      if (layer.render?.recipe === "building") buildingMeshes.push(p.mesh);
+    }
+    // The new meshes stand in the scene already: their world matrices and the counts of the picture are made fresh now.
+    result.object.updateMatrixWorld(true);
+    if (perf) {
+      result.object.traverse((o) => {
+        if (o instanceof HouseLevels && !homeLevels.includes(o)) homeLevels.push(o);
+      });
+      homeTriangles = undefined;
+    }
+    pictureTriangles = null;
+    dirty = true;
+    renderer.shadowMap.needsUpdate = true;
+  };
+  /** Ready to say "everything is built": nothing waits, nothing is out at the worker. Draws once with it all in. */
+  const settleCells = () => {
+    if (!resolveCells || deferredLeft() > 0 || inFlight > 0) return;
+    const done = resolveCells;
+    resolveCells = null;
+    if (!disposed) {
+      drawFrame();
+      dirty = false;
+      publish();
+    }
+    performance.mark("opentown:detail-built");
+    done();
+  };
+  /** Starts the nearest jobs until `budgetMs` is spent (at least one when any is left); true while more are left. */
   const buildCells = (budgetMs: number): boolean => {
     const focus: [number, number] = [camera.position.x, camera.position.z];
-    for (const { layer, result } of built) {
-      if (!result.deferred?.remaining()) continue;
-      for (const p of result.deferred.step(budgetMs, focus)) {
-        pickables.push({ ...p, layer, features: result.features });
-        meshes.push(p.mesh);
-        if (layer.render?.recipe === "building") buildingMeshes.push(p.mesh);
-        stats.triangles += triangleCount(p.mesh);
-      }
-      dirty = true;
-      renderer.shadowMap.needsUpdate = true;
-      break;
+    const from = performance.now();
+    let ran = 0;
+    for (
+      let b = built.find((x) => x.result.deferred?.remaining());
+      b;
+      b = built.find((x) => x.result.deferred?.remaining())
+    ) {
+      if (ran && performance.now() - from >= budgetMs) break;
+      const job = b.result.deferred!.next(focus)!;
+      ran++;
+      if (job.chunk && chunkWorker) {
+        inFlight++;
+        chunkWorker
+          .build(job.chunk.tris, job.chunk.eye)
+          .then(
+            (made) => made,
+            () => {
+              // The worker died or could not run: this one and the rest are built here.
+              chunkWorker?.stop();
+              chunkWorker = null;
+              return undefined;
+            },
+          )
+          .then((made) => {
+            inFlight--;
+            if (!disposed) addDeferred(b.layer, b.result, job.finish(made));
+            settleCells();
+          });
+      } else addDeferred(b.layer, b.result, job.finish());
     }
     return deferredLeft() > 0;
   };
-  /** Ready when every cell is built: the first frame does not wait for the far ones. */
   let cellsBuilt: Promise<void> = Promise.resolve();
   if (det) while (buildCells(Infinity));
-  else if (deferredLeft()) buildCells(FIRST_FRAME_CELLS_MS);
+  else if (deferredLeft()) buildCells(opts.firstFrameMs ?? FIRST_FRAME_CELLS_MS);
 
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
   terrain?.update(camera.position.x, -camera.position.z, true);
@@ -1126,11 +1183,14 @@ export async function createViewer(opts: ViewerOptions) {
   // The photographed sky is asked for only now, with the street ready. The painted sky stays until it
   // arrives, and for good when it fails, when the town has no setting, or at night.
   performance.mark("opentown:street-ready");
-  if (!det && deferredLeft())
+  if (det || !(deferredLeft() || inFlight)) performance.mark("opentown:detail-built");
+  if (!det && (deferredLeft() || inFlight))
     cellsBuilt = new Promise<void>((done) => {
+      resolveCells = done;
       const slice = () => {
-        if (disposed || !buildCells(CELL_SLICE_MS)) return done();
-        setTimeout(slice, 0);
+        if (disposed) return done();
+        if (buildCells(CELL_SLICE_MS)) setTimeout(slice, 0);
+        else settleCells();
       };
       setTimeout(slice, 0);
     });
@@ -1282,8 +1342,10 @@ export async function createViewer(opts: ViewerOptions) {
     area,
     stats,
     backdrop: backdrop.then(() => undefined),
-    /** Resolves once every building cell is built. */
-    cells: () => cellsBuilt,
+    /** Resolves once all far detail is built, drawn and counted. */
+    detailReady: cellsBuilt,
+    /** Far detail not yet built, in jobs; zero once `detailReady` has resolved. */
+    detailLeft: () => deferredLeft() + inFlight,
     ctx,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,
@@ -1363,6 +1425,7 @@ export async function createViewer(opts: ViewerOptions) {
     },
     dispose() {
       disposed = true;
+      chunkWorker?.stop();
       stopTaps?.();
       clearOutline();
       renderer.setAnimationLoop(null);

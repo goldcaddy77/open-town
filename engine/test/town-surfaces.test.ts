@@ -7,6 +7,7 @@ import { SPECS, type TilePattern } from "../src/materials";
 import { building } from "../src/recipes/building";
 import type { HouseLevels } from "../src/recipes/house-levels";
 import { surfaceMaterial, surfaceUVs, wallPattern } from "../src/surface";
+import { drained } from "./drain";
 
 const frame = projector({ lon: 12, lat: 48, h_m: 0 });
 const WIDTH = 12;
@@ -106,7 +107,7 @@ function headless<T>(fn: () => T): T {
 }
 
 const build = (features: ChunkFeature[]) =>
-  headless(() => building.build(features, { recipe: "building" }, ctx as never));
+  headless(() => drained(building.build(features, { recipe: "building" }, ctx as never)));
 
 const tileMeshes = (root: THREE.Object3D) => {
   const out = new Map<string, THREE.Mesh>();
@@ -324,7 +325,7 @@ test("brick houses with the colour word BRICK and no wall colour are all drawn i
   const tones = new Set<string>();
   for (const id of ids) {
     const root = headless(() =>
-      building.build([unstated(id, "brick")], { recipe: "building" }, hashed as never),
+      drained(building.build([unstated(id, "brick")], { recipe: "building" }, hashed as never)),
     ).object;
     const [r, g, b] = meanOf(tileMeshes(root).get("brick")!);
     // Clay is red-led: red clearly above green, green above blue.
@@ -352,7 +353,7 @@ test("an unstated brick house draws its wall-coloured parts in the shell's clay,
     part: { kind: "bay", id: "b1", side: "front", u: 4, v: 0.5, w: 2, h: 2.5, depth_m: 0.6, form: "square" },
     p: ["observed_photo", "high", null, "own"],
   });
-  const root = headless(() => building.build([f], { recipe: "building" }, ctx as never)).object;
+  const root = headless(() => drained(building.build([f], { recipe: "building" }, ctx as never))).object;
   const [sr, sg] = meanOf(tileMeshes(root).get("brick")!);
   expect(sr).toBeGreaterThan(sg * 1.25);
   const sage = [0.371, 0.439, 0.347];
