@@ -5,6 +5,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Chunk, ReleaseManifest } from "@opentown/contracts";
+import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
@@ -72,6 +73,8 @@ function writePack(root: string, version: string, more: object[]) {
   const manifest = JSON.parse(readFileSync(join(streets, "pack.json"), "utf8"));
   const source = (key: string) => ({
     key,
+    title: key,
+    ...CARD,
     connector: "geojson-file",
     path: `data/${key}.geojson`,
     publisher: "Testville Parks",
@@ -192,10 +195,12 @@ function writeWord(
       title: `One word about a tree (invented, ${redistribution})`,
       precedence,
       applies_to: { towns: [TOWN] },
-      licenses: [{ id: `${name}-licence`, name: `${name} (invented)`, redistribution }],
+      licenses: [{ id: `${name}-licence`, name: `${name} (invented)`, url: TERMS_URL, redistribution }],
       sources: [
         {
           key: `${name}-src`,
+          title: `${name} source`,
+          ...CARD,
           connector: "observation",
           publisher: "Testville Parks",
           license: `${name}-licence`,

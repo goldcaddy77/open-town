@@ -333,6 +333,6 @@ test("an id column that holds a phone number or an email address stops the file,
     rec(i, { ID: i < 2 ? "555-010-0143" : i === 2 ? "zebulon@quillon.invalid" : `a${i}` }),
   );
   expect(c.reasons).toContain("column stripes.ID holds 2 values that read as a phone number");
-  expect(c.reasons).toContain("column stripes.ID holds 1 value that read as a email address");
+  expect(c.reasons).toContain("column stripes.ID holds 1 value that reads as an email address");
   expect(said(c)).not.toContain("quillon.invalid");
 });

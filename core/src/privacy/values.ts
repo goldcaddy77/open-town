@@ -74,4 +74,4 @@ export function scanColumns(records: Iterable<Record<string, unknown>>, columns:
 }
 
 export const describeFinding = (f: ValueFinding) =>
-  `column ${f.column} holds ${f.count} ${f.count === 1 ? "value" : "values"} that read as a ${f.kind}`;
+  `column ${f.column} holds ${f.count} ${f.count === 1 ? "value that reads" : "values that read"} as ${/^[aeiou]/.test(f.kind) ? "an" : "a"} ${f.kind}`;

@@ -117,7 +117,7 @@ async function installSources(sql: Sql, m: PackManifest, versionId: string) {
       INSERT INTO sources (pack_version_id, key, title, publisher, url, connector, license_id, attribution, field_allowlist,
         source_updated_at, raw_sha256)
       VALUES (${versionId}, ${s.key}, ${s.title ?? s.key}, ${s.publisher}, ${s.url ?? null}, ${s.connector}, ${s.license},
-        ${s.attribution}, ${allow}, ${s.source_date && s.source_date !== "unknown" ? s.source_date : null},
+        ${s.attribution}, ${allow}, ${s.source_date && s.source_date !== "unknown" ? `${s.source_date}T00:00:00Z` : null},
         ${s.original_sha256 ?? null})
       RETURNING id`;
     sourceIds.set(s.key, row!.id);
