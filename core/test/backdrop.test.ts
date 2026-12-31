@@ -7,10 +7,11 @@ import {
   BACKDROP_NEAR_M,
   BACKDROP_SECTOR_TRIANGLES,
   BACKDROP_SECTORS,
+  BACKDROP_WOOD_CELL_M,
   Backdrop,
   sectorTriangles,
 } from "@opentown/contracts";
-import { inventedTown } from "../../tests/support/backdrop-town";
+import { AREA_HALF, inventedTown } from "../../tests/support/backdrop-town";
 import { buildBackdrop } from "../src/publish/backdrop";
 
 const text = (f: unknown) => JSON.stringify(f);
@@ -237,4 +238,139 @@ test("with ground heights the land is not eased a second time in the publisher",
   // Same heights where the area's ground ends; past the eased band the unattenuated value is at least as large.
   const abs = (h: number[]) => h.reduce((a, v) => a + Math.abs(v), 0);
   expect(abs(sloped.h)).toBeGreaterThanOrEqual(abs(flat.h));
+});
+
+test("a tree-cover outline laid over a road, a building and the area's edge gets no block on any of them", () => {
+  const town = inventedTown();
+  // One outline over the east edge, the first road (y about 0) and a building 280 m past the east edge, north of that road.
+  town.buildings.push({
+    id: "bx",
+    ring: [
+      [500, 100],
+      [520, 100],
+      [520, 120],
+      [500, 120],
+    ],
+    base_m: 5,
+    eave_m: 8,
+    top_m: 10,
+  });
+  town.woods = [
+    {
+      id: "wx",
+      mean_height_m: 12,
+      rings: [
+        [
+          [-900, -600],
+          [900, -600],
+          [900, 600],
+          [-900, 600],
+        ],
+      ],
+    },
+  ];
+  const { file } = buildBackdrop(town);
+  const g = BACKDROP_WOOD_CELL_M;
+  const [ax, ay] = file.at;
+  const blocks = file.sectors.flatMap((s) =>
+    Array.from({ length: s.wood.length / 3 }, (_, k) => [
+      ax + s.wood[3 * k]! * g,
+      ay + s.wood[3 * k + 1]! * g,
+    ]),
+  );
+  expect(blocks.length).toBeGreaterThan(20);
+  const hit = (b: number[], x0: number, y0: number, x1: number, y1: number) =>
+    b[0]! + g / 2 > x0 && b[0]! - g / 2 < x1 && b[1]! + g / 2 > y0 && b[1]! - g / 2 < y1;
+  for (const b of blocks) {
+    // metres from the block's square to the area's rectangle
+    const gapX = Math.max(0, Math.abs(b[0]!) - g / 2 - AREA_HALF[0]);
+    const gapY = Math.max(0, Math.abs(b[1]!) - g / 2 - AREA_HALF[1]);
+    expect(Math.hypot(gapX, gapY)).toBeGreaterThanOrEqual(150);
+    // the first road (7.5 m wide, y 4) and the cross road (9 m wide, x 0)
+    expect(hit(b, 220, 4 - 3.75, 600, 4 + 3.75)).toBe(false);
+    expect(hit(b, -4.5, -500, 4.5, 500)).toBe(false);
+    expect(hit(b, 500, 100, 520, 120)).toBe(false);
+  }
+  // Blocks do stand beside the road and the building, so the test is not passing on an empty file.
+  expect(blocks.some((b) => Math.abs(b[1]! - 4) < 120 && b[0]! > 370)).toBe(true);
+});
+
+/** The wood blocks of a built file as centres in local metres. */
+function woodCentres(town: ReturnType<typeof inventedTown>): [number, number][] {
+  const { file } = buildBackdrop(town);
+  const g = BACKDROP_WOOD_CELL_M;
+  return file.sectors.flatMap((s) =>
+    Array.from(
+      { length: s.wood.length / 3 },
+      (_, k) => [file.at[0] + s.wood[3 * k]! * g, file.at[1] + s.wood[3 * k + 1]! * g] as [number, number],
+    ),
+  );
+}
+const bare = () => ({ ...inventedTown(0, 0), woods: [], roads: [] });
+const bigWood = (r: number) => ({
+  id: "wide",
+  mean_height_m: 12,
+  rings: [
+    [
+      [-r, -r],
+      [r, -r],
+      [r, r],
+      [-r, r],
+    ] as [number, number][],
+  ],
+});
+
+test("an area corner that points at the middle of a wood block's side keeps the block 150 m away, by that corner", () => {
+  // A box with a thin spike east and west, its tips 62 m out: the block centred 240 m east has its side 148 m from the
+  // east tip, while every corner of the block is more than 150 m from the area (hypot(148, 30) is about 151).
+  const spiked: [number, number][] = [
+    [-50, -50],
+    [50, -50],
+    [50, -1],
+    [62, 0],
+    [50, 1],
+    [50, 50],
+    [-50, 50],
+    [-50, 1],
+    [-62, 0],
+    [-50, -1],
+  ];
+  const plain: [number, number][] = [
+    [-50, -50],
+    [50, -50],
+    [50, 50],
+    [-50, 50],
+  ];
+  const near = (c: [number, number][]) => c.some(([x, y]) => x === 240 && y === 0);
+  // The spiked outline's bounding box is the plain one's but for the tips, so the grid is the same: x = 60 k.
+  const wood = [bigWood(600)];
+  const spikedBlocks = woodCentres({ ...bare(), area: [spiked], woods: wood });
+  const plainBlocks = woodCentres({ ...bare(), area: [plain], woods: wood });
+  // Control: with no tip the block is 160 m from the edge and stands.
+  expect(near(plainBlocks)).toBe(true);
+  expect(near(spikedBlocks)).toBe(false);
+  // Blocks a little further on are still there.
+  expect(spikedBlocks.some(([x, y]) => x === 300 && y === 0)).toBe(true);
+});
+
+test("a road wholly past the near zone is still kept clear: no wood block touches it, and without it a block stands there", () => {
+  const road = {
+    id: "far",
+    width_m: 7.5,
+    lines: [
+      [
+        [530, 10],
+        [1000, 10],
+      ] as [number, number][],
+    ],
+  };
+  const g = BACKDROP_WOOD_CELL_M;
+  const onRoad = ([x, y]: [number, number]) => x + g / 2 > 530 && Math.abs(y - 10) < g / 2 + 3.75 + 2;
+  const wood = [bigWood(900)];
+  // The road starts further than the near zone from the area's edge, so it is not drawn at all.
+  expect(530 - AREA_HALF[0]).toBeGreaterThan(BACKDROP_NEAR_M);
+  const withRoad = woodCentres({ ...bare(), woods: wood, roads: [road] });
+  expect(withRoad.length).toBeGreaterThan(20);
+  expect(withRoad.filter(onRoad)).toEqual([]);
+  expect(woodCentres({ ...bare(), woods: wood }).filter(onRoad).length).toBeGreaterThan(0);
 });

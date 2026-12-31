@@ -471,3 +471,72 @@ test("with the area's ground at a height, a far tree's lowest point is under the
   }
   expect(checked).toBeGreaterThan(0);
 });
+
+const blank = (k: number, patch: Partial<Backdrop["sectors"][number]>): Backdrop => ({
+  ...file,
+  land: { ...file.land, h: file.land.h.map(() => 0) },
+  sectors: file.sectors.map((x, j) =>
+    j === k ? { ...x, near: [], far: [], wood: [], roads: [], trees: [], ...patch } : x,
+  ),
+});
+
+test("a leafy tree, a conifer and a trunk at the area's edge have the area's own far tree colours, with no haze baked in", () => {
+  const lin = (hex: string) => new THREE.Color(hex).toArray();
+  const palette = {
+    leaves: ["#5e803c", "#5d723b", "#5c8f3d", "#4c6a34", "#739744"].map(lin),
+    conifers: ["#2d583e", "#2a4b33", "#2f654b"].map(lin),
+    bark: [lin("#5b4a3a")],
+  };
+  const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 0.004);
+  // One tree 0.1 m past the edge, on land with no cells so the soup holds the tree alone: [east dm, north dm, height dm, radius dm, conifer].
+  const coloursOf = (conifer: 0 | 1) => {
+    const f = blank(0, { trees: [file.radius_m * 10 + 1, 0, 100, 30, conifer] });
+    const bareLand = { ...f, land: { ...f.land, cells: f.land.cells.map(() => [] as number[]) } };
+    const { colors } = sectorSoup(bareLand, 0, haze);
+    expect(colors.length).toBeGreaterThan(0);
+    return [
+      ...new Set(
+        Array.from({ length: colors.length / 3 }, (_, i) =>
+          colors
+            .slice(3 * i, 3 * i + 3)
+            .map((v) => v.toFixed(4))
+            .join(),
+        ),
+      ),
+    ].map((c) => c.split(",").map(Number));
+  };
+  for (const [conifer, crown] of [
+    [0, palette.leaves],
+    [1, palette.conifers],
+  ] as const) {
+    const seen = coloursOf(conifer);
+    // Every colour is the tree's crown or its trunk, each in the area's palette.
+    for (const c of seen) expect([...crown, ...palette.bark].some((p) => near(p, c))).toBe(true);
+    expect(seen.some((c) => crown.some((p) => near(p, c)))).toBe(true);
+    expect(seen.some((c) => near(palette.bark[0]!, c))).toBe(true);
+  }
+});
+
+test("wood tops are uneven within a fifth of the height, and neighbouring blocks agree where they meet", () => {
+  // Two blocks side by side, each 10 m tall on flat ground: [column, row, height dm] twice.
+  const f = blank(0, { wood: [0, 0, 100, 1, 0, 100] });
+  const bare = { ...f, land: { ...f.land, cells: f.land.cells.map(() => [] as number[]) } };
+  const { positions } = sectorSoup(bare, 0, haze);
+  const vertices = Array.from({ length: positions.length / 3 }, (_, i) => positions.slice(3 * i, 3 * i + 3));
+  // Corners standing in the air (the side faces also reach down to the ground).
+  const tops = vertices.filter((p) => p[1]! > 5);
+  expect(tops.length).toBeGreaterThan(0);
+  const ups = tops.map((p) => p[1]!);
+  expect(Math.max(...ups) - Math.min(...ups)).toBeGreaterThan(0.5);
+  for (const u of ups) {
+    expect(u).toBeGreaterThanOrEqual(10 * 0.8 - 1e-6);
+    expect(u).toBeLessThanOrEqual(10 * 1.2 + 1e-6);
+  }
+  // The edge the two blocks share (30 m east of the first block's middle): one height per corner along it.
+  const seam = tops.filter((p) => Math.abs(p[0]! - (file.at[0] + 30)) < 1e-6);
+  const byNorth = new Map<string, Set<string>>();
+  for (const p of seam)
+    byNorth.set(p[2]!.toFixed(4), (byNorth.get(p[2]!.toFixed(4)) ?? new Set()).add(p[1]!.toFixed(4)));
+  expect(byNorth.size).toBe(2);
+  for (const heights of byNorth.values()) expect(heights.size).toBe(1);
+});
