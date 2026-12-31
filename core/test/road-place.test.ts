@@ -495,3 +495,49 @@ test("when the nearest spot is another road's, the next spot is taken", () => {
     expect(onSidewalk(c.to, roads)).toBe(false);
   }
 });
+
+test("trees of a group never end within 1 m: the move keeps its distance or the lower ranked tree is left out", () => {
+  const road = {
+    id: "road",
+    lines: [
+      [
+        [-50, 0],
+        [50, 0],
+      ] as Pt[],
+    ],
+    width_m: W,
+  };
+  // `mover` stands on the pavement and would be put 0.8 m off it, 0.9 m from `beside`, which was 1.7 m away before.
+  const mover = { id: "m", at: [0, 3.5] as Pt };
+  const beside = { id: "z", at: [0, 5.2] as Pt };
+  const place = (m: object, b: object, fixed: { group: string; at: Pt }[] = []) =>
+    placeTown({
+      roads: [road],
+      things: [
+        { ...mover, ...m },
+        { ...beside, ...b },
+      ],
+      fixed,
+    });
+  // The same rank: the lower id stays, so the mover is moved and the other tree gives way.
+  const tied = place({ group: "t" }, { group: "t" });
+  expect(tied.things.get("m")?.status).toBe("moved");
+  expect(tied.things.get("z")).toEqual({ status: "left_out", by_m: 0 });
+  // More facts win over the lower id: the tree beside stays and the mover has no spot that keeps the distance.
+  const richer = place({ group: "t", facts: 1 }, { group: "t", facts: 5 });
+  expect(richer.things.get("m")?.status).toBe("left_out");
+  expect(richer.things.has("z")).toBe(false);
+  // A tree placed by hand is never moved: the mover keeps its distance from it.
+  expect(place({ group: "t" }, {}, [{ group: "t", at: [0, 4.6] }]).things.get("m")?.status).toBe("left_out");
+  // Another group (a pole beside a tree) or none: the move is as before.
+  expect(place({ group: "t" }, { group: "p" }).things.get("m")?.status).toBe("moved");
+  expect(place({}, {}).things.size).toBe(1);
+
+  // With a strip and a sidewalk the nearest spot (in the strip) is taken by a tree placed by hand: the move
+  // goes to the next spot, past the sidewalk, instead of leaving the tree out.
+  const walked = { ...road, walk_left_m: 1.5, walk_right_m: 1.5, strip_left_m: 2, strip_right_m: 2 };
+  const onWalk = (fixed: { group: string; at: Pt }[]) =>
+    placeTown({ roads: [walked], things: [{ id: "m", at: [0, 6.5], group: "t" }], fixed }).things.get("m");
+  expect(onWalk([])).toMatchObject({ status: "moved", to: [0, 5.75] });
+  expect(onWalk([{ group: "t", at: [0, 5.2] }])).toMatchObject({ status: "moved", to: [0, 7.85] });
+});

@@ -5,6 +5,7 @@
 // property lines (estimated); else it stays where the line was recorded. The shift is smooth along the
 // road, limited, and zero where roads meet, so a corner, a side street or a missing parcel never throws
 // the road sideways. The recorded line itself is never touched: the caller keeps it.
+import { TREE_EXCLUSION_M } from "../conflation/algorithm";
 import { nearOnLine } from "./entrances";
 
 type Pt = [number, number];
@@ -442,7 +443,7 @@ export function onSidewalk(p: Pt, roads: readonly Pavement[]): boolean {
 export function clearPavement(
   p: Pt,
   roads: readonly Pavement[],
-  opts: { clearance_m?: number; max_move_m?: number } = {},
+  opts: { clearance_m?: number; max_move_m?: number; free?: (to: Pt) => boolean } = {},
 ): Clearing {
   const clearance = opts.clearance_m ?? CLEARANCE_M;
   const maxMove = opts.max_move_m ?? MAX_MOVE_M;
@@ -486,7 +487,7 @@ export function clearPavement(
   // Another road's pavement or sidewalk under a spot (a junction) leaves nowhere to stand there: take the next.
   for (const to of tries) {
     const by = dist(p, to);
-    if (by <= maxMove && !onPavement(to, roads) && !onSidewalk(to, roads))
+    if (by <= maxMove && !onPavement(to, roads) && !onSidewalk(to, roads) && (opts.free?.(to) ?? true))
       return { status: "moved", to, by_m: by };
   }
   return { status: "left_out", by_m: dist(p, tries[0]!) };
@@ -518,8 +519,13 @@ export interface TownPlaceInput {
   /** Recorded pavement outlines (rings) and edges (lines), when a pack has them. */
   outlines?: Pt[][];
   edges?: Pt[][];
-  /** Trees, poles and hydrants, by id. */
-  things?: { id: string; at: Pt }[];
+  /**
+   * Trees, poles and hydrants, by id. Things of one `group` (the trees) never end within `TREE_EXCLUSION_M` of
+   * each other; `facts` ranks them (more facts first, then the lower id) as the overlap rule does.
+   */
+  things?: { id: string; at: Pt; group?: string; facts?: number }[];
+  /** Drawn things of a group that this pass never moves (placed by hand): the others keep their distance from them. */
+  fixed?: { group: string; at: Pt }[];
 }
 
 export interface TownPlaced {
@@ -604,9 +610,25 @@ export function placeTown(input: TownPlaceInput): TownPlaced {
       });
   }
   const things: TownPlaced["things"] = new Map();
-  for (const t of input.things ?? []) {
-    const c = clearPavement(t.at, near(drawn, [t.at[0], t.at[1], t.at[0], t.at[1]]));
-    if (c.status !== "clear") things.set(t.id, c);
+  // Best first (more facts, then the lower id), so a thing that loses its spot to a better one is the one left out.
+  const standing = new Map<string, Pt[]>();
+  for (const f of input.fixed ?? []) {
+    const list = standing.get(f.group) ?? [];
+    list.push(f.at);
+    standing.set(f.group, list);
+  }
+  const ranked = [...(input.things ?? [])].sort(
+    (a, b) => (b.facts ?? 0) - (a.facts ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  for (const t of ranked) {
+    const mine = t.group === undefined ? undefined : (standing.get(t.group) ?? []);
+    const apart = (to: Pt) => !mine || mine.every((o) => dist(o, to) > TREE_EXCLUSION_M);
+    const c = clearPavement(t.at, near(drawn, [t.at[0], t.at[1], t.at[0], t.at[1]]), { free: apart });
+    // One that stands clear but within reach of a better thing's final spot gives way to it.
+    const result: Clearing = c.status === "clear" && !apart(t.at) ? { status: "left_out", by_m: 0 } : c;
+    if (result.status !== "clear") things.set(t.id, result);
+    if (mine && result.status !== "left_out") mine.push(result.status === "moved" ? result.to : t.at);
+    if (mine && t.group !== undefined) standing.set(t.group, mine);
   }
   return { roads: placed, things };
 }
