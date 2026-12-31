@@ -15,7 +15,7 @@ import {
   PlanSize,
   projector,
 } from "@opentown/contracts";
-import { cutArea } from "../areas";
+import { cutArea, picksEntities } from "../areas";
 import { HOUSE_CLAIM_KEYS, type HouseClaimRow, type PlanSource } from "../compose/estimate-house";
 import type { Sql } from "../db";
 import {
@@ -1376,9 +1376,9 @@ async function publishedBuildings(
   for (const a of areas) {
     const kind = layers.find((l) => l.key === a.selector.layer)?.entity_kind;
     if (!kind) continue;
-    const kindIds = await sql<
-      { id: string }[]
-    >`SELECT id FROM entities WHERE town_id = ${townId} AND kind = ${kind}`;
+    const kindIds = picksEntities(a.selector)
+      ? await sql<{ id: string }[]>`SELECT id FROM entities WHERE town_id = ${townId} AND kind = ${kind}`
+      : [];
     const cands = kindIds.map((r) => ({
       id: r.id,
       vals: Object.fromEntries([...(base.get(r.id) ?? [])].map(([k, w]) => [k, w.value])),

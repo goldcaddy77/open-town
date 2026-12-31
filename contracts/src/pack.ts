@@ -254,6 +254,10 @@ export const AreaSpec = z.object({
     layer: slug,
     where: Where.default({}),
     buffer_m: z.number().nonnegative().default(40),
+    /** `buffer`: the picked entities grown by `buffer_m`. `town_line`: the town's own boundary, `buffer_m` unused. */
+    edge: z.enum(["buffer", "town_line"]).default("buffer"),
+    /** Property cards are read for the homes inside this area only when it says yes. */
+    read_cards: z.boolean().default(false),
   }),
   published: z.boolean().default(false),
   /** Shown on the town's list page. An unlisted area still opens by link. */

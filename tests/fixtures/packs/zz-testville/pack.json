@@ -125,7 +125,7 @@
     {
       "slug": "main",
       "title": "Orchard Way",
-      "select": { "layer": "addresses", "where": { "address.street": "ORCHARD WAY", "address.number": { "between": [1, 12] } }, "buffer_m": 30 },
+      "select": { "layer": "addresses", "where": { "address.street": "ORCHARD WAY", "address.number": { "between": [1, 12] } }, "buffer_m": 30, "read_cards": true },
       "published": true,
       "listed": true,
       "default": true

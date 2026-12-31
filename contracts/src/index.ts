@@ -3,6 +3,7 @@ export * from "./binary";
 export * from "./frame";
 export * from "./ground";
 export * from "./house";
+export * from "./look";
 export * from "./model";
 export * from "./pack";
 export * from "./release";

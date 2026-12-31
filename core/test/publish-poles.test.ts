@@ -37,8 +37,24 @@ test("a pole outside the area that serves no published building is left out", ()
   expect(out.has("away")).toBe(false);
 });
 
-test("a pole inside the area keeps every span it has", () => {
-  const spans = ["building:far:service_drop", "pole:nowhere:primary", "pole:in:primary"];
-  const out = choosePoles([pole("in", true, spans)], new Set());
-  expect(out.get("in")).toEqual(spans);
+test("a pole inside the area keeps every span but a drop to a house the area does not draw", () => {
+  const spans = [
+    "building:far:service_drop",
+    "building:h1:service_drop",
+    "pole:nowhere:primary",
+    "pole:in:primary",
+  ];
+  const out = choosePoles([pole("in", true, spans)], new Set(["h1"]));
+  expect(out.get("in")).toEqual(["building:h1:service_drop", "pole:nowhere:primary", "pole:in:primary"]);
+});
+
+test("trimming an inside pole to no span leaves no wire key, no provenance and no empty by-entry map", async () => {
+  const { trimSpans } = await import("../src/publish/index");
+  const props = {
+    "wire.spans": { "building:out:service_drop": span },
+    _p: { "wire.spans": ["estimated", "low", null], _geometry: ["measured", "high", null] },
+    _pe: { "wire.spans": { "building:out:service_drop": ["estimated", "low", null] } },
+  } as never;
+  trimSpans(props, new Set());
+  expect(props).toEqual({ _p: { _geometry: ["measured", "high", null] } } as never);
 });

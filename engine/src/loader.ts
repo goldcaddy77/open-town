@@ -68,10 +68,10 @@ export async function loadTown(
   }
 }
 
-/** Whether a chunk id lies in the box round the given ids (`i_j`); null when an id is not of that form. */
+/** Whether a chunk id lies in the box round the given ids (`i_j`, or `i_j@area`); null when an id is not of that form. */
 function groundBox(ids: readonly string[]): ((id: string) => boolean) | null {
   const at = (id: string) =>
-    /^(-?\d+)_(-?\d+)$/.exec(id)?.slice(1).map(Number) as [number, number] | undefined;
+    /^(-?\d+)_(-?\d+)(?:@.+)?$/.exec(id)?.slice(1).map(Number) as [number, number] | undefined;
   const cells = ids.map(at);
   if (!cells.length || cells.some((c) => !c)) return null;
   const [is, js] = [cells.map((c) => c![0]), cells.map((c) => c![1])];
@@ -170,6 +170,39 @@ async function loadOnce(
     }),
   );
   // Chunks arrive in any order; sort so the scene is built the same way every time.
+  for (const [key, list] of layers) layers.set(key, oneFeaturePerId(list));
   for (const list of layers.values()) list.sort((a, b) => (a.properties._id < b.properties._id ? -1 : 1));
   return { manifest, area, layers, models, ground, bytes };
+}
+
+const lineLength = (g: Chunk["features"][number]["geometry"]): number => {
+  const lines: number[][][] =
+    g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+  let n = 0;
+  for (const ln of lines)
+    for (let i = 1; i < ln.length; i++)
+      n += Math.hypot(ln[i]![0]! - ln[i - 1]![0]!, ln[i]![1]! - ln[i - 1]![1]!);
+  return n;
+};
+
+/** How many wire spans a pole feature carries: a boundary pole of a wider area may carry more. */
+const spanCount = (f: Chunk["features"][number]): number =>
+  Object.keys((f.properties["wire.spans"] as object | undefined) ?? {}).length;
+
+/** A road a wider area carries further is in two chunks under one id: the longer cut stands. */
+function oneFeaturePerId(list: Chunk["features"]): Chunk["features"] {
+  const byId = new Map<string, Chunk["features"][number]>();
+  const out: Chunk["features"] = [];
+  for (const f of list) {
+    const id = f.properties._id;
+    const seen = id === undefined ? undefined : byId.get(id);
+    if (!seen) {
+      if (id !== undefined) byId.set(id, f);
+      out.push(f);
+    } else if (lineLength(f.geometry) > lineLength(seen.geometry) || spanCount(f) > spanCount(seen)) {
+      out[out.indexOf(seen)] = f;
+      byId.set(id, f);
+    }
+  }
+  return out;
 }
