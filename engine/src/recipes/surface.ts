@@ -5,6 +5,7 @@ import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { planDriveway, triangulate } from "../driveway";
 import { polygonArea } from "../ground";
+import { featurePaint, lieOnRoad, PAINT_FIT_M, PAINT_HEX, PAINT_LIFT_M, roadHeight } from "./line";
 import { type Built, defineRecipe, type RecipeContext, ringsOf } from "./types";
 import { buildWater, WATER_LOOK_NAME } from "./water";
 
@@ -18,8 +19,19 @@ const FLAT_M = 0.03;
 
 type P = readonly [number, number];
 
+/** How closely paving follows the height under it: how far above it, how far off a plane it may be, and the longest side kept. */
+interface Fit {
+  liftM: number;
+  flatM: number;
+  maxSideM: number;
+}
+/** Paving on the ground. */
+const LOOSE: Fit = { liftM: SURFACE_LIFT_M, flatM: FLAT_M, maxSideM: MAX_SIDE_M };
+/** Paving on the road: 3 cm above its top, cut to within 6 mm of the crown. */
+const ON_ROAD: Fit = { liftM: PAINT_LIFT_M, flatM: PAINT_FIT_M, maxSideM: 1 };
+
 /** Whether the ground over a triangle is a plane, tested on a lattice of 15 points. */
-function planar(t: readonly [P, P, P], ground: (e: number, n: number) => number): boolean {
+function planar(t: readonly [P, P, P], ground: (e: number, n: number) => number, flatM = FLAT_M): boolean {
   const h = t.map((v) => ground(v[0], v[1])) as [number, number, number];
   for (let i = 0; i <= 4; i++)
     for (let j = 0; i + j <= 4; j++) {
@@ -27,19 +39,23 @@ function planar(t: readonly [P, P, P], ground: (e: number, n: number) => number)
       const w = 1 - u - v;
       const e = t[0][0] * w + t[1][0] * u + t[2][0] * v;
       const n = t[0][1] * w + t[1][1] * u + t[2][1] * v;
-      if (Math.abs(ground(e, n) - (h[0] * w + h[1] * u + h[2] * v)) > FLAT_M) return false;
+      if (Math.abs(ground(e, n) - (h[0] * w + h[1] * u + h[2] * v)) > flatM) return false;
     }
   return true;
 }
 
 /** A triangle, split in four while it is long and the ground under it is not a plane. */
-function split(t: readonly [P, P, P], ground: (e: number, n: number) => number): (readonly [P, P, P])[] {
+function split(
+  t: readonly [P, P, P],
+  ground: (e: number, n: number) => number,
+  fit: Fit = LOOSE,
+): (readonly [P, P, P])[] {
   const side = Math.max(
     Math.hypot(t[1][0] - t[0][0], t[1][1] - t[0][1]),
     Math.hypot(t[2][0] - t[1][0], t[2][1] - t[1][1]),
     Math.hypot(t[0][0] - t[2][0], t[0][1] - t[2][1]),
   );
-  if (side <= MAX_SIDE_M || planar(t, ground)) return [t];
+  if (side <= fit.maxSideM || planar(t, ground, fit.flatM)) return [t];
   const m = (a: P, b: P): P => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
   const [ab, bc, ca] = [m(t[0], t[1]), m(t[1], t[2]), m(t[2], t[0])];
   return [
@@ -47,7 +63,7 @@ function split(t: readonly [P, P, P], ground: (e: number, n: number) => number):
     [ab, t[1], bc],
     [ca, bc, t[2]],
     [ab, bc, ca],
-  ].flatMap((x) => split(x as [P, P, P], ground));
+  ].flatMap((x) => split(x as [P, P, P], ground, fit));
 }
 
 /** An outline bigger than this is a body of water, not paving, whatever the layer says, square metres. */
@@ -87,7 +103,9 @@ export function surfaceTriangles(
   ground: (e: number, n: number) => number,
   level = false,
   land?: (e: number, n: number) => number,
+  onRoad = false,
 ) {
+  const fit = onRoad ? ON_ROAD : LOOSE;
   const pos: number[] = [];
   const q = planDriveway(ring, {}).ring;
   const flatAt = level ? shoreLevel(q, ground) : 0;
@@ -97,8 +115,8 @@ export function surfaceTriangles(
       for (const v of tri) pos.push(v[0], flatAt + SURFACE_LIFT_M, -v[1]);
       continue;
     }
-    for (const piece of split(tri, ground))
-      for (const v of piece) pos.push(v[0], ground(v[0], v[1]) + SURFACE_LIFT_M, -v[1]);
+    for (const piece of split(tri, ground, fit))
+      for (const v of piece) pos.push(v[0], ground(v[0], v[1]) + fit.liftM, -v[1]);
   }
   if (level && land) {
     const top = flatAt + SURFACE_LIFT_M;
@@ -130,6 +148,7 @@ export function surfaceTriangles(
 
 /** Whether an outline is a body of water: the layer names the water look or says `level`, or it is over 2,000 m² and the layer does not say otherwise. */
 export function isWater(ring: readonly [number, number][], spec: RenderSpec): boolean {
+  if (lieOnRoad(spec)) return false;
   return (
     spec.look === WATER_LOOK_NAME ||
     spec.level === true ||
@@ -172,8 +191,12 @@ export function pavingsOf(
   spec: RenderSpec,
   frame: RecipeContext["frame"],
 ): { polygon: P[]; index: number }[] {
+  // Paint on the road lies on the road's top, which the ground does not know: the recipe draws it.
+  if (lieOnRoad(spec)) return [];
   const out: { polygon: P[]; index: number }[] = [];
   features.forEach((f, index) => {
+    // A feature with its own paint is drawn by the recipe in that paint, not paved into the ground.
+    if (featurePaint(f, spec)) return;
     for (const ring of ringsOf(f, frame)) {
       const plan = planDriveway(ring, {
         kind: f.properties["driveway.kind"],
@@ -188,9 +211,21 @@ export function pavingsOf(
 export const surface = defineRecipe({
   name: "surface",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+    const onRoad = lieOnRoad(spec);
+    const lifted = onRoad
+      ? roadHeight(
+          ctx,
+          features.flatMap((f) => ringsOf(f, ctx.frame).flat()),
+        )
+      : null;
     const pos: number[] = [];
     const owners: number[] = [];
+    // A layer that names `color_from` draws each paint as its own mesh; one that does not draws one, as always.
+    const painted = new Map<string, { pos: number[]; owners: number[] }>();
     features.forEach((f, i) => {
+      const paint = featurePaint(f, spec);
+      const into = paint ? (painted.get(paint) ?? { pos: [], owners: [] }) : { pos, owners };
+      if (paint) painted.set(paint, into);
       for (const ring of ringsOf(f, ctx.frame)) {
         // A cut that Ground takes is drawn by Ground; a cut with no usable drop or outline is flat paving.
         const plan = planDriveway(ring, {
@@ -200,15 +235,15 @@ export const surface = defineRecipe({
         if (plan.cut) continue;
         const level = isWater(ring, spec);
         // On real ground the ground draws flat paving, split along the outline, so nothing here can lie above it.
-        if (ctx.groundPaves && !level) continue;
+        if (ctx.groundPaves && !level && !onRoad && !paint) continue;
         // Water is level at its low shore on the scan, and its skirt hangs to the land the ground draws.
         const scan = ctx.scanHeight ?? ctx.groundHeight;
         const tri = level
           ? surfaceTriangles(ring, scan, true, ctx.scanHeight ? ctx.groundHeight : undefined)
-          : surfaceTriangles(ring, ctx.groundHeight, false);
+          : surfaceTriangles(ring, lifted ?? ctx.groundHeight, false, undefined, onRoad);
         // A loop, not `push(...tri)`: a spread of a long list overflows the call stack.
-        for (const v of tri) pos.push(v);
-        for (let k = 0; k < tri.length / 9; k++) owners.push(i);
+        for (const v of tri) into.pos.push(v);
+        for (let k = 0; k < tri.length / 9; k++) into.owners.push(i);
       }
     });
     const group = new THREE.Group();
@@ -225,15 +260,29 @@ export const surface = defineRecipe({
       };
     }
     const pickables: Built["pickables"] = [];
-    if (pos.length) {
+    const layerColor = typeof spec.color === "string" ? spec.color : "#8d8b86";
+    const parts = [
+      { pos, owners, color: layerColor },
+      ...[...painted].map(([name, p]) => ({ ...p, color: PAINT_HEX[name as keyof typeof PAINT_HEX] })),
+    ];
+    for (const part of parts) {
+      if (!part.pos.length) continue;
       const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      g.setAttribute("position", new THREE.Float32BufferAttribute(part.pos, 3));
       g.computeVertexNormals();
-      const color = typeof spec.color === "string" ? spec.color : "#8d8b86";
-      const mesh = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide }));
+      const mesh = new THREE.Mesh(
+        g,
+        new THREE.MeshLambertMaterial({
+          color: part.color,
+          side: THREE.DoubleSide,
+          // Paint on the road is pulled toward the camera in depth, so it does not shimmer against the road far off.
+          ...(onRoad ? { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 } : {}),
+        }),
+      );
       mesh.receiveShadow = true;
       group.add(mesh);
-      pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+      // Paint on the road is not a tap target: a tap there reaches the road beneath it.
+      if (!onRoad) pickables.push({ mesh, owner: (face) => part.owners[face] ?? -1 });
     }
     return { object: group, pickables, features };
   },
