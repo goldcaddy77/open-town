@@ -67,6 +67,8 @@ export const PART_SHAPES = {
     trim: z.boolean().default(true),
     sill: z.boolean().default(true),
     shutters: z.boolean().default(false),
+    /** How wide one shutter is, metres. Not given: 0.4 of the window's width. */
+    shutter_w: pos.max(1.5).optional(),
     finish: role.default("trim"),
   }),
   door: z.object({
@@ -101,6 +103,11 @@ export const PART_SHAPES = {
     railing: z.boolean().default(false),
     skirt: z.boolean().default(false),
     enclosed: z.boolean().default(false),
+    /**
+     * How far the wall behind the porch is set back from the town's outline, metres, over the porch's width.
+     * The porch's `depth_m` is then measured from the set-back wall. Not given: the wall stays on the outline.
+     */
+    wall_back_m: pos.optional(),
     finish: role.default("porch_floor"),
   }),
   deck: z.object({

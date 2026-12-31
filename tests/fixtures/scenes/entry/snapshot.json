@@ -1,5 +1,5 @@
 {
- "triangles": 1918,
+ "triangles": 2196,
  "bounds": {
   "min": [
    -0.4,
@@ -7,22 +7,23 @@
    -11
   ],
   "max": [
-   10.4,
+   24.4,
    7.5,
    2.16
   ]
  },
  "parts": {
   "deck": 1,
-  "door": 1,
+  "door": 3,
   "light": 1,
   "number_plate": 1,
-  "porch": 1,
-  "roof": 1,
-  "steps": 1
+  "porch": 2,
+  "roof": 2,
+  "steps": 2,
+  "window": 2
  },
  "estimated": 3,
  "issues": 0,
  "not_drawn": [],
- "hash": "05f150854c8847"
+ "hash": "0f923eb6bb72a5"
 }

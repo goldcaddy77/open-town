@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { projector } from "@opentown/contracts";
 import { entranceNote } from "../../engine/src/inspect";
 import { estimate } from "../src/estimators";
@@ -304,6 +305,34 @@ test("a step rise outside a walkable range is clamped", () => {
   expect(estimateDoors(base({ step_rise_m: 0 }))[0]!.steps).toBe(6);
   expect(estimateDoors(base({ step_rise_m: 5 }))[0]!.steps).toBe(3);
   expect(estimateDoors(base({ step_rise_m: Number.NaN }))[0]!.steps).toBe(4);
+});
+
+test("the published step count uses the drawing's riser limit", () => {
+  // 0.57 m is three risers of 0.19 m; a 0.18 m limit would have made it four.
+  expect(estimateDoors(base({ foundation_m: 0.57 }))[0]!.steps).toBe(3);
+  expect(estimateDoors(base({ foundation_m: 0.58 }))[0]!.steps).toBe(4);
+});
+
+test("estimate() publishes the step count the drawing draws, with no setting and with the core pack's", () => {
+  const steps = (settings: Record<string, unknown>, foundation: number) =>
+    (
+      keys(
+        estimate({
+          settings: { ...settings, "estimate.foundation_m": foundation },
+          frame,
+          buildings: [building({})],
+        }),
+      )["door.positions"] as { steps: number }[]
+    )[0]!.steps;
+  const core = (
+    JSON.parse(readFileSync(new URL("../../packs/core/pack.json", import.meta.url), "utf8")) as {
+      settings: Record<string, unknown>;
+    }
+  ).settings;
+  for (const settings of [{}, core]) {
+    expect(steps(settings, 0.76)).toBe(4);
+    expect(steps(settings, 0.57)).toBe(3);
+  }
 });
 
 test("the short stub from a door to its stoop keeps its width clear", () => {

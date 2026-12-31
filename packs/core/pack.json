@@ -86,7 +86,7 @@
     "estimate.default_height_m": 7,
     "estimate.eave_share_of_height": 0.72,
     "estimate.foundation_m": 0.6,
-    "estimate.step_rise_m": 0.18,
+    "estimate.step_rise_m": 0.19,
     "estimate.road_surface_m": 7,
     "estimate.door": { "material": "wood", "color": "#7a5a3c", "width_m": 1, "height_m": 2.1 },
     "estimate.wires": {

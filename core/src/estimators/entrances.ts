@@ -5,6 +5,8 @@
 // coordinates here are local metres (east, north); the caller converts to and from longitude and
 // latitude at the boundary. Generic: no street, town or numbering scheme is named.
 
+import { MAX_RISER_M } from "@opentown/contracts";
+
 type Pt = [number, number];
 
 export interface DoorStyle {
@@ -173,7 +175,7 @@ export function estimateDoors(input: EntranceInput): Door[] {
   const unknownSides = input.homes.length > 1 && !spanned && input.arrangement !== "stacked";
   const rise = Math.max(0, input.foundation_m);
   // A riser outside a walkable range (or not a number) would give no steps or hundreds: clamp it.
-  const asked = Number.isFinite(input.step_rise_m) ? input.step_rise_m! : 0.18;
+  const asked = Number.isFinite(input.step_rise_m) ? input.step_rise_m! : MAX_RISER_M;
   const stepRise = Math.min(MAX_STEP_RISE_M, Math.max(MIN_STEP_RISE_M, asked));
   // A floor within a hand's breadth of the ground needs no step.
   const steps = rise >= 0.1 ? Math.ceil(rise / stepRise - 1e-9) : 0;

@@ -165,6 +165,7 @@ export function wallAt(f: BuildingFrame, side: Side, u: number): WallHit | null 
 
 /** How far, in metres, a wall may stray from straight and still be one wall: published points are rounded. */
 export const STRAIGHT_M = 0.03;
+const END_M = 1e-4;
 
 /** How closely a wall must face a side for a part to hang on it (cosine): canted bays pass, side walls do not. */
 const FACING_PLACE = 0.5;
@@ -186,7 +187,9 @@ export function straightWall(
   const base = ref ?? wallAt(f, side, (lo + hi) / 2);
   if (!base) return false;
   const { dir, origin } = sideAxes(f, side);
-  const cuts = [lo, hi];
+  // A wall edge on the span's own end is not part of it: step in a hair so a notch beside it is not crossed.
+  const inset = Math.min(END_M, (hi - lo) / 4);
+  const cuts = [lo + inset, hi - inset];
   for (const p of f.ring) {
     const u = (p[0] - origin[0]) * dir[0] + (p[1] - origin[1]) * dir[1];
     if (u > lo + 1e-6 && u < hi - 1e-6) cuts.push(u - 1e-6, u, u + 1e-6);

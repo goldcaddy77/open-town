@@ -1,5 +1,5 @@
-// A pair of shutters beside a window, outside its trim. Each is a flat panel in the shutter finish, half
-// the window's width at most. A shutter never reaches over a neighbour: another window, a door or a bay
+// A pair of shutters beside a window, outside its trim. Each is a flat panel in the shutter finish, 0.4 of
+// the window's width unless the description gives `shutter_w`. A shutter never reaches over a neighbour: another window, a door or a bay
 // on the same wall (where both have shutters the gap between them is shared), the end of the home's share
 // of the side, or a corner or jog in the wall. What does not fit is narrowed; under `MIN_M` it is dropped
 // and listed as `shutter_no_room`.
@@ -21,14 +21,21 @@ interface Obstacle {
 }
 
 export function drawShutters(
-  part: { id: string; side: Parameters<typeof wallAt>[1]; u: number; w: number; h: number },
+  part: {
+    id: string;
+    side: Parameters<typeof wallAt>[1];
+    u: number;
+    w: number;
+    h: number;
+    shutter_w?: number | undefined;
+  },
   placed: Hosted,
   ctx: PartCtx,
 ) {
   // A window on a bay gets none.
   if (placed.bay) return;
   const { normal, tangent, y0, y1 } = placed;
-  const want = Math.min(part.w / 2, MAX_M);
+  const want = part.shutter_w ?? Math.min(part.w * 0.4, MAX_M);
   const near = (o: { y0: number; y1: number }) => o.y0 < y1 - 1e-6 && o.y1 > y0 + 1e-6;
   // A window that lies on a bay is on the bay's face, not on this wall: it is no neighbour here.
   const bayed = (w: { u0: number; u1: number; y0: number; y1: number }) =>
