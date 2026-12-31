@@ -44,3 +44,10 @@ test("a changed method or confidence on an equal value writes one row", () => {
   expect(diffEstimates(was, [next]).write).toEqual([next]);
   expect(diffEstimates(was, [row("a", "k", 1)]).unchanged).toBe(1);
 });
+
+test("an estimate written before it named its inputs is written again, once", () => {
+  const old = new Map([[estimateId("a", "k"), { value: 1, traced: false }]]);
+  expect(diffEstimates(old, [row("a", "k", 1)]).write).toEqual([row("a", "k", 1)]);
+  const now = new Map([[estimateId("a", "k"), { value: 1, traced: true }]]);
+  expect(diffEstimates(now, [row("a", "k", 1)]).write).toEqual([]);
+});

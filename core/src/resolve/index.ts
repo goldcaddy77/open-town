@@ -33,8 +33,8 @@ import { type NearRoad, pointInRing } from "../estimators/entrances";
 import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
-import { ADDRESS_KEY } from "../privacy/normalize";
 import { loadRedactor } from "../privacy/redactions";
+import { estimateRecipe, INPUTS_MARK, noteWithInputs, type OutlineInput } from "../trace";
 import {
   type CorrectionReview,
   type ReviewClaim,
@@ -63,6 +63,7 @@ const CODE_DIRS = ["compose"];
 const CODE_OUTSIDE = ["../../contracts/src/house.ts"];
 const CODE_FILES = [
   "areas.ts",
+  "trace.ts",
   "resolve/index.ts",
   "resolve/pick.ts",
   "resolve/join.ts",
@@ -162,9 +163,10 @@ async function currentEstimates(
   versionId: string,
 ): Promise<Map<string, EstimateState>> {
   const rows = await sql<
-    { entity_id: string; key: string; value: unknown; method: string; confidence: string }[]
+    { entity_id: string; key: string; value: unknown; method: string; confidence: string; traced: boolean }[]
   >`
-    SELECT c.entity_id, c.key, c.value, c.method, c.confidence FROM claims c
+    SELECT c.entity_id, c.key, c.value, c.method, c.confidence,
+      COALESCE(c.note LIKE ${`%${INPUTS_MARK}%`} AND c.recipe_version LIKE 'estimate:%', false) AS traced FROM claims c
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN packs p ON p.id = v.pack_id AND p.name = ${SEEDER_ESTIMATES}
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
@@ -175,10 +177,23 @@ async function currentEstimates(
       (r) =>
         [
           estimateId(r.entity_id, r.key),
-          { value: r.value, method: r.method, confidence: r.confidence },
+          { value: r.value, method: r.method, confidence: r.confidence, traced: r.traced },
         ] as const,
     ),
   );
+}
+
+/** The outlines the entities stand on, by thing, role and claim: what an estimate's note names. */
+async function outlinesOf(sql: Sql, ids: string[]): Promise<Map<string, OutlineInput[]>> {
+  const out = new Map<string, OutlineInput[]>();
+  for (let i = 0; i < ids.length; i += 5000) {
+    const rows = await sql<(OutlineInput & { entity_id: string })[]>`
+      SELECT rg.entity_id, e.stable_key, rg.role, rg.geometry_claim_id::text AS geometry_claim_id
+      FROM resolved_geometry rg JOIN entities e ON e.id = rg.entity_id
+      WHERE rg.entity_id = ANY(${ids.slice(i, i + 5000)}::uuid[]) ORDER BY rg.entity_id, rg.role`;
+    for (const r of rows) out.set(r.entity_id, [...(out.get(r.entity_id) ?? []), r]);
+  }
+  return out;
 }
 
 /**
@@ -354,6 +369,8 @@ interface ClaimOut {
   as_of?: string | null;
   parents?: string[];
   base_hash?: string;
+  /** The method and version that wrote it; the call's `recipe` when absent. */
+  recipe?: string;
 }
 
 /**
@@ -374,12 +391,12 @@ async function writeClaims(
     const at = seq ? await seq() : null;
     await sql`INSERT INTO claims (id, entity_id, key, value, pack_version_id, method, confidence, note, source_id, as_of,
         value_hash, base_value_hash, recipe_version, asserted_seq, source_namespace, external_id)
-      SELECT id, e, k, v::jsonb, ${versionId}::uuid, m, c, n, src, d, opentown_value_hash(v::jsonb), bh, ${recipe}, ${at}::bigint,
+      SELECT id, e, k, v::jsonb, ${versionId}::uuid, m, c, n, src, d, opentown_value_hash(v::jsonb), bh, COALESCE(rc, ${recipe}), ${at}::bigint,
         'resolve', ${seq ? "resolve" : null}
       FROM unnest(${ids.slice(i, i + 5000)}::uuid[], ${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
         ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[],
-        ${b.map((r) => r.source_id ?? null)}::uuid[], ${b.map((r) => r.as_of ?? null)}::date[], ${b.map((r) => r.base_hash ?? null)}::text[])
-        AS t(id, e, k, v, m, c, n, src, d, bh)`;
+        ${b.map((r) => r.source_id ?? null)}::uuid[], ${b.map((r) => r.as_of ?? null)}::date[], ${b.map((r) => r.base_hash ?? null)}::text[], ${b.map((r) => r.recipe ?? null)}::text[])
+        AS t(id, e, k, v, m, c, n, src, d, bh, rc)`;
   }
   const edges = rows.flatMap((r, i) => (r.parents ?? []).map((p) => [p, ids[i]!] as const));
   for (let i = 0; i < edges.length; i += 10000) {
@@ -838,34 +855,42 @@ export async function resolveTown(
           packVersionId: estimates.id,
         });
         const closed = await closeEstimates(tx, townId, estimates.id, write, at, replacedEstimateIds);
-        // An estimate came from what its entity's other claims say: those are its parents.
-        // The homes of a building come from the address points inside it as much as from its own claims.
-        const inside = new Map<string, string[]>();
-        if (write.some((c) => c.key === "homes"))
-          for (const l of await currentLinks(tx, townId))
-            if (l.rel === "contains") inside.set(l.from, [...(inside.get(l.from) ?? []), l.to]);
-        const parents = (entity: string, key: string) => {
-          const won = [...(base.get(entity) ?? [])]
-            .filter(([k, w]) => k !== key && w.id)
-            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-          const points =
-            key === "homes"
-              ? (inside.get(entity) ?? []).flatMap((p) =>
-                  [...(base.get(p) ?? [])].filter(([k, w]) => ADDRESS_KEY.test(k) && w.id).map(([, w]) => w),
-                )
-              : [];
-          const all = [...won.map(([, w]) => w), ...points];
-          return {
-            parents: [...new Set(all.map((w) => w.id))],
-            base_hash: sha256Hex(stableStringify(all.map((w) => [w.id, w.value]))),
-          };
+        // An estimate names what it was worked out from (`inputs`): the claims it read are its parents,
+        // and an outline it read is named in its note, since the link table holds claims only.
+        const wonClaim = (entity: string, key: string) => {
+          const w = base.get(entity)?.get(key);
+          return w?.id ? [w] : [];
         };
-        const out = write.map((c) => ({
-          ...c,
-          method: ("method" in c && c.method) || ("estimated" as const),
-          confidence: ("confidence" in c && c.confidence) || ("low" as const),
-          ...(c.value === null ? {} : parents(c.entity_id, c.key)),
-        }));
+        const outlines = await outlinesOf(tx, [
+          ...new Set(write.flatMap((c) => ("inputs" in c ? c.inputs.outlines : []))),
+        ]);
+        const out = write.map((c) => {
+          if (c.value === null || !("inputs" in c))
+            return { ...c, method: "estimated" as const, confidence: "low" as const };
+          const all = [
+            ...c.inputs.keys.flatMap((k) => (k === c.key ? [] : wonClaim(c.entity_id, k))),
+            ...c.inputs.things.flatMap((t) =>
+              [...(base.get(t) ?? [])].filter(([, w]) => w.id).map(([, w]) => w),
+            ),
+          ];
+          // A claim read twice is one parent; ordered so the hash never depends on read order.
+          const seen = [...new Map(all.map((w) => [w.id, w])).values()].sort((x, y) =>
+            x.id < y.id ? -1 : x.id > y.id ? 1 : 0,
+          );
+          return {
+            ...c,
+            method: ("method" in c && c.method) || ("estimated" as const),
+            confidence: ("confidence" in c && c.confidence) || ("low" as const),
+            parents: seen.map((w) => w.id),
+            base_hash: sha256Hex(stableStringify(seen.map((w) => [w.id, w.value]))),
+            note: noteWithInputs(
+              "note" in c ? c.note : "",
+              seen.length,
+              c.inputs.outlines.flatMap((id) => outlines.get(id) ?? []),
+            ),
+            recipe: estimateRecipe(c.key, code.slice(0, 16)),
+          };
+        });
         // A changed estimate is a new interval. A withdrawal of an interval is its closing alone; only a
         // row written before intervals (no seq) is hidden by a null row that follows it.
         await writeClaims(
@@ -1454,6 +1479,7 @@ async function roadsGrid(
         const line = local(l);
         const item = {
           road: {
+            entity_id: r.id,
             line,
             surface_width_m: w("road.surface_width_m"),
             sidewalk_left_m: w("road.sidewalk_left_m"),
@@ -1523,17 +1549,22 @@ async function siteInput(
   return (i: number) => {
     const c = centre[i]!;
     const mine = own.get(ids[i]!);
+    const lotsAround = lotGrid
+      .near(boxes[i]!, SITE_M)
+      .filter((l) => !mine?.has(l.id) && !l.rings.some((r) => pointInRing(c, r)));
     return {
       others: ringGrid
         .near(boxes[i]!, SITE_M + 40)
         .filter((j) => j !== i)
         .map((j) => rings[j]!),
+      other_ids: ringGrid
+        .near(boxes[i]!, SITE_M + 40)
+        .filter((j) => j !== i)
+        .map((j) => ids[j]!),
       // The roads whose boxes come within reach of any part of the building, not just its middle.
       roads: roadGrid.near(boxes[i]!, SITE_M).map((x) => x.road),
-      lots: lotGrid
-        .near(boxes[i]!, SITE_M)
-        .filter((l) => !mine?.has(l.id) && !l.rings.some((r) => pointInRing(c, r)))
-        .flatMap((l) => l.rings),
+      lots: lotsAround.flatMap((l) => l.rings),
+      lot_ids: lotsAround.map((l) => l.id),
     };
   };
 }
@@ -1596,7 +1627,7 @@ async function homesInput(
       str(val(id, "address.number_label")) ?? numOr(val(id, "address.number"))?.toString() ?? null;
     const street = str(val(id, "address.street"));
     if (redactor.addressPointBlocked(str(val(id, "address.label")), number_label, street)) return null;
-    return { number_label, number: numOr(val(id, "address.number")), street, ...at };
+    return { number_label, number: numOr(val(id, "address.number")), street, ...at, entity_id: id };
   };
   // A coarse grid over the address points, for the neighbour search.
   const cell = NEIGHBOUR_M;
@@ -1648,7 +1679,8 @@ async function homesInput(
         }
     // Records sorted so the estimate never depends on link order.
     recs.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-    return { records: recs, inside: ins, neighbours, source_id };
+    const thing_ids = [...new Set([...recIds, ...ins.map((a) => a.entity_id!)])];
+    return { records: recs, inside: ins, neighbours, source_id, thing_ids };
   };
 }
 

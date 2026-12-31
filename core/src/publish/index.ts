@@ -1,6 +1,7 @@
 // Publish: for each published coverage area, select whole entities, assign each to the grid chunk
 // holding its centroid, and write chunks and a release manifest as content-addressed blobs. Then
 // flip the town's one mutable pointer. A release is immutable and records what it was built from.
+
 import { createHash } from "node:crypto";
 import {
   type BlobRef,
@@ -46,6 +47,7 @@ import {
 import { townSettings } from "../resolve";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
+import { assertTraceable } from "../trace";
 import { backdropInput, buildBackdrop } from "./backdrop";
 import {
   type AddedRow,
@@ -233,6 +235,7 @@ export async function publishTown(
   const [run] = await sql`SELECT id FROM resolve_runs WHERE town_id = ${townId} AND finished_at IS NOT NULL
     ORDER BY finished_at DESC LIMIT 1`;
   if (!run) throw new Error(`town ${townId} has not been resolved`);
+  await assertTraceable(sql, townId);
   const settings = await townSettings(sql, townId);
   const P = projector({ lon: town.origin_lon, lat: town.origin_lat, h_m: 0 });
   const chunkSize = Number(settings["publish.chunk_size_m"] ?? 200);

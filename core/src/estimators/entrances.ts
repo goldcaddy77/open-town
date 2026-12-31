@@ -24,6 +24,8 @@ export interface WalkStyle {
 
 /** A road near the building, with the widths that put the sidewalk's edge. */
 export interface NearRoad {
+  /** The road thing the line belongs to, when known: what an estimate names as its input. */
+  entity_id?: string;
   line: Pt[];
   surface_width_m: number | null;
   /** Sidewalk widths left and right of the line's direction; null when the road records none. */
@@ -104,6 +106,16 @@ export function distToRing(p: Pt, ring: Pt[]): number {
   let best = Number.POSITIVE_INFINITY;
   for (let i = 0; i + 1 < r.length; i++) best = Math.min(best, nearOnSegment(p, r[i]!, r[i + 1]!).d);
   return best;
+}
+
+/** The road thing nearest a point, as a list of at most one id; empty when none is known. */
+export function nearestRoadIds(p: Pt, roads: Pick<NearRoad, "line" | "entity_id">[]): string[] {
+  let best: { id: string; d: number } | null = null;
+  for (const r of roads) {
+    const n = r.entity_id ? nearOnLine(p, r.line) : null;
+    if (n && r.entity_id && (!best || n.d < best.d)) best = { id: r.entity_id, d: n.d };
+  }
+  return best ? [best.id] : [];
 }
 
 export function nearOnLine(p: Pt, line: Pt[]): { pt: Pt; d: number; tangent: Pt } | null {

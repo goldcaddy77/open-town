@@ -15,6 +15,8 @@ export interface EstimateState {
   value: unknown;
   method?: string;
   confidence?: string;
+  /** False for an estimate written before it named its inputs: it is written again so it does. */
+  traced?: boolean;
 }
 
 /** A row that withdraws an earlier estimate. Estimate values are never null, so null can mean this. */
@@ -59,7 +61,8 @@ export function diffEstimates<T extends EstimateRow>(
       was &&
       canonical(was.value) === canonical(row.value) &&
       (was.method ?? "estimated") === (row.method ?? "estimated") &&
-      (was.confidence ?? "low") === (row.confidence ?? "low")
+      (was.confidence ?? "low") === (row.confidence ?? "low") &&
+      was.traced !== false
     )
       unchanged++;
     else write.push(row);

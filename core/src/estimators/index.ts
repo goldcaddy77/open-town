@@ -21,8 +21,10 @@ import {
   estimateDoors,
   estimateWalks,
   type NearRoad,
+  nearestRoadIds,
   type WalkStyle,
 } from "./entrances";
+import { ringCentre } from "./front";
 import { type AddressPoint, estimateHomes, type HomeRecord } from "./homes";
 import { poleHeading } from "./poles";
 import { type DropBuilding, dropSettings, estimateDrops, estimateWires, wireSettings } from "./wires";
@@ -46,7 +48,14 @@ export interface EstimateInput {
     /** Raw true bearing from the building's middle to its nearest road centreline, measured in metres. */
     road_bearing_deg?: number | null;
     /** What stands and runs around the building, in local metres, for doors and walks. */
-    site?: { others: [number, number][][]; roads: NearRoad[]; lots?: [number, number][][] };
+    site?: {
+      others: [number, number][][];
+      /** The things the `others` and `lots` outlines belong to, when known. */
+      other_ids?: string[];
+      roads: NearRoad[];
+      lots?: [number, number][][];
+      lot_ids?: string[];
+    };
     /** Values resolved before estimating. */
     values: Record<string, unknown>;
     /** Colour and material values safe to publish inside `house`; falls back to `values`. */
@@ -57,6 +66,8 @@ export interface EstimateInput {
     in_published_area?: boolean;
     /** Per-home records linked to the building, address points inside it, and nearby ones. */
     homes?: {
+      /** The things whose claims it was read from: the records and the address points inside. Neighbours that vote are added by the estimate. */
+      thing_ids?: string[];
       records: HomeRecord[];
       inside: AddressPoint[];
       neighbours: AddressPoint[];
@@ -75,11 +86,27 @@ export interface PoleInput {
   values: Record<string, unknown>;
 }
 
+/**
+ * What an estimate was worked out from, named exactly. Empty on all three when it used nothing about
+ * the thing: a usual value for the area.
+ */
+export interface EstimateInputs {
+  /** Keys of the thing's own resolved claims it read. */
+  keys: string[];
+  /** Things whose outline it read (its own, the road beside it, a neighbour). */
+  outlines: string[];
+  /** Other things whose recorded claims it read. */
+  things: string[];
+}
+
+const uniq = (xs: string[]) => [...new Set(xs)].sort();
+
 export interface Estimate {
   entity_id: string;
   key: string;
   value: unknown;
   note: string;
+  inputs: EstimateInputs;
   /** How the value is known; `estimated` when absent. A value composed from claims keeps what they say. */
   method?: Method;
   confidence?: Confidence;
@@ -175,20 +202,40 @@ export function estimate(input: EstimateInput): Estimate[] {
   const out: Estimate[] = [];
   const ctx = houseContext(input);
   const dropTargets: DropBuilding[] = [];
+  const dropIds = new Map<string, string>();
 
   for (const b of input.buildings) {
     const v = b.values;
     const mine = new Set<string>();
-    const add: Add = (key, value, note, source_id, how) => {
+    // Own claims that were there before estimating; an estimate's inputs are traced through the earlier ones.
+    const won = new Set(Object.keys(v));
+    const via = new Map<string, EstimateInputs>();
+    const from = (keys: string[], outlines: string[] = [], things: string[] = []): EstimateInputs => {
+      const own: string[] = [];
+      let o = [...outlines];
+      let t = [...things];
+      for (const k of keys) {
+        const e = via.get(k);
+        if (e) {
+          own.push(...e.keys);
+          o = [...o, ...e.outlines];
+          t = [...t, ...e.things];
+        } else if (won.has(k)) own.push(k);
+      }
+      return { keys: uniq(own), outlines: uniq(o), things: uniq(t) };
+    };
+    const add: Add = (key, value, note, source_id, how, inputs) => {
       if (v[key] === undefined && value !== undefined && value !== null) {
         out.push({
           entity_id: b.entity_id,
           key,
           value,
           note,
+          inputs: inputs ?? from([]),
           ...(source_id ? { source_id } : {}),
           ...(how ?? {}),
         });
+        via.set(key, inputs ?? from([]));
         v[key] = value;
         mine.add(key);
       }
@@ -198,12 +245,26 @@ export function estimate(input: EstimateInput): Estimate[] {
     const stories0 = num(v.stories);
     if (top === null) {
       top = base + (stories0 ? stories0 * storey + 1.5 : defaultTop);
-      add("height.top_elevation_m", Math.round(top * 100) / 100, "from storeys, or the default height");
+      add(
+        "height.top_elevation_m",
+        Math.round(top * 100) / 100,
+        "from storeys, or the default height",
+        null,
+        undefined,
+        from(["height.base_elevation_m", "stories"]),
+      );
     }
     let eave = num(v["height.eave_elevation_m"]);
     if (eave === null) {
       eave = base + (top - base) * eaveShare;
-      add("height.eave_elevation_m", Math.round(eave * 100) / 100, "a share of the measured height");
+      add(
+        "height.eave_elevation_m",
+        Math.round(eave * 100) / 100,
+        "a share of the measured height",
+        null,
+        undefined,
+        from(["height.base_elevation_m", "height.top_elevation_m"]),
+      );
     }
     const style =
       typeof v["building.style"] === "string" ? byStyle[v["building.style"] as string] : undefined;
@@ -211,12 +272,25 @@ export function estimate(input: EstimateInput): Estimate[] {
       "roof.form",
       style ?? (top - eave >= minRise ? "gable" : "flat"),
       style ? "from the assessor style" : "from ridge minus eave",
+      null,
+      undefined,
+      style ? from(["building.style"]) : from(["height.top_elevation_m", "height.eave_elevation_m"]),
     );
-    add("roof.ridge_bearing_deg", longAxisBearing(b.ring), "long axis of the footprint");
+    add(
+      "roof.ridge_bearing_deg",
+      longAxisBearing(b.ring),
+      "long axis of the footprint",
+      null,
+      undefined,
+      from([], [b.entity_id]),
+    );
     add(
       "stories",
       Math.max(1, Math.round((eave - base - foundation) / storey)),
       "eave height over storey height",
+      null,
+      undefined,
+      from(["height.base_elevation_m", "height.eave_elevation_m"]),
     );
     if (b.front_bearing_deg !== null)
       add(
@@ -225,17 +299,41 @@ export function estimate(input: EstimateInput): Estimate[] {
         b.road_bearing_deg == null || b.road_bearing_deg === b.front_bearing_deg
           ? "toward the nearest road"
           : "the longest wall facing the nearest road",
+        null,
+        undefined,
+        from([], [b.entity_id, ...nearestRoadIds(ringCentre(b.ring), b.site?.roads ?? [])]),
       );
     const detailed = b.in_published_area !== false;
     if (detailed && b.homes && (v["structure.kind"] ?? "building") === "building") {
-      const { source_id, ...from } = b.homes;
-      const h = estimateHomes({
-        ring: b.ring,
-        front_bearing_deg: num(v["frame.front_bearing_deg"]),
-        storeys: num(v.stories),
-        ...from,
-      });
-      if (h) add("homes", h, "records and address points; arrangement and sides estimated", source_id);
+      const { source_id, thing_ids: _things, ...rest } = b.homes;
+      const voters = new Set<AddressPoint>();
+      const h = estimateHomes(
+        {
+          ring: b.ring,
+          front_bearing_deg: num(v["frame.front_bearing_deg"]),
+          storeys: num(v.stories),
+          ...rest,
+        },
+        voters,
+      );
+      if (h)
+        add(
+          "homes",
+          h,
+          "records and address points; arrangement and sides estimated",
+          source_id,
+          undefined,
+          from(
+            ["frame.front_bearing_deg", "stories"],
+            [b.entity_id],
+            [
+              ...new Set([
+                ...(b.homes.thing_ids ?? []),
+                ...[...voters].flatMap((p) => (p.entity_id ? [p.entity_id] : [])),
+              ]),
+            ],
+          ),
+        );
     }
     // Guessed colours come before the house, which fills a home's missing finishes from them. A palette
     // pick is a pure function of the building's stable key, so the viewer recomputes it from that key: it
@@ -246,15 +344,35 @@ export function estimate(input: EstimateInput): Estimate[] {
         mine.add(key);
       }
     const houseRun = detailed && (v["structure.kind"] ?? "building") === "building";
+    const houseInputs = !houseRun
+      ? null
+      : from(
+          [...won, ...via.keys()].filter((k) => k !== "house"),
+          [b.entity_id],
+          (input.plans ?? [])
+            .filter((p) =>
+              (ctx.byEntity.get(b.entity_id) ?? []).some((c) =>
+                JSON.stringify(c.value).includes(JSON.stringify(p.stable_key)),
+              ),
+            )
+            .map((p) => p.entity_id),
+        );
     const house = houseRun
-      ? composeHouse(b, ctx, v, mine, foundation, out, {
-          storey_m: storey,
-          bay_m: bay,
-          door: doorStyle(s),
-        })
+      ? composeHouse(
+          b,
+          ctx,
+          v,
+          mine,
+          foundation,
+          out,
+          { storey_m: storey, bay_m: bay, door: doorStyle(s) },
+          houseInputs!,
+        )
       : null;
+    // A composed house is a claim of its own here: what it was worked out from carries to what reads it.
+    if (house && houseInputs && !won.has("house")) via.set("house", houseInputs);
     if (detailed && input.frame && b.site && (v["structure.kind"] ?? "building") === "building")
-      addEntrances(b, input.frame, s, add, house);
+      addEntrances(b, input.frame, s, add, house, from);
     const front = num(v["frame.front_bearing_deg"]);
     // A building marked not standing is not published, so nothing hangs from a pole to it.
     if (
@@ -264,6 +382,7 @@ export function estimate(input: EstimateInput): Estimate[] {
       b.ring.length > 2
     ) {
       const baseElev = num(v["height.base_elevation_m"]) ?? 0;
+      dropIds.set(`building:${b.stable_key}:`, b.entity_id);
       dropTargets.push({
         stable_key: b.stable_key,
         ring: b.ring,
@@ -281,6 +400,7 @@ export function estimate(input: EstimateInput): Estimate[] {
         key: "pole.heading_deg",
         value: heading,
         note: "toward the nearest road",
+        inputs: { keys: [], outlines: uniq([p.entity_id, ...nearestRoadIds(p.at, p.roads)]), things: [] },
       });
   }
   if (input.frame && input.poles?.length) {
@@ -294,9 +414,22 @@ export function estimate(input: EstimateInput): Estimate[] {
     const drops = estimateDrops(input.poles, dropTargets, ws, dropSettings(s["estimate.wires"]), toGeo);
     const joined = new Set(spans.keys());
     for (const [id, m] of drops) spans.set(id, { ...(spans.get(id) ?? {}), ...m });
-    for (const [entity_id, value] of spans)
+    for (const p of input.poles) dropIds.set(`pole:${p.stable_key}:`, p.entity_id);
+    const poleById = new Map(input.poles.map((p) => [p.entity_id, p]));
+    for (const [entity_id, value] of spans) {
+      const pole = poleById.get(entity_id);
+      // The poles and buildings the spans reach are named by their keys: `<kind>:<key>:<wire kind>`.
+      const reached = Object.keys(value as object).flatMap((k) =>
+        [...dropIds].filter(([prefix]) => k.startsWith(prefix)).map(([, id]) => id),
+      );
+      const poles = reached.filter((id) => poleById.has(id));
       out.push({
         entity_id,
+        inputs: {
+          keys: pole && "pole.height_m" in pole.values ? ["pole.height_m"] : [],
+          outlines: uniq([entity_id, ...reached, ...(pole ? nearestRoadIds(pole.at, pole.roads) : [])]),
+          things: uniq(poles),
+        },
         key: "wire.spans",
         value,
         note: joined.has(entity_id)
@@ -305,6 +438,7 @@ export function estimate(input: EstimateInput): Estimate[] {
             : "pole to the next pole along the same side of the road"
           : "service drops to buildings",
       });
+    }
   }
   return out;
 }
@@ -337,6 +471,7 @@ type Add = (
   note: string,
   source_id?: string | null,
   how?: { method: Method; confidence: Confidence },
+  inputs?: EstimateInputs,
 ) => void;
 
 export interface HouseContext {
@@ -440,6 +575,7 @@ function composeHouse(
   foundation: number,
   out: Estimate[],
   guess: { storey_m: number; bay_m: number; door: { width_m: number; height_m: number } },
+  inputs: EstimateInputs,
 ): HouseRun | null {
   const prepared = houseStepInput(b, ctx, v, mine, foundation, guess);
   if (!prepared) return null;
@@ -450,7 +586,7 @@ function composeHouse(
   }
   const r = houseStep(prepared.input);
   const push = (key: string, value: unknown, note: string) =>
-    out.push({ entity_id: b.entity_id, key, value, note });
+    out.push({ entity_id: b.entity_id, key, value, note, inputs });
   if (Object.keys(r.frameEstimates).length)
     push("form.frame", r.frameEstimates, "from the homes' spans and the foundation height");
   if (Object.keys(r.mirrorEstimates).length)
@@ -462,6 +598,7 @@ function composeHouse(
     key: "house",
     value: r.house,
     note: `composed from ${r.house.parts.length} parts of the home claims and their plans`,
+    inputs,
     method: guessedOnly ? "estimated" : "derived",
     confidence: guessedOnly ? "low" : "medium",
   });
@@ -501,6 +638,7 @@ function addEntrances(
   s: Record<string, unknown>,
   add: Add,
   house: HouseRun | null,
+  from: (keys: string[], outlines?: string[], things?: string[]) => EstimateInputs,
 ): Door[] {
   const v = b.values;
   const site = b.site!;
@@ -514,6 +652,13 @@ function addEntrances(
     const g = frame.toLonLat(p[0], p[1], 0);
     return [Math.round(g[0]! * 1e8) / 1e8, Math.round(g[1]! * 1e8) / 1e8];
   };
+  // The outlines the doors and the walk are placed among: the building, the roads, the other buildings and lots around.
+  const around = uniq([
+    b.entity_id,
+    ...site.roads.flatMap((r) => (r.entity_id ? [r.entity_id] : [])),
+    ...(site.other_ids ?? []),
+    ...(site.lot_ids ?? []),
+  ]);
   const input = {
     ring: b.ring,
     front_bearing_deg: num(v["frame.front_bearing_deg"]),
@@ -590,11 +735,12 @@ function addEntrances(
         described.length
           ? { method: guessed ? "estimated" : "derived", confidence: guessed ? "low" : "medium" }
           : undefined,
+        from(["frame.front_bearing_deg", "homes", "house"], [b.entity_id]),
       );
   }
   if (!doors.length) return [];
   const style = (s["estimate.door"] ?? {}) as Partial<DoorStyle>;
-  add("door.style", { ...DEFAULT_DOOR, ...style }, "a plain wooden door");
+  add("door.style", { ...DEFAULT_DOOR, ...style }, "a plain wooden door", null, undefined, from([]));
   const walkStyle = { ...DEFAULT_WALK, ...((s["estimate.walk"] ?? {}) as Partial<WalkStyle>) };
   if (v["front_walk.paths"] === undefined) {
     const walks = estimateWalks(input, doors);
@@ -607,6 +753,9 @@ function addEntrances(
         ...walkStyle,
       })),
       "from each door straight to the sidewalk, clear of other buildings",
+      null,
+      undefined,
+      from(["door.positions", "frame.front_bearing_deg"], around),
     );
   }
   return doors;
