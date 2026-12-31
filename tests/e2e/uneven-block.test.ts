@@ -12,7 +12,7 @@ import { PNG } from "pngjs";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
-import { HILL_ORIGIN, writeHillPack } from "../support/hill";
+import { HILL_ORIGIN, hardHillAt, writeHillPack } from "../support/hill";
 import { pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -21,8 +21,8 @@ const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(RO
 /** A corner of an invented building's outline: the house with the sunken drive stands here, its front facing east. */
 const CORNER: [number, number] = [174.7795638, -41.2906608];
 const EYE_M = 1.6;
-/** The pond's sides in metres from the town's centre: 560 by 285, 159,600 square metres. */
-const POND = { e: [-280, 280], n: [12, 297] } as const;
+/** The pond's sides in metres from the town's centre: 560 by 270, 151,200 square metres. */
+const POND = { e: [-280, 280], n: [130, 400] } as const;
 const frame = projector(HILL_ORIGIN);
 const lonLat = (e: number, n: number): [number, number] =>
   frame.toLonLat(e, n, 0).slice(0, 2) as [number, number];
@@ -35,7 +35,7 @@ let browser: Browser;
 const views: Record<string, string> = {};
 // Walk mode ignores a start height under render=1, so a view that stands higher is lifted after the page opens:
 // [height above the ground in metres, pitch in degrees, down negative].
-const lifts: Record<string, [number, number]> = { street: [5, -2] };
+const lifts: Record<string, [number, number]> = { street: [5, -2], bank: [4, -8], drop: [3.2, -7] };
 
 const cameraAt = (e: number, n: number, yaw: number, pitch = 4) =>
   JSON.stringify({
@@ -63,7 +63,30 @@ function writeBlockPack(dir: string) {
       },
     ]),
   );
-  const [bw, bs, be, bn] = [-300, -100, 300, 300];
+  // Two drives close together across the crowned lane's north curb: each starts flush with the road's north edge
+  // (which runs down the slope), so the curb drops twice and no paving lies out on the roadway.
+  const south = (e: number) => -82.74 - 0.1 * e;
+  const drive = (id: string, e0: number, e1: number) => ({
+    type: "Feature",
+    properties: { drive_no: id },
+    geometry: {
+      type: "Polygon",
+      coordinates: [
+        [
+          lonLat(e0, south(e0)),
+          lonLat(e1, south(e1)),
+          lonLat(e1, -70),
+          lonLat(e0, -70),
+          lonLat(e0, south(e0)),
+        ],
+      ],
+    },
+  });
+  writeFileSync(
+    join(dir, "data/drives.geojson"),
+    geojson([drive("D1", -41.5, -38.5), drive("D2", -36, -33)]),
+  );
+  const [bw, bs, be, bn] = [-300, -100, 300, 420];
   writeFileSync(
     join(dir, "data/block.geojson"),
     geojson([
@@ -97,12 +120,22 @@ function writeBlockPack(dir: string) {
         ],
         { crown: 0.15 },
       ),
+      // Across the end of the crowned lane: it runs into this one, where the bank beside it has faded.
+      way(
+        "L3",
+        [
+          [100, -130],
+          [100, -84],
+          [100, -50],
+        ],
+        { crown: 0.06 },
+      ),
       // Over the pond, a straight line between its ends.
       way(
         "L2",
         [
-          [150, -60],
           [150, 100],
+          [150, 180],
           [150, 260],
         ],
         { crown: 0, bridge: true },
@@ -143,6 +176,14 @@ function writeBlockPack(dir: string) {
           attribution: "Testville Council",
         },
         {
+          key: "drives",
+          connector: "geojson-file",
+          path: "data/drives.geojson",
+          publisher: "Testville Council",
+          license: "testville-open",
+          attribution: "Testville Council",
+        },
+        {
           key: "lanes",
           connector: "geojson-file",
           path: "data/lanes.geojson",
@@ -163,6 +204,17 @@ function writeBlockPack(dir: string) {
           fields: { "pond.name": { from: "name" } },
           method: "recorded",
           render: { recipe: "surface", level: true, color: "#3d6f8f" },
+        },
+        {
+          key: "drives",
+          title: "Drives",
+          entity_kind: "driveway",
+          geometry: "polygon",
+          from: "drives",
+          id: "drive_no",
+          fields: {},
+          method: "recorded",
+          render: { recipe: "surface", color: "#6b6a66" },
         },
         {
           key: "lanes",
@@ -223,7 +275,7 @@ beforeAll(async () => {
   await steadyIds(db.sql);
   out = mkdtempSync(join(tmpdir(), "opentown-block-"));
   work = mkdtempSync(join(tmpdir(), "opentown-block-pack-"));
-  writeHillPack(join(work, "zz-hill"));
+  writeHillPack(join(work, "zz-hill"), hardHillAt);
   writeBlockPack(join(work, "zz-block"));
   // The finished house with the sunken drive, as in the made-house picture.
   const houses = join(work, "zz-made");
@@ -272,6 +324,14 @@ beforeAll(async () => {
   views.street = cameraAt(-150, -12, 90);
   views.house = cameraAt(he + 20.7, hn, 270, 3);
   views.pond = cameraAt(200, -20, 330);
+  // The pond from its south-west shore, clear of every road, the lane on its bank from the low land south of it
+  // looking at where it meets the cross lane, and two drives close together where the lane's curb drops, from the grass on the far side of the lane (about 9 m back from
+  // its south edge) looking north across it, so the road is a narrow band and grass fills the near half of the frame.
+  views.shore = cameraAt(-230, 126, 10, -6);
+  views.bank = cameraAt(-40, -125, 73, -8);
+  // The eye is lifted after load (see lifts): the bank there falls 1.4 m, so at walking height the south sidewalk and
+  // the road crown would hide the far curb. About 1.2 m above the crown it sees over them.
+  views.drop = cameraAt(-37, -94.5, 0, -7);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -297,8 +357,8 @@ async function open(view: string, light: "light" | "dark"): Promise<{ page: Page
   return { page, errors };
 }
 
-async function render(light: "light" | "dark"): Promise<PNG> {
-  const { page, errors } = await open("street", light);
+async function render(light: "light" | "dark", view = "street"): Promise<PNG> {
+  const { page, errors } = await open(view, light);
   expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
   expect(errors).toEqual([]);
   const buf = await page.locator("#scene").screenshot();
@@ -322,7 +382,7 @@ test("the release carries the pond whole, the crowned lane, the bridge and the f
   expect((e1 - e0) * (n1 - n0)).toBeGreaterThanOrEqual(150_000);
 }, 60_000);
 
-for (const view of ["street", "house", "pond"]) {
+for (const view of ["street", "house", "pond", "shore", "bank", "drop"]) {
   for (const light of ["light", "dark"] as const)
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
       const { page, errors } = await open(view, light);
@@ -340,3 +400,11 @@ for (const view of ["street", "house", "pond"]) {
 
 pictureTest("uneven-block-light.png", () => render("light"));
 pictureTest("uneven-block-dark.png", () => render("dark"));
+// The street on real ground: the pond from its shore, the lane on its bank, and a curb with a drop.
+for (const [name, view] of [
+  ["pond-from-shore", "shore"],
+  ["road-on-bank", "bank"],
+  ["curb-drop", "drop"],
+] as const)
+  for (const light of ["light", "dark"] as const)
+    pictureTest(`${name}-${light}.png`, () => render(light, view));

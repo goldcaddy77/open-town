@@ -254,6 +254,8 @@ export function buildProps(
   model: string,
 ): Built {
   const parts = new Map<string, { geoms: THREE.BufferGeometry[]; owners: number[] }>();
+  // Poles, hydrants and signs stand on a sidewalk's top where they stand on one.
+  const stand = ctx.standHeight ?? ctx.groundHeight;
   features.forEach((f, i) => {
     const at = pointOf(f, ctx.frame);
     if (!at) return;
@@ -273,7 +275,7 @@ export function buildProps(
     const bucket = parts.get(color) ?? { geoms: [], owners: [] };
     parts.set(color, bucket);
     for (const g of kit.kit(h, hw)) {
-      const placed = g.toNonIndexed().rotateY(turn).translate(at[0], ctx.groundHeight(at[0], at[1]), -at[1]);
+      const placed = g.toNonIndexed().rotateY(turn).translate(at[0], stand(at[0], at[1]), -at[1]);
       bucket.geoms.push(placed);
       for (let t = 0; t < placed.attributes.position!.count / 3; t++) bucket.owners.push(i);
     }
@@ -299,7 +301,7 @@ export function buildProps(
             at,
             [to[0]!, to[1]!],
             sp,
-            ctx.groundHeight,
+            stand,
             (c - (n - 1) / 2) * WIRE_SPACING_M,
             bucket.edges,
           );

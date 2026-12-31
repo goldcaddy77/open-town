@@ -15,10 +15,21 @@ export interface Leaf {
 export const LEAF_MIN_M = 8;
 /** A piece is split while it is wider than this times its distance from the walker. */
 const SPLIT = 0.75;
+/** The cell near the walker, metres. */
+const LEAF_CELL_M = 2;
 /** Cells along a piece's side where the land is not flat. */
 const CELLS = 4;
-/** A piece within this of a plane over its corners is flat, metres. */
-const FLAT_M = 0.01;
+/** A piece within this of a plane over its corners is flat, metres: a real scan is never flat to a centimetre, but its noise is a few. */
+const FLAT_M = 0.04;
+/** Out to this far from the walker a piece keeps `FLAT_M`; beyond it the allowance grows, metres. */
+export const NEAR_M = 30;
+/** How much more a piece may stray from a plane per metre past `NEAR_M`: far ground need not follow the noise. */
+const FLAT_GROWTH = 0.003;
+/** Farther than this a piece that is not flat is drawn in 2 cells, not 4, metres. */
+const COARSE_M = 90;
+
+/** How far a piece may stray from a plane and still be flat, at a distance from the walker, metres. */
+export const flatWithin = (dist: number) => FLAT_M + FLAT_GROWTH * Math.max(0, dist - NEAR_M);
 
 const near = (a: Pt, min: Pt, size: number) =>
   Math.hypot(
@@ -26,20 +37,21 @@ const near = (a: Pt, min: Pt, size: number) =>
     Math.max(min[1] - a[1], 0, a[1] - (min[1] + size)),
   );
 
-/** Whether the land over a square is a plane (to a centimetre), tested on a 5 by 5 lattice. */
-export function isFlat(base: Base, min: Pt, size: number): boolean {
-  const h = (a: number, b: number) => base(min[0] + (size * a) / 4, min[1] + (size * b) / 4);
-  const [c00, c10, c01, c11] = [h(0, 0), h(4, 0), h(0, 4), h(4, 4)];
-  // One cell is two triangles: a twisted square strays from the plane by a quarter of its twist at the middle.
-  if (Math.abs(c00 + c11 - c10 - c01) > 4 * FLAT_M) return false;
-  for (let a = 0; a <= 4; a++)
-    for (let b = 0; b <= 4; b++) {
+/**
+ * Whether the land over a square is a plane (to `tol`), tested on a lattice at most 2 m apart for a piece up to 16 m
+ * across (the scan's own lattice is about that), and on 4 by 4 cells beyond.
+ */
+export function isFlat(base: Base, min: Pt, size: number, tol = FLAT_M): boolean {
+  const n = size <= 16 ? Math.max(4, Math.round(size / 2)) : 4;
+  const h = (a: number, b: number) => base(min[0] + (size * a) / n, min[1] + (size * b) / n);
+  const [c00, c10, c01, c11] = [h(0, 0), h(n, 0), h(0, n), h(n, n)];
+  // The piece as it is drawn when flat: two triangles split corner to corner (as `Ground.mesh` splits a cell).
+  for (let a = 0; a <= n; a++)
+    for (let b = 0; b <= n; b++) {
+      const [u, v] = [a / n, b / n];
       const plane =
-        c00 * (1 - a / 4) * (1 - b / 4) +
-        c10 * (a / 4) * (1 - b / 4) +
-        c01 * (1 - a / 4) * (b / 4) +
-        c11 * (a / 4) * (b / 4);
-      if (Math.abs(h(a, b) - plane) > FLAT_M) return false;
+        u >= v ? c00 + u * (c10 - c00) + v * (c11 - c10) : c00 + u * (c11 - c01) + v * (c01 - c00);
+      if (Math.abs(h(a, b) - plane) > tol) return false;
     }
   return true;
 }
@@ -52,7 +64,7 @@ export function selectLeaves(
   min: Pt,
   max: Pt,
   at: Pt,
-  flat: (min: Pt, size: number) => boolean = () => false,
+  flat: (min: Pt, size: number, dist: number) => boolean = () => false,
 ): Leaf[] {
   let root = LEAF_MIN_M;
   while (root < Math.max(max[0] - min[0], max[1] - min[1])) root *= 2;
@@ -70,7 +82,16 @@ export function selectLeaves(
         walk([m[0] + a * h, m[1] + b * h], h);
       return;
     }
-    out.push({ min: m, size, cells: flat(m, size) ? 1 : CELLS });
+    const dist = near(at, m, size);
+    // Near the walker a piece that is not flat has a cell every 2 m (the scan's own lattice), so what stands on it is true to its noise.
+    const cells = flat(m, size, dist)
+      ? 1
+      : dist <= NEAR_M
+        ? Math.max(CELLS, size / LEAF_CELL_M)
+        : dist > COARSE_M
+          ? 2
+          : CELLS;
+    out.push({ min: m, size, cells });
   };
   walk(min, root);
   return out;

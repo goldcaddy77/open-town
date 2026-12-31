@@ -318,7 +318,7 @@ test("steps meet the floor the building stands at, and stop where the ground is 
   );
 });
 
-test("a road follows the slope in steps of a few metres, and meets the ground at every corner", () => {
+test("a road follows the slope in steps where it bends, and meets the ground at every corner", () => {
   const f = {
     type: "Feature",
     geometry: { type: "LineString", coordinates: [at(-200, 0), at(0, 0)] },
@@ -327,8 +327,9 @@ test("a road follows the slope in steps of a few metres, and meets the ground at
   const built = ribbon.build([f], {} as never, ctx);
   const road = built.object.children[0] as THREE.Mesh;
   const pos = road.geometry.getAttribute("position") as THREE.BufferAttribute;
-  // 200 m of road in steps of at most 3 m, two triangles each.
-  expect(pos.count / 6).toBeGreaterThanOrEqual(66);
+  // 200 m of road cut only where the slope bends by more than 2 cm: a few steps, not one every 3 m (two triangles each).
+  expect(pos.count / 6).toBeGreaterThanOrEqual(2);
+  expect(pos.count / 6).toBeLessThan(66);
   for (let k = 0; k < pos.count; k++) {
     const off = pos.getY(k) - ground(pos.getX(k), -pos.getZ(k));
     expect(off).toBeGreaterThan(0);

@@ -5,7 +5,7 @@ import { expect, test } from "bun:test";
 import { type ChunkFeature, type HouseModel, projector, readModelClaim } from "@opentown/contracts";
 import * as THREE from "three";
 import { glbOf } from "../../tests/support/glb";
-import { Ground } from "../src/ground";
+import { Ground, segDistance } from "../src/ground";
 import { buildModels, modelDrive, modelLot, modelPoint, readModel } from "../src/house/model";
 import { ribbon, roadWays } from "../src/recipes/ribbon";
 import { surface, surfaceTriangles } from "../src/recipes/surface";
@@ -287,8 +287,10 @@ test("where the ground is open under a way, curb risers and edge skirts close ev
     }
     return out;
   };
-  // A flat town (no ways given) draws what it always drew: no vertical faces.
-  expect(verticals(flat.object)).toHaveLength(0);
+  // A flat town (no ways given) has the curb's face and nothing else upright: no skirt hangs under the ground.
+  const flatFaces = verticals(flat.object);
+  expect(flatFaces.length).toBeGreaterThan(0);
+  for (const t of flatFaces) for (const i of [1, 4, 7]) expect(t[i]!).toBeGreaterThanOrEqual(0);
   const faces = verticals(open.object);
   expect(faces.length).toBeGreaterThan(0);
   const { cum } = way;
@@ -299,7 +301,14 @@ test("where the ground is open under a way, curb risers and edge skirts close ev
   const s = len / 2;
   const e = p[0] + ux * s - uy * way.left;
   const n = p[1] + uy * s + ux * way.left;
-  const near = faces.filter((t) => [0, 3, 6].some((i) => Math.hypot(t[i]! - e, -t[i + 2]! - n) < 1.5));
+  // A face is near when its run on the plan passes within 1.5 m (a long face has no vertex close by).
+  const near = faces.filter((t) =>
+    [
+      [0, 3],
+      [3, 6],
+      [0, 6],
+    ].some(([i, j]) => segDistance([e, n], [t[i!]!, -t[i! + 2]!], [t[j!]!, -t[j! + 2]!]) < 1.5),
+  );
   const lo = Math.min(...near.flatMap((t) => [t[1]!, t[4]!, t[7]!]));
   const hi = Math.max(...near.flatMap((t) => [t[1]!, t[4]!, t[7]!]));
   const edge = way.surface(s, way.left);
