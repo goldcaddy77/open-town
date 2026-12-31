@@ -43,7 +43,7 @@ test("no cell mesh exists when the layer is built, and the far cell waits while 
   // Two cell meshes and two foundation jobs (one per 50 m cell, no triangles on flat ground) wait.
   expect(b.deferred!.remaining()).toBe(4);
   // The walker stands at the second building (500 m east, three.js x): its cell comes first.
-  const cells: ReturnType<typeof b.deferred.step> = [];
+  const cells: ReturnType<NonNullable<typeof b.deferred>["step"]> = [];
   while (b.deferred!.remaining())
     cells.push(...b.deferred!.step(0, [500, 0]).filter((p) => p.mesh.name === "building-chunk"));
   expect(cells.map((p) => p.owner(0))).toEqual([1, 0]);
