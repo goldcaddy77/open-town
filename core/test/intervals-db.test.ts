@@ -835,8 +835,16 @@ test("--vacuum-full leaves no table the backfill touched with empty space, and t
   expect(report.database_bytes_after).toBeGreaterThan(0);
   expect(await size("claim_retractions")).toBeLessThan(swollen);
   // Nothing left to give back: compacting every table in the schema again changes no table's size.
+  // Extension-owned tables (PostGIS's spatial_ref_sys) are not the application's and are never compacted.
   const tables = (
-    await sql`SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`
+    await sql`
+      SELECT c.relname AS tablename FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_depend d
+          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+      ORDER BY c.relname`
   ).map((r) => r.tablename as string);
   for (const t of BACKFILL_TABLES) expect(tables).toContain(t);
   const settled = new Map<string, number>();
