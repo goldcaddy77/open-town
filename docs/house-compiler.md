@@ -71,6 +71,16 @@ closed). Beyond blocks, openings, porches, a fence and trees it can say:
   that ends with the drive and a fence is as long as its side. `tests/fixtures/houses/plan-drive-walls.json` uses
   each of them.
 
+- the small things people see on a real house, each optional and drawn in the near version only:
+  `downspouts` (a pipe from the gutter to the ground at `at` along a side, `at` 0 or 1 being a corner, with `run_m`, 0 to
+  6 m, of pipe lying on the ground at its foot), `roof_vents` (a thin pipe through a roof slope at `x`, `z` in the plan's
+  frame, `h_m` above the roof, up to 2 m), `services` (the electric service: a conduit on a side wall from `from_m` above
+  the ground, 0.3 to 3 m, up past the eave; the wire to the pole is the town's and is not drawn), `path_lights` (a low
+  light in the yard at `x`, `z`, `h_m` tall, 0.2 to 1.5 m; it has no glow at night yet) and `drains` (a round metal grate
+  lying in a garage's sunken drive: `garage`, `at` across the drive, `out_m` from the house, `r_m` its radius, 0.1 to
+  0.6 m). A vent pipe off a sloping roof, a drain whose garage is not in the plan or that runs off its drive, are
+  refused with an error that names the part. `tests/fixtures/houses/plan-small-parts.json` uses all five.
+
 A description also says what nobody saw: `estimated` names finishes a tap must call estimated, and `seen_from_z`
 marks every surface behind it as in no photo.
 

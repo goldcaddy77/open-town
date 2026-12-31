@@ -343,6 +343,48 @@ const Garage = z
     error: (i) => `${(i.input as { id: string }).id}: wall_run_m is between 0 and 20 m`,
   });
 
+/**
+ * A downspout: a round pipe from the gutter to the ground, `at` along a wall (0 or 1 is its corner). `run_m` is a length
+ * of pipe lying on the ground at its base, out from the wall; none is given: the pipe ends at the ground.
+ */
+const Downspout = z
+  .object({
+    id,
+    block: id,
+    side: z.enum(SIDES),
+    at: frac,
+    run_m: m.min(0).max(6).default(0),
+  })
+  .strict();
+
+/** A vent pipe standing through a roof slope at (x, z) in the plan's frame, `h_m` above the roof. */
+const RoofVent = z.object({ id, block: id, x: m, z: m, h_m: pos.max(2).default(0.45) }).strict();
+
+/**
+ * The electric service on a wall: a conduit from `from_m` above the ground up past the eave, with a cap on top. The
+ * wire from there to the pole belongs to the town and is not drawn.
+ */
+const Service = z
+  .object({ id, block: id, side: z.enum(SIDES), at: frac, from_m: m.min(0.3).max(3).default(1.2) })
+  .strict();
+
+/** A low light standing in the yard at (x, z), `h_m` tall. It has no glow at night. */
+const PathLight = z.object({ id, x: m, z: m, h_m: pos.min(0.2).max(1.5).default(0.6) }).strict();
+
+/**
+ * A round metal grate lying in a garage's sunken drive, `out_m` from the house along the drive and `at` across its
+ * width, `r_m` in radius.
+ */
+const Drain = z
+  .object({
+    id,
+    garage: id,
+    at: frac.default(0.5),
+    out_m: pos.default(1),
+    r_m: pos.min(0.1).max(0.6).default(0.25),
+  })
+  .strict();
+
 const Porch = z
   .object({
     id,
@@ -444,6 +486,11 @@ export const Plan = z
     pents: z.array(Pent).default([]),
     wall_windows: z.array(WallWindow).default([]),
     yard_walls: z.array(YardWall).default([]),
+    downspouts: z.array(Downspout).default([]),
+    roof_vents: z.array(RoofVent).default([]),
+    services: z.array(Service).default([]),
+    path_lights: z.array(PathLight).default([]),
+    drains: z.array(Drain).default([]),
     yard: Yard.default({ trees: [], hedges: [], shrubs: [] }),
   })
   .strict()
@@ -466,6 +513,11 @@ export const Plan = z
       ...p.pents,
       ...p.wall_windows,
       ...p.yard_walls,
+      ...p.downspouts,
+      ...p.roof_vents,
+      ...p.services,
+      ...p.path_lights,
+      ...p.drains,
       ...p.yard.trees,
       ...p.yard.hedges,
       ...p.yard.shrubs,
@@ -486,6 +538,9 @@ export const Plan = z
       ...p.garages,
       ...p.pents,
       ...p.wall_windows,
+      ...p.downspouts,
+      ...p.roof_vents,
+      ...p.services,
     ]) {
       if (!blocks.has(it.block)) ctx.addIssue({ code: "custom", message: `${it.id}: no block ${it.block}` });
     }
@@ -499,6 +554,9 @@ export const Plan = z
       if (b && b.roof.kind !== "gable")
         ctx.addIssue({ code: "custom", message: `${g.id}: block ${g.block} has no gable roof` });
     }
+    for (const x of p.drains)
+      if (!p.garages.some((g) => g.id === x.garage))
+        ctx.addIssue({ code: "custom", message: `${x.id}: no sunken drive: there is no garage ${x.garage}` });
     for (const q of [...p.porches, ...p.pents])
       if (q.to <= q.from) ctx.addIssue({ code: "custom", message: `${q.id}: to <= from` });
   });
@@ -561,9 +619,9 @@ export const Description = z
         /** The second garage door paint; the first when not given. */
         garage2: Hex.optional(),
         bed: Hex.default("#4b3b30"),
-        /** Mailboxes. */
+        /** Mailboxes, roof vent pipes, path light posts and drains. */
         metal: Hex.default("#26272a"),
-        /** Meters and air conditioners. */
+        /** Meters, air conditioners and electric service. */
         utility: Hex.default("#a3a6a6"),
       })
       .strict(),
