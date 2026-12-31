@@ -4,7 +4,8 @@
   "type": "module",
   "workspaces": ["contracts", "core", "engine", "features/*", "site"],
   "scripts": {
-    "check": "bun run lint && bun run typecheck && bun run test",
+    "check": "bun run lint && bun run typecheck && bun run packs:versions && bun run test",
+    "packs:versions": "bun core/scripts/check-pack-versions.ts",
     "lint": "biome check contracts core engine/src features site tests scripts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "bun test ./contracts ./core ./engine ./features ./site ./tests",

@@ -1,6 +1,8 @@
 // Installing a pack: one immutable pack version per (name, version), its licences, attribute
 // definitions, sources and layers, and for towns and areas the town rows that point at them.
-// Re-installing identical content is a no-op; changed content under the same version is refused.
+// Re-installing identical content is a no-op. Changed content under a version already installed is
+// stored as that version plus a build suffix from its contents, so two changes that landed with the same
+// number both deploy.
 import type { PackManifest } from "@opentown/contracts";
 import type { Sql } from "./db";
 import { type LoadedPack, sourceFieldsOf } from "./packs";
@@ -10,6 +12,8 @@ export interface Installed {
   versionId: string;
   name: string;
   created: boolean;
+  /** The version as stored: the pack's own, or with a `+` and eight hex digits of its contents. */
+  version: string;
   /** `revoked` when the folder on disk holds a version that was withdrawn. */
   status: string;
 }
@@ -21,14 +25,28 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
       INSERT INTO packs (name, kind, title) VALUES (${m.name}, ${m.kind}, ${m.title})
       ON CONFLICT (name) DO UPDATE SET title = EXCLUDED.title RETURNING id, kind`;
     if (p!.kind !== m.kind) throw new Error(`pack ${m.name} was a ${p!.kind}, now claims to be a ${m.kind}`);
-    const [existing] = await tx<{ id: string; content_sha256: string; status: string }[]>`
-      SELECT id, content_sha256, status FROM pack_versions WHERE pack_id = ${p!.id} AND version = ${m.version}`;
+    const find = (version: string) =>
+      tx<{ id: string; content_sha256: string; status: string }[]>`
+        SELECT id, content_sha256, status FROM pack_versions WHERE pack_id = ${p!.id} AND version = ${version}`;
+    let version = m.version;
+    let [existing] = await find(version);
+    if (existing && existing.content_sha256 !== pack.contentSha256) {
+      version = `${m.version}+${pack.contentSha256.slice(0, 8)}`;
+      [existing] = await find(version);
+    }
     if (existing) {
       if (existing.content_sha256 !== pack.contentSha256)
         throw new Error(
-          `pack ${m.name}@${m.version} changed without a new version; bump "version" in ${pack.dir}/pack.json`,
+          `pack ${m.name}@${version} changed without a new version; bump "version" in ${pack.dir}/pack.json`,
         );
-      return { packId: p!.id, versionId: existing.id, name: m.name, created: false, status: existing.status };
+      return {
+        packId: p!.id,
+        versionId: existing.id,
+        name: m.name,
+        created: false,
+        version,
+        status: existing.status,
+      };
     }
     for (const l of m.licenses)
       await tx`INSERT INTO licenses (id, name, url, attribution_required, share_alike, redistribution)
@@ -65,7 +83,7 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
     }
     const [v] = await tx<{ id: string }[]>`
       INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status)
-      VALUES (${p!.id}, ${m.version}, ${tx.json(m as never)}, ${pack.manifestSha256}, ${pack.contentSha256}, 'active')
+      VALUES (${p!.id}, ${version}, ${tx.json(m as never)}, ${pack.manifestSha256}, ${pack.contentSha256}, 'active')
       RETURNING id`;
     // A newer version supersedes the older active one; nothing is deleted.
     await tx`UPDATE pack_versions SET status = 'installed' WHERE pack_id = ${p!.id} AND id <> ${v!.id} AND status = 'active'`;
@@ -73,7 +91,7 @@ export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed
     if (m.town) await installTown(tx as unknown as Sql, m, p!.id, v!.id);
     if (m.kind === "area") await installAreas(tx as unknown as Sql, m.town_id!, m, v!.id);
     await tx`UPDATE town_packs SET active_version_id = ${v!.id}, enabled = true WHERE pack_id = ${p!.id}`;
-    return { packId: p!.id, versionId: v!.id, name: m.name, created: true, status: "active" };
+    return { packId: p!.id, versionId: v!.id, name: m.name, created: true, version, status: "active" };
   });
 }
 
