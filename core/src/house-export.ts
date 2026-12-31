@@ -105,7 +105,9 @@ export async function exportHouse(sql: Sql, townId: string, label: string): Prom
   const { foundation, guess } = houseGuess(settings);
   const year = typeof values["built.year"] === "number" ? (values["built.year"] as number) : null;
   const guessed = new Set<string>();
-  for (const [k, val] of Object.entries(palettePick(settings, target.stable_key, year)))
+  for (const [k, val] of Object.entries(
+    palettePick(settings, target.stable_key, year, values["building.style"]),
+  ))
     if (values[k] === undefined) {
       values[k] = val;
       finish[k] = val;

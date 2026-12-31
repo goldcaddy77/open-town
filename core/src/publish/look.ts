@@ -46,6 +46,7 @@ export function lookOf(
       typeof props["built.year"] === "number" && Number.isFinite(props["built.year"])
         ? props["built.year"]
         : null,
+      props["building.style"],
     );
     wall ??= parseHex(props["wall.color"]) ?? parseHex(pick["wall.color"]) ?? NEUTRAL_WALL;
     roofColor ??= parseHex(props["roof.color"]) ?? parseHex(pick["roof.color"]) ?? NEUTRAL_ROOF;
