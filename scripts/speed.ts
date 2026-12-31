@@ -85,7 +85,7 @@ export function compare(now: CountsByView, baseline: Baseline): { rows: Row[]; f
             const past = reason ? ` (the reason covers up to ${reason.count})` : "";
             failures.push(
               `${m.label} at the ${view} view: ${base} before, ${value} now (${changePct.toFixed(1)}% over, limit ${TOLERANCE * 100}%)${past}. ` +
-                `Make it lighter, or put the new count and one line of reason under "reasons" beside "${view}.${m.key}" in tests/speed-baseline.json.`,
+                `Make it lighter, or put the new count and one line of reason under "reasons" beside "${view}.${m.key}" in tests/speed-baseline.json, as { "count": <the new count>, "why": "<one line of reason>" }.`,
             );
           }
         } else if (value < base) status = "lighter";
@@ -185,7 +185,8 @@ export const VIEWS: Record<string, { e: number; u: number; yaw_deg: number; pitc
 };
 
 /** `exact=1` keeps the camera at the height given; without it the walker drops to eye height. */
-export const urlFor = (town: string, name: string) => {
+/** `stable` waits for the town past the area, so two counts agree; a timing load leaves it off, as a visitor's page is. */
+export const urlFor = (town: string, name: string, stable = true) => {
   const v = VIEWS[name]!;
   const camera = {
     position: { e: v.e, n: 0, u: v.u },
@@ -194,7 +195,7 @@ export const urlFor = (town: string, name: string) => {
     roll_deg: 0,
     vfov_deg: 60,
   };
-  return `/${town}?perf=1&perfstable=1&exact=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(JSON.stringify(camera))}`;
+  return `/${town}?perf=1${stable ? "&perfstable=1" : ""}&exact=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(JSON.stringify(camera))}`;
 };
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
@@ -290,11 +291,14 @@ export async function measureTown(town: string, repeat = true): Promise<Run> {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
     const t0 = Date.now();
-    await page.goto(`${base}${urlFor(town, "street")}`);
+    await page.goto(`${base}${urlFor(town, "street", false)}`);
     await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
       timeout: 120_000,
     });
-    const firstPictureMs = Date.now() - t0;
+    // The mark is set when the street's first frame is drawn; ready also waits for the far cells.
+    const firstPictureMs =
+      (await page.evaluate(() => performance.getEntriesByName("opentown:street-ready")[0]?.startTime)) ??
+      Date.now() - t0;
     const failed = await page.evaluate(
       () => (window as unknown as { __opentown?: { error?: string } }).__opentown?.error,
     );

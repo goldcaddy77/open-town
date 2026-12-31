@@ -57,6 +57,7 @@ import {
   type FrameSample,
   frameRates,
   geometryMemory,
+  keepRates,
   splitTriangles,
   type TextureDesc,
   textureMemory,
@@ -258,6 +259,10 @@ function bufferDescs(scene: THREE.Scene): BufferDesc[] {
 
 /** How far the map camera keeps from a house wall, metres. */
 const WALL_CLEARANCE_M = 0.6;
+
+/** Cells built before the first frame, and per slice after it, milliseconds. A slice stays well under a 50 ms task. */
+const FIRST_FRAME_CELLS_MS = 30;
+const CELL_SLICE_MS = 8;
 
 export async function createViewer(opts: ViewerOptions) {
   const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
@@ -789,6 +794,7 @@ export async function createViewer(opts: ViewerOptions) {
       if (o instanceof HouseLevels) homeLevels.push(o);
     });
   const samples: FrameSample[] = [];
+  let lastRates: { middle: number; slow: number } | null = null;
   let lastDrawMs: number | null = null;
   let wasMoving = false;
   let pictureTriangles: number | null = null;
@@ -801,7 +807,9 @@ export async function createViewer(opts: ViewerOptions) {
   // Per-level house counts are fixed once built, so they are read once.
   let homeTriangles: [number, number, number] | null | undefined;
   const readPerf = (): ViewerPerf => {
-    const rates = frameRates(samples, performance.now());
+    // The last walk's numbers stay after the walker stops, until a new walk replaces them.
+    lastRates = keepRates(frameRates(samples, performance.now()), lastRates);
+    const rates = lastRates;
     const tex = textureMemory(textureDescs(scene, renderer, nearLight ? [light, nearLight] : [light]));
     return {
       pictureTriangles,
@@ -1074,6 +1082,33 @@ export async function createViewer(opts: ViewerOptions) {
     if (opts.startView === "map") (map as MapMode | null)?.sync();
     shadowFollowDirty();
   }
+  // Building cells left to build: the nearest are built before the first frame, the rest in slices after it.
+  const triangleCount = (m: THREE.Mesh) =>
+    Math.min(m.geometry.index?.count ?? m.geometry.attributes.position!.count, m.geometry.drawRange.count) /
+    3;
+  const deferredLeft = () => built.reduce((n, b) => n + (b.result.deferred?.remaining() ?? 0), 0);
+  /** Builds cells nearest the walker until `budgetMs` is spent (at least one when any is left); true while more are left. */
+  const buildCells = (budgetMs: number): boolean => {
+    const focus: [number, number] = [camera.position.x, camera.position.z];
+    for (const { layer, result } of built) {
+      if (!result.deferred?.remaining()) continue;
+      for (const p of result.deferred.step(budgetMs, focus)) {
+        pickables.push({ ...p, layer, features: result.features });
+        meshes.push(p.mesh);
+        if (layer.render?.recipe === "building") buildingMeshes.push(p.mesh);
+        stats.triangles += triangleCount(p.mesh);
+      }
+      dirty = true;
+      renderer.shadowMap.needsUpdate = true;
+      break;
+    }
+    return deferredLeft() > 0;
+  };
+  /** Ready when every cell is built: the first frame does not wait for the far ones. */
+  let cellsBuilt: Promise<void> = Promise.resolve();
+  if (det) while (buildCells(Infinity));
+  else if (deferredLeft()) buildCells(FIRST_FRAME_CELLS_MS);
+
   // The first frame is drawn here, so the counts and build time are real before anything reads them.
   terrain?.update(camera.position.x, -camera.position.z, true);
   pickTiers();
@@ -1091,6 +1126,14 @@ export async function createViewer(opts: ViewerOptions) {
   // The photographed sky is asked for only now, with the street ready. The painted sky stays until it
   // arrives, and for good when it fails, when the town has no setting, or at night.
   performance.mark("opentown:street-ready");
+  if (!det && deferredLeft())
+    cellsBuilt = new Promise<void>((done) => {
+      const slice = () => {
+        if (disposed || !buildCells(CELL_SLICE_MS)) return done();
+        setTimeout(slice, 0);
+      };
+      setTimeout(slice, 0);
+    });
   const skySetting = dark ? null : readSkySetting(manifest.settings);
   const sky: Promise<{ credit: string } | null> = skySetting
     ? loadSky(skySetting, opts.skyLoader, lowPower).then(
@@ -1239,6 +1282,8 @@ export async function createViewer(opts: ViewerOptions) {
     area,
     stats,
     backdrop: backdrop.then(() => undefined),
+    /** Resolves once every building cell is built. */
+    cells: () => cellsBuilt,
     ctx,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,

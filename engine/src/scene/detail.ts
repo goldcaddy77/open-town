@@ -235,7 +235,8 @@ export interface FrameSample {
 
 /**
  * Frame rate over the last ten seconds before `now`: the middle frame and the slowest 5% (the rate at the
- * 95th percentile of frame time). Null with no frames in the window or a frame time that could not be read.
+ * 95th percentile of frame time). A zero-length sample (two ticks in one clock reading) is dropped, not read as
+ * a fault. Null with no frames left in the window or a frame time that could not be read.
  */
 export function frameRates(
   samples: readonly FrameSample[],
@@ -244,10 +245,19 @@ export function frameRates(
   const ms = samples
     .filter((s) => s.at > now - FPS_WINDOW_MS && s.at <= now)
     .map((s) => s.ms)
+    .filter((x) => x !== 0)
     .sort((a, b) => a - b);
-  if (!ms.length || ms.some((x) => !Number.isFinite(x) || x <= 0)) return null;
+  if (!ms.length || ms.some((x) => !Number.isFinite(x) || x < 0)) return null;
   const at = (q: number) => ms[Math.min(ms.length - 1, Math.floor(q * ms.length))]!;
   return { middle: 1000 / at(0.5), slow: 1000 / at(0.95) };
+}
+
+/** The numbers to show: this walk's, or the last walk's when the window holds none (the walker stopped). */
+export function keepRates(
+  now: { middle: number; slow: number } | null,
+  last: { middle: number; slow: number } | null,
+): { middle: number; slow: number } | null {
+  return now ?? last;
 }
 
 /**

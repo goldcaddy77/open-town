@@ -320,6 +320,8 @@ async function openTown(slug: string) {
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
   // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
+  // Ready means everything is built: the far cells come in slices after the first frame.
+  await viewer.cells();
   if (det || params.get("perfstable") === "1") await viewer.backdrop;
   window.__opentown = {
     ...window.__opentown,

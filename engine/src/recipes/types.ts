@@ -53,6 +53,13 @@ export interface Walkway {
   line: [number, number][];
 }
 
+/** Meshes a recipe left to build after the first frame. */
+export interface Deferred {
+  remaining(): number;
+  /** Builds the nearest left to `focus` (x and z of the scene, metres) until `budgetMs` is spent, at least one; returns what to pick. */
+  step(budgetMs: number, focus: [number, number]): Built["pickables"];
+}
+
 export interface Built {
   object: THREE.Object3D;
   /** For picking: which feature a mesh triangle (or an instanced mesh's instance) belongs to. */
@@ -65,6 +72,8 @@ export interface Built {
     surface?: string;
   }[];
   features: ChunkFeature[];
+  /** Cell meshes built later, in slices; `ready` waits for them. */
+  deferred?: Deferred;
   solids?: Solid[];
   walkways?: Walkway[];
   /** Moves a look with the clock (seconds); true when something in view changed, so a frame is drawn. Costs nothing out of view. */

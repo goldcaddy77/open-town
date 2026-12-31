@@ -133,6 +133,7 @@ test("every building's floor is at the ground under its front door, and a skirt 
   for (const { f, ring, bearing } of buildings()) {
     const fp = footing(ring, bearing, ground);
     const built = headless(() => building.build([f], { recipe: "building" }, ctx as never));
+    while (built.deferred?.remaining()) built.deferred.step(Infinity, [0, 0]);
     const shell = built.object.getObjectByName("building-chunk") as THREE.Mesh | undefined;
     expect(shell).toBeDefined();
     shell!.geometry.computeBoundingBox();

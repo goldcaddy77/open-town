@@ -11,6 +11,7 @@ import {
   geometryMemory,
   HYSTERESIS_M,
   houseGroups,
+  keepRates,
   levelAt,
   perfText,
   SMALL,
@@ -208,6 +209,30 @@ test("frame rate is the middle frame and the slowest 5% over the last ten second
   )!;
   expect(row.ok).toBe(false);
   expect(row.kind).toBe("min");
+});
+
+test("a zero-length frame sample is dropped and does not blank the frame rate", () => {
+  const frames = [
+    { at: 1000, ms: 0 },
+    ...Array.from({ length: 20 }, (_, i) => ({ at: 1010 + i * 20, ms: 20 })),
+  ];
+  expect(frameRates(frames, 2000)).toEqual({ middle: 50, slow: 50 });
+  // Only zero-length samples leave nothing to read, and a negative time is still a fault.
+  expect(frameRates([{ at: 1000, ms: 0 }], 2000)).toBeNull();
+  expect(frameRates([...frames, { at: 1500, ms: -3 }], 2000)).toBeNull();
+});
+
+test("the last walk's numbers are still there a minute after the walker stops", () => {
+  const walk = Array.from({ length: 50 }, (_, i) => ({ at: 1000 + i * 20, ms: 20 }));
+  const during = keepRates(frameRates(walk, 2000), null);
+  expect(during).toEqual({ middle: 50, slow: 50 });
+  // A minute on the window holds no frame, so the rate is null and the walk's numbers stay.
+  expect(frameRates(walk, 62_000)).toBeNull();
+  expect(keepRates(frameRates(walk, 62_000), during)).toEqual({ middle: 50, slow: 50 });
+  // A new walk replaces them; with no walk yet there is nothing to show.
+  const next = Array.from({ length: 5 }, (_, i) => ({ at: 70_000 + i * 50, ms: 50 }));
+  expect(keepRates(frameRates(next, 71_000), during)).toEqual({ middle: 20, slow: 20 });
+  expect(keepRates(null, null)).toBeNull();
 });
 
 test("first frame compile time and triangles per home fill their rows", () => {

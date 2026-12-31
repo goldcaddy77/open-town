@@ -22,7 +22,7 @@ import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { eraTile } from "../render/tile-era";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
-import { cellKey } from "../scene/detail";
+import { CELL_M, cellKey } from "../scene/detail";
 import type { Level } from "../scene/level";
 import {
   shellColours,
@@ -37,7 +37,15 @@ import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { type Door, footing } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
-import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
+import {
+  type Built,
+  type Deferred,
+  defineRecipe,
+  num,
+  type RecipeContext,
+  ringsOf,
+  type Solid,
+} from "./types";
 
 /** The texture-array layer of a surface: the single-path renderer reads this instead of a material per batch. */
 export function surfaceLayer(kind: string, variant: number, surface: number): number {
@@ -465,6 +473,8 @@ export const building = defineRecipe({
     group.name = "building";
     group.scale.setScalar(FOOT_M);
     const pickables: Built["pickables"] = [];
+    /** The 50 m cells' meshes not yet built: the page builds them after the first frame, nearest the walker first. */
+    const waiting: { at: [number, number]; build: () => Built["pickables"][number] }[] = [];
     if (count) {
       const timeData = packVersions(versions);
       const { time, color } = createTimeTextures(timeData);
@@ -482,37 +492,43 @@ export const building = defineRecipe({
       triCell.forEach((c, t) => {
         cellTris.set(c, [...(cellTris.get(c) ?? []), t]);
       });
-      for (const pick of cellTris.values()) {
-        const part = {
-          position: new Float32Array(pick.length * 9),
-          uv: new Float32Array(pick.length * 6),
-          version: new Uint32Array(pick.length),
-          layer: new Uint32Array(pick.length),
-          wall: new Uint32Array(pick.length),
-          glass: new Uint8Array(pick.length),
-          shade: new Float32Array(pick.length * 3),
-        };
-        pick.forEach((t, i) => {
-          part.position.set(tris.position.subarray(t * 9, t * 9 + 9), i * 9);
-          part.uv.set(tris.uv.subarray(t * 6, t * 6 + 6), i * 6);
-          part.version[i] = tris.version[t]!;
-          part.layer[i] = tris.layer[t]!;
-          part.wall[i] = tris.wall[t]!;
-          part.glass[i] = tris.glass[t]!;
-          part.shade.set(tris.shade.subarray(t * 3, t * 3 + 3), i * 3);
+      for (const [cell, pick] of cellTris) {
+        const [cx, cz] = cell.split(",").map(Number) as [number, number];
+        waiting.push({
+          at: [(cx + 0.5) * CELL_M, (cz + 0.5) * CELL_M],
+          build: () => {
+            const part = {
+              position: new Float32Array(pick.length * 9),
+              uv: new Float32Array(pick.length * 6),
+              version: new Uint32Array(pick.length),
+              layer: new Uint32Array(pick.length),
+              wall: new Uint32Array(pick.length),
+              glass: new Uint8Array(pick.length),
+              shade: new Float32Array(pick.length * 3),
+            };
+            pick.forEach((t, i) => {
+              part.position.set(tris.position.subarray(t * 9, t * 9 + 9), i * 9);
+              part.uv.set(tris.uv.subarray(t * 6, t * 6 + 6), i * 6);
+              part.version[i] = tris.version[t]!;
+              part.layer[i] = tris.layer[t]!;
+              part.wall[i] = tris.wall[t]!;
+              part.glass[i] = tris.glass[t]!;
+              part.shade.set(tris.shade.subarray(t * 3, t * 3 + 3), i * 3);
+            });
+            const built = buildChunk(part, [0, 0, 0], pool);
+            const g = chunkGeometry(built.opaque);
+            g.computeVertexNormals();
+            g.computeBoundingSphere();
+            const mesh = new THREE.Mesh(g, material);
+            mesh.customDepthMaterial = depth;
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            mesh.name = "building-chunk";
+            group.add(mesh);
+            // The cell's mesh keeps its triangles in input order, so a face index is a place in `pick`.
+            return { mesh, owner: (face: number) => owner[pick[face]!] ?? -1 };
+          },
         });
-        const built = buildChunk(part, [0, 0, 0], pool);
-        const g = chunkGeometry(built.opaque);
-        g.computeVertexNormals();
-        g.computeBoundingSphere();
-        const mesh = new THREE.Mesh(g, material);
-        mesh.customDepthMaterial = depth;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.name = "building-chunk";
-        group.add(mesh);
-        // The cell's mesh keeps its triangles in input order, so a face index is a place in `pick`.
-        pickables.push({ mesh, owner: (face) => owner[pick[face]!] ?? -1 });
       }
     }
     // One mesh per tile pattern drawn, in metres beside the scaled group: draw calls follow the patterns, not the houses.
@@ -581,7 +597,7 @@ export const building = defineRecipe({
       root.add(drawn.object);
       pickables.push(...drawn.pickables);
     }
-    return { object: root, pickables, features, solids };
+    return { object: root, pickables, features, solids, deferred: deferredCells(waiting) };
   },
 });
 
@@ -712,4 +728,25 @@ function pickedParts(built: HouseBuilt): PickedPart[] {
       estimated: partEstimated(d.how),
     }),
   );
+}
+
+/**
+ * The cell meshes a building layer has left to build. `step` builds the nearest cells to `focus` (metres, x and
+ * z of the scene) until `budgetMs` is spent, at least one, and returns what it built for picking.
+ */
+function deferredCells(
+  waiting: { at: [number, number]; build: () => Built["pickables"][number] }[],
+): Deferred {
+  return {
+    remaining: () => waiting.length,
+    step(budgetMs, focus) {
+      const done: Built["pickables"] = [];
+      const from = performance.now();
+      const d = (c: { at: [number, number] }) => Math.hypot(c.at[0] - focus[0], c.at[1] - focus[1]);
+      waiting.sort((a, b) => d(b) - d(a));
+      while (waiting.length && (!done.length || performance.now() - from < budgetMs))
+        done.push(waiting.pop()!.build());
+      return done;
+    },
+  };
 }
