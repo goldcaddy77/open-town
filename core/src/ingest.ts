@@ -29,6 +29,7 @@ import {
 import { sourceFieldsOf } from "./packs";
 import { ADDRESS_KEY } from "./privacy/normalize";
 import { loadRedactor, type Redactor } from "./privacy/redactions";
+import { lastThingClaims } from "./publish/corrections";
 
 export interface IngestContext {
   sql: Sql;
@@ -467,7 +468,7 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
   await sql`CREATE TEMP TABLE stage_manifest (entity_id uuid, key text, v jsonb, vh text, m text, c text, d date,
     n text, src uuid, ns text, absent boolean, ext text) ON COMMIT DROP`;
   const unmatched: string[] = [];
-  for (const c of manifest.claims) {
+  for (const c of lastThingClaims(manifest.claims)) {
     if (!c.absent && job.redactor.claimBlocked(c.key, c.value ?? null)) continue;
     const absent = c.absent === true;
     // Sent as text and cast: `sql.json(null)` binds an SQL null, and a jsonb parameter would encode the text twice.

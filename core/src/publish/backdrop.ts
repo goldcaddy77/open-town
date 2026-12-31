@@ -762,8 +762,8 @@ export async function backdropInput(
   ];
   const near = async (kindList: string[], m: number) =>
     kindList.length
-      ? await sql<{ id: string; geom: string; source_key: string | null }[]>`
-          SELECT e.id::text AS id, rg.source_key, ST_AsGeoJSON(rg.geom) AS geom
+      ? await sql<{ id: string; geom: string; source_key: string | null; suppressed_by: string | null }[]>`
+          SELECT e.id::text AS id, e.suppressed_by::text AS suppressed_by, rg.source_key, ST_AsGeoJSON(rg.geom) AS geom
           FROM resolved_geometry rg
           JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(kindList)}
           JOIN coverage_areas ca ON ca.id = ${areaId}
@@ -776,9 +776,12 @@ export async function backdropInput(
   const woodKinds = [...new Set(layers.filter((l) => l.key === WOOD_LAYER).map((l) => l.entity_kind))];
   const woods = await near(woodKinds, BACKDROP_REACH_M);
   const everyone = [...buildings, ...trees, ...roads, ...woods].map((r) => r.id);
+  const buildingIds = new Set(buildings.map((r) => r.id));
   const values = new Map<string, Record<string, unknown>>();
   const restricted = new Set<string>();
   const gone = new Set<string>();
+  /** Things a pack says are not there; the survivor of a record joined to one of them is gone too. */
+  const spokenGone = new Set<string>();
   for (let i = 0; i < everyone.length; i += 5000) {
     const part = everyone.slice(i, i + 5000);
     for (const v of await sql<{ id: string; key: string; value: unknown; source_key: string | null }[]>`
@@ -790,6 +793,8 @@ export async function backdropInput(
           "structure.kind",
           "building.standing",
           "tree.standing",
+          "thing.present",
+          "thing.offset_m",
           "tree.height_m",
           "tree.crown_spread_m",
           "tree.habit",
@@ -799,7 +804,19 @@ export async function backdropInput(
         ],
       )}`) {
       // A demolished thing stays gone whatever source said so; any other value from a source that may not be redistributed is not read.
-      if ((v.key === "building.standing" || v.key === "tree.standing") && v.value === false) gone.add(v.id);
+      // A building is marked gone by its own key only: `thing.present` is never read for one.
+      if (
+        (v.key === "building.standing" ||
+          v.key === "tree.standing" ||
+          (v.key === "thing.present" && !buildingIds.has(v.id))) &&
+        v.value === false
+      ) {
+        // A word from a source that may not be redistributed is not heard: the release itself ignores it.
+        if (v.key !== "thing.present" || !(v.source_key && forbidden.has(v.source_key))) {
+          gone.add(v.id);
+          if (v.key === "thing.present") spokenGone.add(v.id);
+        }
+      }
       if (v.source_key && forbidden.has(v.source_key)) continue;
       const m = values.get(v.id) ?? {};
       m[v.key] = v.value;
@@ -809,6 +826,8 @@ export async function backdropInput(
       SELECT entity_id::text AS id FROM entity_restrictions WHERE active AND entity_id IN ${sql(part)}`)
       restricted.add(r.id);
   }
+  // Removing a tree joined from two records removes both: the survivor goes with the record a pack took out.
+  for (const r of trees) if (r.suppressed_by && spokenGone.has(r.id)) gone.add(r.suppressed_by);
   // A pack may name only the species and map it to a habit in a town setting, as the page does.
   const table = ((await townSettings(sql, townId))["tree.habit_table"] ?? {}) as Record<string, unknown>;
   const habitTable = Object.entries(table).map(([k, v]) => [speciesKey(k), v] as const);
@@ -846,6 +865,8 @@ export async function backdropInput(
     });
   }
   for (const r of trees.filter(allowed)) {
+    // A record joined to another is not drawn, unless a pack placed it by hand, as the release itself decides.
+    if (r.suppressed_by && values.get(r.id)?.["thing.offset_m"] === undefined) continue;
     const g = JSON.parse(r.geom) as Geo;
     if (g.type !== "Point") continue;
     const [lon, lat] = g.coordinates as number[];

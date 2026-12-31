@@ -55,6 +55,11 @@ export function isBarrierKind(v: unknown): v is BarrierKind {
   return typeof v === "string" && (BARRIER_KINDS as readonly string[]).includes(v);
 }
 
+/** Whether the finish is one the run can be drawn in: a word from the table or a #rrggbb colour. */
+export function isFinish(v: unknown): boolean {
+  return typeof v === "string" && (Object.hasOwn(FINISHES, v) || /^#[0-9a-fA-F]{6}$/.test(v));
+}
+
 /** A finish word from the table, or a #rrggbb colour; anything else keeps the kind's own colour. */
 export function finishColor(finish: unknown, kind: BarrierKind): string {
   if (typeof finish === "string") {

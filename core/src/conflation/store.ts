@@ -558,6 +558,12 @@ export async function markOverlaps(sql: Sql, townId: string, entityKind: string)
       WHERE x.entity_id = e.id
       ORDER BY tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) p ON true
     WHERE e.town_id = ${townId} AND e.kind = ${entityKind} AND e.valid_to_window IS NULL
+      -- A tree a pack placed by hand is left alone: duplicate joining never undoes a spoken place.
+      AND NOT EXISTS (SELECT 1 FROM claims o
+        JOIN pack_versions ov ON ov.id = o.pack_version_id AND ov.status <> 'revoked'
+        JOIN town_packs otp ON otp.town_id = e.town_id AND otp.pack_id = ov.pack_id AND otp.enabled
+          AND ${claimCounts(sql, "o", "otp")}
+        WHERE o.entity_id = e.id AND o.key = 'thing.offset_m' AND NOT o.asserted_absent)
     ORDER BY e.id`;
   const marks = suppressPointOverlaps(rows);
   const ids = marks.map((m) => m.entity_id);

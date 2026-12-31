@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
@@ -62,7 +62,17 @@
     { "key": "road.sidewalk_right_m", "type": "number", "unit": "m", "label": "Right sidewalk" },
     { "key": "road.bridge", "type": "boolean", "label": "Bridge" },
     { "key": "road.layer", "type": "integer", "label": "Layer (above ground is over)" },
-    { "key": "road.crown_m", "type": "number", "unit": "m", "label": "Crown" }
+    { "key": "road.crown_m", "type": "number", "unit": "m", "label": "Crown" },
+    { "key": "thing.present", "type": "boolean", "label": "Is there", "public": false, "description": "False: the thing is not drawn, casts no shadow, is not in the background and nothing hangs from it. True undoes an earlier false." },
+    { "key": "thing.offset_m", "type": "json", "label": "Moved by", "public": false, "description": "[east, north] in metres from where the town has the thing." },
+    { "key": "thing.bearing_deg", "type": "number", "unit": "deg", "label": "Turned to", "public": false, "description": "The way a thing faces; for a fence line, the way its run heads." },
+    { "key": "thing.height_m", "type": "number", "unit": "m", "label": "Height", "public": false },
+    { "key": "thing.width_m", "type": "number", "unit": "m", "label": "Width", "public": false, "description": "A tree's crown spread." },
+    { "key": "thing.kind", "type": "string", "label": "Kind", "public": false },
+    { "key": "thing.species", "type": "string", "label": "Species", "public": false },
+    { "key": "thing.color", "type": "string", "label": "Colour", "public": false },
+    { "key": "thing.material", "type": "string", "label": "Material", "public": false },
+    { "key": "thing.added", "type": "json", "label": "Put in", "public": false, "description": "On an entity of kind `thing`: {kind: tree|bush|hydrant|mailbox|sign, at: [lon, lat]} or {kind: fence, line: [[lon, lat], ...]}." }
   ],
   "settings": {
     "publish.chunk_size_m": 200,

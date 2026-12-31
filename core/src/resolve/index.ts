@@ -1079,8 +1079,16 @@ async function placeOnRoads(
         JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(thingKinds)}
         WHERE rg.role = 'point' ORDER BY e.stable_key`
     : [];
+  // A thing a pack placed by hand (`thing.offset_m`) or took out (`thing.present` false) is left to that word:
+  // the pavement never moves it again or leaves it out.
+  const spoken = (id: string) => {
+    const m = base.get(id);
+    const said = (k: string) => (m?.get(k)?.asserted_absent ? undefined : m?.get(k));
+    return said("thing.offset_m") !== undefined || said("thing.present")?.value === false;
+  };
   const things = thingRows
     .filter((r) => base.get(r.id)?.get("tree.standing")?.value !== false)
+    .filter((r) => !spoken(r.id))
     .map((r) => {
       const c = (JSON.parse(r.geom) as { coordinates: number[] }).coordinates;
       return {
