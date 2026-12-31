@@ -318,8 +318,8 @@ async function openTown(slug: string) {
   const dialog = $("credits") as HTMLDialogElement;
   $("credits-open").addEventListener("click", () => dialog.showModal());
   $("cover").hidden = true;
-  // A proof render waits for the town past the area, so its picture shows it; a visitor's page does not.
-  if (det) await viewer.backdrop;
+  // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
+  if (det || params.get("perfstable") === "1") await viewer.backdrop;
   window.__opentown = {
     ...window.__opentown,
     ready: true,
