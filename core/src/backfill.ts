@@ -15,6 +15,8 @@ import { connect, type Sql } from "./db";
 import {
   allocateSeq,
   canonicalGeomHash,
+  type FactStamp,
+  foldedStamp,
   type GeoJsonGeometry,
   type IntervalPlan,
   type LegacyRow,
@@ -90,7 +92,7 @@ export const linkIdentity = (r: { from: string; to: string; rel: string; method:
 
 class DryRun extends Error {}
 
-interface Group {
+export interface Group {
   town_id: string;
   pack_id: string;
   pack: string;
@@ -247,7 +249,7 @@ const replacedEstimates = (tx: Sql) => tx`
   WHERE c.asserted_seq IS NULL AND n.id <> c.id AND n.value <> 'null'::jsonb`;
 
 /** Every (town, pack) that still holds rows from before intervals, with the versions that held them, oldest first. */
-async function legacyGroups(sql: Sql): Promise<Group[]> {
+export async function legacyGroups(sql: Sql): Promise<Group[]> {
   const rows = await sql<
     { town_id: string; pack_id: string; pack: string; id: string; version: string; kind: string; at: Date }[]
   >`
@@ -519,6 +521,23 @@ type Write = {
 };
 
 type SeqOf = (versionId: string) => string;
+
+/** For each row the plan keeps: the date, source and note of its whole run, so folding a repeat loses none. */
+function stampsOf(
+  plan: ReturnType<typeof planWithPost>["plan"],
+  rows: ReadonlyMap<string, FactStamp>,
+): Map<string, FactStamp> {
+  const runs = new Map<string, FactStamp[]>();
+  for (const k of plan.keep) {
+    const own = rows.get(k.id);
+    if (own) runs.set(k.id, [own]);
+  }
+  for (const d of plan.drop) {
+    const m = rows.get(d.id);
+    if (m) runs.get(d.keeper)?.push(m);
+  }
+  return new Map([...runs].map(([id, list]) => [id, foldedStamp(list)] as const));
+}
 const BATCH = 5000;
 
 /** Applies a plan to one table: opens the kept rows, closes the ended runs, repoints references, deletes duplicates. */
@@ -579,9 +598,13 @@ async function backfillClaims(
       ns: string;
       ext: string;
       absent: boolean;
+      as_of: string | null;
+      note: string | null;
+      source_id: string | null;
     }[]
   >`
     SELECT c.id, c.pack_version_id AS version, c.entity_id AS entity, c.key, c.method, c.confidence,
+      c.as_of::text AS as_of, c.note, c.source_id,
       opentown_value_hash(c.value) AS hash, c.asserted_absent AS absent,
       CASE WHEN ${seeder}::boolean THEN 'resolve' ELSE COALESCE(s.key, 'pack:' || ${g.pack}) END AS ns,
       CASE WHEN ${seeder}::boolean THEN 'resolve/' || e.stable_key
@@ -617,6 +640,9 @@ async function backfillClaims(
       hash: string;
       ns: string;
       absent: boolean;
+      as_of: string | null;
+      note: string | null;
+      source_id: string | null;
       seq: string | null;
       reason: string | null;
       pv: string | null;
@@ -624,6 +650,7 @@ async function backfillClaims(
   >`
     SELECT c.id, c.pack_version_id AS version, c.entity_id AS entity, c.key, c.method, c.confidence,
       c.value_hash AS hash, c.asserted_absent AS absent, c.source_namespace AS ns,
+      c.as_of::text AS as_of, c.note, c.source_id,
       r.retracted_seq::text AS seq, r.reason, r.pack_version_id AS pv
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${g.town_id}
@@ -639,11 +666,18 @@ async function backfillClaims(
     ret: r.seq ? { seq: r.seq, reason: r.reason!, pv: r.pv } : null,
   }));
   const plan = planWithPost(legacy, post, order);
+  const stamps = stampsOf(
+    plan.plan,
+    new Map<string, FactStamp>([...by, ...postRows.map((r) => [r.id, r] as const)]),
+  );
   await applyPlan(plan, seqOf, counts, {
     open: async (ids, seqs) => {
-      await sql`UPDATE claims c SET source_namespace = t.ns, external_id = t.ext, value_hash = t.vh, asserted_seq = t.seq::bigint
+      const st = (i: string) => stamps.get(i)!;
+      await sql`UPDATE claims c SET source_namespace = t.ns, external_id = t.ext, value_hash = t.vh, asserted_seq = t.seq::bigint,
+          as_of = t.d::date, note = t.n, source_id = t.s::uuid
         FROM unnest(${ids}::uuid[], ${ids.map((i) => by.get(i)!.ns)}::text[], ${ids.map((i) => by.get(i)!.ext)}::text[],
-          ${ids.map((i) => by.get(i)!.hash)}::text[], ${seqs}::text[]) AS t(id, ns, ext, vh, seq)
+          ${ids.map((i) => by.get(i)!.hash)}::text[], ${seqs}::text[], ${ids.map((i) => st(i).as_of)}::text[],
+          ${ids.map((i) => st(i).note)}::text[], ${ids.map((i) => st(i).source_id)}::text[]) AS t(id, ns, ext, vh, seq, d, n, s)
         WHERE c.id = t.id`;
     },
     close: async (ids, seqs, versions, reasons) => {
@@ -688,9 +722,12 @@ async function backfillGeometry(
       json: string;
       ns: string;
       ext: string;
+      as_of: string | null;
+      source_id: string | null;
     }[]
   >`
     SELECT x.id, x.pack_version_id AS version, x.entity_id AS entity, x.role, x.method, x.confidence,
+      x.as_of::text AS as_of, x.source_id,
       ST_AsGeoJSON(x.geom, 15) AS json,
       COALESCE(s.key, 'pack:' || ${g.pack}) AS ns,
       CASE WHEN l.key IS NOT NULL THEN l.key || '/' || e.stable_key END AS ext
@@ -723,13 +760,15 @@ async function backfillGeometry(
       confidence: string;
       hash: string;
       ns: string;
+      as_of: string | null;
+      source_id: string | null;
       seq: string | null;
       reason: string | null;
       pv: string | null;
     }[]
   >`
     SELECT x.id, x.pack_version_id AS version, x.entity_id AS entity, x.role, x.method, x.confidence,
-      x.canonical_geom_hash AS hash, x.source_namespace AS ns,
+      x.canonical_geom_hash AS hash, x.source_namespace AS ns, x.as_of::text AS as_of, x.source_id,
       r.retracted_seq::text AS seq, r.reason, r.pack_version_id AS pv
     FROM geometry_claims x
     JOIN entities e ON e.id = x.entity_id AND e.town_id = ${g.town_id}
@@ -745,11 +784,22 @@ async function backfillGeometry(
     ret: r.seq ? { seq: r.seq, reason: r.reason!, pv: r.pv } : null,
   }));
   const plan = planWithPost(legacy, post, order);
+  const stamps = stampsOf(
+    plan.plan,
+    new Map(
+      [...[...by.values()], ...postRows].map(
+        (r) => [r.id, { as_of: r.as_of, source_id: r.source_id, note: null }] as const,
+      ),
+    ),
+  );
   await applyPlan(plan, seqOf, counts, {
     open: async (ids, seqs) => {
-      await sql`UPDATE geometry_claims x SET source_namespace = t.ns, external_id = t.ext, canonical_geom_hash = t.h, asserted_seq = t.seq::bigint
+      const st = (i: string) => stamps.get(i)!;
+      await sql`UPDATE geometry_claims x SET source_namespace = t.ns, external_id = t.ext, canonical_geom_hash = t.h, asserted_seq = t.seq::bigint,
+          as_of = t.d::date, source_id = t.s::uuid
         FROM unnest(${ids}::uuid[], ${ids.map((i) => by.get(i)!.ns)}::text[], ${ids.map((i) => by.get(i)!.ext)}::text[],
-          ${ids.map((i) => by.get(i)!.hash)}::text[], ${seqs}::text[]) AS t(id, ns, ext, h, seq)
+          ${ids.map((i) => by.get(i)!.hash)}::text[], ${seqs}::text[], ${ids.map((i) => st(i).as_of)}::text[],
+          ${ids.map((i) => st(i).source_id)}::text[]) AS t(id, ns, ext, h, seq, d, s)
         WHERE x.id = t.id`;
     },
     close: async (ids, seqs, versions, reasons) => {
@@ -768,9 +818,18 @@ async function backfillGeometry(
 
 async function backfillLinks(sql: Sql, g: Group, order: string[], seqOf: SeqOf, counts: TableCounts) {
   const rows = await sql<
-    { id: string; version: string; from: string; to: string; rel: string; method: string }[]
+    {
+      id: string;
+      version: string;
+      from: string;
+      to: string;
+      rel: string;
+      method: string;
+      as_of: string | null;
+    }[]
   >`
-    SELECT l.id, l.pack_version_id AS version, l.from_entity_id AS from, l.to_entity_id AS to, l.rel, l.method
+    SELECT l.id, l.pack_version_id AS version, l.from_entity_id AS from, l.to_entity_id AS to, l.rel, l.method,
+      l.as_of::text AS as_of
     FROM entity_links l
     JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${g.town_id}
     JOIN pack_versions v ON v.id = l.pack_version_id AND v.pack_id = ${g.pack_id}::uuid AND v.status <> 'revoked'
@@ -785,13 +844,14 @@ async function backfillLinks(sql: Sql, g: Group, order: string[], seqOf: SeqOf, 
       to: string;
       rel: string;
       method: string;
+      as_of: string | null;
       seq: string | null;
       reason: string | null;
       pv: string | null;
     }[]
   >`
     SELECT l.id, l.pack_version_id AS version, l.from_entity_id AS from, l.to_entity_id AS to, l.rel, l.method,
-      r.retracted_seq::text AS seq, r.reason, r.pack_version_id AS pv
+      l.as_of::text AS as_of, r.retracted_seq::text AS seq, r.reason, r.pack_version_id AS pv
     FROM entity_links l
     JOIN entities e ON e.id = l.from_entity_id AND e.town_id = ${g.town_id}
     JOIN pack_versions v ON v.id = l.pack_version_id AND v.pack_id = ${g.pack_id}::uuid AND v.status <> 'revoked'
@@ -806,10 +866,17 @@ async function backfillLinks(sql: Sql, g: Group, order: string[], seqOf: SeqOf, 
     ret: r.seq ? { seq: r.seq, reason: r.reason!, pv: r.pv } : null,
   }));
   const plan = planWithPost(legacy, post, order);
+  const stamps = stampsOf(
+    plan.plan,
+    new Map(
+      [...rows, ...postRows].map((r) => [r.id, { as_of: r.as_of, source_id: null, note: null }] as const),
+    ),
+  );
   await applyPlan(plan, seqOf, counts, {
     open: async (ids, seqs) => {
-      await sql`UPDATE entity_links l SET asserted_seq = t.seq::bigint
-        FROM unnest(${ids}::uuid[], ${seqs}::text[]) AS t(id, seq) WHERE l.id = t.id`;
+      await sql`UPDATE entity_links l SET asserted_seq = t.seq::bigint, as_of = t.d::date
+        FROM unnest(${ids}::uuid[], ${seqs}::text[], ${ids.map((i) => stamps.get(i)!.as_of)}::text[]) AS t(id, seq, d)
+        WHERE l.id = t.id`;
     },
     close: async (ids, seqs, versions, reasons) => {
       await sql`INSERT INTO entity_link_retractions (entity_link_id, retracted_seq, reason, pack_version_id)

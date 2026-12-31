@@ -90,6 +90,9 @@ test("the currency check flags outlines recorded before the building was built",
 test("publish writes a valid release of the area only, with provenance on every value", async () => {
   const r = await publishTown(db.sql, TOWN, localStore(out));
   expect(r.seq).toBe(1);
+  // The release is its own beat in the town's history.
+  const beat = await db.sql`SELECT kind, title FROM world_events WHERE release_id = ${r.releaseId}`;
+  expect([...beat]).toEqual([{ kind: "era_upgrade", title: "release 1" }]);
   const live = read("data/testville/live.json");
   const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
   expect(m.areas[0]!.slug).toBe("main");
@@ -523,13 +526,15 @@ test("a second sync after a one-house change writes only that house's estimate r
   await resolveTown(db.sql, TOWN);
   const added = (await estimateRows()).filter((r) => !known.has(r.id));
   expect(added.every((r) => r.stable_key === "TV-100")).toBe(true);
-  // The one house's open roof.form interval closes by retraction; no other house's row is closed.
+  // The replaced guesses of the one house are gone, not kept as closed history; no estimate row is left closed.
   const closed = await db.sql<{ stable_key: string }[]>`
     SELECT e.stable_key FROM claim_retractions r JOIN claims c ON c.id = r.claim_id
     JOIN entities e ON e.id = c.entity_id JOIN pack_versions v ON v.id = c.pack_version_id
     JOIN packs p ON p.id = v.pack_id WHERE p.name = 'core-estimates'`;
-  expect(closed.length).toBeGreaterThan(0);
-  expect(closed.every((r) => r.stable_key === "TV-100")).toBe(true);
+  expect(closed.length).toBe(0);
+  const nowIds = new Set((await estimateRows()).map((r) => r.id));
+  const replaced = [...known].filter((id) => !nowIds.has(id));
+  expect(replaced.length).toBeGreaterThan(0);
   await revokePackVersion(db.sql, "zz-one", "1.0.0", "test");
   await resolveTown(db.sql, TOWN);
 });

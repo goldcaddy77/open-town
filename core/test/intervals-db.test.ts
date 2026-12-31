@@ -9,6 +9,7 @@ import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { BACKFILL_TABLES, backfillIntervals, runBackfill } from "../src/backfill";
 import { allocateSeq, downstreamClaims } from "../src/db/intervals";
 import { resolveTown } from "../src/resolve";
+import { restoreDates } from "../src/restore-dates";
 import { revokePackVersion, syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -751,10 +752,13 @@ test("after the backfill an unchanged sync writes no estimate rows, and a change
   const after = await estimateRows();
   const added = after.filter((r) => !known.has(r.id));
   expect(added.every((r) => r.stable_key === "TV-100" && r.seq !== null)).toBe(true);
-  // What was closed was an open interval of the changed house, and nothing was left as a bare null row.
-  const closedNow = after.filter((r) => known.has(r.id) && r.closed);
-  expect(closedNow.length).toBeGreaterThan(0);
-  for (const r of closedNow) expect(r.stable_key).toBe("TV-100");
+  // What was replaced was an open interval of the changed house: a replaced guess is not kept as history,
+  // so it is gone with its closing, and nothing was left as a bare null row.
+  const nowIds = new Set(after.map((r) => r.id));
+  const replaced = written.filter((r) => !nowIds.has(r.id));
+  expect(replaced.length).toBeGreaterThan(0);
+  for (const r of replaced) expect(r.stable_key).toBe("TV-100");
+  expect(after.some((r) => known.has(r.id) && r.closed)).toBe(false);
   expect(after.some((r) => r.value === null && r.seq === null)).toBe(false);
   // A repeat backfill finds nothing to fold, and a second unchanged resolve writes nothing.
   const settled = await rowCounts(db);
@@ -851,4 +855,169 @@ test("--vacuum-full leaves no table the backfill touched with empty space, and t
   for (const t of tables) settled.set(t, await size(`"${t}"`));
   await sql.unsafe(`VACUUM FULL ${tables.map((t) => `"${t}"`).join(", ")}`);
   for (const t of tables) expect([t, await size(`"${t}"`)]).toEqual([t, settled.get(t)!]);
+});
+
+// Three versions of one pack each repeat the same claim with a later date; only the middle one has a note and
+// each has its own source row of one key. `layerDate` is the date the manifest's layer states, if any.
+const DATES = ["2020-01-01", "2021-02-02", "2022-03-03"];
+const CLAIM_IDS = [
+  "00000000-0000-4000-8000-0000000000a1",
+  "00000000-0000-4000-8000-0000000000a2",
+  "00000000-0000-4000-8000-0000000000a3",
+];
+const SOURCE_IDS = [
+  "00000000-0000-4000-8000-0000000000b1",
+  "00000000-0000-4000-8000-0000000000b2",
+  "00000000-0000-4000-8000-0000000000b3",
+];
+async function seedRepeats(sql: TestDb["sql"], layerDate?: string) {
+  await sql`INSERT INTO licenses (id, name, redistribution) VALUES ('l', 'L', 'allowed')`;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES ('zz-rd', 'rd', 'RD', 'R', 'ZZ', 32760, 'none')`;
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES ('rd-layer', 'layer', 'RD') RETURNING id`;
+  const manifest = { layers: [{ key: "things", ...(layerDate ? { geometry_as_of: layerDate } : {}) }] };
+  const ver: string[] = [];
+  for (const [i, v] of ["1.0.0", "1.0.1", "1.0.2"].entries()) {
+    const [r] =
+      await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status, installed_at)
+      VALUES (${p!.id}, ${v}, ${sql.json(manifest)}, ${`m${i}`}, ${`c${i}`}, ${i === 2 ? "active" : "installed"}, ${new Date(Date.UTC(2026, 0, i + 1))}) RETURNING id`;
+    ver.push(r!.id);
+    await sql`INSERT INTO ingest_runs (town_id, pack_version_id, started_at, finished_at) VALUES ('zz-rd', ${r!.id}, ${new Date(Date.UTC(2026, 0, i + 1))}, ${new Date(Date.UTC(2026, 0, i + 1))})`;
+  }
+  await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES ('zz-rd', ${p!.id}, ${ver[2]!}, 10)`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id) VALUES ('name', 'string', 'Name', ${p!.id})`;
+  const [e] =
+    await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id) VALUES ('zz-rd', 'thing', 'e1', ${ver[0]!}) RETURNING id`;
+  const sources: string[] = [];
+  for (const v of [0, 1, 2]) {
+    const [src] =
+      await sql`INSERT INTO sources (id, pack_version_id, key, title, publisher, connector, license_id, attribution, field_allowlist)
+      VALUES (${SOURCE_IDS[v]!}, ${ver[v]!}, 'src', 'S', 'P', 'geojson-file', 'l', 'A', '{}') RETURNING id`;
+    sources.push(src!.id);
+    await sql`INSERT INTO layers (pack_version_id, key, title, entity_kind, geometry_type, source_id, mapping)
+      VALUES (${ver[v]!}, 'things', 'Things', 'thing', 'Point', ${src!.id}, '{}')`;
+    await sql`INSERT INTO claims (id, entity_id, key, value, pack_version_id, source_id, method, confidence, as_of, note)
+      VALUES (${CLAIM_IDS[v]!}, ${e!.id}, 'name', '"Oak"', ${ver[v]!}, ${src!.id}, 'recorded', 'high',
+        ${DATES[v]!}, ${v === 1 ? "checked on site" : null})`;
+  }
+  return { source: SOURCE_IDS[2]! };
+}
+const standing = async (sql: TestDb["sql"]) =>
+  (await sql`SELECT id, as_of::text AS as_of, note, source_id FROM claims`)[0]!;
+const guardIsOn = async (sql: TestDb["sql"]) => {
+  const rows = await sql`SELECT tgenabled FROM pg_trigger WHERE tgname = 'claims_append_only'`;
+  expect(rows.map((r) => r.tgenabled)).toEqual(["O"]);
+  await expect(sql`UPDATE claims SET note = 'x'`).rejects.toThrow(/append-only/);
+};
+
+test("backfill-intervals folding repeats keeps the newest date and never drops a source or a note", async () => {
+  const db = await fresh("iv_fold_dates");
+  const { source } = await seedRepeats(db.sql);
+  await backfillIntervals(db.sql);
+  const row = await standing(db.sql);
+  expect(row.id).toBe(CLAIM_IDS[0]!);
+  expect(row.as_of).toBe(DATES[2]!);
+  expect(row.note).toBe("checked on site");
+  expect(row.source_id).toBe(source);
+});
+
+test("restore-dates puts back the folded dates, source and note, leaves edit days blank, and the guard is back on", async () => {
+  const backup = await fresh("rd_backup");
+  const live = await fresh("rd_live");
+  const { source } = await seedRepeats(backup.sql, "2019-09-09");
+  await seedRepeats(live.sql, "2019-09-09");
+  // The live copy was folded the old way: the earliest row alone, with its own date and nothing else.
+  await backfillIntervals(live.sql);
+  await live.sql`ALTER TABLE claims DISABLE TRIGGER claims_append_only`;
+  await live.sql`UPDATE claims SET as_of = ${DATES[0]!}, note = NULL, source_id = ${SOURCE_IDS[0]!}`;
+  await live.sql`ALTER TABLE claims ENABLE TRIGGER claims_append_only`;
+
+  // A dry run reports and writes nothing.
+  const dry = await restoreDates(live.sql, backup.sql, { dryRun: true });
+  expect(dry).toMatchObject({ runs: 1, restored: 1, editDayOnly: 0, dryRun: true });
+  expect((await standing(live.sql)).as_of).toBe(DATES[0]!);
+  await guardIsOn(live.sql);
+
+  const r = await restoreDates(live.sql, backup.sql);
+  expect(r).toMatchObject({ runs: 1, restored: 1, editDayOnly: 0 });
+  expect(await standing(live.sql)).toMatchObject({
+    as_of: DATES[2]!,
+    note: "checked on site",
+    source_id: source,
+  });
+  await guardIsOn(live.sql);
+  // A second run has nothing left to do.
+  expect(await restoreDates(live.sql, backup.sql)).toMatchObject({ runs: 1, restored: 0 });
+  await guardIsOn(live.sql);
+});
+
+test("restore-dates leaves a date that is only the source's edit day blank, and counts it", async () => {
+  const backup = await fresh("rd_edit_backup");
+  const live = await fresh("rd_edit_live");
+  await seedRepeats(backup.sql); // the layer states no date of its own: every as_of is an edit day
+  await seedRepeats(live.sql);
+  await backfillIntervals(live.sql);
+  await live.sql`ALTER TABLE claims DISABLE TRIGGER claims_append_only`;
+  await live.sql`UPDATE claims SET as_of = NULL, note = NULL`;
+  await live.sql`ALTER TABLE claims ENABLE TRIGGER claims_append_only`;
+  const r = await restoreDates(live.sql, backup.sql);
+  expect(r).toMatchObject({ runs: 1, restored: 1, editDayOnly: 3 });
+  expect(await standing(live.sql)).toMatchObject({ as_of: null, note: "checked on site" });
+  await guardIsOn(live.sql);
+});
+
+test("restore-dates puts the guard back and keeps every row when a run fails after writing", async () => {
+  const backup = await fresh("rd_fail_backup");
+  const live = await fresh("rd_fail_live");
+  await seedRepeats(backup.sql, "2019-09-09");
+  await seedRepeats(live.sql, "2019-09-09");
+  await backfillIntervals(live.sql);
+  await live.sql`ALTER TABLE claims DISABLE TRIGGER claims_append_only`;
+  await live.sql`UPDATE claims SET as_of = ${DATES[0]!}, note = NULL`;
+  await live.sql`ALTER TABLE claims ENABLE TRIGGER claims_append_only`;
+  const failing = restoreDates(live.sql, backup.sql, {
+    log: () => {
+      throw new Error("stopped after writing");
+    },
+  });
+  await expect(failing).rejects.toThrow(/stopped after writing/);
+  // The write was rolled back with the transaction, and the guard is on.
+  expect((await standing(live.sql)).as_of).toBe(DATES[0]!);
+  await guardIsOn(live.sql);
+});
+
+// Derived claims copy their source and date from the claim they came from; their own pack has no layers, so the
+// layer to ask whether that date is only an edit day is the one of the source's own pack version.
+const DERIVED_IDS = ["00000000-0000-4000-8000-0000000000d1", "00000000-0000-4000-8000-0000000000d2"];
+async function seedDerived(sql: TestDb["sql"], datesFrom: string[], first: boolean) {
+  const [p] =
+    await sql`INSERT INTO packs (name, kind, title) VALUES ('core-derived', 'core', 'core-derived') RETURNING id`;
+  const [e] = await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
+      SELECT 'zz-rd', 'building', 'b1', id FROM pack_versions LIMIT 1 RETURNING id`;
+  for (const [i, d] of datesFrom.entries()) {
+    const [v] =
+      await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status, installed_at)
+      VALUES (${p!.id}, ${`2.0.${i}`}, '{}'::jsonb, ${`dm${i}`}, ${`dc${i}`}, ${i === datesFrom.length - 1 ? "active" : "installed"}, ${new Date(Date.UTC(2026, 1, i + 1))}) RETURNING id`;
+    await sql`INSERT INTO ingest_runs (town_id, pack_version_id, started_at, finished_at) VALUES ('zz-rd', ${v!.id}, now(), now())`;
+    if (i === 0)
+      await sql`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence) VALUES ('zz-rd', ${p!.id}, ${v!.id}, 5)`;
+    if (first && i > 0) continue;
+    await sql`INSERT INTO claims (id, entity_id, key, value, pack_version_id, source_id, method, confidence, as_of)
+      VALUES (${DERIVED_IDS[first ? 0 : i]!}, ${e!.id}, 'name', '"Oak"', ${v!.id}, ${SOURCE_IDS[0]!}, 'derived', 'high', ${first ? null : d})`;
+  }
+}
+
+test("restore-dates leaves a derived claim's edit-day date blank when its source layer states no date", async () => {
+  const backup = await fresh("rd_derived_backup");
+  const live = await fresh("rd_derived_live");
+  await seedRepeats(backup.sql);
+  await seedRepeats(live.sql);
+  await seedDerived(backup.sql, ["2021-01-01", "2022-02-02"], false);
+  await seedDerived(live.sql, ["2021-01-01", "2022-02-02"], true);
+  const r = await restoreDates(live.sql, backup.sql);
+  expect(r.editDayOnly).toBeGreaterThanOrEqual(2);
+  const [d] = await live.sql`SELECT as_of::text AS as_of FROM claims WHERE id = ${DERIVED_IDS[0]!}`;
+  expect(d!.as_of).toBeNull();
+  await guardIsOn(live.sql);
 });
