@@ -34,6 +34,7 @@ import { ringCentre, roadBearing, snapFront } from "../estimators/front";
 import type { AddressPoint, HomeRecord } from "../estimators/homes";
 import { isStreetThing, placeTown, type TownRoad } from "../estimators/road-place";
 import { loadRedactor } from "../privacy/redactions";
+import { readThingClaims } from "../publish/corrections";
 import { estimateRecipe, INPUTS_MARK, noteWithInputs, type OutlineInput } from "../trace";
 import { newestDate, storedTrueDate, storedTrueDateText } from "../true-date";
 import {
@@ -1128,6 +1129,13 @@ async function placeOnRoads(
     pins,
     byEntry,
   );
+  // What a pack said by hand about a thing, as publish reads it: the winning claim, and when that is from a source
+  // forbidden to publish, nothing. A claim it outranked is never heard in its place.
+  const forbidden = await forbiddenSources(sql, townId);
+  const said = (id: string, key: string) => {
+    const w = base.get(id)?.get(key);
+    return !w || w.asserted_absent || (w.source_id && forbidden.has(w.source_id)) ? undefined : w;
+  };
   const roadRows = await sql<{ id: string; role: string; geom: string }[]>`
     SELECT rg.entity_id AS id, rg.role, ST_AsGeoJSON(ST_LineMerge(ST_CollectionExtract(ST_Multi(rg.geom), 2))) AS geom
     FROM resolved_geometry rg
@@ -1161,29 +1169,58 @@ async function placeOnRoads(
   }
   const thingKinds = streetThingKinds(versions);
   const thingRows = thingKinds.length
-    ? await sql<{ id: string; role: string; geom: string }[]>`
-        SELECT rg.entity_id AS id, rg.role, ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
+    ? await sql<{ id: string; role: string; kind: string; hidden: boolean; geom: string }[]>`
+        SELECT rg.entity_id AS id, rg.role, e.kind, e.suppressed_by IS NOT NULL AS hidden,
+          ST_AsGeoJSON(ST_GeometryN(ST_Multi(rg.geom), 1)) AS geom
         FROM resolved_geometry rg
         JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind IN ${sql(thingKinds)}
         WHERE rg.role = 'point' ORDER BY e.stable_key`
     : [];
   // A thing a pack placed by hand (`thing.offset_m`) or took out (`thing.present` false) is left to that word:
   // the pavement never moves it again or leaves it out.
-  const spoken = (id: string) => {
-    const m = base.get(id);
-    const said = (k: string) => (m?.get(k)?.asserted_absent ? undefined : m?.get(k));
-    return said("thing.offset_m") !== undefined || said("thing.present")?.value === false;
+  const spoken = (id: string) =>
+    said(id, "thing.offset_m") !== undefined || said(id, "thing.present")?.value === false;
+  // Trees never end within 1 m of each other, also after a move off the road: those a town draws are kept apart.
+  const treeKinds = new Set(
+    versions
+      .flatMap((v) => v.manifest.layers ?? [])
+      .filter((l) => l.render?.recipe === "tree")
+      .map((l) => l.entity_kind),
+  );
+  const drawnTree = (r: { id: string; kind: string; hidden: boolean }) =>
+    treeKinds.has(r.kind) && !r.hidden && base.get(r.id)?.get("tree.standing")?.value !== false;
+  // The facts the town holds about a thing rank it, as the overlap rule of the ingest does.
+  const factsOf = (id: string) =>
+    [...(base.get(id)?.values() ?? [])].filter((w) => !w.asserted_absent && w.value !== null).length;
+  const atOf = (r: { geom: string }) => {
+    const c = (JSON.parse(r.geom) as { coordinates: number[] }).coordinates;
+    return { at: P.toLocal(c[0]!, c[1]!, 0).slice(0, 2) as Pt, lonlat: [c[0]!, c[1]!] as [number, number] };
   };
   const things = thingRows
     .filter((r) => base.get(r.id)?.get("tree.standing")?.value !== false)
     .filter((r) => !spoken(r.id))
+    .map((r) => ({
+      id: r.id,
+      ...atOf(r),
+      ...(drawnTree(r) ? { group: r.kind, facts: factsOf(r.id) } : {}),
+    }));
+  // Where publish draws a tree a pack placed by hand: the recorded spot plus its offset, also when the tree
+  // was joined to another record (a joined tree is drawn only where a pack placed it).
+  const fixed = thingRows
+    .filter(
+      (r) =>
+        treeKinds.has(r.kind) &&
+        spoken(r.id) &&
+        base.get(r.id)?.get("tree.standing")?.value !== false &&
+        said(r.id, "thing.present")?.value !== false,
+    )
     .map((r) => {
-      const c = (JSON.parse(r.geom) as { coordinates: number[] }).coordinates;
-      return {
-        id: r.id,
-        at: P.toLocal(c[0]!, c[1]!, 0).slice(0, 2) as Pt,
-        lonlat: [c[0]!, c[1]!] as [number, number],
-      };
+      const by = said(r.id, "thing.offset_m");
+      const [east, north] = (by
+        ? readThingClaims([{ key: "thing.offset_m", value: by.value }], r.id).claims.offset
+        : undefined) ?? [0, 0];
+      const [e, n] = atOf(r).at;
+      return { group: r.kind, at: [e + east, n + north] as Pt };
     });
   const out = placeTown({
     roads,
@@ -1191,6 +1228,7 @@ async function placeOnRoads(
     outlines: await ringsOf(kindsSetting("street.pavement_outline_kinds")),
     edges: await linesOfKinds(kindsSetting("street.pavement_edge_kinds")),
     things,
+    fixed,
   });
   const lonlat = (l: Pt[]) => l.map(([e, n]) => P.toLonLat(e, n, 0).slice(0, 2));
   await sql.begin(async (tx) => {
