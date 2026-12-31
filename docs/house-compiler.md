@@ -26,8 +26,16 @@ naming the node, on anything it cannot draw, and the compiler lets it.
 - Same inputs, same bytes: no clock, no random, millimetre rounding.
 - No bundled texture or model is used: a finish is a colour from the description, and (when the description names
   one) a pattern the page draws by code, from `engine/src/house/model-finishes.ts`.
-- Pascal's trees are drawn at its light detail (the full ones are about 10,000 triangles each, more than a near
-  house may have), and a far stand-in of two boxes takes over in the far tier.
+- A tree is Pascal's trunk and branches at its light detail, with a crown the compiler draws itself
+  (`engine/src/compiler/plants.ts`): about 44 overlapping balls of leaves (80 triangles each, so about 3,500) heaped
+  through an ellipsoid as wide as the plan's tree (0.56 of its height) that stands from a third of the way up to
+  the top. The balls give it a bumpy, leafy outline; no edge is longer than a tenth of the tree's height, so it has
+  no big gaps and no spikes. A far stand-in of two boxes takes over in the far tier.
+- A shrub of half a metre or more is a low round mound of the same leaves: a ring of seven balls round a taller
+  one, on the ground and about a third of its width high, about 500 triangles, so its edge is uneven and it reads
+  as a loose plant and not a box. A smaller one is a tuft of two crossed wedges. A hedge stays a clipped Pascal
+  hedge. Both take their shape from the plant's id, so the same plan is the same bytes; the leaf colours come from
+  the description.
 
 ## What a plan can say
 
@@ -89,7 +97,7 @@ A house with two pitched roofs can go over the far tier's 600 triangles. That li
 a finished model from a pack has only the near version, so it is not held to it.
 
 A plan that uses none of the newer values compiles to the same bytes as before they were added, but for a shrub under
-half a metre, now a low tuft, and the manifest beside the tier files, which lists every finish there is.
+half a metre, now a low tuft, a shrub of half a metre or more and a tree (their leaves are redrawn), and the manifest beside the tier files, which lists every finish there is.
 
 ## Seen, packed, drawn
 

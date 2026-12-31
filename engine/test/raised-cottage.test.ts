@@ -10,12 +10,17 @@ import { FINISHES } from "../src/compiler/mesh";
 import { compileModel } from "../src/compiler/model";
 import { NEAR_LIMIT, tierMesh } from "../src/compiler/pack";
 
+// Each test compiles a whole house (several seconds apiece), so the file runs well over 5 s.
 setDefaultTimeout(120_000);
 const load = (f: string) =>
   JSON.parse(readFileSync(join(import.meta.dir, "../../tests/fixtures/houses", f), "utf8"));
 const plan = () => load("plan-raised-cottage.json");
 const desc = () => load("desc-raised-cottage.json");
-const PLACE = { at: [0, 0] as [number, number], front_bearing_deg: 180, method: "derived" as const };
+const PLACE = {
+  at: [0, 0] as [number, number],
+  front_bearing_deg: 180,
+  method: "derived" as const,
+};
 
 test("every part is drawn, inside the near budget, and the model reads back", () => {
   const { mesh } = compileHouse(plan(), desc());
@@ -193,7 +198,12 @@ test("the glass in a door is drawn with the panes it is given, over all of its p
 
 test("no post stands in a porch's entry, wherever the entry is", () => {
   const p = plan();
-  Object.assign(p.porches[0], { from: 0, to: 1, posts: 5, entry: { edge: "out", at: 0.25, w: 1.2 } });
+  Object.assign(p.porches[0], {
+    from: 0,
+    to: 1,
+    posts: 5,
+    entry: { edge: "out", at: 0.25, w: 1.2 },
+  });
   p.pents = [];
   const x = span(compileHouse(p, desc()).mesh, "porch-front", "porch_post.body", 0);
   // The entry's middle stands a quarter of the way along the ten metre front.
@@ -207,7 +217,14 @@ test("no post stands in a porch's entry, wherever the entry is", () => {
 test("a gutter stops at a cross gable, and what hangs between raised garage doors is not buried", () => {
   const p = plan();
   p.cross_gables = [{ id: "bay", block: "main", side: "left", at: 0.5, w: 3, reach: 0.4 }];
-  p.fixtures.push({ id: "lamp", kind: "light", block: "main", side: "front", at: 0.7, y: 0.8 });
+  p.fixtures.push({
+    id: "lamp",
+    kind: "light",
+    block: "main",
+    side: "front",
+    at: 0.7,
+    y: 0.8,
+  });
   const { mesh } = compileHouse(p, desc());
   for (let t = 0; t < mesh.part.length; t++) {
     if (mesh.parts[mesh.part[t]!]!.kind !== "gutter.body" || mesh.pos[t * 9]! > 0) continue;
@@ -218,4 +235,128 @@ test("a gutter stops at a cross gable, and what hangs between raised garage door
   expect(Math.max(...span(mesh, "lamp", "light.body", 2))).toBeGreaterThan(wall + 0.1);
   Object.assign(p.numbers[0], { at: 0.7, y: 0.7, out: 0 });
   expect(compileModel(p, desc(), PLACE).marks[0]!.at[2]).toBeGreaterThan(wall);
+});
+
+/** Every triangle of a part, as three corners. */
+function trianglesOf(mesh: ReturnType<typeof compileHouse>["mesh"], source: string, kind: string) {
+  const out: [number, number, number][][] = [];
+  for (let t = 0; t < mesh.part.length; t++) {
+    const p = mesh.parts[mesh.part[t]!]!;
+    if (p.source !== source || p.kind !== kind) continue;
+    out.push(
+      [0, 1, 2].map((k) => [0, 1, 2].map((a) => mesh.pos[t * 9 + k * 3 + a]!) as [number, number, number]),
+    );
+  }
+  return out;
+}
+
+/** The share of the part's box, seen along an axis, that its triangles cover (the whole box, corners too). */
+function cover(tris: [number, number, number][][], across: number, up: number) {
+  const pts = tris.flat();
+  const lo = [across, up].map((a) => Math.min(...pts.map((p) => p[a]!)));
+  const hi = [across, up].map((a) => Math.max(...pts.map((p) => p[a]!)));
+  const n = 40;
+  let covered = 0;
+  for (let i = 0; i < n; i++)
+    for (let j = 0; j < n; j++) {
+      const x = lo[0]! + ((i + 0.5) / n) * (hi[0]! - lo[0]!);
+      const y = lo[1]! + ((j + 0.5) / n) * (hi[1]! - lo[1]!);
+      const hit = tris.some(([a, b, c]) => {
+        if (!a || !b || !c) return false;
+        const s = (p: number[], q: number[]) =>
+          (x - q[across]!) * (p[up]! - q[up]!) - (p[across]! - q[across]!) * (y - q[up]!);
+        const d = [s(a, b), s(b, c), s(c, a)];
+        return d.every((e) => e >= 0) || d.every((e) => e <= 0);
+      });
+      if (hit) covered++;
+    }
+  return covered / (n * n);
+}
+
+/** The outer radius of a part's points about (cx, cz), seen from above, the largest in each of `bins` angular sectors. */
+function outline(pts: number[][], cx: number, cz: number, bins: number) {
+  const r = new Array<number>(bins).fill(0);
+  for (const q of pts) {
+    const k = Math.floor(((Math.atan2(q[2]! - cz, q[0]! - cx) + Math.PI) / (2 * Math.PI)) * bins) % bins;
+    r[k] = Math.max(r[k]!, Math.hypot(q[0]! - cx, q[2]! - cz));
+  }
+  return r;
+}
+
+test("a tree's crown is full: small triangles, and most of its box filled from the front and the side", () => {
+  const { mesh } = compileHouse(plan(), desc());
+  for (const [id, height] of [
+    ["oak", 8],
+    ["maple", 9],
+  ] as const) {
+    const tris = trianglesOf(mesh, id, "tree.foliage");
+    expect(tris.length).toBeGreaterThan(0);
+    for (const t of tris)
+      for (let k = 0; k < 3; k++) {
+        const a = t[k]!;
+        const b = t[(k + 1) % 3]!;
+        expect(Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])).toBeLessThanOrEqual(height / 10);
+      }
+    expect(cover(tris, 0, 1)).toBeGreaterThan(0.65);
+    expect(cover(tris, 2, 1)).toBeGreaterThan(0.65);
+    expect(Math.max(...tris.flat().map((p) => p[1]))).toBeCloseTo(height, 0);
+  }
+});
+
+test("a shrub of half a metre or more is a loose mound with an uneven edge; a smaller one stays a tuft", () => {
+  const p = plan();
+  p.yard.shrubs = [
+    { id: "round", x: 0, z: 8, size: 1.5 },
+    { id: "edge", x: 3, z: 8, size: 0.5 },
+    { id: "small", x: 6, z: 8, size: 0.49 },
+  ];
+  const { mesh } = compileHouse(p, desc());
+  const tris = trianglesOf(mesh, "round", "shrub.foliage");
+  expect(trianglesOf(mesh, "round", "shrub.body")).toEqual([]);
+  expect(trianglesOf(mesh, "edge", "shrub.body")).toEqual([]);
+  expect(trianglesOf(mesh, "edge", "shrub.foliage").length).toBeGreaterThan(0);
+  expect(trianglesOf(mesh, "small", "shrub.foliage")).toEqual([]);
+  expect(trianglesOf(mesh, "small", "shrub.body").length).toBeGreaterThan(0);
+  const pts = tris.flat();
+  expect(Math.max(...pts.map((q) => q[1]))).toBeLessThan(1.5 * 0.5);
+  expect(Math.min(...pts.map((q) => q[1]))).toBeGreaterThanOrEqual(0);
+  // The outer edge swings with the angle by about a twelfth of the width or more: not a circle, not a box.
+  const edge = outline(pts, 0, 8, 12);
+  expect(Math.min(...edge)).toBeGreaterThan(0);
+  expect(Math.max(...edge) - Math.min(...edge)).toBeGreaterThan(0.1);
+  // Seen from above it fills far less of its box than a block does.
+  expect(cover(tris, 0, 2)).toBeLessThan(0.8);
+  // Closed to the ground on the outer faces: from the side it fills most of its box's lower edge.
+  const low = tris.filter((t) => t.every((q) => q[1] < 0.3));
+  expect(cover(low, 0, 1)).toBeGreaterThan(0.6);
+});
+
+test("a tree's crown has a bumpy outline, not a smooth ellipsoid", () => {
+  const { mesh } = compileHouse(plan(), desc());
+  const pts = trianglesOf(mesh, "oak", "tree.foliage").flat();
+  const t = plan().yard.trees.find((q: { id: string }) => q.id === "oak");
+  const edge = outline(pts, t.x, t.z, 24);
+  expect(Math.min(...edge)).toBeGreaterThan(0);
+  expect(Math.max(...edge) - Math.min(...edge)).toBeGreaterThan(0.02 * t.height);
+});
+
+test("a plan with no shrubs and no trees draws no leaves", () => {
+  const p = plan();
+  p.yard.shrubs = [];
+  p.yard.trees = [];
+  const { mesh } = compileHouse(p, desc());
+  expect(Array.from(mesh.part).some((i) => /foliage/.test(mesh.parts[i]!.kind))).toBe(false);
+});
+
+test("a house with two trees and six shrubs stays inside the near budget, and the same plan draws the same bytes", () => {
+  const p = plan();
+  p.yard.shrubs = Array.from({ length: 6 }, (_, i) => ({
+    id: `s${i}`,
+    x: -8 + i * 2.5,
+    z: 12,
+    size: 1 + i * 0.4,
+  }));
+  const a = compileHouse(p, desc()).mesh;
+  expect(tierMesh(a, 0).finish.length).toBeLessThan(NEAR_LIMIT);
+  expect(Buffer.from(a.pos.buffer).equals(Buffer.from(compileHouse(p, desc()).mesh.pos.buffer))).toBe(true);
 });
