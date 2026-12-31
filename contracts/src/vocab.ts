@@ -65,12 +65,16 @@ export const RESTRICTION_KINDS = ["hidden", "detail_cap", "no_evidence"] as cons
 export type RestrictionKind = (typeof RESTRICTION_KINDS)[number];
 
 /** Render recipes the engine ships. A layer names one; a new look is a new recipe (code, reviewed). */
-export const RECIPES = ["building", "ribbon", "prop", "pole", "tree", "barrier", "surface"] as const;
+export const RECIPES = ["building", "ribbon", "prop", "pole", "tree", "barrier", "surface", "line"] as const;
 export type RecipeName = (typeof RECIPES)[number];
 
 /** Looks a `surface` layer can name with `render.look`. `water`: a level pond or lake with ripples, sky and shore reflected. */
 export const LOOKS = ["water"] as const;
 export type LookName = (typeof LOOKS)[number];
+
+/** Colors of paint a `line` layer, or a `surface` layer that asks for it, can draw. Data names one; it never gives a color of its own. */
+export const PAINT_COLORS = ["white", "yellow", "red", "green"] as const;
+export type PaintColor = (typeof PAINT_COLORS)[number];
 
 /** Source protocols the core ships. A new protocol is a new connector (code, reviewed). */
 export const CONNECTORS = ["arcgis-featureserver", "geojson-file", "observation", "property-cards"] as const;

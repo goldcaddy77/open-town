@@ -28,7 +28,7 @@ Three rules hold everywhere:
 | Claim | One statement about one entity: key, value, how it is known, source, pack version. Outlines are claims too. |
 | Pack | A versioned folder with one `pack.json`. Kinds: `core`, `town`, `layer`, `building-set`, `corrections`, `contribution`, `area`. Data only. |
 | Feature | Code: a mode (walk, later bike), a panel. One folder under `features/`. |
-| Recipe | Code: how a layer looks (`building`, `ribbon`, `prop`, `pole`, `tree`, `barrier`, `surface`). A layer may add `render.look`, a finish the recipe draws with (`water`). |
+| Recipe | Code: how a layer looks (`building`, `ribbon`, `prop`, `pole`, `tree`, `barrier`, `surface`, `line`). A layer may add `render.look`, a finish the recipe draws with (`water`). |
 | Connector | Code: how a source is read (`arcgis-featureserver`, `geojson-file`, `property-cards`). |
 | Resolve | The pure function from active pack versions to one winning claim per entity and key. |
 | Release | An immutable, numbered, published snapshot of one town. |
@@ -260,6 +260,20 @@ tiles lose per-value provenance. A 2D overview and far-field massing for whole-t
 Keys (pack `street-keys`): `tree.species` (the town's word), `tree.habit` (round, oval, vase, columnar, pyramidal, weeping, spreading, conifer, multi_stem, ornamental), `tree.height_m`, `tree.dbh_m`, `tree.crown_spread_m`, `tree.crown_base_m`, `tree.leaf`, `tree.standing`. Without a `tree.habit` claim the habit comes from the `tree.habit_table` setting (species word to habit; empty until a town's tree pack fills it) and falls back to `tree.default_habit`. The `tree` recipe draws summer leaf from three seeded crown variants per habit with `InstancedMesh`, scaled so the drawn height and spread equal the values; draw calls follow habits in use, not tree count. Past 150 m a four-sided cone per crown replaces them. A missing size is filled from the habit and is estimated. A tree with `tree.standing` false is not drawn. A stronger claim (`observed_photo`, `seen`) on any key overrides the town's value.
 
 Water look: a `surface` layer with `render.look: "water"` draws each level outline as one mesh with one shader material, so a pond or lake is one draw call and none when no water is in view. Ripples are a normal only (up to 3 cm), the sky and a simple shore are reflected from colours, and nothing is drawn twice, so a phone pays the same as a desktop but for the sun glint. It takes the scene's own sun: lower sun, calmer water. A proof render holds the clock at 0, so two runs give one picture. The surface keeps its level and shore skirt. The build returns `waterHeightAt(e, n)` (the level plus the ripple, or null off the water) for rowing. Test: `engine/test/water.test.ts`.
+
+### Paint
+
+The `line` recipe draws each line feature as a thin flat strip on the road: lane lines, bike lane edges, bus lane lines. Strips are mitered at bends, so no gap shows. They lie 3 cm above the road's top (its crown and slope, `Way.faceAt`; the ground where no road lies) and are cut only where that height bends by more than 6 mm, so a straight line on flat ground is two triangles. Lines of one color in one chunk-sized cell are one mesh and one draw call. Paint is not picked and not walked around, and a mesh is hidden past the distance where its widest line is under half a pixel on a phone (about 140 m for 0.10 m). Settings, in the layer's `render`:
+
+| Setting | Meaning |
+| --- | --- |
+| `width` | Attribute that holds a feature's width in metres. A missing or non-positive value falls back to `default_width_m`. |
+| `default_width_m` | The layer's own width, metres. Default 0.10; never more than 1. |
+| `color_from` | Attribute that holds a feature's color: one of `white`, `yellow`, `red`, `green`. Any other value is refused with that list. |
+| `color` | The layer's own color, one of the same four. Default `white` (off-white). |
+| `on_road` | Paint lies on the road's top (default `true` for `line`). `false` follows the ground. |
+
+`surface` takes `color_from` too (the layer's `color`, a hex string, still applies to a feature with no value; a layer without `color_from` draws exactly as before) and `on_road: true`: the shape is then cut to within 6 mm of the road's top and lies 3 cm above it, across the crown and at a junction, where the ground would put it under the road. A layer that does not say `on_road` draws on the ground as before. Tests: `engine/test/line.test.ts`; pictures: `tests/e2e/paint.test.ts`.
 
 ## Renderer
 

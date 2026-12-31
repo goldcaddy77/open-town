@@ -271,6 +271,31 @@ export class Way {
   }
 
   /**
+   * The height of the way's top at a point, or null where no strip lies: what paint on the road lies on. The
+   * surface across the crown, and the curb's height more on the sidewalk. Where strips overlap (a junction)
+   * the highest wins, so paint is above every strip there.
+   */
+  faceAt(e: number, n: number): number | null {
+    if (this.line.length < 2) return null;
+    if (e < this.lo[0] || e > this.hi[0] || n < this.lo[1] || n > this.hi[1]) return null;
+    this.quads();
+    let best: number | null = null;
+    for (const { i, q, lo, hi } of this.quadBuckets!.at(e, n)) {
+      if (e < lo[0] || e > hi[0] || n < lo[1] || n > hi[1]) continue;
+      let inn = false;
+      for (let k = 0; k < 4; k++) {
+        const [a, b] = [q[k]!, q[(k + 1) % 4]!];
+        if (a[1] > n !== b[1] > n && e < a[0] + ((n - a[1]) / (b[1] - a[1])) * (b[0] - a[0])) inn = !inn;
+      }
+      if (!inn) continue;
+      const { t, off } = this.inQuad(i, e, n);
+      const h = this.surface(this.along(i, t), off) + (Math.abs(off) > this.half ? this.curb_m : 0);
+      best = best === null ? h : Math.max(best, h);
+    }
+    return best;
+  }
+
+  /**
    * How strongly the ground gives way at a point (1 under the strip, falling to 0 over the blend) and the height
    * it is set to. The strip is the mitered quads the strips are drawn in, so a bend has no corner the ground ignores.
    */
