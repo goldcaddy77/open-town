@@ -16,6 +16,7 @@ import {
   LIVE_SEQ,
   nodesOf,
   type PackManifest,
+  packLook,
   projector,
   RELEASE_SCHEMA,
   type ReleaseArea,
@@ -27,7 +28,7 @@ import {
   superchunkIdOfChunkId,
   type Where,
 } from "@opentown/contracts";
-import { type AreaRow, cutArea, resolvedCandidates } from "../areas";
+import { type AreaRow, cutArea, picksEntities, resolvedCandidates } from "../areas";
 import { round7 } from "../compose/published";
 import type { Sql } from "../db";
 import { allocateSeq, claimOpen, envHighWaterSeq, geometryOpen } from "../db/intervals";
@@ -68,7 +69,9 @@ import {
   turnLine,
   wireEndOf,
 } from "./corrections";
+import { addsUp, describeCount, type KindCount, reconcileKind, sourceEntities } from "./count-check";
 import { endDropsOnModels, housesWithoutDrop } from "./drops";
+import { roadsNearWalkEnds } from "./front-walk";
 import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
 import { epochStartsOf } from "./history";
 import {
@@ -78,7 +81,9 @@ import {
   type PyramidBlob,
   type PyramidFeature,
   type PyramidState,
+  roughFileSize,
 } from "./lod";
+import { lookOf } from "./look";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { blobUri, buildPyramidManifest, planPyramid, type WorldEventRow } from "./manifest";
 import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
@@ -90,7 +95,6 @@ import {
   linesOf,
   type PublishedStreet,
   type RoadPair,
-  STREET_SEARCH_M,
   STREET_STRETCH_M,
   streetQuality,
   streetReach,
@@ -104,6 +108,8 @@ export interface PublishResult {
   manifestUrl: string;
   areas: { slug: string; entities: Record<string, number> }[];
   bytes: number;
+  /** For each kind drawn: the source count, the published count and the reason for each gap. */
+  countCheck: KindCount[];
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -120,11 +126,22 @@ function leadOf(pe: Record<string, unknown>): unknown {
 }
 
 /** Keep only the chosen spans, and make the key's lead tuple describe what remains. */
-function trimSpans(props: Props, keep: ReadonlySet<string>): void {
-  props["wire.spans"] = pick(props["wire.spans"], (k) => keep.has(k));
+export function trimSpans(props: Props, keep: ReadonlySet<string>): void {
+  const spans = pick(props["wire.spans"], (k) => keep.has(k));
   const pe = props._pe?.["wire.spans"];
-  if (!pe) return;
-  const kept = pick(pe, (k) => keep.has(k));
+  const kept = pe ? pick(pe, (k) => keep.has(k)) : undefined;
+  if (Object.keys(spans).length === 0) {
+    // No span left: the pole carries no wire key at all, as if it had never been estimated.
+    delete props["wire.spans"];
+    delete props._p["wire.spans"];
+    if (props._pe) {
+      delete props._pe["wire.spans"];
+      if (Object.keys(props._pe).length === 0) delete props._pe;
+    }
+    return;
+  }
+  props["wire.spans"] = spans;
+  if (!kept) return;
   props._pe!["wire.spans"] = kept as never;
   const lead = leadOf(kept);
   if (lead) props._p["wire.spans"] = lead as never;
@@ -140,6 +157,15 @@ function mergeSpans(into: Props, from: Props): void {
   (into._pe ??= {})["wire.spans"] = merged as never;
   const lead = leadOf(merged);
   if (lead) into._p["wire.spans"] = lead as never;
+}
+
+/** Length of a line's cut in degrees: only to tell which of two cuts of one road is longer. */
+function degreesLong(g: unknown): number {
+  let n = 0;
+  for (const ln of linesOf(g as Parameters<typeof linesOf>[0]))
+    for (let i = 1; i < ln.length; i++)
+      n += Math.hypot(ln[i]![0]! - ln[i - 1]![0]!, ln[i]![1]! - ln[i - 1]![1]!);
+  return n;
 }
 
 function roundCoords(g: unknown): unknown {
@@ -295,6 +321,17 @@ export async function publishTown(
   // The stretch zones of each area's home streets, by street id: the background leaves out what they draw.
   const areaZones = new Map<string, Map<string, string[]>>();
   const counts: PublishResult["areas"] = [];
+  // Which area first made each grid cell's chunk. A later area keeps the files of an earlier one as they were:
+  // what it adds to a cell the earlier area already holds goes to a chunk of its own, named `cell@slug`.
+  const cellOwner = new Map<string, string>();
+  const cellFor = (slug: string, base: string) => {
+    const owner = cellOwner.get(base);
+    if (owner === undefined) {
+      cellOwner.set(base, slug);
+      return base;
+    }
+    return owner === slug ? base : `${base}@${slug}`;
+  };
   /** Each placed feature; a pole keeps whether it was placed from inside an area, so a later area can complete it. */
   const placed = new Map<
     string,
@@ -302,11 +339,15 @@ export async function publishTown(
       feature: ChunkFeature;
       inside: boolean;
       cid: string;
+      /** The area that placed it first: a later area never changes what an earlier one published. */
+      area: string;
       street?: (typeof drawnStreets)[number];
       /** The areas and zone polygons that cut this line, so a later area re-cuts it once from the whole road. */
       masks: { areas: string[]; zones: string[] };
     }
   >();
+  /** Fuller copies of boundary poles a wider area placed in its own chunks, kept so wires are checked on them too. */
+  const fullerPoles: { layer: string; feature: ChunkFeature }[] = [];
   /** Trees, poles and hydrants moved off the pavement, and those left out of the release (by layer and stable key). */
   const moved = new Set<string>();
   const leftOut = new Set<string>();
@@ -334,15 +375,18 @@ export async function publishTown(
   }[] = [];
 
   for (const a of areaRows) {
-    const sel = a.selector as { layer: string; where: Where; buffer_m: number };
+    const sel = a.selector as { layer: string; where: Where; buffer_m: number; edge?: string };
     const selLayer = layers.find((l) => l.key === sel.layer);
     if (!selLayer) throw new Error(`area ${a.slug} selects from unknown layer ${sel.layer}`);
     // Attribute conditions are evaluated in code against resolved values, the same function ingest uses.
     const geo = await cutArea(
       sql,
       a as unknown as AreaRow,
-      await resolvedCandidates(sql, townId, selLayer.entity_kind),
+      picksEntities(sel) ? await resolvedCandidates(sql, townId, selLayer.entity_kind) : [],
     );
+    // The start is a public place the pack names. Without one the walk would open on the longest street, which a town-wide area must never do.
+    if (sel.edge === "town_line" && !a.start_camera)
+      throw new Error(`area ${a.slug}: a town-line area needs a start_camera from its pack`);
     if (!geo) throw new Error(`area ${a.slug}: its selector matches nothing`);
     const areaIds = new Set<string>();
     const drawnHere = new Set<string>();
@@ -364,15 +408,7 @@ export async function publishTown(
       const zoneIds: string[] = [];
       const zoneGeoms: string[] = [];
       if (l.render?.recipe === "ribbon" && l.geometry_type === "line" && areaWalkEnds.length) {
-        const near = await sql<{ id: string; zone: string }[]>`
-          SELECT DISTINCT ON (ends.i) e.id::text AS id,
-            ST_AsGeoJSON(ST_Buffer(ends.p::geography, ${STREET_STRETCH_M})::geometry) AS zone
-          FROM (SELECT t.i, ST_SetSRID(ST_MakePoint(t.lon, t.lat), 4326) AS p
-            FROM unnest(${areaWalkEnds.map((x) => x[0])}::float8[], ${areaWalkEnds.map((x) => x[1])}::float8[])
-              WITH ORDINALITY AS t(lon, lat, i)) ends
-          JOIN resolved_geometry rg ON ST_DWithin(rg.geom::geography, ends.p::geography, ${STREET_SEARCH_M})
-          JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind = ${l.entity_kind}
-          ORDER BY ends.i, ST_Distance(rg.geom::geography, ends.p::geography), e.stable_key`;
+        const near = await roadsNearWalkEnds(sql, townId, l.entity_kind, areaWalkEnds, STREET_STRETCH_M);
         for (const n of near) {
           zoneIds.push(n.id);
           zoneGeoms.push(n.zone);
@@ -396,7 +432,10 @@ export async function publishTown(
         }[]
       >`
         SELECT e.id, e.stable_key, e.suppressed_by::text AS suppressed_by, e.suppressed_by IS NOT NULL AS suppressed, rg.flags, rg.method, rg.confidence, rg.source_key,
-          ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersection(rg.geom, ca.area) ELSE rg.geom END) AS geom,
+          -- GEOS 3.9.0 can return an empty line for a road wholly inside the shape: such a road stands whole.
+          ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line'
+            THEN CASE WHEN ST_CoveredBy(rg.geom, ca.area) THEN rg.geom ELSE ST_Intersection(rg.geom, ca.area) END
+            ELSE rg.geom END) AS geom,
           (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
             ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside
         FROM resolved_geometry rg
@@ -683,10 +722,11 @@ export async function publishTown(
           flags.currency === "possibly_outdated"
             ? ["estimated", "low", r.source_key]
             : [r.method as never, r.confidence as never, r.source_key];
-        if (poleSpans && !r.inside) {
-          // Outside the area: keep only the spans chosen above.
+        if (poleSpans) {
+          // Keep only the spans chosen above: outside the area, and a drop to a house this area does not draw.
           const keep = poleSpans.get(r.id)!;
-          trimSpans(props, keep);
+          const have = Object.keys((props["wire.spans"] as object | undefined) ?? {});
+          if (!r.inside || have.some((k) => !keep.has(k))) trimSpans(props, keep);
         }
         if (capped.has(r.id)) flags.detail_cap = true;
         if (Object.keys(flags).length) props._f = flags;
@@ -708,7 +748,49 @@ export async function publishTown(
         // Each entity lands in exactly one chunk, even when two areas overlap.
         const placeKey = `${l.key}\u0000${r.id}`;
         const prev = placed.get(placeKey);
-        areaIds.add(prev ? prev.cid : chunkOf(geom, P, chunkSize));
+        const cid = prev ? prev.cid : cellFor(a.slug as string, chunkOf(geom, P, chunkSize));
+        areaIds.add(cid);
+        if (prev && prev.area !== a.slug) {
+          // Placed by an earlier area: its feature and its chunk stay untouched. This area's own cut of a road
+          // that reaches further goes to a chunk of this area; the tile pyramid joins the two by entity.
+          if (isPole) {
+            // A pole an earlier area kept with only some of its spans: this area's fuller pole goes to a
+            // chunk of this area, so the houses and poles it serves outside the earlier area keep their wires.
+            const spanKeys = (f: ChunkFeature) =>
+              Object.keys((f.properties["wire.spans"] as object | undefined) ?? {}).length;
+            if (spanKeys(feature) > spanKeys(prev.feature)) {
+              const extra = cellFor(a.slug as string, chunkOf(geom, P, chunkSize));
+              areaIds.add(extra);
+              let c = chunks.get(extra);
+              if (!c) chunks.set(extra, (c = new Map()));
+              let list = c.get(l.key);
+              if (!list) c.set(l.key, (list = []));
+              list.push(feature);
+              fullerPoles.push({ layer: l.key, feature });
+            }
+          }
+          if (l.geometry_type === "line") {
+            const have = new Set(
+              linesOf(prev.feature.geometry as Parameters<typeof linesOf>[0]).map((ln) => JSON.stringify(ln)),
+            );
+            const more = linesOf(feature.geometry as Parameters<typeof linesOf>[0]).some(
+              (ln) => !have.has(JSON.stringify(ln)),
+            );
+            if (more) {
+              const extra = cellFor(a.slug as string, chunkOf(geom, P, chunkSize));
+              areaIds.add(extra);
+              let c = chunks.get(extra);
+              if (!c) chunks.set(extra, (c = new Map()));
+              let list = c.get(l.key);
+              if (!list) c.set(l.key, (list = []));
+              list.push(feature);
+              // The quality checks see the longer cut of the road, not only the stub the first area drew.
+              if (prev.street && degreesLong(geom) > degreesLong(prev.street.geom))
+                prev.street.geom = geom as typeof prev.street.geom;
+            }
+          }
+          continue;
+        }
         if (prev) {
           // A street seen first as an outside stretch keeps the lines a later area adds to it.
           if (l.geometry_type === "line") {
@@ -760,9 +842,8 @@ export async function publishTown(
           }
           continue;
         }
-        const cid = chunkOf(geom, P, chunkSize);
         const street = l.render?.recipe === "ribbon" ? { props, geom } : undefined;
-        placed.set(placeKey, { feature, inside: r.inside, cid, street, masks });
+        placed.set(placeKey, { feature, inside: r.inside, cid, area: a.slug as string, street, masks });
         if (l.render?.recipe === "building") {
           drawnBuildings.push(props.house);
           drawnNames.push(r.stable_key);
@@ -836,13 +917,14 @@ export async function publishTown(
     const feature: ChunkFeature = { type: "Feature", geometry: geom, properties: props };
     const first = (a.added.at ?? a.added.line![0]!) as [number, number];
     const here = areas.find((x) => insideRings(first, x.outline)) ?? areas.find((x) => x.default)!;
-    const cid = chunkOf(geom, P, chunkSize);
+    const cid = cellFor(here.slug, chunkOf(geom, P, chunkSize));
     if (!here.chunks.includes(cid)) here.chunks = [...here.chunks, cid].sort();
     areaDrawn.get(here.slug)?.add(a.id);
     placed.set(`${layer.key}\u0000${a.id}`, {
       feature,
       inside: true,
       cid,
+      area: here.slug,
       masks: { areas: [], zones: [] },
     });
     let c = chunks.get(cid);
@@ -855,10 +937,36 @@ export async function publishTown(
   for (const l of drawn) {
     if (l.render?.recipe !== "pole") continue;
     const own = [...placed].filter(([k]) => k.startsWith(`${l.key}\u0000`)).map(([, p]) => p.feature);
+    for (const f of fullerPoles) if (f.layer === l.key) own.push(f.feature);
     dropWiresToGone(own, gonePoles, l.entity_kind);
     followMovedPoles(own, movedPoles, movedPoleEnds, P);
   }
   for (const problem of thingProblems) log?.(`thing claim not drawn: ${problem}`);
+  // The count check: every kind the packs draw, source against published, each gap with its reason.
+  const countCheck: KindCount[] = [];
+  for (const l of drawn) {
+    if (!l.pack_version_id) continue;
+    const prefix = `${l.key}\u0000`;
+    const published = new Set(
+      [...placed.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)),
+    );
+    const check = reconcileKind(
+      l.key,
+      await sourceEntities(
+        sql,
+        townId,
+        l.entity_kind,
+        l.geometry_type,
+        policy.hidden,
+        forbidden,
+        versionIds,
+        l.render?.recipe === "building",
+      ),
+      published,
+    );
+    countCheck.push(check);
+    log?.(`count check ${describeCount(check)}${addsUp(check) ? "" : " (DOES NOT ADD UP)"}`);
+  }
 
   let bytes = 0;
   // Nothing is written until every file has passed the canary scan: each goes through the firewall here
@@ -992,7 +1100,15 @@ export async function publishTown(
         const [e, n] = P.toLocal(...centroidOf(f.geometry), 0);
         bases.push({ e, n, h: b - originH });
       }
-  const ground = cutGround({ chunkSize, ids: [...chunks.keys()], P, originH, grids, bases, fillBox: true });
+  const ground = cutGround({
+    chunkSize,
+    ids: [...new Set([...chunks.keys()].map(baseCell))],
+    P,
+    originH,
+    grids,
+    bases,
+    fillBox: true,
+  });
   // The town past each area's edge: one small file an area, a failure leaves the area without one.
   for (const [i, a] of areaRows.entries()) {
     try {
@@ -1032,12 +1148,13 @@ export async function publishTown(
   for (const cid of [...new Set([...chunks.keys(), ...(ground?.chunks.keys() ?? [])])].sort((a, b) =>
     a.localeCompare(b),
   )) {
-    const entry: ChunkIndex = { id: cid, bounds: chunkBounds(cid, P, chunkSize), layers: {} };
+    const entry: ChunkIndex = { id: cid, bounds: chunkBounds(baseCell(cid), P, chunkSize), layers: {} };
     for (const [lk, features] of [...(chunks.get(cid) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
       const chunk = applyPrivacyFirewall(policy, { type: "FeatureCollection", layer: lk, features } as Chunk);
       entry.layers[lk] = { ...(await put(chunk, "live")), count: chunk.features.length };
     }
-    const g = ground?.chunks.get(cid);
+    // A cell's ground rides with its first chunk only, so it is never loaded twice.
+    const g = cid === baseCell(cid) ? ground?.chunks.get(cid) : undefined;
     if (g) entry.ground = await put(g);
     index.push(entry);
   }
@@ -1113,6 +1230,8 @@ export async function publishTown(
           areas.find((a) => a.default)!.start_camera.position.n,
         ] as [number, number])
       : null,
+    settings,
+    keyOf: buildingKeyOf,
     put,
     putBinary,
     log,
@@ -1198,7 +1317,7 @@ export async function publishTown(
     JSON.stringify({ town: town.slug, seq, manifest: ref, high_water_seq: Number(hw) }),
     "application/json",
   );
-  return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes: bytes + binaryBytes };
+  return { seq, releaseId, manifestUrl: ref.url, areas: counts, bytes: bytes + binaryBytes, countCheck };
 }
 
 /** Takes a town off the web: its pointer says withdrawn and no release is live. */
@@ -1246,6 +1365,9 @@ function chunkOf(
   const [e, n] = P.toLocal(lon, lat, 0);
   return `${Math.floor(e / size)}_${Math.floor(n / size)}`;
 }
+
+/** The grid cell of a chunk id: `i_j`, or `i_j@area` for what a later area adds to a cell. */
+const baseCell = (id: string) => id.split("@")[0]!;
 
 function chunkBounds(
   id: string,
@@ -1352,6 +1474,10 @@ async function compileTown(a: {
   pendingEvent: WorldEventRow;
   forbidden: Set<string>;
   startAt: [number, number] | null;
+  /** The town's settings: the palette a colour nobody knows is guessed from. */
+  settings: Record<string, unknown>;
+  /** A building's stable key by entity id. */
+  keyOf: ReadonlyMap<string, string>;
   put: (
     obj: unknown,
     kind?: ArtifactKind,
@@ -1366,12 +1492,15 @@ async function compileTown(a: {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
   const features: PyramidFeature[] = [];
   const buildingIds: string[] = [];
+  const seenIds = new Map<string, PyramidFeature>();
   for (const cid of [...a.chunks.keys()].sort()) {
     const byLayer = a.chunks.get(cid)!;
     for (const lk of [...byLayer.keys()].sort()) {
       const recipe = layerOf.get(lk)?.render?.recipe;
-      const cls =
-        recipe === "building"
+      const water = recipe === "surface" && layerOf.get(lk)?.render?.level === true;
+      const cls = water
+        ? "water"
+        : recipe === "building"
           ? "building"
           : recipe === "ribbon"
             ? "road"
@@ -1391,7 +1520,7 @@ async function compileTown(a: {
         const props = f.properties;
         const geom = f.geometry as { type: string; coordinates: unknown };
         let parts: [number, number][][] = [];
-        if (cls === "building") parts = outerRings(geom, P);
+        if (cls === "building" || cls === "water") parts = outerRings(geom, P);
         else if (cls === "canopy") {
           if (props["tree.standing"] === false) continue;
           if (geom.type !== "Point") continue;
@@ -1408,6 +1537,18 @@ async function compileTown(a: {
             .filter((ln) => ln.length >= 2)
             .map((ln) => ln.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]));
         if (!parts.length) continue;
+        // A road a later area carries further is here twice, by entity: the longer cut stands.
+        const seen = seenIds.get(id);
+        if (seen) {
+          const size = (ps: [number, number][][]) =>
+            ps.reduce(
+              (n, ln) =>
+                n + ln.slice(1).reduce((m, [x, y], k) => m + Math.hypot(x - ln[k]![0], y - ln[k]![1]), 0),
+              0,
+            );
+          if (size(parts) > size(seen.states[0]!.parts)) seen.states[0]!.parts = parts;
+          continue;
+        }
         const [fe, fn] = parts[0]![0]!;
         const base = num(props["height.base_elevation_m"]) ?? groundAt(fe, fn);
         const eave = num(props["height.eave_elevation_m"]);
@@ -1421,13 +1562,28 @@ async function compileTown(a: {
               ? base + (num(props["tree.height_m"]) ?? 8)
               : undefined;
         const stories = num(props.stories);
-        features.push({
+        const entry: PyramidFeature = {
           id,
           cls,
           states: [{ born_seq: 0, parts, z: base, ...(roof !== undefined ? { top: roof } : {}) }],
           p: JSON.stringify(props._p ?? {}),
-          ...(cls === "building" && stories !== undefined
-            ? { facade: { floors: Math.max(0, Math.min(255, Math.round(stories))) } }
+          ...(cls === "building"
+            ? {
+                facade: {
+                  ...(stories !== undefined
+                    ? { floors: Math.max(0, Math.min(255, Math.round(stories))) }
+                    : {}),
+                  ...packLook(
+                    lookOf(
+                      props,
+                      a.keyOf.get(id) ?? id,
+                      a.settings,
+                      parts[0],
+                      eave !== undefined && top !== undefined ? top - eave : undefined,
+                    ),
+                  ),
+                },
+              }
             : {}),
           ...(cls === "road" &&
           (props["road.bridge"] === true ||
@@ -1435,7 +1591,9 @@ async function compileTown(a: {
             props["road.grade_separated"] === true)
             ? { grade_separated: true }
             : {}),
-        });
+        };
+        features.push(entry);
+        seenIds.set(id, entry);
         if (cls === "building") buildingIds.push(id);
       }
     }
@@ -1581,6 +1739,8 @@ async function compileTown(a: {
     worldEvents: events,
     startAt: a.startAt,
   });
+  const rough = roughFileSize(blobs);
+  a.log?.(`rough file: ${rough.files} files, ${rough.bytes} bytes, ${rough.gzipBytes} bytes compressed`);
   a.log?.(
     `pyramid: ${blobs.length} files in ${plan.entries.length} superchunks; the first street view fetches ${manifest.first_view.files} files`,
   );

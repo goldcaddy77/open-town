@@ -1,7 +1,7 @@
 // Chunk clipping on the global centimetre grid. Input is snapped to integer centimetres BEFORE any
 // clipping, and every border crossing is computed from the original snapped segment against the
 // border line alone, so two neighbouring chunks derive the identical border vertex bit-for-bit.
-import { CHUNK_CM, type Cm, chunkIdOfCm, snapCm } from "@opentown/contracts";
+import { CHUNK_CM, type Cm, chunkCellOfCm, chunkIdOfCm, packCellId, snapCm } from "@opentown/contracts";
 
 export interface ClippedPart {
   entity_id: number;
@@ -84,4 +84,42 @@ export function ownerChunkOfPolygon(points: Cm[]): number {
     maxY = Math.max(maxY, y);
   }
   return chunkIdOfCm(Math.floor((minX + maxX) / 2), Math.floor((minY + maxY) / 2));
+}
+
+/** One half-plane step of Sutherland-Hodgman: keep what lies on the inside of a border line. */
+function clipRingToSide(ring: Cm[], axis: 0 | 1, border: number, keepAbove: boolean): Cm[] {
+  const inside = (p: Cm) => (keepAbove ? p[axis] >= border : p[axis] <= border);
+  const out: Cm[] = [];
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i] as Cm;
+    const b = ring[(i + 1) % ring.length] as Cm;
+    if (inside(a)) out.push(a);
+    if (inside(a) !== inside(b)) out.push(crossing(a, b, axis, border));
+  }
+  return out;
+}
+
+/**
+ * Cut a closed ring (global centimetres, not repeated at the end) to every 200 m chunk it touches, so each
+ * piece stays near its own chunk. The border vertices come from the original segment against the border
+ * alone, as for lines. Pieces with no area are left out.
+ */
+export function clipPolygonToChunks(ring: Cm[]): Map<number, Cm[]> {
+  const out = new Map<number, Cm[]>();
+  if (ring.length < 3) return out;
+  const xs = ring.map((p) => p[0]);
+  const ys = ring.map((p) => p[1]);
+  const [cx0, cy0] = chunkCellOfCm(Math.min(...xs), Math.min(...ys));
+  const [cx1, cy1] = chunkCellOfCm(Math.max(...xs), Math.max(...ys));
+  for (let cx = cx0; cx <= cx1; cx++)
+    for (let cy = cy0; cy <= cy1; cy++) {
+      let r = ring;
+      r = clipRingToSide(r, 0, cx * CHUNK_CM, true);
+      if (r.length) r = clipRingToSide(r, 0, (cx + 1) * CHUNK_CM, false);
+      if (r.length) r = clipRingToSide(r, 1, cy * CHUNK_CM, true);
+      if (r.length) r = clipRingToSide(r, 1, (cy + 1) * CHUNK_CM, false);
+      if (r.length < 3) continue;
+      out.set(packCellId(cx, cy), r);
+    }
+  return out;
 }

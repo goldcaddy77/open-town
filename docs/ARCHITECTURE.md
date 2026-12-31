@@ -105,7 +105,21 @@ written once and reused.
   attributes, grown by a buffer. An area may live in a separate `area` pack, kept outside the
   repository and found through `OPENTOWN_PACK_DIRS`, so a deployment can choose what to publish
   without publishing that choice. Areas can be unlisted: they open by link but are not on the town
-  list.
+  list. An area may instead be cut at the town's own boundary (`edge: town_line`). Property cards are
+  read only for areas that say `read_cards: true`; the default is no, so a wider area never adds a home to
+  the card list.
+  A town-line area names its own start place (`start_camera`) in the pack: publish refuses one without,
+  so a town-wide walk never opens on the longest street. An area added after another never changes the
+  files the earlier one publishes: what it adds to a grid cell the earlier one holds goes to a chunk of its
+  own (`cell@slug`), and a road it carries further is joined to the first cut by entity in the tile pyramid.
+- **The rough file** (LOD 2) carries each building's roof shape and ridge direction, wall and roof colour,
+  the road heights over the land, and level water, in the facade bytes the format already has
+  (`contracts/src/look.ts`). A colour nobody knows is the town palette's pick for that building, the same
+  at every distance, and carries the guess mark. Publish prints the rough files' size, raw and compressed.
+- **The count check.** For every kind a release draws, publish prints the source count, the published
+  count, and a reason for each one left out (hidden, joined to another, in a road, source not
+  redistributable, gone, past the edge), and counts any it keeps past the edge for a service drop.
+  Anything with no reason is counted as unexplained, and a release with any shows "DOES NOT ADD UP".
 
 ## Database
 

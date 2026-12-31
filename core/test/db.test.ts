@@ -24,6 +24,7 @@ test("migrations apply once by content hash", async () => {
     "0009_resolved_geometry_claim_index",
     "0010_suppressed_overlap",
     "0011_entity_links_arrival",
+    "0012_resolved_geometry_geography_index",
   ]);
   const [pg] = await db.sql`SELECT postgis_version() AS v`;
   expect(pg!.v).toBeTruthy();

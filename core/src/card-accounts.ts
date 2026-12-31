@@ -1,5 +1,5 @@
-// The accounts to read: one per home in a building inside a published coverage area. Cards are read
-// for published areas only, never for the whole town. Each account becomes a point inside its
+// The accounts to read: one per home in a building inside a published coverage area that says cards
+// may be read for it (`read_cards: true`; a wider area never adds a home). Never the whole town. Each account becomes a point inside its
 // building, which is how a card finds its building.
 
 import { lstatSync, readlinkSync, realpathSync } from "node:fs";
@@ -82,6 +82,7 @@ export async function cardAccounts(sql: Sql, townId: string): Promise<AccountLis
       JOIN resolved r ON r.entity_id = l.to_entity_id AND r.key = 'home.card_account'
       LEFT JOIN resolved sk ON sk.entity_id = b.id AND sk.key = 'structure.kind'
       WHERE ca.town_id = ${townId} AND ca.published AND ca.area IS NOT NULL
+        AND ca.selector ->> 'read_cards' = 'true'
         AND ST_Within(ST_PointOnSurface(rg.geom), ca.area)
         AND (sk.value IS NULL OR sk.value #>> '{}' <> 'outbuilding')
     ) t

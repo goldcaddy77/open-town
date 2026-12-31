@@ -2,7 +2,9 @@
 // file per 800 m superchunk, LOD 2 one overview per superchunk. Pure: features in, blobs out. The whole town is
 // recompiled every time (no chunk halo to drift), and the blobs are named by content, so what did not change is
 // the same file as before.
+import { gzipSync } from "node:zlib";
 import {
+  BinaryRangeError,
   CHUNK_CM,
   type Cm,
   chunkCenterCm,
@@ -12,6 +14,7 @@ import {
   type FeatureInput,
   FLAG_CANOPY,
   FLAG_GRADE_SEPARATED,
+  FLAG_WATER,
   type LineageEdge,
   LOD1_SIMPLIFY_M,
   LOD2_SIMPLIFY_M,
@@ -21,20 +24,21 @@ import {
   superchunkIdOfChunkId,
   type VersionRow,
 } from "@opentown/contracts";
-import { clipLineToChunks, ownerChunkOfPolygon, snapPoints } from "../binary/clip";
+import { clipLineToChunks, clipPolygonToChunks, ownerChunkOfPolygon, snapPoints } from "../binary/clip";
 import { serializeInspect } from "../binary/decode";
 import {
   buildHistory,
   encodeBinary,
   encodePastSidecar,
   equalAreaObb,
+  type Obb,
   ringAreaCm2,
   stripInspect,
 } from "../binary/encode";
 import { type HistoryState, statesForLod } from "./history";
 import { drapeLine, type GroundAt, roadElevation } from "./roads";
 
-export type PyramidClass = "building" | "road" | "line" | "canopy";
+export type PyramidClass = "building" | "road" | "line" | "canopy" | "water";
 
 /** One geometry an entity held, in local ENU metres. */
 export interface PyramidState extends HistoryState {
@@ -264,12 +268,23 @@ export function simplifySharedEdges(rings: readonly Cm[][], tolM: number): Cm[][
 
 /** The equal-area box of a footprint as a four-point ring, with no side shorter than `MIN_BOX_SIDE_M`. */
 export function guardedBox(ring: readonly Cm[]): Cm[] {
-  const o = equalAreaObb([...ring]);
+  const min = (MIN_BOX_SIDE_M * 100) / 2;
+  let o: Obb;
+  try {
+    o = equalAreaObb([...ring]);
+  } catch (e) {
+    if (!(e instanceof BinaryRangeError)) throw e;
+    // An outline that rounds to nothing: a safe box at its centre.
+    return safeBox(ring, min);
+  }
   const area = 4 * o.hw_cm * o.hh_cm;
   let hw = o.hw_cm;
   let hh = o.hh_cm;
-  const min = (MIN_BOX_SIDE_M * 100) / 2;
-  if (Math.min(hw, hh) < min) {
+  if (area < (2 * min) ** 2) {
+    // Under 4 m2 (a sliver under 200 cm2 included) the area cannot be kept: a small safe box of the minimum side.
+    hw = min;
+    hh = min;
+  } else if (Math.min(hw, hh) < min) {
     // Keep the area: widen the short side to the minimum and shorten the long one to match.
     if (hw <= hh) {
       hw = min;
@@ -292,6 +307,21 @@ export function guardedBox(ring: readonly Cm[]): Cm[] {
     ([u, v]) =>
       [Math.round(o.cx_cm + u * hw * c - v * hh * s), Math.round(o.cy_cm + u * hw * s + v * hh * c)] as Cm,
   );
+}
+
+/** A minimum-side square at the middle of a ring's bounding box. */
+function safeBox(ring: readonly Cm[], half: number): Cm[] {
+  if (!ring.length) throw new BinaryRangeError("a box needs at least one point");
+  const xs = ring.map((p) => p[0]);
+  const ys = ring.map((p) => p[1]);
+  const cx = Math.round((Math.min(...xs) + Math.max(...xs)) / 2);
+  const cy = Math.round((Math.min(...ys) + Math.max(...ys)) / 2);
+  return [
+    [cx - half, cy - half],
+    [cx + half, cy - half],
+    [cx + half, cy + half],
+    [cx - half, cy + half],
+  ];
 }
 
 /**
@@ -341,7 +371,8 @@ function openRing(pts: Cm[]): Cm[] {
   return out;
 }
 
-const canopyFlag = (f: PyramidFeature): Partial<Facade> => (f.cls === "canopy" ? { flags: FLAG_CANOPY } : {});
+const canopyFlag = (f: PyramidFeature): Partial<Facade> =>
+  f.cls === "canopy" ? { flags: FLAG_CANOPY } : f.cls === "water" ? { flags: FLAG_WATER } : {};
 
 /** Pieces of one state at LOD 0 or in whole: polygons keep their rings; lines are clipped to 200 m chunks. */
 function piecesOf(
@@ -358,14 +389,23 @@ function piecesOf(
     entity_id: entityId,
     born_seq: s.born_seq,
     died_seq: s.died_seq,
-    facade: { ...canopyFlag(f), ...f.facade },
+    facade: { ...f.facade, ...canopyFlag(f) },
     p: f.p,
   };
   const out: Piece[] = [];
-  if (f.cls === "building" || f.cls === "canopy") {
+  if (f.cls === "building" || f.cls === "canopy" || f.cls === "water") {
     s.parts.forEach((ring, idx) => {
       const cm = openRing(snapPoints(ring));
       if (cm.length < 3 || ringAreaCm2(cm) === 0) return;
+      if (f.cls === "water") {
+        // Land and water reach past any one chunk: each chunk gets its own cut, so every vertex stays near its
+        // own superchunk at the coarse levels.
+        for (const [chunk, piece] of clipPolygonToChunks(cm)) {
+          if (ringAreaCm2(piece) === 0) continue;
+          out.push({ ...base, part_idx: idx, kind: "polygon", cm: piece, chunk, z: s.z, top: s.top });
+        }
+        return;
+      }
       out.push({
         ...base,
         part_idx: idx,
@@ -582,7 +622,9 @@ export function compilePyramid(input: PyramidInput): PyramidBlob[] {
   };
   /** Shared-edge simplification, one group per interval, so a building's past outline is never fused with its present one. */
   const simplifyGroups = (pieces: Piece[], fn: (rings: Cm[][]) => Cm[][]): Piece[] => {
-    const polys = pieces.filter((p) => p.kind === "polygon" && p.facade.flags !== FLAG_CANOPY);
+    const polys = pieces.filter(
+      (p) => p.kind === "polygon" && ((p.facade.flags ?? 0) & (FLAG_CANOPY | FLAG_WATER)) === 0,
+    );
     const groups = new Map<string, Piece[]>();
     for (const p of polys) {
       const k = `${p.born_seq}:${p.died_seq ?? ""}`;
@@ -677,4 +719,18 @@ export function compilePyramid(input: PyramidInput): PyramidBlob[] {
     }
   }
   return blobs;
+}
+
+/** What the rough (LOD 2) files weigh: raw, and gzipped as a server sends them. The target is about 0.6 MB compressed for a whole town. */
+export function roughFileSize(blobs: readonly PyramidBlob[]): {
+  files: number;
+  bytes: number;
+  gzipBytes: number;
+} {
+  const rough = blobs.filter((b) => b.role === "lod2");
+  return {
+    files: rough.length,
+    bytes: rough.reduce((n, b) => n + b.bytes.length, 0),
+    gzipBytes: rough.reduce((n, b) => n + gzipSync(b.bytes).length, 0),
+  };
 }

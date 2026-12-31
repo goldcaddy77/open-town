@@ -545,6 +545,8 @@ export const resolved_geometry = pgTable(
     index("resolved_geometry_geom").using("gist", t.geom),
     // Deleting an outline checks this reference: without an index each delete reads the whole table.
     index("resolved_geometry_claim").on(t.geometry_claim_id),
+    // Distance joins cast outlines to geography (front walks against every shape): the cast is indexed.
+    index("resolved_geometry_geog").using("gist", sql`((${t.geom})::geography)`),
   ],
 );
 

@@ -10,15 +10,18 @@ import {
   type Cm,
   FLAG_CANOPY,
   FLAG_GRADE_SEPARATED,
+  FLAG_WATER,
   LIVE_SEQ,
   PyramidManifest,
+  packLook,
   ReleaseManifest,
   snapCm,
   superchunkIdOfChunkId,
   unpackCellId,
+  unpackLook,
 } from "@opentown/contracts";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
-import { decodeBinary, equalAreaObb, parseInspect, ringAreaCm2 } from "../src/binary";
+import { decodeBinary, encodeBinary, equalAreaObb, parseInspect, ringAreaCm2 } from "../src/binary";
 import { publishTown } from "../src/publish";
 import { capStates, epochSegments, epochStartsOf, statesForLod } from "../src/publish/history";
 import {
@@ -29,6 +32,7 @@ import {
   numericIds,
   type PyramidBlob,
   type PyramidFeature,
+  roughFileSize,
   simplifySharedEdges,
 } from "../src/publish/lod";
 import { blobUri, planPyramid } from "../src/publish/manifest";
@@ -163,6 +167,74 @@ test("a small shed stays a clean box, and no box is a sliver", () => {
   expect(Math.min(...sides(b!))).toBeGreaterThanOrEqual(MIN_BOX_SIDE_M * 100 - 2);
   expect(ringAreaCm2(b!) / ringAreaCm2(thin)).toBeCloseTo(1, 1);
   expect(big!.length).toBe(6);
+});
+
+test("a square shed under 4 m2, a sliver under 200 cm2 and an outline that rounds to nothing all get a safe box", () => {
+  const side = (r: Cm[]) => [
+    Math.hypot(r[1]![0] - r[0]![0], r[1]![1] - r[0]![1]),
+    Math.hypot(r[2]![0] - r[1]![0], r[2]![1] - r[1]![1]),
+  ];
+  const centre = (r: Cm[]) => [
+    r.reduce((n, p) => n + p[0], 0) / r.length,
+    r.reduce((n, p) => n + p[1], 0) / r.length,
+  ];
+  const cases: { name: string; ring: Cm[]; at: [number, number] }[] = [
+    {
+      name: "square shed",
+      ring: cm([
+        [0, 0],
+        [1.5, 0],
+        [1.5, 1.5],
+        [0, 1.5],
+      ]),
+      at: [75, 75],
+    },
+    {
+      // 1 m by 1 cm: 100 cm2, narrow as a sliver.
+      name: "sliver",
+      ring: cm([
+        [0, 0],
+        [1, 0],
+        [1, 0.01],
+        [0, 0.01],
+      ]),
+      at: [50, 0.5],
+    },
+    {
+      name: "rounds to nothing",
+      ring: [
+        [500, 500],
+        [500, 500],
+        [500, 500],
+      ],
+      at: [500, 500],
+    },
+  ];
+  for (const { name, ring, at } of cases) {
+    const box = guardedBox(ring);
+    expect(box.length, name).toBe(4);
+    for (const x of side(box)) expect(x, name).toBeGreaterThanOrEqual(MIN_BOX_SIDE_M * 100 - 1);
+    // The encoder takes the box at LOD 2 as the overview does, and does not throw.
+    expect(() => equalAreaObb(box), name).not.toThrow();
+    expect(
+      () =>
+        encodeBinary({
+          lod: 2,
+          origin: [0, 0, 0],
+          chunk_id: 0,
+          features: [{ entity_id: 1, kind: "polygon", points: box.map(([x, y]) => [x / 100, y / 100]) }],
+          obbs: true,
+          presimplified: true,
+        }),
+      name,
+    ).not.toThrow();
+    // The box stays where the shed stood.
+    const [cx, cy] = centre(box);
+    expect(Math.abs(cx! - at[0]), name).toBeLessThanOrEqual(1);
+    expect(Math.abs(cy! - at[1]), name).toBeLessThanOrEqual(1);
+  }
+  // Nothing to box is an error, never NaN coordinates.
+  expect(() => guardedBox([])).toThrow();
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -468,6 +540,36 @@ test("the compile is deterministic and emits LOD 0 per chunk, LOD 1 and LOD 2 pe
   expect(of(a, "lod2").find((x) => x.superchunk_id === farSc)!.bytes.length).toBeLessThan(15000);
 });
 
+test("a river longer than a superchunk compiles at every level, cut to the chunks it crosses", () => {
+  const blobs = compilePyramid({
+    features: [
+      {
+        id: "river",
+        cls: "water",
+        states: [
+          {
+            born_seq: 0,
+            parts: [
+              [
+                [0, 0],
+                [3500, 0],
+                [3500, 50],
+                [0, 50],
+              ],
+            ],
+            z: 10,
+          },
+        ],
+      },
+    ],
+    groundAt: () => 10,
+    ids: numericIds(["river"]),
+    epochStarts: [],
+  });
+  expect(of(blobs, "lod2").length).toBeGreaterThan(1);
+  expect(of(blobs, "lod0").length).toBe(18);
+});
+
 test("history pools are uint32 intervals at all three LODs, and the rebuilt building keeps both outlines", () => {
   const { blobs, idm } = compile();
   for (const role of ["lod0", "lod1", "lod2"] as const) {
@@ -633,6 +735,114 @@ test("the tile index links every file, its errors shrink from parent to child, a
   expect(files.length).toBeLessThanOrEqual(3 + 4);
 });
 
+test("the rough file holds roofs, colors, land and water, marks a guessed color, and prints its size", () => {
+  const known = packLook({
+    roof: "hip",
+    ridge_deg: 90,
+    wall: [0xd8, 0xc7, 0xa3],
+    roofColor: [0x4d, 0x4f, 0x55],
+    guessed: false,
+  });
+  const guess = packLook({
+    roof: "gable",
+    ridge_deg: 45,
+    wall: [0xe9, 0xe4, 0xd8],
+    roofColor: [0x3f, 0x41, 0x46],
+    guessed: true,
+  });
+  const square = (e: number, n: number): [number, number][] => [
+    [e, n],
+    [e + 12, n],
+    [e + 12, n + 10],
+    [e, n + 10],
+  ];
+  const features: PyramidFeature[] = [
+    {
+      id: "b-known",
+      cls: "building",
+      states: [{ born_seq: 0, parts: [square(10, 10)], z: 20, top: 26 }],
+      facade: known,
+    },
+    {
+      id: "b-guess",
+      cls: "building",
+      states: [{ born_seq: 0, parts: [square(60, 10)], z: 20, top: 26 }],
+      facade: guess,
+    },
+    {
+      id: "pond",
+      cls: "water",
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            [
+              [100, 100],
+              [160, 100],
+              [160, 150],
+              [100, 150],
+            ],
+          ],
+          z: 18,
+        },
+      ],
+    },
+    {
+      id: "road",
+      cls: "road",
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            [
+              [0, 40],
+              [300, 40],
+              [600, 40],
+            ],
+          ],
+          z: 20,
+        },
+      ],
+    },
+  ];
+  const blobs = compilePyramid({
+    features,
+    groundAt: (e) => 20 + e * 0.05,
+    ids: numericIds(features.map((f) => f.id)),
+    epochStarts: [],
+  });
+  const rough = blobs.filter((b) => b.role === "lod2");
+  expect(rough.length).toBeGreaterThan(0);
+  const recs = rough.flatMap((b) => decodeBinary(b.bytes).features);
+  const idOf = (id: string) => numericIds(features.map((f) => f.id)).get(id)!;
+  const of1 = (id: string) => recs.filter((r) => r.entity_id === idOf(id));
+  // Roofs and colors, as the maker wrote them.
+  const k = unpackLook(of1("b-known")[0]!.facade);
+  expect(k.roof).toBe("hip");
+  expect(k.guessed).toBe(false);
+  expect(Math.abs(k.ridge_deg - 90)).toBeLessThan(1);
+  for (const [got, want] of [
+    [k.wall, [0xd8, 0xc7, 0xa3]],
+    [k.roofColor, [0x4d, 0x4f, 0x55]],
+  ] as const)
+    for (const i of [0, 1, 2]) expect(Math.abs(got[i]! - want[i]!)).toBeLessThanOrEqual(36);
+  // A color nobody knows is marked as a guess.
+  const g = unpackLook(of1("b-guess")[0]!.facade);
+  expect(g.guessed).toBe(true);
+  expect(g.roof).toBe("gable");
+  // Water is flagged, and is not a building.
+  expect(of1("pond").length).toBeGreaterThan(0);
+  expect(of1("pond").every((r) => (r.facade.flags & FLAG_WATER) !== 0)).toBe(true);
+  expect(of1("b-known").every((r) => (r.facade.flags & FLAG_WATER) === 0)).toBe(true);
+  // Land: the road follows the hill, so its parts stand at several heights.
+  expect(new Set(of1("road").map((r) => r.base_z_offset_cm)).size).toBeGreaterThan(2);
+  // Its size is printed from the compressed files.
+  const size = roughFileSize(blobs);
+  expect(size.files).toBe(rough.length);
+  expect(size.gzipBytes).toBeGreaterThan(0);
+  expect(size.gzipBytes).toBeLessThan(size.bytes);
+});
+
 test("numeric ids are stable when others are added, never 0, and never collide", () => {
   const a = ids("a", "b", "c");
   const b = ids("a", "b", "c", "d", "e");
@@ -700,6 +910,17 @@ test.skipIf(!hasDb)(
     expect(kinds.get("live") ?? 0).toBeGreaterThanOrEqual(lod0.length);
     expect(kinds.get("overview") ?? 0).toBeGreaterThan(0);
     expect(kinds.get("inspect") ?? 0).toBeGreaterThan(0);
+    // Each file the pyramid manifest names, at every LOD and the inspect file, is indexed by its hash.
+    const named = pm.superchunks.flatMap((s) => [
+      ...s.chunks.map((c) => c.lod0.sha256),
+      ...[s.lod1, s.lod2, s.inspect].flatMap((r) => (r ? [r.sha256] : [])),
+    ]);
+    const indexed = new Set(
+      (await db.sql<{ blob_hash: string }[]>`SELECT DISTINCT blob_hash FROM artifact_entities`).map(
+        (r) => r.blob_hash,
+      ),
+    );
+    expect(named.filter((h) => !indexed.has(h))).toEqual([]);
     // Binary chunks carry no provenance strings.
     for (const c of lod0) expect(read(c.lod0.url).includes("_geometry")).toBe(false);
   },

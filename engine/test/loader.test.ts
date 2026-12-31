@@ -193,3 +193,41 @@ describe("ground", () => {
     expect((await loadTown(BASE, "t", null, served(manifest), [1], nap)).ground).toEqual([]);
   });
 });
+
+describe("one feature per id", () => {
+  test("a boundary pole in two chunks keeps the copy with more wire spans, whichever chunk comes first", async () => {
+    const pole = (spans: string[]) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [0, 0] },
+      properties: { _id: "p1", "wire.spans": Object.fromEntries(spans.map((k) => [k, 1])) },
+    });
+    const files: Record<string, unknown> = {
+      "a.json": { features: [pole(["h1"])] },
+      "b.json": { features: [pole(["h1", "h2"])] },
+    };
+    const m = {
+      ...manifest,
+      areas: [{ ...manifest.areas[0]!, chunks: ["c1", "c2"] }],
+      chunks: [
+        {
+          ...manifest.chunks[0]!,
+          layers: { poles: { url: "blobs/a.json", sha256: "0".repeat(64), bytes: 1, count: 1 } },
+        },
+        {
+          ...manifest.chunks[0]!,
+          id: "c2",
+          layers: { poles: { url: "blobs/b.json", sha256: "0".repeat(64), bytes: 1, count: 1 } },
+        },
+      ],
+    };
+    const f = (async (url: string) => {
+      if (url.endsWith("live.json")) return json(pointer);
+      if (url.endsWith("m.json")) return json(m);
+      return json(files[url.split("/").pop()!]);
+    }) as unknown as typeof fetch;
+    const r = await loadTown(BASE, "t", null, f, [1, 1, 1], nap);
+    const list = r.layers.get("poles")!;
+    expect(list.length).toBe(1);
+    expect(Object.keys(list[0]!.properties["wire.spans"] as object)).toEqual(["h1", "h2"]);
+  });
+});

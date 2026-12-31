@@ -1,7 +1,8 @@
 // Which poles a release publishes, and which of their wire spans. Pure.
 //
 // A span is keyed `<to kind>:<to key>:<wire kind>` (see estimators/wires.ts). A pole inside the
-// published area is published whole. A pole outside it is published only when one of its spans ends
+// published area is published with its pole-to-pole spans and the drops to buildings the area
+// publishes; a drop to a building outside it is left off. A pole outside it is published only when one of its spans ends
 // at a building the area publishes, and then carries only the spans that end at a published building
 // or a published pole, so no wire runs off to a place the release does not show.
 
@@ -43,7 +44,14 @@ export function choosePoles(
   for (const p of kept) {
     const keys = Object.keys(p.spans);
     if (p.inside) {
-      out.set(p.id, keys);
+      // A drop to a house this area does not draw would end in empty space: only those spans go.
+      out.set(
+        p.id,
+        keys.filter((k) => {
+          const e = spanEnd(k);
+          return !(e && e.kind === "building" && !buildings.has(e.key));
+        }),
+      );
       continue;
     }
     out.set(

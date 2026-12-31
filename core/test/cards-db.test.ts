@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { type Chunk, ReleaseManifest } from "@opentown/contracts";
 import { inspectFeature } from "../../engine/src/inspect";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
+import { cutArea } from "../src/areas";
 import { cardAccounts } from "../src/card-accounts";
 import { publishTown } from "../src/publish";
 import { cardPhotoCheck, resolveTown } from "../src/resolve";
@@ -174,4 +175,54 @@ test("cardAccounts lists one account per carded home, and cardPhotoCheck compare
   };
   expect(await photo("7003", "#90A7B9")).toBe(0);
   expect(await photo("7005", "#112233")).toBe(1);
+});
+
+test("a wider town-line area adds no home to the card list until it says cards may be read, and stands beside the first unlisted and not the default", async () => {
+  // A carded home in a building outside the first area and inside the town.
+  const [link] = await db.sql`SELECT l.pack_version_id, l.method, l.confidence FROM entity_links l
+    JOIN entities h ON h.id = l.to_entity_id AND h.stable_key = 'R-9' WHERE l.rel = 'has_record' LIMIT 1`;
+  const [far] = await db.sql`SELECT b.id FROM entities b
+    JOIN resolved_geometry rg ON rg.entity_id = b.id AND rg.role = 'footprint'
+    JOIN coverage_areas ca ON ca.town_id = b.town_id AND ca.slug = 'main'
+    WHERE b.town_id = ${TOWN} AND b.kind = 'building' AND NOT ST_Within(ST_PointOnSurface(rg.geom), ca.area)
+    ORDER BY b.stable_key LIMIT 1`;
+  expect(far).toBeDefined();
+  const [home] = await db.sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
+    VALUES (${TOWN}, 'home', 'R-outside', ${link!.pack_version_id}) RETURNING id`;
+  await db.sql`INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
+    VALUES (${far!.id}, ${home!.id}, 'has_record', ${link!.pack_version_id}, ${link!.method}, ${link!.confidence})`;
+  await db.sql`INSERT INTO claims (entity_id, key, value, method, pack_version_id, confidence)
+    VALUES (${home!.id}, 'home.card_account', ${db.sql.json("7099")}, 'recorded', ${link!.pack_version_id}, 1)`;
+  await resolveTown(db.sql, TOWN);
+  const accounts = async () =>
+    (await cardAccounts(db.sql, TOWN)).features.map((f) => f.properties.account).sort();
+  const before = await accounts();
+  expect(before).toContain("7003");
+  expect(before).not.toContain("7099");
+
+  const [main] =
+    await db.sql`SELECT pack_version_id, selector FROM coverage_areas WHERE town_id = ${TOWN} AND slug = 'main'`;
+  const selector = { layer: "addresses", where: {}, buffer_m: 0, edge: "town_line", read_cards: false };
+  await db.sql`INSERT INTO coverage_areas (town_id, slug, title, selector, published, listed, is_default, pack_version_id)
+    VALUES (${TOWN}, 'whole', 'Whole town', ${db.sql.json(selector as never)}, true, false, false, ${main!.pack_version_id})`;
+  const [wide] =
+    await db.sql`SELECT id, slug, selector FROM coverage_areas WHERE town_id = ${TOWN} AND slug = 'whole'`;
+  // A town-line area needs no entity picked: its outline is the town's own boundary.
+  const cut = await cutArea(db.sql, wide as never, []);
+  expect(cut).not.toBeNull();
+  const [{ n } = { n: 0 }] = await db.sql`SELECT count(*)::int AS n FROM coverage_areas
+    WHERE town_id = ${TOWN} AND published AND slug IN ('main', 'whole')`;
+  expect(n).toBe(2);
+  const [{ d } = { d: 0 }] =
+    await db.sql`SELECT count(*)::int AS d FROM coverage_areas WHERE town_id = ${TOWN} AND is_default`;
+  expect(d).toBe(1);
+  const [inside] =
+    await db.sql`SELECT ST_Within(ST_PointOnSurface(rg.geom), ca.area) AS w FROM resolved_geometry rg
+    JOIN coverage_areas ca ON ca.id = ${wide!.id} WHERE rg.entity_id = ${far!.id}`;
+  expect(inside!.w).toBe(true);
+  // The wider area holds the carded home but says no to cards: the list does not grow.
+  expect(await accounts()).toEqual(before);
+  // The same area saying yes does add it: the answer comes from the area, nothing else.
+  await db.sql`UPDATE coverage_areas SET selector = selector || '{"read_cards": true}'::jsonb WHERE id = ${wide!.id}`;
+  expect(await accounts()).toEqual([...before, "7099"].sort());
 });
