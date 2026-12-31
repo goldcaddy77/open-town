@@ -234,7 +234,10 @@ async function openTown(slug: string) {
     // `noworker=1` builds the far detail on the page's own thread, as a browser without workers does.
     worker: params.get("noworker") !== "1",
     // For browser tests: how long far detail may build before the first frame (0 builds one job; a large number builds it all).
-    firstFrameMs: Number.isFinite(Number(params.get("firstframems") ?? "x")) && Number(params.get("firstframems")) >= 0 ? Number(params.get("firstframems")) : undefined,
+    firstFrameMs:
+      Number.isFinite(Number(params.get("firstframems") ?? "x")) && Number(params.get("firstframems")) >= 0
+        ? Number(params.get("firstframems"))
+        : undefined,
     perf: perfOn,
     // `phone=1` pins the phone's quality (half-size wall pictures, smaller sky) for pictures that must repeat anywhere.
     stable: (perfOn && params.get("perfstable") === "1") || params.get("phone") === "1",
