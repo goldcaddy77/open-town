@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes.js";
 import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
+import { runSlices } from "../oc/slices.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
 import { confine, insideArea } from "./bounds";
 import type { HouseLod } from "./compiler/read";
@@ -271,6 +272,8 @@ const TERRAIN_NEAR_M = 120;
 /** A first-frame allowance this large means "build everything first", as the proof render does. */
 const EVERYTHING_FIRST_MS = 100_000;
 const CELL_SLICE_MS = 8;
+/** The most a slice of a walking ground step may take, milliseconds. */
+const TERRAIN_SLICE_MS = 5;
 
 export async function createViewer(opts: ViewerOptions) {
   const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
@@ -1036,6 +1039,20 @@ export async function createViewer(opts: ViewerOptions) {
   const shadowFollowDirty = () => {
     followed = false;
   };
+  // A walking step of the ground runs in slices of at most 5 ms between frames; the drawn ground is swapped when the
+  // new one is complete. A newer step stops the one running, which leaves its pieces made and healed for the next.
+  let terrainRun = 0;
+  const walkTerrain = (t: Terrain, e: number, n: number) => {
+    const steps = t.steps(e, n);
+    if (!steps) return;
+    const mine = ++terrainRun;
+    runSlices(steps, () => mine === terrainRun && !disposed, undefined, TERRAIN_SLICE_MS).then(
+      (changed) => {
+        if (changed && !disposed) invalidate();
+      },
+      () => {},
+    );
+  };
   const frameOnce = () => {
     const now = performance.now();
     dt = Math.min(0.1, (now - last) / 1000);
@@ -1055,7 +1072,7 @@ export async function createViewer(opts: ViewerOptions) {
     }
     // A water in view ripples with the clock; one out of view does nothing. A proof render holds the clock at 0.
     for (const { result } of built) if (result.animate?.(now / 1000, camera)) dirty = true;
-    if (terrain?.update(camera.position.x, -camera.position.z)) dirty = true;
+    if (terrain) walkTerrain(terrain, camera.position.x, -camera.position.z);
     // After the first build is settled nothing else slices the far ground: it comes a few ms a frame.
     if (
       !resolveCells &&
@@ -1417,6 +1434,8 @@ export async function createViewer(opts: ViewerOptions) {
         lv.refresh(camera);
       }
       pickTiers();
+      // A walking step still running would swap the old pose's ground in after this.
+      terrainRun++;
       terrain?.update(camera.position.x, -camera.position.z, true);
       renderer.shadowMap.needsUpdate = true;
       shadowFollowDirty();
