@@ -8,6 +8,44 @@ export const ROOF_LAYER = FACADE_KINDS.length * VARIANTS * 2;
 export const LAYER_COUNT = ROOF_LAYER + 1;
 export const ANISOTROPY = 4;
 
+/** A facade layer is about 157 px to the metre. */
+export const FACADE_FULL = { width: 384, height: 512 } as const;
+
+/**
+ * The size of one facade layer. On a phone it is half each way: seen from 5 m on a 390 x 640 screen at a 60 degree
+ * field of view a metre of wall is about 110 px at pixel ratio 1, and the sampler already blends the next mip
+ * level (79 px to the metre) in across a sloped or farther wall, so the half size is judged by the
+ * side by side pictures (the committed phone wall picture), not by the sum alone. Desktop keeps the full size.
+ */
+export function facadeLayerSize(lowPower: boolean): { width: number; height: number } {
+  return lowPower
+    ? { width: FACADE_FULL.width / 2, height: FACADE_FULL.height / 2 }
+    : { width: FACADE_FULL.width, height: FACADE_FULL.height };
+}
+
+/** Half size each way by averaging every 2 x 2 block (all four channels); an odd trailing row or column is dropped (a width or height of 1 is kept). */
+export function halveRgba(rgba: Uint8Array, w: number, h: number): Uint8Array {
+  if (w <= 0 || h <= 0) throw new RangeError(`image size is ${w} x ${h}`);
+  if (rgba.length !== w * h * 4) throw new RangeError(`image data is ${rgba.length} bytes, not ${w * h * 4}`);
+  const ow = Math.max(1, w >> 1);
+  const oh = Math.max(1, h >> 1);
+  const out = new Uint8Array(ow * oh * 4);
+  for (let y = 0; y < oh; y++)
+    for (let x = 0; x < ow; x++) {
+      const x1 = Math.min(w - 1, x * 2 + 1);
+      const y1 = Math.min(h - 1, y * 2 + 1);
+      for (let c = 0; c < 4; c++) {
+        const sum =
+          rgba[(y * 2 * w + x * 2) * 4 + c]! +
+          rgba[(y * 2 * w + x1) * 4 + c]! +
+          rgba[(y1 * w + x * 2) * 4 + c]! +
+          rgba[(y1 * w + x1) * 4 + c]!;
+        out[(y * ow + x) * 4 + c] = Math.round(sum / 4);
+      }
+    }
+  return out;
+}
+
 /** The integer layer of a facade; a whole number, so no sampler ever blends two layers. */
 export function layerIndex(kind: string, variant: number, blank: boolean): number {
   const k = FACADE_KINDS.indexOf(kind as (typeof FACADE_KINDS)[number]);

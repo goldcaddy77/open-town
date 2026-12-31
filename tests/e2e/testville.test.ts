@@ -107,7 +107,11 @@ async function render(era?: number): Promise<PNG> {
  * A generated equirectangular sky, exactly 512 x 256 so the browser scales nothing: flat bands of color (no
  * gradient, so no machine rounds it differently), a few flat clouds, and one clearly brightest patch.
  */
+const skyPngs = new Map<string, Buffer>();
 function generatedSky(w = 512, h = 256): Buffer {
+  const key = `${w}x${h}`;
+  const cached = skyPngs.get(key);
+  if (cached) return cached;
   const png = new PNG({ width: w, height: h });
   // Flat bands, each 8 rows of the 128-row upper half, stepping a few levels so no seam shows.
   const lerp = (t: number) => [100 + 100 * t, 140 + 80 * t, 210 + 26 * t].map((v) => Math.round(v / 4) * 4);
@@ -118,18 +122,25 @@ function generatedSky(w = 512, h = 256): Buffer {
     [20, 40, 100, 12],
     [380, 56, 110, 14],
   ];
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++) {
-      const i = (y * w + x) * 4;
-      let rgb = y >= h / 2 ? [60, 90, 50] : lerp((y >> 3) / 15);
+  // The design is laid out on 512 x 256; a larger picture is the same design scaled up.
+  for (let py = 0; py < h; py++)
+    for (let px = 0; px < w; px++) {
+      const i = (py * w + px) * 4;
+      const x = Math.floor((px * 512) / w);
+      const y = Math.floor((py * 256) / h);
+      let rgb = y >= 128 ? [60, 90, 50] : lerp((y >> 3) / 15);
       if (clouds.some(([cx, cy, cw, ch]) => x >= cx! && x < cx! + cw! && y >= cy! && y < cy! + ch!))
         rgb = [232, 238, 244];
-      if (y < h / 4 && x >= w / 4 - 16 && x < w / 4 + 16) rgb = [255, 255, 245];
+      if (y < 64 && x >= 112 && x < 144) rgb = [255, 255, 245];
       png.data.set([...rgb, 255], i);
     }
-  return PNG.sync.write(png);
+  const out = PNG.sync.write(png);
+  skyPngs.set(key, out);
+  return out;
 }
 
+// The photographed sky as the town ships it, so the phone's smaller copy is really made.
+const FULL_SKY = { width: 3072, height: 1536 };
 const SKY_URL = "/__test-sky.png";
 
 /** Opens the invented town with a `sky` setting added to its manifest and the generated picture served. */
@@ -137,8 +148,12 @@ async function openWithSky(
   query: string,
   onSkyRequest?: (page: Page) => Promise<void>,
   failSky = false,
+  sky: { width?: number; height?: number; desktop?: boolean } = {},
 ): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  // A page that is not pinned to the phone's quality picks it from the machine: pin a many-core one for "before".
+  if (sky.desktop)
+    await page.addInitScript(() => Object.defineProperty(navigator, "hardwareConcurrency", { get: () => 8 }));
   await page.route("**/data/**", async (route) => {
     let res: APIResponse;
     let text: string;
@@ -168,7 +183,7 @@ async function openWithSky(
       status: 200,
       contentType: "image/png",
       headers: { "access-control-allow-origin": "*" },
-      body: generatedSky(),
+      body: generatedSky(sky.width, sky.height),
     });
   });
   await page.goto(`${base()}${query}`);
@@ -190,6 +205,37 @@ pictureTest("testville-sky.png", async () => {
   const page = await openWithSky(
     `/testville?render=1&time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`,
   );
+  try {
+    return PNG.sync.read(await page.locator("#scene").screenshot());
+  } finally {
+    await closeSky(page);
+  }
+});
+
+// The same three looks at phone quality (`phone=1`: half-size wall pictures and a smaller sky), the proof that
+// halving the memory leaves the town looking the same: a wall seen from 5 m, the street, and the sky.
+const PHONE_QUERY = (camera: string) =>
+  `/testville?render=1&phone=1&time=2026-01-15T00:00:00Z&camera=${camera}`;
+async function phoneShot(camera: string): Promise<PNG> {
+  const page = await open(PHONE_QUERY(camera));
+  const buf = await page.locator("#scene").screenshot();
+  await page.close();
+  return PNG.sync.read(buf);
+}
+// A wall that samples the facade array (a shed behind a house), 5 m from its east face, looking west at it.
+const wallCamera = encodeURIComponent(
+  JSON.stringify({
+    position: { e: -88.9, n: 34.8, u: 1.6 },
+    yaw_deg: 270,
+    pitch_deg: 0,
+    roll_deg: 0,
+    vfov_deg: 60,
+  }),
+);
+pictureTest("testville-wall-5m-phone.png", () => phoneShot(wallCamera));
+pictureTest("testville-street-phone.png", () => phoneShot(encodeURIComponent(CAMERA)));
+pictureTest("testville-sky-phone.png", async () => {
+  const page = await openWithSky(PHONE_QUERY(encodeURIComponent(CAMERA)), undefined, false, FULL_SKY);
   try {
     return PNG.sync.read(await page.locator("#scene").screenshot());
   } finally {
@@ -414,6 +460,33 @@ pictureTest(
   // Text is drawn by the machine's own fonts, which differ between the one that makes the picture and the runner.
   PHONE_TABLE_TOLERANCE,
 );
+
+/** Texture memory the page reports once the full-size sky is in the scene (the viewer republishes its counts when the sky is added); no walking, the textures are up from the first frames. */
+async function textureMbWithSky(query: string, desktop: boolean): Promise<number> {
+  const page = await openWithSky(query, undefined, false, { ...FULL_SKY, desktop });
+  try {
+    await page.waitForFunction(
+      () => document.getElementById("credits-list")?.textContent?.includes("Sky: generated test"),
+      null,
+      { timeout: 30_000 },
+    );
+    const mb = await page.evaluate(async () => {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return (window.__opentown?.stats as { perf?: { textureMb: number | null } }).perf?.textureMb;
+    });
+    expect(typeof mb).toBe("number");
+    return mb as number;
+  } finally {
+    await closeSky(page);
+  }
+}
+
+test("the invented town with a full-size sky holds under half the texture memory on a phone, and under 50 MB", async () => {
+  const before = await textureMbWithSky("/testville?perf=1", true);
+  const after = await textureMbWithSky("/testville?perf=1&phone=1", false);
+  expect(after).toBeLessThan(before / 2);
+  expect(after).toBeLessThan(50);
+}, 180_000);
 
 test("without ?perf=1 nothing is measured and the table stays hidden", async () => {
   const page = await open("/testville");

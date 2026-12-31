@@ -84,10 +84,26 @@ export interface SkyDome {
   dispose(): void;
 }
 
-export type ImageLoader = (url: string) => Promise<Pixels & { texture: THREE.Texture }>;
+/** Width of the sky picture on a phone, pixels. */
+export const PHONE_SKY_WIDTH = 1536;
 
+export type ImageLoader = (
+  url: string,
+  /** A phone: the picture is drawn smaller and without mips. */
+  lowPower?: boolean,
+) => Promise<Pixels & { texture: THREE.Texture }>;
+
+/**
+ * The size of the sky picture on the GPU. A phone screen 390 px wide shows about 40 degrees of the dome across,
+ * under 10 pixels a degree, and the picture is clouds and haze with no fine detail, so 1536 px for the full
+ * circle (4.3 px a degree) is kept and the 3072 px original is not. Never larger than the picture itself.
+ */
+export function skySize(lowPower: boolean, width: number, height: number): { width: number; height: number } {
+  if (!lowPower || width <= PHONE_SKY_WIDTH) return { width, height };
+  return { width: PHONE_SKY_WIDTH, height: Math.max(1, Math.round((height * PHONE_SKY_WIDTH) / width)) };
+}
 /** The browser loader: `crossOrigin` set so the picture can be both drawn and read. */
-export const loadSkyImage: ImageLoader = (url) =>
+export const loadSkyImage: ImageLoader = (url, lowPower = false) =>
   new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -103,7 +119,20 @@ export const loadSkyImage: ImageLoader = (url) =>
         const g = c.getContext("2d");
         if (!g) return reject(new Error("no 2d canvas"));
         g.drawImage(img, 0, 0, w, h);
-        const tex = new THREE.Texture(img);
+        let tex: THREE.Texture;
+        if (lowPower) {
+          // A phone keeps one smaller copy and no mips, so the full picture is freed once drawn.
+          const size = skySize(true, img.naturalWidth || img.width, img.naturalHeight || img.height);
+          const small = document.createElement("canvas");
+          small.width = size.width;
+          small.height = size.height;
+          const sg = small.getContext("2d");
+          if (!sg) return reject(new Error("no 2d canvas"));
+          sg.drawImage(img, 0, 0, size.width, size.height);
+          tex = new THREE.CanvasTexture(small);
+          tex.generateMipmaps = false;
+          tex.minFilter = THREE.LinearFilter;
+        } else tex = new THREE.Texture(img);
         tex.colorSpace = THREE.SRGBColorSpace;
         tex.wrapS = THREE.RepeatWrapping;
         tex.wrapT = THREE.ClampToEdgeWrapping;
@@ -141,8 +170,12 @@ export function skyGeometry(radius = 840): THREE.SphereGeometry {
 }
 
 /** Loads the picture and builds the dome. Rejects when the picture fails, and the caller keeps the painted sky. */
-export async function loadSky(setting: SkySetting, load: ImageLoader = loadSkyImage): Promise<SkyDome> {
-  const img = await load(setting.image);
+export async function loadSky(
+  setting: SkySetting,
+  load: ImageLoader = loadSkyImage,
+  lowPower = false,
+): Promise<SkyDome> {
+  const img = await load(setting.image, lowPower);
   // Opaque, so it draws first (renderOrder) and behind everything, as far as the camera sees. The picture is
   // blended into the horizon color inside the shader, so no transparency is needed for the soft low edge.
   const horizon = horizonColor(img, setting.brightness);

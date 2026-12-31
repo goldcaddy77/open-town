@@ -434,6 +434,7 @@ export const building = defineRecipe({
         (ctx.materials.shingle?.mat as THREE.MeshLambertMaterial | undefined)?.map?.image as
           | CanvasImageSource
           | undefined,
+        ctx.lowPower,
       );
       const textures = { time, color, facades: atlas.facades, shared: sharedUniforms };
       const material = chunkMaterial(textures);

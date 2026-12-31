@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { readSkySetting } from "@opentown/contracts";
 import * as THREE from "three";
-import { brightAzimuth, horizonColor, loadSky, type Pixels, skyGeometry } from "../src/render/sky";
+import {
+  brightAzimuth,
+  horizonColor,
+  loadSky,
+  PHONE_SKY_WIDTH,
+  type Pixels,
+  skyGeometry,
+  skySize,
+} from "../src/render/sky";
 
 /** A small generated sky: blue above, a pale band at the horizon, a bright patch at a chosen column. */
 function generated(w = 64, h = 32, sunCol = 16): Pixels {
@@ -93,4 +101,24 @@ test("the dome is the upper half only, and fades to nothing at the horizon", () 
     expect(uv.getY(i)).toBeGreaterThanOrEqual(0.5 - 1e-6);
     expect(uv.getY(i)).toBeLessThanOrEqual(1 + 1e-6);
   }
+});
+
+test("a phone draws the sky at 1536 px wide, never larger than the picture, and a desktop keeps it whole", () => {
+  expect(PHONE_SKY_WIDTH).toBe(1536);
+  expect(skySize(true, 3072, 1536)).toEqual({ width: 1536, height: 768 });
+  expect(skySize(false, 3072, 1536)).toEqual({ width: 3072, height: 1536 });
+  expect(skySize(true, 512, 256)).toEqual({ width: 512, height: 256 });
+});
+
+test("the sky loader is told when the page is a phone", async () => {
+  let seen: boolean | undefined;
+  await loadSky(
+    { image: "https://example.org/x.jpg", rotation_deg: 0, brightness: 1, credit: "c" },
+    async (_url, lowPower) => {
+      seen = lowPower;
+      return { data: new Uint8Array(16 * 8 * 4), width: 16, height: 8, texture: new THREE.Texture() };
+    },
+    true,
+  );
+  expect(seen).toBe(true);
 });
