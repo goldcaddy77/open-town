@@ -624,6 +624,11 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
   for (const x of plan.wall_windows) wallWindow(x, plan, d, ground, add);
   for (const x of plan.yard_walls) yardWall(x, ground, add);
   for (const w of plan.walks) walk(w, ground, add);
+  for (const x of plan.downspouts) downspout(x, plan, d, ground, add);
+  for (const x of plan.roof_vents) roofVent(x, plan, d, ground, add);
+  for (const x of plan.services) service(x, plan, d, ground, add);
+  for (const x of plan.path_lights) pathLight(x, ground, add);
+  for (const x of plan.drains) drain(x, plan, ground, add);
   yard(plan, ground, add);
   return { nodes, roles };
 }
@@ -1068,6 +1073,261 @@ function walk(k: Plan["walks"][number], ground: string, add: Add) {
       Math.atan2(-dz, dx),
     ),
     partOf("walk", k.id),
+  );
+}
+
+/**
+ * A round standing solid of `sides` flat faces about (cx, cz), from `low` to `high` above the ground; each is given as
+ * a function of the point, so a grate can lie along a slope. The nearest thing to a pipe the block nodes can draw.
+ */
+function column(
+  id: string,
+  parentId: string,
+  [cx, cz]: readonly [number, number],
+  r: number,
+  low: (x: number, z: number) => number,
+  high: (x: number, z: number) => number,
+  finish: FinishName,
+  sides = 8,
+): PascalNode {
+  const ring = (k: number): [number, number] => [
+    Math.cos((k / sides) * Math.PI * 2) * r,
+    Math.sin((k / sides) * Math.PI * 2) * r,
+  ];
+  const v = new Map<string, [number, number, number]>();
+  for (let k = 0; k < sides; k++) {
+    const [dx, dz] = ring(k);
+    v.set(`l${k}`, [dx, low(cx + dx, cz + dz), dz]);
+    v.set(`h${k}`, [dx, high(cx + dx, cz + dz), dz]);
+  }
+  const rings: string[][] = [
+    Array.from({ length: sides }, (_, k) => `h${k}`),
+    Array.from({ length: sides }, (_, k) => `l${sides - 1 - k}`),
+  ];
+  for (let k = 0; k < sides; k++) {
+    const j = (k + 1) % sides;
+    rings.push([`l${k}`, `l${j}`, `h${j}`, `h${k}`]);
+  }
+  const mid = [0, 1, 2].map((q) => [...v.values()].reduce((t, p) => t + p[q]!, 0) / v.size);
+  const faces = rings.map((vertexIds, k) => {
+    const p = vertexIds.map((n) => v.get(n)!);
+    // Newell's normal, turned to face away from the middle of the solid.
+    const nor = [0, 0, 0];
+    for (let i = 0; i < p.length; i++) {
+      const a = p[i]!;
+      const b = p[(i + 1) % p.length]!;
+      nor[0]! += (a[1] - b[1]) * (a[2] + b[2]);
+      nor[1]! += (a[2] - b[2]) * (a[0] + b[0]);
+      nor[2]! += (a[0] - b[0]) * (a[1] + b[1]);
+    }
+    const c = [0, 1, 2].map((q) => p.reduce((t, w) => t + w[q]!, 0) / p.length);
+    const away = nor.reduce((t, n, q) => t + n * (c[q]! - mid[q]!), 0);
+    return { id: `f${k}`, vertexIds: away < 0 ? [...vertexIds].reverse() : vertexIds, materialSlot: "body" };
+  });
+  const edges = new Map<string, [string, string]>();
+  for (const f of faces)
+    f.vertexIds.forEach((a, i) => {
+      const b = f.vertexIds[(i + 1) % f.vertexIds.length]!;
+      edges.set([a, b].sort().join("|"), [a, b]);
+    });
+  return {
+    type: "block",
+    id,
+    parentId,
+    position: [cx, 0, cz],
+    rotation: 0,
+    topology: {
+      vertices: [...v].map(([k, position]) => ({ id: k, position })),
+      edges: [...edges].map(([k, vertexIds]) => ({ id: k, vertexIds })),
+      faces,
+    },
+    slots: paint({ body: finish }),
+  };
+}
+
+/** Where a pipe stands against a wall: `at` along it, kept clear of the corner board. */
+const pipeSpot = (w: Wall, at_: number, r: number): { s: number; off: number } => ({
+  s: Math.min(Math.max(at_ * w.len, 0.15), w.len - 0.15),
+  off: r + 0.02,
+});
+
+/** A pipe from the gutter to the ground, with its elbow out to the gutter and a length lying on the ground. */
+function downspout(x: Plan["downspouts"][number], plan: Plan, d: Description, ground: string, add: Add) {
+  const blk = plan.blocks.find((q) => q.id === x.block)!;
+  const w = wallOf(blk, x.side);
+  const r = 0.04;
+  const { s, off } = pipeSpot(w, x.at, r);
+  const H = eaveY(blk, d);
+  const eave =
+    blk.gutter &&
+    blk.roof.kind !== "flat" &&
+    (blk.roof.kind === "hip" ||
+      (blk.roof.ridge === "x"
+        ? x.side === "front" || x.side === "back"
+        : x.side === "left" || x.side === "right"));
+  const over = blk.roof.overhang;
+  // The gutter hangs out under the eave; the pipe comes in to the wall from under it.
+  const gutterY = H - over * Math.tan((d.roof_pitch_deg * Math.PI) / 180) - 0.04;
+  const top = eave ? gutterY - 0.04 : H - 0.2;
+  const id = sanitize(x.id);
+  const p = at(w, s, 0, off);
+  add(
+    column(
+      `block_${id}`,
+      ground,
+      [p[0], p[2]],
+      r,
+      () => 0,
+      () => top,
+      "trim",
+    ),
+    partOf("downspout", x.id, NEAR),
+  );
+  if (eave) {
+    const out = over + 0.06;
+    add(
+      box(
+        `block_${id}_elbow`,
+        ground,
+        at(w, s, top - 0.04, out / 2),
+        [0.08, 0.08, out],
+        "trim",
+        turnAlong(w.t),
+      ),
+      partOf("downspout", x.id, NEAR),
+    );
+  }
+  if (x.run_m > 0) {
+    const q = at(w, s, 0, off + x.run_m / 2);
+    add(
+      box(`block_${id}_run`, ground, q, [x.run_m, 0.08, 0.08], "trim", turnAlong(w.n)),
+      partOf("downspout", x.id, NEAR),
+    );
+  }
+}
+
+/** How thick the roof deck Pascal draws is, square to the slope. */
+const ROOF_DECK = 0.15;
+
+/** The height of the top of a block's roof over (x, z), or null when that is not over a sloping roof. */
+function roofHeight(blk: Block, d: Description, x: number, z: number): number | null {
+  if (blk.roof.kind === "flat") return null;
+  const edge = [x - blk.x, blk.x + blk.w - x, z - blk.z, blk.z + blk.d - z];
+  // A little in from the edge, so the pipe stands on the deck and not on its overhang.
+  if (Math.min(...edge) < 0.2) return null;
+  const run =
+    blk.roof.kind === "hip"
+      ? Math.min(...edge)
+      : blk.roof.ridge === "x"
+        ? Math.min(edge[2]!, edge[3]!)
+        : Math.min(edge[0]!, edge[1]!);
+  // The roof's underside rises from the wall's centre line, half a wall in from the outer face; its top is a deck
+  // 0.15 m thick (measured square to the slope) above that.
+  const pitch = (d.roof_pitch_deg * Math.PI) / 180;
+  return eaveY(blk, d) + Math.tan(pitch) * (run - wallThickness / 2) + ROOF_DECK / Math.cos(pitch);
+}
+
+/** A thin pipe through a roof slope, sunk into it and standing `h_m` above. */
+function roofVent(x: Plan["roof_vents"][number], plan: Plan, d: Description, ground: string, add: Add) {
+  const blk = plan.blocks.find((q) => q.id === x.block)!;
+  const y = roofHeight(blk, d, x.x, x.z);
+  if (y === null)
+    throw new Error(
+      `${x.id}: a vent pipe has to stand through a sloping roof of ${x.block}, and (${x.x}, ${x.z}) is not on it`,
+    );
+  add(
+    column(
+      `block_${sanitize(x.id)}`,
+      ground,
+      [x.x, x.z],
+      0.05,
+      () => y - 0.15,
+      () => y + x.h_m,
+      "metal",
+    ),
+    partOf("roof_vent", x.id, NEAR),
+  );
+}
+
+/** The electric service: a conduit up a wall from `from_m` to past the eave, with a cap. */
+function service(x: Plan["services"][number], plan: Plan, d: Description, ground: string, add: Add) {
+  const blk = plan.blocks.find((q) => q.id === x.block)!;
+  const w = wallOf(blk, x.side);
+  const r = 0.03;
+  const { s, off } = pipeSpot(w, x.at, r);
+  const top = eaveY(blk, d) + 0.5;
+  if (x.from_m >= top)
+    throw new Error(`service ${x.id}: starts at ${x.from_m} m, not below its top at ${top} m`);
+  const p = at(w, s, 0, off);
+  const id = sanitize(x.id);
+  add(
+    column(
+      `block_${id}`,
+      ground,
+      [p[0], p[2]],
+      r,
+      () => x.from_m,
+      () => top,
+      "utility",
+    ),
+    partOf("service", x.id, NEAR),
+  );
+  add(
+    box(`block_${id}_cap`, ground, at(w, s, top, 0.09), [0.14, 0.12, 0.14], "utility", turnAlong(w.t)),
+    partOf("service", x.id, NEAR),
+  );
+}
+
+/** A low light on a post in the yard. */
+function pathLight(x: Plan["path_lights"][number], ground: string, add: Add) {
+  const id = sanitize(x.id);
+  add(
+    column(
+      `block_${id}_post`,
+      ground,
+      [x.x, x.z],
+      0.03,
+      () => 0,
+      () => x.h_m,
+      "metal",
+    ),
+    partOf("path_light", x.id, NEAR),
+  );
+  add(
+    column(
+      `block_${id}_lamp`,
+      ground,
+      [x.x, x.z],
+      0.08,
+      () => x.h_m,
+      () => x.h_m + 0.14,
+      "light",
+    ),
+    partOf("path_light", x.id, NEAR),
+  );
+}
+
+/** A round grate lying on a garage's sunken drive. */
+function drain(x: Plan["drains"][number], plan: Plan, ground: string, add: Add) {
+  const g = plan.garages.find((q) => q.id === x.garage)!;
+  const { x: across, z } = garageDrive(g, plan);
+  const cx = across[0] + x.at * (across[1] - across[0]);
+  if (x.out_m - x.r_m < 0 || x.out_m + x.r_m > g.drive_m || cx - x.r_m < across[0] || cx + x.r_m > across[1])
+    throw new Error(`${x.id}: the drain does not fit in the drive of ${x.garage}`);
+  // The drive's surface climbs from `drop_m` below the ground at the house to the ground at its end.
+  const surface = (_: number, pz: number) => -g.drop_m + (g.drop_m * (pz - z[0])) / g.drive_m;
+  add(
+    column(
+      `block_${sanitize(x.id)}`,
+      ground,
+      [cx, z[0] + x.out_m],
+      x.r_m,
+      (px, pz) => surface(px, pz) - 0.02,
+      (px, pz) => surface(px, pz) + 0.02,
+      "metal",
+      12,
+    ),
+    partOf("drain", x.id, NEAR),
   );
 }
 
@@ -2040,6 +2300,26 @@ export function assertDrawn(plan: Plan, d: Description, mesh: Mesh): void {
   for (const k of plan.walks) {
     need(k.id, "walk.body", "its paving");
     want(k.finish, k.id);
+  }
+  for (const x of plan.downspouts) {
+    need(x.id, "downspout.body", "its pipe");
+    want("trim", x.id);
+  }
+  for (const x of plan.roof_vents) {
+    need(x.id, "roof_vent.body", "its pipe");
+    want("metal", x.id);
+  }
+  for (const x of plan.services) {
+    need(x.id, "service.body", "its conduit");
+    want("utility", x.id);
+  }
+  for (const x of plan.path_lights) {
+    need(x.id, "path_light.body", "its post and lamp");
+    want("light", x.id);
+  }
+  for (const x of plan.drains) {
+    need(x.id, "drain.body", "its grate");
+    want("metal", x.id);
   }
   for (const q of plan.porches) {
     need(q.id, "porch_floor.body", "its floor");

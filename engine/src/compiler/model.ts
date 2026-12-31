@@ -33,8 +33,8 @@ const TITLES: Record<FinishName, string> = {
   chimney: "Chimney",
   garage2: "Garage door",
   bed: "Planting bed",
-  metal: "Mailbox",
-  utility: "Meter or air conditioner",
+  metal: "Mailbox, vent pipe, path light or drain",
+  utility: "Meter, air conditioner or electric service",
   leaf2: "Leaves",
 };
 

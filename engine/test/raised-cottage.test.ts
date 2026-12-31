@@ -9,6 +9,7 @@ import { compileHouse } from "../src/compiler/compile";
 import { FINISHES } from "../src/compiler/mesh";
 import { compileModel } from "../src/compiler/model";
 import { NEAR_LIMIT, tierMesh } from "../src/compiler/pack";
+import { mound } from "../src/compiler/plants";
 
 // Each test compiles a whole house (several seconds apiece), so the file runs well over 5 s.
 setDefaultTimeout(120_000);
@@ -326,9 +327,24 @@ test("a shrub of half a metre or more is a loose mound with an uneven edge; a sm
   expect(Math.max(...edge) - Math.min(...edge)).toBeGreaterThan(0.1);
   // Seen from above it fills far less of its box than a block does.
   expect(cover(tris, 0, 2)).toBeLessThan(0.8);
-  // Closed to the ground on the outer faces: from the side it fills most of its box's lower edge.
-  const low = tris.filter((t) => t.every((q) => q[1] < 0.3));
-  expect(cover(low, 0, 1)).toBeGreaterThan(0.6);
+});
+
+test("a shrub's clumps are shut to the ground: every open edge lies on it", () => {
+  // An edge shared by two facets is shut; one used once is open, and may only be where the ground cut the clump.
+  const used = new Map<string, { n: number; y: number[] }>();
+  const key = (p: readonly number[]) => p.map((v) => v.toFixed(6)).join(",");
+  for (const f of mound(0, 0, 1.5, "round"))
+    for (let k = 0; k < 3; k++) {
+      const a = f.tri[k]!;
+      const b = f.tri[(k + 1) % 3]!;
+      const e = [key(a), key(b)].sort().join("|");
+      const seen = used.get(e) ?? { n: 0, y: [a[1], b[1]] };
+      seen.n++;
+      used.set(e, seen);
+    }
+  const open = [...used.values()].filter((e) => e.n === 1);
+  expect(open.length).toBeGreaterThan(0);
+  for (const e of open) expect(e.y).toEqual([0, 0]);
 });
 
 test("a tree's crown has a bumpy outline, not a smooth ellipsoid", () => {
@@ -471,10 +487,138 @@ test("a wrong drive wall or fence value is refused with the part named", () => {
   expect(bad((p) => (p.garages[0].wall_h_m = 0))).toThrow(
     /garage: wall_h_m and wall_h_end_m are between 0.1 and 3 m/,
   );
-  expect(bad((p) => (p.garages[0].wall_h_end_m = 4))).toThrow(/garage: wall_h_m and wall_h_end_m are between/);
+  expect(bad((p) => (p.garages[0].wall_h_end_m = 4))).toThrow(
+    /garage: wall_h_m and wall_h_end_m are between/,
+  );
   expect(bad((p) => (p.garages[0].wall_run_m = -1))).toThrow(/garage: wall_run_m is between 0 and 20 m/);
   expect(bad((p) => (p.garages[0].wall_cap = "gold"))).toThrow(/wall_cap/);
   expect(bad((p) => (p.yard.fence.run_end_m = -2))).toThrow(
     /the fence: run_start_m and run_end_m are between 0 and 30 m/,
   );
+});
+
+// The small things on a house: downspouts, a vent pipe, the electric service, path lights and a drain, on an invented plan.
+const small = () => load("plan-small-parts.json");
+const smallDesc = () => load("desc-small-parts.json");
+
+/** The highest surface of a part over (x, z) seen from above, by the plan of each triangle. */
+function topAt(tris: [number, number, number][][], x: number, z: number) {
+  let top = -Infinity;
+  for (const [a, b, c] of tris) {
+    const det = (b![2]! - c![2]!) * (a![0]! - c![0]!) + (c![0]! - b![0]!) * (a![2]! - c![2]!);
+    if (Math.abs(det) < 1e-9) continue;
+    const l1 = ((b![2]! - c![2]!) * (x - c![0]!) + (c![0]! - b![0]!) * (z - c![2]!)) / det;
+    const l2 = ((c![2]! - a![2]!) * (x - c![0]!) + (a![0]! - c![0]!) * (z - c![2]!)) / det;
+    const l3 = 1 - l1 - l2;
+    if (l1 < -1e-9 || l2 < -1e-9 || l3 < -1e-9) continue;
+    top = Math.max(top, l1 * a![1]! + l2 * b![1]! + l3 * c![1]!);
+  }
+  return top;
+}
+const range = (tris: [number, number, number][][], axis: number) => {
+  const v = tris.flat().map((p) => p[axis]!);
+  return [Math.min(...v), Math.max(...v)] as const;
+};
+
+test("each small part is drawn where the plan says: on the wall, through the roof, on the ground", () => {
+  const { mesh } = compileHouse(small(), smallDesc());
+  // The corner downspout: on the front wall (z 3.5) by the right corner (x 5), ground to gutter, and a length on the ground.
+  const spout = trianglesOf(mesh, "spout-corner", "downspout.body");
+  const [x0, x1] = range(spout, 0);
+  const [y0, y1] = range(spout, 1);
+  const [z0, z1] = range(spout, 2);
+  expect(x1).toBeLessThanOrEqual(5);
+  expect(x1).toBeGreaterThan(4.7);
+  expect(z0).toBeGreaterThanOrEqual(3.5);
+  expect(z1).toBeCloseTo(3.5 + 0.02 + 0.04 + 1.2, 1);
+  expect(y0).toBeLessThan(0.05);
+  expect(y1).toBeGreaterThan(2.6);
+  expect(y1).toBeLessThan(3.0);
+  expect(x0).toBeLessThan(4.9);
+  // The run lies on the ground, not above it.
+  const run = spout.filter((t) => t.some((p) => p[2] > 3.6) && t.every((p) => p[1] < 0.5));
+  expect(range(run, 1)[0]).toBe(0);
+  expect(range(run, 1)[1]).toBeCloseTo(0.08, 3);
+  // Without a run it ends at the ground by its own wall: the back one, on z -3.5, facing -z.
+  const back = trianglesOf(mesh, "spout-back", "downspout.body");
+  expect(range(back, 2)[1]).toBeLessThanOrEqual(-3.5);
+  expect(range(back, 2)[0]).toBeLessThan(-3.5);
+  expect(range(back, 2)[0]).toBeGreaterThan(-4.0);
+  expect(range(back, 1)[0]).toBeLessThan(0.05);
+  // The vent pipe starts below the roof where it stands, and rises 0.5 m above it.
+  const roof = trianglesOf(mesh, "main", "roof.top");
+  const deck = topAt(roof, 1.5, 1.2);
+  expect(deck).toBeGreaterThan(3);
+  const stack = trianglesOf(mesh, "stack", "roof_vent.body");
+  expect(range(stack, 1)[0]).toBeLessThan(deck);
+  expect(range(stack, 1)[1]).toBeCloseTo(deck + 0.5, 1);
+  expect(range(stack, 0)[0]).toBeGreaterThan(1.4);
+  expect(range(stack, 0)[1]).toBeLessThan(1.6);
+  // The service stands on the right wall (x 5), from 1.2 m up past the eave (3.0 m).
+  const wire = trianglesOf(mesh, "service", "service.body");
+  expect(range(wire, 0)[0]).toBeGreaterThanOrEqual(5);
+  expect(range(wire, 0)[1]).toBeLessThan(5.2);
+  expect(range(wire, 1)[0]).toBeCloseTo(1.2, 2);
+  expect(range(wire, 1)[1]).toBeGreaterThan(3.2);
+  // A path light is low, in the yard, on the ground.
+  const lamp = trianglesOf(mesh, "lamp-b", "path_light.body");
+  expect(range(lamp, 1)[0]).toBeCloseTo(0, 3);
+  expect(range(lamp, 1)[1]).toBeCloseTo(0.84, 2);
+  expect(range(lamp, 0)[0]).toBeGreaterThan(3.3);
+  expect(range(lamp, 2)[1]).toBeLessThan(7.2);
+  // The drain lies on the drive: its top is a hand above the drive's surface, over the same spot.
+  const grate = trianglesOf(mesh, "grate", "drain.body");
+  const drive = trianglesOf(mesh, "garage", "drive.body");
+  const spot = [-2, 3.5 + 1.5] as const;
+  const surface = topAt(drive, spot[0], spot[1]);
+  expect(surface).toBeCloseTo(-2.3 + (2.3 * 1.5) / 6, 2);
+  expect(topAt(grate, spot[0], spot[1])).toBeGreaterThan(surface);
+  expect(topAt(grate, spot[0], spot[1])).toBeLessThan(surface + 0.05);
+  expect(range(grate, 0)[1] - range(grate, 0)[0]).toBeCloseTo(0.6, 1);
+});
+
+test("the small parts are in the near version only, and the house stays inside the near budget", () => {
+  const { mesh } = compileHouse(small(), smallDesc());
+  expect(tierMesh(mesh, 0).finish.length).toBeLessThan(NEAR_LIMIT);
+  const kinds = new Set(["downspout", "roof_vent", "service", "path_light", "drain"]);
+  const names = (tier: number) => {
+    const t = tierMesh(mesh, tier);
+    return new Set(Array.from(t.part, (p) => t.parts[p]!.kind.split(".")[0]!));
+  };
+  for (const k of kinds) expect(names(0).has(k), k).toBe(true);
+  for (const k of kinds) expect(names(1).has(k), k).toBe(false);
+});
+
+test("a plan that names none of the small parts compiles to the same bytes", () => {
+  const bare = small();
+  for (const k of ["downspouts", "roof_vents", "services", "path_lights", "drains"]) delete bare[k];
+  const empty = { ...bare, downspouts: [], roof_vents: [], services: [], path_lights: [], drains: [] };
+  const a = compileHouse(bare, smallDesc()).mesh;
+  const b = compileHouse(empty, smallDesc()).mesh;
+  expect(Buffer.from(a.pos.buffer).equals(Buffer.from(b.pos.buffer))).toBe(true);
+  expect(a.part.length).toBe(b.part.length);
+  expect(a.part.length).toBeLessThan(compileHouse(small(), smallDesc()).mesh.part.length);
+});
+
+test("a small part that cannot stand where it is put is refused, naming it", () => {
+  const cases: [RegExp, (p: ReturnType<typeof small>) => void][] = [
+    [/stack: a vent pipe has to stand through a sloping roof/, (p) => (p.roof_vents[0].x = 20)],
+    [
+      /stack: a vent pipe has to stand through a sloping roof/,
+      (p) => {
+        p.blocks[0].gutter = false;
+        p.blocks[0].roof = { kind: "flat", overhang: 0.2 };
+      },
+    ],
+    [/grate: no sunken drive: there is no garage garage/, (p) => (p.garages = [])],
+    [/grate: the drain does not fit in the drive of garage/, (p) => (p.drains[0].out_m = 6)],
+    [/grate: the drain does not fit in the drive of garage/, (p) => (p.drains[0].at = 0)],
+    [/service: no block nowhere/, (p) => (p.services[0].block = "nowhere")],
+    [/lamp-a: duplicate id|duplicate id lamp-a/, (p) => (p.path_lights[1].id = "lamp-a")],
+  ];
+  for (const [says, change] of cases) {
+    const p = small();
+    change(p);
+    expect(() => compileHouse(p, smallDesc())).toThrow(says);
+  }
 });
