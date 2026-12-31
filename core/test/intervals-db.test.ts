@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
-import { backfillIntervals } from "../src/backfill";
+import { BACKFILL_TABLES, backfillIntervals, runBackfill } from "../src/backfill";
 import { allocateSeq, downstreamClaims } from "../src/db/intervals";
 import { resolveTown } from "../src/resolve";
 import { revokePackVersion, syncPacks } from "../src/sync";
@@ -770,4 +770,85 @@ test("every foreign key to claims, geometry_claims and entity_links has an index
       AND NOT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = c.conrelid AND i.indisvalid AND i.indpred IS NULL
         AND i.indkey[0] = c.conkey[1])`;
   expect([...bare].map((r) => `${r.tbl}: ${r.conname}`)).toEqual([]);
+});
+
+/** Production's shape in small: many facts, each already closed by a retraction. Returns the claim ids. */
+async function seedRetractedClaims(db: TestDb, n: number): Promise<string[]> {
+  const sql = db.sql;
+  await sql`INSERT INTO towns (id, slug, name, region, country, working_srid, vertical_datum)
+    VALUES ('zz-rt', 'rt', 'RT', 'R', 'ZZ', 32760, 'none')`;
+  const [p] = await sql`INSERT INTO packs (name, kind, title) VALUES ('core-rt', 'core', 'RT') RETURNING id`;
+  await sql`INSERT INTO attribute_defs (key, value_type, label, defined_by_pack_id) VALUES ('size', 'integer', 'Size', ${p!.id})`;
+  const [v] =
+    await sql`INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status)
+    VALUES (${p!.id}, '0.0.1', '{}', 'm', 'c', 'active') RETURNING id`;
+  const [e] =
+    await sql`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id) VALUES ('zz-rt', 'thing', 'a', ${v!.id}) RETURNING id`;
+  const ids = await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
+    SELECT ${e!.id}, 'size', to_jsonb(g), ${v!.id}, 'recorded', 'high' FROM generate_series(1, ${n}::int) g RETURNING id`;
+  await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason)
+    SELECT id, 1, 'dropped' FROM claims`;
+  return ids.map((r) => r.id as string);
+}
+
+test("backfill-intervals measures the retraction tables first, so finding retractions never reads a whole table", async () => {
+  const db = await fresh("iv_stale_stats");
+  const sql = db.sql;
+  const ids = await seedRetractedClaims(db, 3000);
+  // What a restored copy can carry: the retraction tables are called empty.
+  await sql`UPDATE pg_class SET relpages = 1, reltuples = 0
+    WHERE oid IN ('claim_retractions'::regclass, 'geometry_claim_retractions'::regclass, 'entity_link_retractions'::regclass)`;
+
+  await backfillIntervals(sql);
+
+  const [stats] =
+    await sql`SELECT reltuples::int AS n FROM pg_class WHERE oid = 'claim_retractions'::regclass`;
+  expect(stats!.n).toBeGreaterThan(1000);
+  // The shape of the backfill's deletes: a few claims by id, each meeting its retraction.
+  const some = ids.slice(0, 3);
+  const plan = (
+    await sql`EXPLAIN SELECT 1 FROM claims c JOIN claim_retractions r ON r.claim_id = c.id WHERE c.id = ANY(${some}::uuid[])`
+  )
+    .map((r) => r["QUERY PLAN"] as string)
+    .join("\n");
+  expect(plan).toContain("claim_retractions_pkey");
+  expect(plan).not.toContain("Seq Scan on claim_retractions");
+});
+
+test("--vacuum-full leaves no table the backfill touched with empty space, and the report holds both sizes", async () => {
+  const db = await fresh("iv_vacuum_full");
+  const sql = db.sql;
+  await seedRetractedClaims(db, 3000);
+  // Empty space in a side table: most of its rows go before the backfill runs.
+  await sql`DELETE FROM claim_retractions WHERE claim_id NOT IN (SELECT claim_id FROM claim_retractions LIMIT 100)`;
+  const size = async (t: string) => {
+    const [r] = await sql`SELECT pg_total_relation_size(${t}::regclass)::text AS n`;
+    return Number(r!.n);
+  };
+  const swollen = await size("claim_retractions");
+
+  const report = await runBackfill(db.url, { vacuumFull: true });
+
+  expect(report.bytes_before).toBeGreaterThan(0);
+  expect(report.bytes_after).toBeGreaterThan(0);
+  expect(report.database_bytes_before).toBeGreaterThan(0);
+  expect(report.database_bytes_after).toBeGreaterThan(0);
+  expect(await size("claim_retractions")).toBeLessThan(swollen);
+  // Nothing left to give back: compacting every table in the schema again changes no table's size.
+  // Extension-owned tables (PostGIS's spatial_ref_sys) are not the application's and are never compacted.
+  const tables = (
+    await sql`
+      SELECT c.relname AS tablename FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')
+        AND NOT EXISTS (
+          SELECT 1 FROM pg_depend d
+          WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e')
+      ORDER BY c.relname`
+  ).map((r) => r.tablename as string);
+  for (const t of BACKFILL_TABLES) expect(tables).toContain(t);
+  const settled = new Map<string, number>();
+  for (const t of tables) settled.set(t, await size(`"${t}"`));
+  await sql.unsafe(`VACUUM FULL ${tables.map((t) => `"${t}"`).join(", ")}`);
+  for (const t of tables) expect([t, await size(`"${t}"`)]).toEqual([t, settled.get(t)!]);
 });
