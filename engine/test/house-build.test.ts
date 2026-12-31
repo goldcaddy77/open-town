@@ -68,8 +68,8 @@ test("a home's window is never placed on its neighbour's wall", () => {
     ["part_outside_home", "a.far"],
     ["part_on_party_wall", "a.party"],
   ]);
-  // Two windows drawn: each is four raised trim strips with returns, glass in three shaded parts and a sill.
-  expect(built.mesh.size).toBe(2 * 56);
+  // Two windows drawn: each is four raised trim strips and a sill with their outer edge, and glass in three shaded parts: 28 triangles.
+  expect(built.mesh.size).toBe(2 * 28);
 });
 
 test("a part with no home goes to the home whose share it is in", () => {
@@ -81,7 +81,7 @@ test("a part with no home goes to the home whose share it is in", () => {
     house: house([win("w", "front", 7)]),
   })!;
   expect(built.issues).toEqual([]);
-  expect(built.mesh.size).toBe(56);
+  expect(built.mesh.size).toBe(28);
 });
 
 test("an un-homed part on a side goes to the home at that end", () => {
@@ -94,7 +94,7 @@ test("an un-homed part on a side goes to the home at that end", () => {
   })!;
   // Left belongs to a (exposes left); right to b (exposes right): neither is on a party wall.
   expect(built.issues).toEqual([]);
-  expect(built.mesh.size).toBe(112);
+  expect(built.mesh.size).toBe(56);
 });
 
 test("a published house carries each home's box, so it needs no form.frame", () => {

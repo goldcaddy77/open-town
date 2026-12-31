@@ -1,5 +1,6 @@
 // Levels of detail and the budget table, counted on the street scene with no browser.
 import { expect, test } from "bun:test";
+import { House } from "@opentown/contracts";
 import {
   BUDGET,
   budgetRows,
@@ -260,4 +261,88 @@ test("the picture note is only said where the shadow pass was left out", () => {
     budgetRows(m, true).find((r) => r.row === "triangles, phone")!.note;
   expect(note({ triangles: 10 })).toBeUndefined();
   expect(note({ triangles: 10, shadowTriangles: 3 })).toBe("picture, without shadows");
+});
+
+// A home with a window every 2.6 m on two floors of every side: 88 windows, more than any real one has.
+const windowSides = [
+  ["front", 13],
+  ["back", 13],
+  ["left", 9],
+  ["right", 9],
+] as const;
+const windowy = House.parse({
+  v: 1,
+  homes: [{ home: "a", plan: null, mirror: false, fit: null, exposed: ["front", "back", "left", "right"] }],
+  parts: windowSides.flatMap(([side, n]) =>
+    [1, 4].flatMap((v) =>
+      Array.from({ length: n }, (_, i) => ({
+        part: {
+          kind: "window",
+          id: `${side}.${v}.${i}`,
+          side,
+          u: 1 + i * 2.6,
+          v,
+          w: 1.1,
+          h: 1.4,
+          type: "double_hung",
+          units: 1,
+          trim: true,
+          sill: true,
+          shutters: false,
+          finish: "trim",
+        },
+        p: ["measured", "high", "survey", "own"],
+      })),
+    ),
+  ),
+  issues: [],
+});
+const windowyBox = { width_m: 36, depth_m: 26, height_m: 7.5 };
+const windowGroups = (lowPower: boolean) =>
+  houseGroups(windowy, windowyBox, undefined, 0, lowPower).filter((g) => g.kind === "window");
+const trisOf = (lowPower: boolean) =>
+  houseGroups(windowy, windowyBox, undefined, 0, lowPower).reduce((n, g) => n + g.tris.length / 3, 0);
+
+test("the worst home up close is held to 1,500 triangles on a phone and 2,500 on a desktop", () => {
+  expect(trisOf(true)).toBeLessThanOrEqual(1500);
+  expect(trisOf(false)).toBeLessThanOrEqual(2500);
+  expect(trisOf(true)).toBeLessThan(trisOf(false));
+});
+
+test("on a phone no window part has a side face, and on a desktop its frame does", () => {
+  // One house per wall, its window mulled, lited and shuttered. A flat face lies in its wall's plane, so every
+  // triangle of the window holds one coordinate (the wall's normal axis) the same; a jamb or sill side face
+  // varies in it. The axis is found from the whole window, never from one triangle.
+  const faces = (side: (typeof windowSides)[number][0], low: boolean) => {
+    const h = House.parse({
+      ...windowy,
+      parts: [
+        {
+          part: {
+            ...(windowy.parts[0]!.part as object),
+            id: `one.${side}`,
+            side,
+            units: 2,
+            lites: "6/6",
+            shutters: true,
+          },
+          p: ["measured", "high", "survey", "own"],
+        },
+      ],
+    });
+    const out: (readonly number[])[][] = [];
+    for (const g of houseGroups(h, windowyBox, undefined, 0, low).filter((x) => x.kind === "window"))
+      for (let t = 0; t < g.tris.length; t += 3) out.push(g.tris.slice(t, t + 3));
+    return out;
+  };
+  const flatAxes = (tris: (readonly number[])[][]) =>
+    [0, 2].filter((k) => tris.every((t) => t.every((v) => Math.abs(v[k]! - t[0]![k]!) < 1e-9)));
+  for (const [side] of windowSides) {
+    const phone = faces(side, true);
+    expect(phone.length).toBeGreaterThan(0);
+    // Every face sits in a plane facing the wall's normal: one axis all faces are flat in.
+    expect(flatAxes(phone)).toHaveLength(1);
+    // A desktop frame has side faces: no one axis holds them all.
+    expect(flatAxes(faces(side, false))).toHaveLength(0);
+  }
 });

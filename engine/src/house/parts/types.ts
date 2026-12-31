@@ -41,6 +41,8 @@ export interface PartCtx {
   bays: BayHost[];
   finishes: Record<FinishRole, Finish>;
   mesh: Mesher;
+  /** A phone: raised pieces are drawn flat, one face each, and cast no shadow of their own. */
+  lowPower: boolean;
   /** A builder may refuse a part; the reason is listed as an issue. */
   issue(code: string, message: string): void;
 }

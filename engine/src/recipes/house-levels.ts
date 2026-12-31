@@ -1,12 +1,13 @@
 // The parts of every described house of a layer, drawn at the detail level its distance from the camera gives
-// (see `levelAt`): one merged mesh per level and tile pattern, each drawing only the houses now at that level, so draw calls
-// follow the levels and patterns, never the number of houses. Like `TreeLevels` it is a `THREE.LOD`, so the
+// (see `levelAt`): one merged mesh per level, tile pattern and 50 m cell, each drawing only the houses now at that level, so draw calls
+// follow the levels, patterns and cells, never the number of houses. A cell has its own bounds and is frustum culled, so a shadow
+// camera skips the cells outside its box. Like `TreeLevels` it is a `THREE.LOD`, so the
 // renderer updates it, and picking follows what is drawn.
 import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { HouseBuilt } from "../house/build";
 import type { TilePattern } from "../materials";
-import { levelAt } from "../scene/detail";
+import { cellKey, levelAt } from "../scene/detail";
 import type { Level } from "../scene/level";
 import { patternOf, surfaceTileSize, surfaceUVs, wallPattern } from "../surface";
 
@@ -58,31 +59,51 @@ export class HouseLevels extends THREE.LOD {
     this.name = "house-parts";
     this.current = houses.map(() => null);
     this.centres = houses.map((h) => centreOf(h.built[0]));
-    // One mesh per level and pattern drawn: the count follows the patterns, never the number of houses.
+    // One mesh per level, pattern and cell drawn: the count follows those, never the number of houses.
     const patterns = new Set<TilePattern>();
     for (const h of houses)
       for (const b of h.built) for (const d of b.drawn) patterns.add(partPattern(d.part));
     if (!patterns.size) patterns.add(patternOf(""));
+    const cells = new Map<string, number[]>();
+    this.centres.forEach((c, i) => {
+      const key = cellKey(c[0], c[1]);
+      cells.set(key, [...(cells.get(key) ?? []), i]);
+    });
     for (const level of [0, 1, 2] as const)
       for (const pattern of patterns)
-        this.slices.push(
-          this.slice(level, pattern, typeof material === "function" ? material(pattern) : material, lowPower),
-        );
+        for (const [cell, members] of cells)
+          this.slices.push(
+            this.slice(
+              level,
+              pattern,
+              cell,
+              new Set(members),
+              typeof material === "function" ? material(pattern) : material,
+              lowPower,
+            ),
+          );
   }
 
-  private slice(level: Level, pattern: TilePattern, material: THREE.Material, lowPower: boolean): Slice {
+  private slice(
+    level: Level,
+    pattern: TilePattern,
+    cell: string,
+    members: Set<number>,
+    material: THREE.Material,
+    lowPower: boolean,
+  ): Slice {
     const pos: number[] = [];
     const col: number[] = [];
     const owners: number[] = [];
     const parts: (PickedPart | null)[] = [];
     const start: number[] = [];
     const end: number[] = [];
-    for (const h of this.houses) {
+    this.houses.forEach((h, i) => {
       const m = h.built[level].mesh;
       const drawn = h.built[level].drawn;
       start.push(owners.length);
       const lift = h.lift ?? 0;
-      for (let t = 0; t < m.size; t++) {
+      for (let t = 0; t < (members.has(i) ? m.size : 0); t++) {
         const tag = m.tags[t] ?? -1;
         const part = tag >= 0 ? drawn[tag]?.part : undefined;
         if ((part ? partPattern(part) : patternOf("")) !== pattern) continue;
@@ -94,7 +115,7 @@ export class HouseLevels extends THREE.LOD {
         owners.push(h.owner);
       }
       end.push(owners.length);
-    }
+    });
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
     g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
@@ -104,11 +125,13 @@ export class HouseLevels extends THREE.LOD {
     index.setUsage(THREE.DynamicDrawUsage);
     g.setIndex(index);
     g.setDrawRange(0, 0);
+    g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, material);
-    mesh.name = `house-parts-L${level}-${pattern}`;
+    mesh.name = `house-parts-L${level}-${pattern}-${cell}`;
     mesh.castShadow = !lowPower;
     mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
+    // Culled on the cell's bounds, by the picture and by every shadow camera: a cell outside a shadow box is not drawn into its map.
+    mesh.frustumCulled = true;
     mesh.visible = false;
     this.add(mesh);
     return { level, start, end, mesh, drawnTri: [], owners, parts, index };

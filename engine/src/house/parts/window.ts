@@ -46,39 +46,40 @@ export const window: Builder<"window"> = (part, ctx) => {
   const half = part.w / 2;
   const trim = rgb(ctx.finishes[part.finish].color);
   // The glass sits in the wall plane; trim and sill stand FRAME_DEPTH_M in front of it, and the bars a few millimetres, so a sunlit
-  // window throws a shadow under its head and beside its jamb. (The far levels draw flat cards instead.)
+  // window throws a shadow under its head and beside its jamb. (The far levels draw flat cards instead, and a phone draws every piece flat.)
   const off = WALL_OFFSET_M * 4;
   const front = off + FRAME_DEPTH_M;
   const inset = part.trim ? Math.min(FRAME_M, half / 3, part.h / 3) : 0;
-  // A raised piece: its front at `top`, and four return faces back to `off`, so no light or eye gets behind it.
-  const slab = (s: number, hw: number, a: number, b: number, top: number) => {
+  // On a phone every piece is one flat face in the glass's plane, as before the raised frames: the frame casts
+  // no shadow there. On a desktop each piece stands at `front`, with the faces on the frame's outer edge.
+  const flat = ctx.lowPower;
+  const depth = flat ? off : front;
+  const at3 = (s: number, y: number, d: number): P3 => [
+    at[0] + tangent[0] * s + normal[0] * d,
+    y,
+    at[1] + tangent[1] * s + normal[1] * d,
+  ];
+  // A return face from the wall (`off`) out to `front` along an edge, its `out` side facing away from the piece.
+  const wall = (s0: number, y0_: number, s1: number, y1_: number, out: P3) =>
+    ctx.mesh.quad(at3(s0, y0_, off), at3(s1, y1_, off), at3(s1, y1_, front), at3(s0, y0_, front), out, trim);
+  const tangent3: P3 = [tangent[0], 0, tangent[1]];
+  const raise = (s: number, hw: number, a: number, b: number) => {
     const c: [number, number] = [at[0] + tangent[0] * s, at[1] + tangent[1] * s];
-    ctx.mesh.rect(c, tangent, normal, top, hw, a, b, trim);
-    const p = (t: number, y: number, d: number): P3 => [
-      c[0] + tangent[0] * t + normal[0] * d,
-      y,
-      c[1] + tangent[1] * t + normal[1] * d,
-    ];
-    const side = (t: number, out: number) =>
-      ctx.mesh.quad(
-        p(t, a, off),
-        p(t, a, top),
-        p(t, b, top),
-        p(t, b, off),
-        [tangent[0] * out, 0, tangent[1] * out],
-        trim,
-      );
-    side(-hw, -1);
-    side(hw, 1);
-    ctx.mesh.quad(p(-hw, b, off), p(hw, b, off), p(hw, b, top), p(-hw, b, top), [0, 1, 0], trim);
-    ctx.mesh.quad(p(-hw, a, off), p(hw, a, off), p(hw, a, top), p(-hw, a, top), [0, -1, 0], trim);
+    ctx.mesh.rect(c, tangent, normal, depth, hw, a, b, trim);
   };
   if (inset > 0) {
-    const mk = (s: number, hw: number, a: number, b: number) => slab(s, hw, a, b, front);
-    mk(0, half, y1 - inset, y1);
-    mk(0, half, y0, y0 + inset);
-    mk(-(half - inset / 2), inset / 2, y0 + inset, y1 - inset);
-    mk(half - inset / 2, inset / 2, y0 + inset, y1 - inset);
+    // Four strips that meet at their corners, with no face between them.
+    raise(0, half, y1 - inset, y1);
+    raise(0, half, y0, y0 + inset);
+    raise(-(half - inset / 2), inset / 2, y0 + inset, y1 - inset);
+    raise(half - inset / 2, inset / 2, y0 + inset, y1 - inset);
+    if (!flat) {
+      // The frame's outer edge: down each side and over the head. Its lower edge is the sill's, or its own with no sill.
+      wall(-half, y0, -half, y1, [-tangent[0], 0, -tangent[1]]);
+      wall(half, y0, half, y1, [tangent[0], 0, tangent[1]]);
+      wall(-half, y1, half, y1, [0, 1, 0]);
+      if (!part.sill) wall(-half, y0, half, y0, [0, -1, 0]);
+    }
   }
   // Opaque sky glass: lighter toward the head. Nothing is ever seen through a window.
   const gy0 = y0 + inset;
@@ -96,10 +97,21 @@ export const window: Builder<"window"> = (part, ctx) => {
     const col = (t: number) => (shaded ? deep(t) : glassAt(t));
     ctx.mesh.rectGradient(c, tangent, normal, off, hw, a, b, col(lo), col(hi));
   };
-  // The reveal: a shaded band inside the frame along the head and the left jamb, in the plane of the glass.
-  strip(0, gh, gy1 - reveal, gy1, head, 1, true);
-  strip(-gh + reveal / 2, reveal / 2, gy0, gy1 - reveal, 0, head, true);
-  strip(reveal / 2, gh - reveal / 2, gy0, gy1 - reveal, 0, head, false);
+  if (flat) {
+    // The reveal: a shaded band inside the frame along the head and the left jamb, in the plane of the glass.
+    strip(0, gh, gy1 - reveal, gy1, head, 1, true);
+    strip(-gh + reveal / 2, reveal / 2, gy0, gy1 - reveal, 0, head, true);
+    strip(reveal / 2, gh - reveal / 2, gy0, gy1 - reveal, 0, head, false);
+  } else {
+    // A raised frame has a real reveal: its inner faces below close the opening from the glass out to the trim, and the glass is one field.
+    strip(0, gh, gy0, gy1, 0, 1, false);
+    if (inset > 0) {
+      wall(-gh, gy0, -gh, gy1, tangent3);
+      wall(gh, gy0, gh, gy1, [-tangent[0], 0, -tangent[1]]);
+      wall(-gh, gy1, gh, gy1, [0, -1, 0]);
+      wall(-gh, gy0, gh, gy0, [0, 1, 0]);
+    }
+  }
   const bar = (s: number, hw: number, a: number, b: number) => {
     const c: [number, number] = [at[0] + tangent[0] * s, at[1] + tangent[1] * s];
     ctx.mesh.rect(c, tangent, normal, off + BAR_DEPTH_M, hw, a, b, trim);
@@ -137,6 +149,19 @@ export const window: Builder<"window"> = (part, ctx) => {
       }
     }
   }
-  if (part.sill) slab(0, half + 0.03, y0 - SILL_M, y0, front);
+  if (part.sill) {
+    const sh = half + 0.03;
+    raise(0, sh, y0 - SILL_M, y0);
+    if (!flat) {
+      // Its underside is in view from the street. Under a frame the sill's ends and top are left out (the frame's own faces
+      // close the opening and the ends are 3 cm past it); with no frame above it they are in view too.
+      wall(-sh, y0 - SILL_M, sh, y0 - SILL_M, [0, -1, 0]);
+      if (inset === 0) {
+        wall(-sh, y0 - SILL_M, -sh, y0, [-tangent[0], 0, -tangent[1]]);
+        wall(sh, y0 - SILL_M, sh, y0, [tangent[0], 0, tangent[1]]);
+        wall(-sh, y0, sh, y0, [0, 1, 0]);
+      }
+    }
+  }
   if (part.shutters) drawShutters(part, placed, ctx);
 };
