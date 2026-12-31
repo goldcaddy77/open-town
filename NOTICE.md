@@ -10,6 +10,10 @@ copied from [Pascal](https://github.com/pascalorg/editor), MIT License, Copyrigh
 Group Inc., at the commit named in `engine/pascal/PINNED.json`. Its licences are kept beside it. None
 of Pascal's textures or models are included.
 
+The `water` look (`engine/src/recipes/water.ts`, `engine/src/render/water-material.ts`) follows the approach of
+Open Cambridge's water (ripples with the sky and shore reflected), MIT License, the same credit as above. None
+of its photos, film, soundtrack or building models are included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.

@@ -68,6 +68,10 @@ export type RestrictionKind = (typeof RESTRICTION_KINDS)[number];
 export const RECIPES = ["building", "ribbon", "prop", "pole", "tree", "barrier", "surface"] as const;
 export type RecipeName = (typeof RECIPES)[number];
 
+/** Looks a `surface` layer can name with `render.look`. `water`: a level pond or lake with ripples, sky and shore reflected. */
+export const LOOKS = ["water"] as const;
+export type LookName = (typeof LOOKS)[number];
+
 /** Source protocols the core ships. A new protocol is a new connector (code, reviewed). */
 export const CONNECTORS = ["arcgis-featureserver", "geojson-file", "observation", "property-cards"] as const;
 export type ConnectorName = (typeof CONNECTORS)[number];

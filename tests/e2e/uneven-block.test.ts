@@ -40,6 +40,7 @@ const lifts: Record<string, [number, number]> = {
   bank: [4, -8],
   drop: [3.2, -7],
   paving: [2.5, -14],
+  above: [250, -30],
 };
 
 const cameraAt = (e: number, n: number, yaw: number, pitch = 4) =>
@@ -236,7 +237,7 @@ function writeBlockPack(dir: string) {
           id: "pond_no",
           fields: { "pond.name": { from: "name" } },
           method: "recorded",
-          render: { recipe: "surface", level: true, color: "#3d6f8f" },
+          render: { recipe: "surface", level: true, look: "water", color: "#3d6f8f" },
         },
         {
           key: "drives",
@@ -378,6 +379,11 @@ beforeAll(async () => {
   views.drop = cameraAt(-37, -94.5, 0, -7);
   // The two drives and the bent walk beside them, from the grass north of them looking down the slope at them.
   views.paving = cameraAt(-34, -52, 185, -10);
+  // The whole pond from above: 150 m south of its near shore looking north, 250 m up (lifted after load), pitched
+  // 30 degrees down. The near shore is about 42 degrees below the eye and the far one about 24, and at that range the
+  // frame is wider than the pond's 560 m, so all four shores are in view with the land, lane and sky around them: a
+  // frame of straight-down water alone is too even in the dark to pass the not-blank check.
+  views.above = cameraAt(0, POND.n[0] - 280, 0);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -449,6 +455,7 @@ pictureTest("uneven-block-dark.png", () => render("dark"));
 // The street on real ground: the pond from its shore, the lane on its bank, and a curb with a drop.
 for (const [name, view] of [
   ["pond-from-shore", "shore"],
+  ["pond-from-above", "above"],
   ["road-on-bank", "bank"],
   ["curb-drop", "drop"],
   ["paving-on-slope", "paving"],
