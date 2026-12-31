@@ -6,8 +6,10 @@
 import {
   type Condition,
   type FieldMapping,
+  type LayerDate,
   type LayerSpec,
   type LengthUnit,
+  layerDateOf,
   type PackManifest,
   type Source,
   toMetres,
@@ -39,6 +41,7 @@ import { sourceFieldsOf } from "./packs";
 import { ADDRESS_KEY } from "./privacy/normalize";
 import { loadRedactor, type Redactor } from "./privacy/redactions";
 import { lastThingClaims } from "./publish/corrections";
+import { readTrueDate, storedTrueDate } from "./true-date";
 
 export interface IngestContext {
   sql: Sql;
@@ -205,6 +208,8 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     ).map((r) => [r.key, r.unit] as const),
   );
   const counts: Record<string, number> = missing;
+  // Rows the layers wrote or closed: a re-version that changes none (a pack that only says its dates are unknown) is no beat of the town's story.
+  const changes = { n: 0 };
   // The last finished loads of this pack here: what a new version is judged against.
   const history = (
     await sql<{ counts: Record<string, number> | null }[]>`SELECT ir.counts FROM ingest_runs ir
@@ -215,7 +220,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
   ).flatMap((r) => (r.counts ? [r.counts] : []));
   const bbox = await townBbox(sql, townId);
   // Close removed layers first, so a fact moved to a new layer opens a fresh row under its own id.
-  await retractRemovedLayers(sql, { townId, versionId, packId, seq, manifest });
+  changes.n += await retractRemovedLayers(sql, { townId, versionId, packId, seq, manifest });
   for (const layer of manifest.layers) {
     const s = source(layer.from);
     const r = await fetchSource(s);
@@ -232,10 +237,8 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     if (check.reasons.length) throw new RefusedFile(layer.key, check.reasons);
     Object.assign(counts, check.counts);
     const kept = check.usable;
-    const asOf =
-      layer.geometry_as_of === "source_edit_date"
-        ? (r.editedAt?.toISOString().slice(0, 10) ?? null)
-        : (layer.geometry_as_of ?? null);
+    // The day a fact was true comes from the layer's own date, never from the source's edit day or this load.
+    const date = layerDateOf(layer);
     counts[layer.key] = await ingestLayer(sql, {
       townId,
       versionId,
@@ -245,11 +248,12 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       sourceId: sourceIds.get(s.key)!,
       layer,
       records: kept,
-      asOf,
-      claimsAsOf: asOf ?? r.editedAt?.toISOString().slice(0, 10) ?? null,
+      date,
+      fetchDay: r.retrievedAt.toISOString().slice(0, 10),
       attrTypes,
       counts,
       redactor,
+      changes,
       log: ctx.log,
     });
     // What the town holds of this layer must not shrink past the limit either, whatever the file says
@@ -276,8 +280,17 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     manifest,
     sourceIds,
     redactor,
+    changes,
   });
   if (manifestCount !== null) counts.claims = manifestCount;
+  // A new version of a pack that only stops claiming a day it never knew changes no fact: it is not shown on the time slider.
+  if (
+    history.length &&
+    !changes.n &&
+    manifest.layers.length &&
+    manifest.layers.every((l) => layerDateOf(l).kind === "unknown")
+  )
+    await sql`UPDATE world_events SET visible = false WHERE seq = ${seq}::bigint`;
   await sql`UPDATE ingest_runs SET finished_at = clock_timestamp(), counts = ${sql.json(counts)}
     WHERE town_id = ${townId} AND pack_version_id = ${versionId}`;
   return counts;
@@ -294,23 +307,38 @@ interface LayerJob {
   sourceId: string;
   layer: LayerSpec;
   records: SourceRecord[];
-  asOf: string | null;
-  /** When the values were last edited at the source: what a `seen` correction is dated against. */
-  claimsAsOf: string | null;
+  /** What the layer says about the day its facts were true. */
+  date: LayerDate;
+  /** The day the file was fetched: a date after it has not happened. */
+  fetchDay: string;
   attrTypes: Map<string, string>;
   /** Where a conflating layer reports its overlap numbers: the ingest run's counts. */
   counts: Record<string, number>;
   redactor: Redactor;
+  changes: { n: number };
   log?: (msg: string) => void;
 }
+
+/**
+ * A staged row (`s`, with its own date `d`) repeats a row the town holds (`x`, of version `xv`) but is dated
+ * later than what that row is read to say: the old fact is closed and opened again with the new date.
+ * Only a layer that dates each record can do it: a date set for the whole layer is the same for every load.
+ */
+const newer = (sql: Sql, perRecord: boolean, s: string, x: string, xv: string) =>
+  perRecord
+    ? sql`(${sql(s)}.d IS NOT NULL AND (${storedTrueDate(sql, x, xv)} IS NULL OR ${sql(s)}.d > ${storedTrueDate(sql, x, xv)}))`
+    : sql`false`;
 
 async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   const { layer } = job;
   const role = roleOf(layer);
   const prefix = `${layer.key}/`;
-  const rows: { k: string; g: string; h: string }[] = [];
+  const rows: { k: string; g: string; h: string; d: string | null }[] = [];
   const records: StagedRecord[] = [];
-  const claimRows: { k: string; key: string; v: string; m: string }[] = [];
+  const claimRows: { k: string; key: string; v: string; m: string; d: string | null }[] = [];
+  // Each record's own date makes a repeated value a newer fact; a date set for the whole layer never does.
+  const perRecord = job.date.kind === "column";
+  let unreadableDates = 0;
   for (const rec of job.records) {
     const id = rec.props[layer.id];
     if (id === null || id === undefined || String(id).trim() === "") continue;
@@ -322,8 +350,14 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     )
       continue;
     const h = canonicalGeomHash(rec.geometry as never);
-    rows.push({ k, g: JSON.stringify(rec.geometry), h });
-    if (layer.conflate) records.push({ k, h, props: rec.props });
+    let d: string | null = job.date.kind === "fixed" ? job.date.date : null;
+    if (job.date.kind === "column") {
+      const read = readTrueDate(rec.props[job.date.column], job.date, job.fetchDay);
+      if ("date" in read) d = read.date;
+      else if ("unreadable" in read) unreadableDates++;
+    }
+    rows.push({ k, g: JSON.stringify(rec.geometry), h, d });
+    if (layer.conflate) records.push({ k, h, props: rec.props, d });
     const converted = Object.entries(layer.fields).flatMap(([key, f]) => {
       const v = convertValue(rec.props[f.from], f, job.attrTypes.get(key) ?? "string");
       return v === undefined ? [] : [{ key, f, v }];
@@ -342,25 +376,27 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     );
     for (const { key, f, v } of converted)
       if (!(pointErased && ADDRESS_KEY.test(key)) && !job.redactor.claimBlocked(key, v))
-        claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method });
+        claimRows.push({ k, key, v: JSON.stringify(v), m: f.method ?? layer.method, d });
   }
+  if (job.date.kind === "column") job.counts[`${layer.key}_dates_unreadable`] = unreadableDates;
   const tx = sql;
   await tx`DROP TABLE IF EXISTS pg_temp.stage`;
   await tx`DROP TABLE IF EXISTS pg_temp.stage_claims`;
   // `eid` is the entity a row belongs to (set below); `keep_geom` says whether its outline is written.
-  await tx`CREATE TEMP TABLE stage (k text, g geometry, h text, eid uuid, keep_geom boolean NOT NULL DEFAULT true) ON COMMIT DROP`;
-  await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, vh text, m text, eid uuid) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE stage (k text, g geometry, h text, d date, eid uuid, keep_geom boolean NOT NULL DEFAULT true) ON COMMIT DROP`;
+  await tx`CREATE TEMP TABLE stage_claims (k text, key text, v jsonb, vh text, m text, d date, eid uuid) ON COMMIT DROP`;
   for (let i = 0; i < rows.length; i += 2000) {
     const batch = rows.slice(i, i + 2000);
-    await tx`INSERT INTO stage (k, g, h)
-      SELECT k, ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326)), h
-      FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.g)}::text[], ${batch.map((r) => r.h)}::text[]) AS t(k, g, h)`;
+    await tx`INSERT INTO stage (k, g, h, d)
+      SELECT k, ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326)), h, d
+      FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.g)}::text[], ${batch.map((r) => r.h)}::text[],
+        ${batch.map((r) => r.d)}::date[]) AS t(k, g, h, d)`;
   }
   for (let i = 0; i < claimRows.length; i += 5000) {
     const batch = claimRows.slice(i, i + 5000);
-    await tx`INSERT INTO stage_claims (k, key, v, vh, m)
-      SELECT k, key, v::jsonb, opentown_value_hash(v::jsonb), m FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
-        ${batch.map((r) => r.v)}::text[], ${batch.map((r) => r.m)}::text[]) AS t(k, key, v, m)`;
+    await tx`INSERT INTO stage_claims (k, key, v, vh, m, d)
+      SELECT k, key, v::jsonb, opentown_value_hash(v::jsonb), m, d FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
+        ${batch.map((r) => r.v)}::text[], ${batch.map((r) => r.m)}::text[], ${batch.map((r) => r.d)}::date[]) AS t(k, key, v, m, d)`;
   }
   // Without these, the claim insert below compares every claim with every staged row
   // (minutes for a whole town); with them it is a few seconds.
@@ -384,8 +420,6 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       prefix,
       spec: layer.conflate,
       entityKind: layer.entity_kind,
-      asOf: job.asOf,
-      claimsAsOf: job.claimsAsOf,
       method: layer.method,
       records,
       claims: claimRows,
@@ -417,6 +451,13 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       WHERE e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
   }
   await tx`UPDATE stage_claims c SET eid = s.eid FROM stage s WHERE s.k = c.k`;
+  // Two records of one thing that say the same value say it as of the newest of their dates.
+  if (perRecord) {
+    await tx`UPDATE stage s SET d = top.d FROM (SELECT eid, h, max(d) AS d FROM stage GROUP BY eid, h) top
+      WHERE s.eid = top.eid AND s.h = top.h AND s.d IS DISTINCT FROM top.d`;
+    await tx`UPDATE stage_claims c SET d = top.d FROM (SELECT eid, key, vh, m, max(d) AS d FROM stage_claims GROUP BY eid, key, vh, m) top
+      WHERE c.eid = top.eid AND c.key = top.key AND c.vh = top.vh AND c.m = top.m AND c.d IS DISTINCT FROM top.d`;
+  }
   // Ids already in the town that moved far or changed most of their values are a renumbered file.
   // (A conflating layer matches by place, not by id, so it has no ids to compare.)
   if (!layer.conflate) {
@@ -472,7 +513,8 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     WHERE x.asserted_seq IS NOT NULL AND starts_with(x.external_id, ${prefix})
       AND ${geometryOpen(sql, "x")}
       AND NOT (x.source_namespace = ${job.namespace} AND x.role = ${role} AND x.method = ${layer.method} AND x.confidence = ${layer.confidence}
-        AND EXISTS (SELECT 1 FROM stage s WHERE s.eid = e.id AND s.keep_geom AND s.h = x.canonical_geom_hash))
+        AND EXISTS (SELECT 1 FROM stage s WHERE s.eid = e.id AND s.keep_geom AND s.h = x.canonical_geom_hash
+          AND NOT (${newer(sql, perRecord, "s", "x", "xv")})))
     ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
   const goneClaims = await tx`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
@@ -484,33 +526,48 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       AND ${claimOpen(sql, "x")}
       AND NOT (x.source_namespace = ${job.namespace} AND x.confidence = ${layer.confidence} AND NOT x.asserted_absent AND EXISTS (
         SELECT 1 FROM stage_claims c WHERE c.eid = e.id AND c.key = x.key
-          AND c.vh = x.value_hash AND c.m = x.method))
+          AND c.vh = x.value_hash AND c.m = x.method AND NOT (${newer(sql, perRecord, "c", "x", "xv")})))
     ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
+  job.changes.n += gone.count + goneClaims.count;
   if (gone.count || goneClaims.count)
     job.log?.(`layer ${layer.key}: ${goneClaims.count} claims and ${gone.count} outlines retracted`);
 
   // Open what is new: the same outline or value from the same source, still open, is not written again.
-  await tx`INSERT INTO geometry_claims (entity_id, role, geom, pack_version_id, source_id, method, confidence, as_of,
+  const openedGeometry =
+    await tx`INSERT INTO geometry_claims (entity_id, role, geom, pack_version_id, source_id, method, confidence, as_of,
       source_namespace, external_id, canonical_geom_hash, asserted_seq)
     SELECT DISTINCT ON (e.id, s.h) e.id, ${role}, s.g, ${job.versionId}::uuid, ${job.sourceId}::uuid, ${layer.method}, ${layer.confidence},
-      ${job.asOf}::date, ${job.namespace}, ${prefix} || s.k, s.h, ${job.seq}::bigint
+      s.d, ${job.namespace}, ${prefix} || s.k, s.h, ${job.seq}::bigint
     FROM stage s JOIN entities e ON e.id = s.eid
     WHERE s.keep_geom AND NOT EXISTS (
       SELECT 1 FROM geometry_claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
       WHERE x.entity_id = e.id AND x.role = ${role} AND x.canonical_geom_hash = s.h AND x.asserted_seq IS NOT NULL
         AND x.source_namespace = ${job.namespace} AND x.method = ${layer.method} AND x.confidence = ${layer.confidence}
-        AND ${geometryOpen(sql, "x")})`;
-  await tx`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence, as_of,
+        AND ${geometryOpen(sql, "x")} AND NOT (${newer(sql, perRecord, "s", "x", "xv")}))
+    ORDER BY e.id, s.h, s.k`;
+  const openedClaims =
+    await tx`INSERT INTO claims (entity_id, key, value, pack_version_id, source_id, method, confidence, as_of,
       source_namespace, external_id, value_hash, asserted_seq)
     SELECT DISTINCT ON (e.id, c.key, c.vh, c.m) e.id, c.key, c.v, ${job.versionId}::uuid, ${job.sourceId}::uuid, c.m, ${layer.confidence},
-      ${job.claimsAsOf}::date, ${job.namespace}, ${prefix} || c.k, c.vh, ${job.seq}::bigint
+      c.d, ${job.namespace}, ${prefix} || c.k, c.vh, ${job.seq}::bigint
     FROM stage_claims c JOIN entities e ON e.id = c.eid
     WHERE NOT EXISTS (
         SELECT 1 FROM claims x JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
         WHERE x.entity_id = e.id AND x.key = c.key AND x.value_hash = c.vh AND x.asserted_seq IS NOT NULL
           AND x.source_namespace = ${job.namespace} AND x.method = c.m AND x.confidence = ${layer.confidence}
-          AND NOT x.asserted_absent AND ${claimOpen(sql, "x")})`;
+          AND NOT x.asserted_absent AND ${claimOpen(sql, "x")} AND NOT (${newer(sql, perRecord, "c", "x", "xv")}))
+    ORDER BY e.id, c.key, c.vh, c.m, c.k`;
+  // A pin on a fact that was closed and opened again with a newer date moves to the new one.
+  if (perRecord)
+    await tx`UPDATE resolution_pins p SET claim_id = n.id
+      FROM claim_retractions rr JOIN claims o ON o.id = rr.claim_id, claims n
+      WHERE p.claim_id = o.id AND rr.retracted_seq = ${job.seq}::bigint
+        AND n.entity_id = o.entity_id AND n.key = o.key AND n.value_hash = o.value_hash AND n.method = o.method
+        AND n.source_namespace = o.source_namespace AND n.asserted_seq = ${job.seq}::bigint
+        AND n.pack_version_id = ${job.versionId}::uuid AND n.confidence = o.confidence
+        AND starts_with(o.external_id, ${prefix}) AND starts_with(n.external_id, ${prefix})`;
+  job.changes.n += openedGeometry.count + openedClaims.count;
   const [n] = await tx`SELECT count(DISTINCT k)::int AS n FROM stage`;
   // Trees of one town never both stand and show within 1 m of each other, whichever list they came from.
   if (layer.conflate?.kind === "tree")
@@ -526,6 +583,7 @@ interface ManifestJob {
   manifest: PackManifest;
   sourceIds: Map<string, string>;
   redactor: Redactor;
+  changes: { n: number };
 }
 
 const manifestNamespace = (m: PackManifest, source?: string) => source ?? `pack:${m.name}`;
@@ -567,7 +625,7 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
     throw new Error(
       `pack ${manifest.name} has ${unmatched.length} claim(s) naming no entity in town ${job.townId}: ${[...new Set(unmatched)].join(", ")}`,
     );
-  await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+  const dropped = await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
     SELECT x.id, ${job.seq}::bigint, 'dropped', ${job.versionId}::uuid
     FROM claims x
     JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
@@ -577,7 +635,9 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
         AND m.m = x.method AND m.c = x.confidence AND m.ns = x.source_namespace AND m.absent = x.asserted_absent)
     ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
-  await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note, source_id,
+  job.changes.n += dropped.count;
+  const opened =
+    await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, as_of, note, source_id,
       source_namespace, external_id, value_hash, asserted_absent, asserted_seq)
     SELECT DISTINCT ON (m.entity_id, m.key, m.vh, m.m, m.c, m.ns, m.absent)
       m.entity_id, m.key, m.v, ${job.versionId}::uuid, m.m, m.c, m.d, m.n, m.src, m.ns, m.ext, m.vh, m.absent, ${job.seq}::bigint
@@ -587,6 +647,7 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
       WHERE x.entity_id = m.entity_id AND x.key = m.key AND x.value_hash = m.vh AND x.asserted_seq IS NOT NULL
         AND x.method = m.m AND x.confidence = m.c AND x.source_namespace = m.ns AND x.asserted_absent = m.absent
         AND ${claimOpen(sql, "x")})`;
+  job.changes.n += opened.count;
   return manifest.claims.length || null;
 }
 
@@ -597,9 +658,10 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
 async function retractRemovedLayers(
   sql: Sql,
   job: { townId: string; versionId: string; packId: string; seq: Seq; manifest: PackManifest },
-) {
+): Promise<number> {
   const prefixes = [...job.manifest.layers.map((l) => `${l.key}/`), "manifest/"];
-  await sql`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
+  const geometry =
+    await sql`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
     SELECT x.id, ${job.seq}::bigint, 'layer removed', ${job.versionId}::uuid
     FROM geometry_claims x
     JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
@@ -609,7 +671,7 @@ async function retractRemovedLayers(
       AND NOT EXISTS (SELECT 1 FROM unnest(${prefixes}::text[]) AS p(p) WHERE starts_with(x.external_id, p.p))
     ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
-  await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+  const claims = await sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
     SELECT x.id, ${job.seq}::bigint, 'layer removed', ${job.versionId}::uuid
     FROM claims x
     JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.pack_id = ${job.packId}::uuid AND xv.status <> 'revoked'
@@ -618,6 +680,7 @@ async function retractRemovedLayers(
       AND NOT EXISTS (SELECT 1 FROM unnest(${prefixes}::text[]) AS p(p) WHERE starts_with(x.external_id, p.p))
     ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = EXCLUDED.pack_version_id`;
+  return geometry.count + claims.count;
 }
 
 /**

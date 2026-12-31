@@ -179,14 +179,16 @@ export interface WorldEventInput {
   orderHint?: number;
   eraLevel?: number;
   floor?: Seq | null;
+  /** False for a beat the time slider must not show (default true). */
+  visible?: boolean;
 }
 
 /** Records one beat of a town's story and returns its seq. */
 export async function createWorldEvent(sql: Sql, e: WorldEventInput): Promise<Seq> {
   const seq = await allocateSeq(sql, e.floor);
-  await sql`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, pack_version_id, release_id, order_hint, era_level)
+  await sql`INSERT INTO world_events (seq, town_id, occurred_at, kind, title, pack_version_id, release_id, order_hint, era_level, visible)
     VALUES (${seq}::bigint, ${e.townId}, COALESCE(${e.occurredAt ?? null}::timestamptz, now()), ${e.kind}, ${e.title},
-      ${e.packVersionId ?? null}, ${e.releaseId ?? null}, ${e.orderHint ?? 0}, ${e.eraLevel ?? 1})`;
+      ${e.packVersionId ?? null}, ${e.releaseId ?? null}, ${e.orderHint ?? 0}, ${e.eraLevel ?? 1}, ${e.visible ?? true})`;
   return seq;
 }
 

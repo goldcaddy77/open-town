@@ -5,6 +5,7 @@ import type { ConflateSpec } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { claimCounts, geometryCounts } from "../db/intervals";
 import { pick } from "../resolve/pick";
+import { storedTrueDate } from "../true-date";
 import { conflate, type Geom, suppressPointOverlaps, totals } from "./index";
 import type {
   Alias,
@@ -23,6 +24,8 @@ export interface StagedRecord {
   /** The hash of the staged outline. */
   h: string;
   props: Record<string, unknown>;
+  /** The day the record was true, or null when its source does not say (never the day it was loaded). */
+  d: string | null;
 }
 
 export interface ConflateJob {
@@ -34,13 +37,10 @@ export interface ConflateJob {
   prefix: string;
   spec: ConflateSpec;
   entityKind: string;
-  /** The date of the outline, else of the values, else the day of the ingest. */
-  asOf: string | null;
-  claimsAsOf: string | null;
   method: string;
   records: StagedRecord[];
   /** Staged claims, as they will be written. */
-  claims: { k: string; key: string; v: string; m: string }[];
+  claims: { k: string; key: string; v: string; m: string; d: string | null }[];
 }
 
 /** What the ingest does with the staged rows once matching is done. */
@@ -102,7 +102,7 @@ const attrOf = (job: ConflateJob, c: ConflateJob["claims"][number]): IncomingAtt
   value: JSON.parse(c.v),
   method: c.m as IncomingAttr["method"],
   precedence: 0,
-  as_of: job.claimsAsOf,
+  as_of: c.d,
 });
 
 /**
@@ -112,12 +112,9 @@ const attrOf = (job: ConflateJob, c: ConflateJob["claims"][number]): IncomingAtt
  */
 export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<ConflatePlan> {
   const kind = job.spec.kind;
-  const [t] = await sql<{ today: string; prec: number | null }[]>`
-    SELECT to_char(current_date, 'YYYY-MM-DD') AS today,
-      (SELECT precedence FROM town_packs WHERE town_id = ${job.townId} AND pack_id = ${job.packId}::uuid) AS prec`;
-  const today = t!.today;
+  const [t] = await sql<{ prec: number | null }[]>`
+    SELECT (SELECT precedence FROM town_packs WHERE town_id = ${job.townId} AND pack_id = ${job.packId}::uuid) AS prec`;
   const precedence = t!.prec ?? 10;
-  const asOf = job.asOf ?? job.claimsAsOf ?? today;
 
   // What the town showed before this version came in. A row from before intervals counts only while
   // its own version is the pack's active one, and the version being ingested already is: so for each
@@ -140,6 +137,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     SELECT s.k, s.h, ST_AsGeoJSON(ST_Transform(${shapeSql(sql, "s.g", kind)}, t.working_srid), 2) AS json
     FROM stage s JOIN towns t ON t.id = ${job.townId}`;
   const propsOf = new Map(job.records.map((r) => [`${r.k}\u0000${r.h}`, r.props]));
+  const dateOf = new Map(job.records.map((r) => [`${r.k}\u0000${r.h}`, r.d]));
   const attrsOf = new Map<string, Record<string, IncomingAttr>>();
   for (const c of job.claims) {
     const a = attrsOf.get(c.k) ?? {};
@@ -173,7 +171,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       class: job.spec.class,
       geom,
       accuracy_m: job.spec.accuracy_m,
-      as_of: asOf,
+      as_of: dateOf.get(`${s.k}\u0000${s.h}`) ?? null,
       precedence,
       contributor: str(f.contributor),
       attrs: attrsOf.get(s.k),
@@ -198,7 +196,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       born_seq: string;
       valid_to: string | null;
       json: string | null;
-      as_of: string;
+      as_of: string | null;
       ns: string | null;
       pvid: string | null;
       prec: number | null;
@@ -210,12 +208,12 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     }[]
   >`
     SELECT e.id, e.stable_key, e.born_seq::text AS born_seq, lower(e.valid_to_window)::text AS valid_to,
-      g.json, COALESCE(g.as_of, to_char(e.created_at, 'YYYY-MM-DD')) AS as_of, o.ns, o.pvid, o.prec, o.ext, o.manifest,
+      g.json, g.as_of, o.ns, o.pvid, o.prec, o.ext, o.manifest,
       e.suppressed_by IS NOT NULL AS suppressed
     FROM entities e
     LEFT JOIN LATERAL (
       SELECT ST_AsGeoJSON(ST_Transform(${shapeSql(sql, "x.geom", kind)}, t.working_srid), 2) AS json,
-        to_char(x.as_of, 'YYYY-MM-DD') AS as_of
+        to_char(${storedTrueDate(sql, "x", "xv")}, 'YYYY-MM-DD') AS as_of
       FROM geometry_claims x
       JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
       JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
@@ -302,7 +300,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       foreign: boolean;
     }[]
   >`
-    SELECT c.id, c.entity_id, c.key, c.value, c.method, tp.precedence, to_char(c.as_of, 'YYYY-MM-DD') AS as_of,
+    SELECT c.id, c.entity_id, c.key, c.value, c.method, tp.precedence, to_char(${storedTrueDate(sql, "c", "v")}, 'YYYY-MM-DD') AS as_of,
       COALESCE(c.source_namespace, cs.key) AS credit,
       EXISTS (SELECT 1 FROM resolution_pins p WHERE p.claim_id = c.id) AS pinned,
       v.pack_id <> ${job.packId}::uuid AS foreign
@@ -466,7 +464,8 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     const [e] = await sql<{ id: string }[]>`
       INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id, born_seq, valid_from_window)
       VALUES (${job.townId}, ${job.entityKind}, ${key}, ${job.versionId}::uuid, ${m.born_seq},
-        daterange(${m.valid_from}::date, ${m.valid_from}::date, '[]'))
+        CASE WHEN ${m.valid_from}::date IS NULL THEN NULL
+          ELSE daterange(${m.valid_from}::date, ${m.valid_from}::date, '[]') END)
       RETURNING id`;
     real.set(m.entity_id, e!.id);
   }

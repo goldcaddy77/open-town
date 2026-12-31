@@ -184,7 +184,7 @@ export function conflate(
   for (const [whole, parts] of wholes) {
     // The whole is weighed against its parts as a group: whichever side outranks draws the massing,
     // and the other side attaches attributes only, so no shell is drawn twice and none is left out.
-    const rank = (c: { e: ExistingEntity; id: string }) => [c.e.precedence ?? 0, c.e.as_of] as const;
+    const rank = (c: { e: ExistingEntity; id: string }) => [c.e.precedence ?? 0, c.e.as_of ?? ""] as const;
     const best = [...parts]
       .map((id) => st.ents.get(id)!)
       .sort((a, b) => rank(b)[0] - rank(a)[0] || cmpStr(rank(b)[1], rank(a)[1]) || cmpStr(a.id, b.id))[0]!;

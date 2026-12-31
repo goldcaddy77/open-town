@@ -37,6 +37,8 @@ export function layerFields(l: LayerSpec): string[] {
     l.id,
     ...Object.values(l.fields).map((f) => f.from),
     ...Object.keys(l.where ?? {}),
+    // The column the layer reads each record's date from is asked of the source too.
+    ...(l.true_date && "column" in l.true_date ? [l.true_date.column] : []),
     ...Object.values(l.conflate?.fields ?? {}).filter((x): x is string => Boolean(x)),
   ];
 }

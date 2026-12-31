@@ -4,6 +4,7 @@
 import type { Sql } from "./db";
 import { linkCounts } from "./db/intervals";
 import { SEEDER_DERIVED, SEEDER_ESTIMATES } from "./resolve/seeders";
+import { storedTrueDate } from "./true-date";
 
 /** What an estimate's note says once it names its inputs: `<why>; inputs: <what>`. */
 export const INPUTS_MARK = "; inputs: ";
@@ -71,8 +72,8 @@ export async function traceReport(
     SELECT e.kind, count(*)::int AS facts,
       count(c.source_id)::int AS with_source,
       count(s.license_id)::int AS with_license,
-      count(c.as_of)::int AS with_true_date,
-      count(*) FILTER (WHERE c.as_of IS NULL)::int AS with_unknown_date,
+      count(${storedTrueDate(sql, "c", "cv")})::int AS with_true_date,
+      count(*) FILTER (WHERE ${storedTrueDate(sql, "c", "cv")} IS NULL)::int AS with_unknown_date,
       count(*) FILTER (WHERE d.child_claim_id IS NOT NULL OR c.note LIKE ${INPUTS_LIKE})::int AS with_inputs,
       count(*) FILTER (WHERE ${UNTRACED(sql)})::int AS untraced
     FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId}

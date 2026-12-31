@@ -8,6 +8,8 @@ export interface Candidate {
   confidence: Confidence;
   precedence: number;
   as_of: string | null;
+  /** The day the source last edited the record: for reviewing corrections, never a fact's date. */
+  edited_on?: string | null;
   source_key: string | null;
   /** The source the claim rests on, carried onto anything derived from it. */
   source_id?: string | null;
