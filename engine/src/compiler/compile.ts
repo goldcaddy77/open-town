@@ -1231,11 +1231,58 @@ function garage(
     ),
     partOf("drive", g.id, MIDDLE),
   );
+  const stepped =
+    g.wall_h_m !== undefined ||
+    g.wall_h_end_m !== undefined ||
+    g.wall_cap !== undefined ||
+    g.wall_run_m !== undefined;
+  const top = g.wall_h_m ?? g.wall_h_end_m ?? 0.1;
   for (const sign of [-1, 1] as const) {
     const p = at(w, c + sign * (half + RETAINING / 2), 0, 0);
+    const side = sign < 0 ? "l" : "r";
+    if (stepped) {
+      // Each step stands on the drive's lowest point under it and 0.2 m below, so none floats above the drive or the ground.
+      const base = { id: `${id}_retaining_${side}`, origin: [p[0], p[2]] as [number, number], turn };
+      const common = {
+        ...base,
+        thick: RETAINING,
+        finish: g.walls,
+        cap: g.wall_cap,
+        kind: "retaining_wall",
+        capKind: "retaining_wall_cap",
+        source: g.id,
+      };
+      steppedWall(
+        {
+          ...common,
+          start: 0,
+          len: L,
+          h: top,
+          hEnd: g.wall_h_end_m ?? top,
+          bottom: (s) => -D + (D * s) / L - 0.2,
+        },
+        ground,
+        add,
+      );
+      if (g.wall_run_m)
+        steppedWall(
+          {
+            ...common,
+            id: `${base.id}_on`,
+            start: L,
+            len: g.wall_run_m,
+            h: g.wall_h_end_m ?? top,
+            hEnd: g.wall_h_end_m ?? top,
+            bottom: () => -FOOTING,
+          },
+          ground,
+          add,
+        );
+      continue;
+    }
     add(
       prism(
-        `block_${id}_retaining_${sign < 0 ? "l" : "r"}`,
+        `block_${id}_retaining_${side}`,
         ground,
         p,
         [
@@ -1595,36 +1642,86 @@ const FOOTING = 1;
 const COURSE = 0.2;
 const SHORTEST_RUN = 0.3;
 
+/** What one stepped wall is, wherever it stands: the line it runs along, how high it is at each end and what it is made of. */
+interface Stepped {
+  id: string;
+  /** Where the line starts (x, z), and the angle it runs at. */
+  origin: [number, number];
+  turn: number;
+  /** Where along the line this wall begins, and how long it is. */
+  start: number;
+  len: number;
+  h: number;
+  hEnd: number;
+  thick: number;
+  finish: FinishName;
+  /** How far under the ground the stones go at a point along the line. */
+  bottom: (s: number) => number;
+  /** A course laid on top of every step, in its own finish. */
+  cap?: FinishName;
+  kind: string;
+  capKind: string;
+  source: string;
+}
+const CAP_THICK = 0.06;
+const CAP_OVER = 0.03;
+
+/** A wall that is level, or steps down by courses from `h` to `hEnd`: a yard wall, or a wall beside a drive. */
+function steppedWall(x: Stepped, ground: string, add: Add) {
+  const courses = Math.max(1, Math.round(Math.abs(x.hEnd - x.h) / COURSE));
+  // It starts at `h` and ends at `hEnd`, so a wall of two heights has two runs at least.
+  const runs = x.hEnd === x.h ? 1 : Math.max(2, Math.min(courses + 1, Math.floor(x.len / SHORTEST_RUN)));
+  for (let i = 0; i < runs; i++) {
+    const [a, b] = [x.start + (x.len * i) / runs, x.start + (x.len * (i + 1)) / runs];
+    const top = runs === 1 ? x.h : x.h + ((x.hEnd - x.h) * i) / (runs - 1);
+    const low = x.bottom(a);
+    const run = (name: string, from: number, to: number, w: number, finish: FinishName, kind: string) =>
+      add(
+        prism(
+          `block_${sanitize(x.id)}_${name}_${i}`,
+          ground,
+          [x.origin[0], 0, x.origin[1]],
+          [
+            [a, from],
+            [b, from],
+            [b, to],
+            [a, to],
+          ],
+          w,
+          finish,
+          x.turn,
+        ),
+        partOf(kind, x.source, MIDDLE),
+      );
+    run("run", low, top, x.thick, x.finish, x.kind);
+    if (x.cap) run("cap", top, top + CAP_THICK, x.thick + CAP_OVER * 2, x.cap, x.capKind);
+  }
+}
+
 /** A wall in the yard: level, or stepping down by courses from one end to the other. */
 function yardWall(x: Plan["yard_walls"][number], ground: string, add: Add) {
   const [dx, dz] = [x.to[0] - x.from[0], x.to[1] - x.from[1]];
   const len = Math.hypot(dx, dz);
   if (len < 0.1) throw new Error(`${x.id}: a wall needs two points apart`);
-  const end = x.h_end ?? x.h;
-  const courses = Math.max(1, Math.round(Math.abs(end - x.h) / COURSE));
-  // It starts at `h` and ends at `h_end`, so a wall of two heights has two runs at least.
-  const runs = end === x.h ? 1 : Math.max(2, Math.min(courses + 1, Math.floor(len / SHORTEST_RUN)));
-  for (let i = 0; i < runs; i++) {
-    const [a, b] = [(len * i) / runs, (len * (i + 1)) / runs];
-    const top = runs === 1 ? x.h : x.h + ((end - x.h) * i) / (runs - 1);
-    add(
-      prism(
-        `block_${sanitize(x.id)}_run_${i}`,
-        ground,
-        [x.from[0], 0, x.from[1]],
-        [
-          [a, -FOOTING],
-          [b, -FOOTING],
-          [b, top],
-          [a, top],
-        ],
-        x.thick,
-        x.finish,
-        Math.atan2(dx, dz),
-      ),
-      partOf("yard_wall", x.id, MIDDLE),
-    );
-  }
+  steppedWall(
+    {
+      id: x.id,
+      origin: x.from,
+      turn: Math.atan2(dx, dz),
+      start: 0,
+      len,
+      h: x.h,
+      hEnd: x.h_end ?? x.h,
+      thick: x.thick,
+      finish: x.finish,
+      bottom: () => -FOOTING,
+      kind: "yard_wall",
+      capKind: "yard_wall",
+      source: x.id,
+    },
+    ground,
+    add,
+  );
 }
 
 /** A chain-link fence: thin posts, a rail along the top, and wires crossing both ways, set wider than real ones. */
@@ -1685,7 +1782,17 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
   const f = plan.yard.fence;
   if (f) {
     const blk = plan.blocks[0]!;
-    const w = wallOf(blk, f.side);
+    const side = wallOf(blk, f.side);
+    // It may run on past either end of its side, along the same line.
+    const [before, after] = [f.run_start_m ?? 0, f.run_end_m ?? 0];
+    const w: Wall =
+      before || after
+        ? {
+            ...side,
+            o: [side.o[0] - side.t[0] * before, side.o[1] - side.t[1] * before],
+            len: side.len + before + after,
+          }
+        : side;
     const a = at(w, 0, 0, f.setback);
     const z = at(w, w.len, 0, f.setback);
     if (f.style === "chain-link") {
@@ -1916,6 +2023,10 @@ export function assertDrawn(plan: Plan, d: Description, mesh: Mesh): void {
     if (g.face) want(g.face, `the wall round the doors of ${g.id}`);
     want("drive", `the drive of ${g.id}`);
     want(g.walls, `the retaining walls of ${g.id}`);
+    if (g.wall_cap) {
+      need(g.id, "retaining_wall_cap.body", "the caps on its walls");
+      want(g.wall_cap, `the caps on the retaining walls of ${g.id}`);
+    }
   }
   for (const q of plan.pents) need(q.id, "pent.body", "its roof");
   for (const x of plan.wall_windows) {

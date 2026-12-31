@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "id": "drive-walls",
+  "blocks": [
+    { "id": "main", "x": 0, "z": 0, "w": 9, "d": 7, "storeys": 2, "roof": { "kind": "gable", "ridge": "x", "overhang": 0.45 } }
+  ],
+  "openings": [
+    { "id": "door", "kind": "door", "block": "main", "side": "front", "storey": 0, "at": 0.75, "w": 1, "h": 2.1 }
+  ],
+  "garages": [
+    {
+      "id": "garage", "block": "main", "side": "front", "at": 0.3, "w": 3, "h": 2.1, "drop_m": 2.2, "drive_m": 6,
+      "walls": "stone", "wall_h_m": 1.0, "wall_h_end_m": 0.3, "wall_cap": "trim", "wall_run_m": 3
+    }
+  ],
+  "yard": {
+    "fence": {
+      "side": "right", "setback": 2, "height": 1.1, "run_start_m": 2.5, "run_end_m": 4,
+      "gates": [{ "at": 0.5, "w": 1, "open": true }]
+    }
+  }
+}

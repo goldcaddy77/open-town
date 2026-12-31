@@ -9,9 +9,10 @@ const HOUSES = join(import.meta.dir, "../tests/fixtures/houses");
 
 /**
  * Houses made as a finished model, which has only the near version, and not packed here: a duplex on the invented town
- * (tests/e2e/made-house.test.ts), and two whose far version is over the limit tier files have.
+ * (tests/e2e/made-house.test.ts), two whose far version is over the limit tier files have, and one that only tests the
+ * compiler (drive walls and a long fence).
  */
-const AS_MODEL = ["duplex", "gable-front", "raised-cottage"];
+const AS_MODEL = ["duplex", "gable-front", "raised-cottage", "drive-walls"];
 
 export function houseNames(): string[] {
   return readdirSync(HOUSES)
