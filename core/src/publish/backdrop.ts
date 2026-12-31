@@ -947,6 +947,8 @@ export async function backdropInput(
       [...zoneGeoms].map(([id, gs]) => [id, gs.flatMap((g) => ringsOf(JSON.parse(g)).map(local))]),
     );
   for (const r of buildings.filter(allowed)) {
+    // One of two outlines of one building is drawn: the weaker is marked by the one that stands.
+    if (r.suppressed_by) continue;
     const rings = ringsOf(JSON.parse(r.geom));
     // The largest outline stands for the building.
     const ring = rings.map(local).sort((a, z) => Math.abs(signedArea(z)) - Math.abs(signedArea(a)))[0];

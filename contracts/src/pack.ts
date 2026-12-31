@@ -313,6 +313,11 @@ export const LayerSpec = z.object({
   clip_to_town: z.boolean().default(true),
   /** Match records to entities the town already holds, rather than adding one entity per record. */
   conflate: ConflateSpec.optional(),
+  /**
+   * The layer is the authority on whether its things exist. A record that leaves it is written as gone,
+   * dated by the layer's own date; a layer with no true date flags the dropped things and writes nothing.
+   */
+  existence_authority: z.literal(true).optional(),
 });
 export type LayerSpec = z.infer<typeof LayerSpec>;
 

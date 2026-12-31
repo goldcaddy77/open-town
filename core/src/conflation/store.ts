@@ -3,7 +3,8 @@
 // `conflate()`; nothing here decides anything, so the same town and the same pack give the same rows.
 import type { ConflateSpec } from "@opentown/contracts";
 import type { Sql } from "../db";
-import { claimCounts, geometryCounts } from "../db/intervals";
+import { claimCounts, claimOpen, geometryCounts, geometryOpen } from "../db/intervals";
+import { GONE_NOTE } from "../resolve/gone";
 import { pick } from "../resolve/pick";
 import { storedTrueDate } from "../true-date";
 import { conflate, type Geom, suppressPointOverlaps, totals } from "./index";
@@ -49,7 +50,7 @@ export interface ConflatePlan {
   entity: Map<string, string>;
   /** Records whose outline is written; a match to another source's entity adds attributes only. */
   keepGeometry: Set<string>;
-  /** `k\0key` pairs not written: the town already says the same, or says it more strongly. */
+  /** `k\0key\0reason` triples not current: the town already says the same, or says it more strongly. They are kept, closed. */
   dropClaims: Set<string>;
   result: ConflationResult;
   counts: Record<string, number>;
@@ -197,6 +198,10 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       valid_to: string | null;
       json: string | null;
       as_of: string | null;
+      /** The outline read is open: false for a thing whose every outline is closed. */
+      drawn: boolean | null;
+      /** Who draws the outline read, when it is open. */
+      drawn_ns: string | null;
       ns: string | null;
       pvid: string | null;
       prec: number | null;
@@ -208,19 +213,23 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     }[]
   >`
     SELECT e.id, e.stable_key, e.born_seq::text AS born_seq, lower(e.valid_to_window)::text AS valid_to,
-      g.json, g.as_of, o.ns, o.pvid, o.prec, o.ext, o.manifest,
+      g.json, g.as_of, g.drawn, g.drawn_ns, o.ns, o.pvid, o.prec, o.ext, o.manifest,
       e.suppressed_by IS NOT NULL AS suppressed
     FROM entities e
     LEFT JOIN LATERAL (
       SELECT ST_AsGeoJSON(ST_Transform(${shapeSql(sql, "x.geom", kind)}, t.working_srid), 2) AS json,
-        to_char(${storedTrueDate(sql, "x", "xv")}, 'YYYY-MM-DD') AS as_of
+        to_char(${storedTrueDate(sql, "x", "xv")}, 'YYYY-MM-DD') AS as_of,
+        (${geomSeen("x", "tp")}) AS drawn, x.source_namespace AS drawn_ns
       FROM geometry_claims x
       JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
       JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
-        AND (e.valid_to_window IS NOT NULL OR ${geomSeen("x", "tp")})
+        AND (e.valid_to_window IS NOT NULL OR ${geomSeen("x", "tp")} OR EXISTS (
+          SELECT 1 FROM claims gc WHERE gc.entity_id = e.id AND gc.key = 'thing.present' AND gc.note = ${GONE_NOTE}
+            AND gc.asserted_seq IS NOT NULL AND ${claimOpen(sql, "gc")}))
       JOIN towns t ON t.id = e.town_id
       WHERE x.entity_id = e.id
-      -- A closed incarnation keeps its last outline even once a successor retracted it, so aliases and lineage still reach it.
+      -- A closed incarnation, or a thing its list has dropped, keeps its last outline even once retracted, so aliases and lineage still reach it
+      -- (a source that lists the thing again finds it, rather than adding a second).
       ORDER BY (${geomSeen("x", "tp")}) DESC, tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) g ON true
     LEFT JOIN LATERAL (
       -- A row from before intervals names neither its source nor its record: the source row and the layer say it.
@@ -283,6 +292,9 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     });
   }
   const byId = new Map(existing.map((e) => [e.id, e]));
+  // A thing with no outline open (its list dropped it) is drawn again from the source that lists it now.
+  const drawnBy = new Map(rows.filter((r) => r.drawn && r.drawn_ns).map((r) => [r.id, r.drawn_ns]));
+  const undrawn = new Set(rows.filter((r) => r.valid_to === null && r.drawn === false).map((r) => r.id));
 
   // The claims already standing on them, from other packs: a pack's own earlier rows are re-judged
   // each time, so rerunning a pack never makes its own values look like somebody else's.
@@ -495,6 +507,15 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     await sql`INSERT INTO entity_lineage (from_entity_id, to_entity_id, kind)
       VALUES (${id(l.from)}::uuid, ${id(l.to)}::uuid, ${l.kind}) ON CONFLICT DO NOTHING`;
 
+  // Two outlines of one building: the weaker keeps its row and is marked by the one drawn instead.
+  if (kind === "building") {
+    const marks = result.suppressed_overlap.map((m) => [id(m.entity_id), id(m.by)] as const);
+    if (marks.length)
+      await sql`UPDATE entities e SET suppressed_by = d.by
+        FROM unnest(${marks.map((m) => m[0])}::uuid[], ${marks.map((m) => m[1])}::uuid[]) AS d(id, by)
+        WHERE e.id = d.id AND e.suppressed_by IS DISTINCT FROM d.by`;
+  }
+
   const entity = new Map<string, string>();
   const keepGeometry = new Set<string>();
   const minted = new Set(result.minted.map((m) => m.entity_id));
@@ -503,13 +524,20 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     const k = kOf(ext);
     entity.set(k, id(eid));
     // A match to another source's entity adds attributes; only its own outline is ever rewritten.
-    if (minted.has(eid) || byId.get(eid)?.origin?.source_namespace === job.namespace) keepGeometry.add(k);
+    // Its own outline stays kept: the first one it drew, or the one it drew to bring a dropped thing back.
+    if (
+      minted.has(eid) ||
+      undrawn.has(eid) ||
+      drawnBy.get(eid) === job.namespace ||
+      byId.get(eid)?.origin?.source_namespace === job.namespace
+    )
+      keepGeometry.add(k);
   };
   for (const m of result.minted) note(m.source_namespace, m.external_id, m.entity_id);
   for (const m of result.matches) note(m.source_namespace, m.external_id, m.entity_id);
 
   const dropClaims = new Set(
-    result.field_drops.map((d) => `${kOf(d.external_id)}\u0000${d.key}`).sort(cmpStr),
+    result.field_drops.map((d) => `${kOf(d.external_id)}\u0000${d.key}\u0000${d.reason}`).sort(cmpStr),
   );
   const tot = totals(result);
   const p = job.prefix.replace(/\/$/, "");
@@ -573,4 +601,20 @@ export async function markOverlaps(sql: Sql, townId: string, entityKind: string)
   await sql`UPDATE entities SET suppressed_by = NULL
     WHERE town_id = ${townId} AND kind = ${entityKind} AND suppressed_by IS NOT NULL AND NOT (id = ANY(${ids}::uuid[]))`;
   return marks.length;
+}
+
+/**
+ * A building hidden by another is shown again once the one that hid it is no longer drawn: closed, or with
+ * no outline open (its list dropped it). Only the marks it finds stale are cleared; the rows stay.
+ */
+export async function clearStaleOverlaps(sql: Sql, townId: string, entityKind: string): Promise<number> {
+  const r = await sql`UPDATE entities e SET suppressed_by = NULL
+    FROM entities w
+    WHERE w.id = e.suppressed_by AND e.town_id = ${townId} AND e.kind = ${entityKind} AND e.suppressed_by IS NOT NULL
+      AND (w.valid_to_window IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM geometry_claims x
+        JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
+        JOIN town_packs tp ON tp.town_id = w.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
+        WHERE x.entity_id = w.id AND ${geometryOpen(sql, "x")}))`;
+  return r.count;
 }
