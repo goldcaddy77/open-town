@@ -1075,7 +1075,7 @@ export async function createViewer(opts: ViewerOptions) {
   performance.mark("opentown:street-ready");
   const skySetting = dark ? null : readSkySetting(manifest.settings);
   const sky: Promise<{ credit: string } | null> = skySetting
-    ? loadSky(skySetting, opts.skyLoader).then(
+    ? loadSky(skySetting, opts.skyLoader, lowPower).then(
         (dome) => {
           if (disposed) {
             dome.dispose();
@@ -1100,10 +1100,9 @@ export async function createViewer(opts: ViewerOptions) {
           renderer.shadowMap.needsUpdate = true;
           dirty = true;
           pictureTriangles = null;
-          if (det) {
-            drawFrame();
-            publish();
-          }
+          if (det) drawFrame();
+          // The counts include the sky just added, in every mode, so a reader never sees the pre-sky figures.
+          publish();
           return { credit: dome.credit };
         },
         (e) => {

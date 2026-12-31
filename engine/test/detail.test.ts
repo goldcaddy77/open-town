@@ -1,6 +1,8 @@
 // Levels of detail and the budget table, counted on the street scene with no browser.
 import { expect, test } from "bun:test";
 import { House } from "@opentown/contracts";
+import { FACADE_FULL, facadeLayerSize, LAYER_COUNT } from "../src/render/atlas";
+import { PHONE_SKY_WIDTH, skySize } from "../src/render/sky";
 import {
   BUDGET,
   budgetRows,
@@ -120,7 +122,7 @@ test("level 1 draws a window, door and garage door as one card each, and drops s
   }
 });
 
-const near = (a: number, b: number) => expect(Math.abs(a - b)).toBeLessThan(1e-5);
+const near = (a: number, b: number, tol = 1e-5) => expect(Math.abs(a - b)).toBeLessThan(tol);
 
 test("texture memory counts uploaded bytes, says whether render targets are in, and is null when unreadable", () => {
   // 1024 x 1024 RGBA with a full mip chain is 4 MB and a third.
@@ -345,4 +347,34 @@ test("on a phone no window part has a side face, and on a desktop its frame does
     // A desktop frame has side faces: no one axis holds them all.
     expect(flatAxes(faces(side, false))).toHaveLength(0);
   }
+});
+
+// What the invented town holds on a phone, as the page uploads it. The facade array and the photographed sky are
+// the two that changed; the rest (the shadow map, the 2048 x 768 picture and the small textures) is what is left of
+// the 104.4 MB the 2026-12-30 trace measured once those two at full size are taken out.
+const bigTwoMb = (lowPower: boolean) => {
+  const f = facadeLayerSize(lowPower);
+  const sky = skySize(lowPower, 3072, 1536);
+  return textureMemory([
+    { width: f.width, height: f.height, bytesPerPixel: 4, mips: true, layers: LAYER_COUNT },
+    { width: sky.width, height: sky.height, bytesPerPixel: 4, mips: !lowPower },
+  ])!.mb;
+};
+const REST_MB = 104.4 - bigTwoMb(false);
+const phoneTextureMb = (lowPower: boolean) => REST_MB + bigTwoMb(lowPower);
+
+test("at full size the facade array and the sky hold about 70% of the phone's 104.4 MB", () => {
+  expect(FACADE_FULL.width * FACADE_FULL.height).toBe(384 * 512);
+  expect(PHONE_SKY_WIDTH).toBe(1536);
+  expect(bigTwoMb(false) / 104.4).toBeGreaterThan(0.65);
+  expect(bigTwoMb(false) / 104.4).toBeLessThan(0.8);
+});
+
+test("texture memory of the invented town at phone size is under half of what it was", () => {
+  const before = phoneTextureMb(false);
+  const after = phoneTextureMb(true);
+  near(before, 104.4, 1e-9);
+  expect(after).toBeLessThan(before / 2);
+  // The held figure for a phone now; the limit in BUDGET is 24 and what is left is named in docs/detail.md.
+  expect(after).toBeLessThan(50);
 });

@@ -5,7 +5,9 @@ import { surfaceLayer } from "../src/recipes/building";
 import {
   ANISOTROPY,
   type AtlasLayer,
+  facadeLayerSize,
   flipRows,
+  halveRgba,
   LAYER_COUNT,
   layerIndex,
   ROOF_LAYER,
@@ -332,7 +334,9 @@ test("an earlier onBeforeCompile on a building material still runs, first, after
     expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
     expect(Object.keys(sh.uniforms).length).toBeGreaterThan(0);
     // The earlier hook's own cache key part is kept, and ours is added.
-    expect(m.customProgramCacheKey()).toContain(name === "colour" ? "chunk-building" : "chunk-building-depth");
+    expect(m.customProgramCacheKey()).toContain(
+      name === "colour" ? "chunk-building" : "chunk-building-depth",
+    );
     expect(m.customProgramCacheKey()).toContain("earlierHook");
     // A plugin that wraps the finished material still reaches ours.
     const ours = m.onBeforeCompile;
@@ -439,4 +443,24 @@ test("a frame landing after the ramp still steps eraBlend to 1", () => {
   stepEra(1600);
   expect(sharedUniforms.eraBlend.value).toBe(1);
   expect(eraMoving(1616)).toBe(false);
+});
+
+test("a phone's facade layer is half size each way, the desktop's is whole", () => {
+  expect(facadeLayerSize(false)).toEqual({ width: 384, height: 512 });
+  expect(facadeLayerSize(true)).toEqual({ width: 192, height: 256 });
+});
+
+test("halving averages each 2 x 2 block in all four channels and drops an odd last edge", () => {
+  // Row 0: (0,0,0,0) (100,100,100,100); row 1: (200,...) (100,...). Their mean is 100.
+  const px = (v: number) => [v, v, v, v];
+  const img = new Uint8Array([...px(0), ...px(100), ...px(200), ...px(100)]);
+  expect([...halveRgba(img, 2, 2)]).toEqual(px(100));
+  // Each channel is averaged on its own: R, G, B, A of four pixels differ.
+  const mixed = new Uint8Array([0, 4, 8, 12, 4, 8, 12, 16, 8, 12, 16, 20, 4, 8, 12, 16]);
+  expect([...halveRgba(mixed, 2, 2)]).toEqual([4, 8, 12, 16]);
+  // 3 x 1: the pair (10, 30) averages to 20 and the odd last pixel is dropped.
+  const odd = new Uint8Array([...px(10), ...px(30), ...px(50)]);
+  expect([...halveRgba(odd, 3, 1)]).toEqual(px(20));
+  expect(() => halveRgba(new Uint8Array(0), 0, 0)).toThrow(RangeError);
+  expect(() => halveRgba(new Uint8Array(7), 2, 1)).toThrow(RangeError);
 });

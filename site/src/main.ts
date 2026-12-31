@@ -230,7 +230,8 @@ async function openTown(slug: string) {
     showcase,
     canvas: $("scene") as HTMLCanvasElement,
     perf: perfOn,
-    stable: perfOn && params.get("perfstable") === "1",
+    // `phone=1` pins the phone's quality (half-size wall pictures, smaller sky) for pictures that must repeat anywhere.
+    stable: (perfOn && params.get("perfstable") === "1") || params.get("phone") === "1",
     dataBase: DATA,
     town: slug,
     area: areaSlug ?? null,
