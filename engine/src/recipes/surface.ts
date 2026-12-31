@@ -1,5 +1,6 @@
-// The `surface` recipe: flat paving over a polygon, for driveways. A `cut` driveway draws no paving
-// here: the ground draws its floor and walls (see `Ground`). Same ring, same triangles.
+// The `surface` recipe: flat paving over a polygon, for driveways, walks and patios, and level water. A `cut` driveway draws
+// no paving here: the ground draws its floor and walls (see `Ground`). On real ground (`groundPaves`) the ground draws
+// all flat paving too, split along the outline (`pavingsOf`); this recipe then draws water only. Same ring, same triangles.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { planDriveway, triangulate } from "../driveway";
@@ -152,6 +153,33 @@ export function watersOf(
   return out;
 }
 
+/** Which paving wins where outlines overlap, by the kind of thing the layer holds: a driveway over a walk over a patio. */
+export const PAVING_RANK: Readonly<Record<string, number>> = { driveway: 0, walk: 1, patio: 2 };
+/** The rank of a layer's kind that is not listed: after the patios. */
+export const PAVING_RANK_OTHER = 3;
+
+/**
+ * The flat paving a layer of `surface` features lays on the ground: every outline that is not water and not a cut
+ * driveway (the ground draws that one), as the ground splits itself along it. `index` is the feature's place in the layer.
+ */
+export function pavingsOf(
+  features: readonly ChunkFeature[],
+  spec: RenderSpec,
+  frame: RecipeContext["frame"],
+): { polygon: P[]; index: number }[] {
+  const out: { polygon: P[]; index: number }[] = [];
+  features.forEach((f, index) => {
+    for (const ring of ringsOf(f, frame)) {
+      const plan = planDriveway(ring, {
+        kind: f.properties["driveway.kind"],
+        garage_drop_m: f.properties["driveway.garage_drop_m"],
+      });
+      if (!plan.cut && !isWater(ring, spec)) out.push({ polygon: plan.ring, index });
+    }
+  });
+  return out;
+}
+
 export const surface = defineRecipe({
   name: "surface",
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
@@ -166,6 +194,8 @@ export const surface = defineRecipe({
         });
         if (plan.cut) continue;
         const level = isWater(ring, spec);
+        // On real ground the ground draws flat paving, split along the outline, so nothing here can lie above it.
+        if (ctx.groundPaves && !level) continue;
         // Water is level at its low shore on the scan, and its skirt hangs to the land the ground draws.
         const scan = ctx.scanHeight ?? ctx.groundHeight;
         const tri = level

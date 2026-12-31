@@ -9,23 +9,28 @@ const CELL_M = 2;
 /**
  * Splits every triangle of a flat list (x, y, z per vertex, three vertices a triangle) at the vertices that lie on its
  * edges, in the plane of x and z, and returns the new list. The split keeps each triangle's winding. A list with no
- * such vertex comes back as it was.
+ * such vertex comes back as it was. The vertices of `also` (a neighbouring list that is not returned) count as well: both
+ * lists then hold the points where they meet.
  */
-export function healSeams(pos: readonly number[]): number[] {
+export function healSeams(pos: readonly number[], also: readonly number[] = []): number[] {
   const count = Math.floor(pos.length / 9);
   const cells = new Map<string, [number, number, number][]>();
   const cell = (x: number, z: number) => `${Math.floor(x / CELL_M)},${Math.floor(z / CELL_M)}`;
   const seen = new Set<string>();
-  for (let k = 0; k < count * 3; k++) {
-    const [x, y, z] = [pos[k * 3]!, pos[k * 3 + 1]!, pos[k * 3 + 2]!];
+  const known = (x: number, y: number, z: number) => {
     const id = `${Math.round(x * 1e5)},${Math.round(z * 1e5)}`;
-    if (seen.has(id)) continue;
+    if (seen.has(id)) return;
     seen.add(id);
     const c = cell(x, z);
     const bucket = cells.get(c);
     if (bucket) bucket.push([x, y, z]);
     else cells.set(c, [[x, y, z]]);
-  }
+  };
+  for (const [list, n] of [
+    [pos, count * 3],
+    [also, Math.floor(also.length / 3)],
+  ] as const)
+    for (let k = 0; k < n; k++) known(list[k * 3]!, list[k * 3 + 1]!, list[k * 3 + 2]!);
   /** The vertices strictly inside the edge a -> b, nearest a first. */
   const along = (a: readonly number[], b: readonly number[]): [number, number, number][] => {
     const [ex, ez] = [b[0]! - a[0]!, b[2]! - a[2]!];
