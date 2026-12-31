@@ -54,7 +54,13 @@ const input = (values: Record<string, unknown>) => ({
 
 test("the estimator writes a heading as an estimate", () => {
   expect(estimate(input({}))).toEqual([
-    { entity_id: "p1", key: "pole.heading_deg", value: 180, note: "toward the nearest road" },
+    {
+      entity_id: "p1",
+      key: "pole.heading_deg",
+      value: 180,
+      note: "toward the nearest road",
+      inputs: { keys: [], outlines: ["p1"], things: [] },
+    },
   ]);
 });
 

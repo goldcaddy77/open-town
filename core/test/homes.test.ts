@@ -235,3 +235,22 @@ test("a point carrying a home's whole range beats one carrying part of it on ano
   )!;
   expect(h.homes.map((x) => x.label)).toEqual(["23-25 OAK AVE", "23-25 OAK AVE"]);
 });
+
+test("only the neighbours that decided the order are reported as used", () => {
+  const used = new Set<AddressPoint>();
+  const near = { ...pt("28", -30), entity_id: "n1" };
+  estimateHomes(
+    base({
+      records: [
+        { number: "24", unit: null, storeys: 2, type: null },
+        { number: "22", unit: null, storeys: 2, type: null },
+      ],
+      neighbours: [near, { ...pt("26", -15), street: "OTHER RD", entity_id: "n2" }],
+    }),
+    used,
+  );
+  expect([...used].map((p) => p.entity_id)).toEqual(["n1"]);
+  const none = new Set<AddressPoint>();
+  estimateHomes(base({ inside: [pt("22", 0)], neighbours: [near] }), none);
+  expect(none.size).toBe(0);
+});

@@ -162,6 +162,18 @@ Resolve runs generic checks that write flags. The first: when an outline was rec
 the year the building is dated, it is flagged `possibly_outdated` (the outline may show what stood
 there before). No building is named anywhere; the data surfaces them.
 
+### Where a fact came from
+
+Every current fact has a source or names its inputs. An estimate's inputs are the claims it was worked
+out from (`claim_derivations`), its method and version are in `recipe_version` (`estimate:<key>@<code>`),
+and its note ends `; inputs: ...`: the outlines it stands on by thing, role and claim (the link table
+holds facts only), or exactly that it used nothing about this building. An estimate written before
+that is written again once. Links a pack wrote trace to the sources of the layers of that pack that declare the linking kind
+(only links that count now). A claim a pack declares itself is credited to that pack version; only
+what the resolver wrote must name inputs. `opentown trace` prints, by kind, how many current facts have a source, a license, a true date,
+an unknown date and inputs, and lists those with neither a source nor inputs; publish refuses while
+any exist (`core/src/trace.ts`).
+
 ### Estimates
 
 | Key | Rule (tables and numbers come from settings) |

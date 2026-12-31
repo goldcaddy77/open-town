@@ -21,6 +21,8 @@ export interface AddressPoint {
   /** Local metres. */
   e: number;
   n: number;
+  /** The thing the point was read from, so an estimate can name the points it really used. */
+  entity_id?: string;
 }
 
 export interface HomesInput {
@@ -90,7 +92,11 @@ const byPoint = (a: AddressPoint, b: AddressPoint) =>
   a.e - b.e ||
   a.n - b.n;
 
-export function estimateHomes(input: HomesInput): Homes | null {
+/**
+ * The homes of one building. `votedBy`, when given, receives the neighbours whose numbers decided
+ * the order (none for a single home, stacked homes or homes each placed by their own point).
+ */
+export function estimateHomes(input: HomesInput, votedBy?: Set<AddressPoint>): Homes | null {
   const inside = [...input.inside].sort(byPoint);
   const tokens = [...new Set(inside.flatMap((p) => splitNumbers(p.number_label)))];
   const tokenSet = new Set(tokens.map(norm));
@@ -209,6 +215,7 @@ export function estimateHomes(input: HomesInput): Homes | null {
     let vote = 0;
     for (const p of input.neighbours) {
       if (p.number === null || (streets.size && !streets.has(norm(p.street)))) continue;
+      votedBy?.add(p);
       vote += Math.sign(p.number - mean) * Math.sign(alongOf(p) - centre);
     }
     ordered = vote < 0 ? [...unique].reverse() : unique;

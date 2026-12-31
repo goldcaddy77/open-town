@@ -265,6 +265,13 @@ test("both halves of an undescribed two-family keep every estimated part inside 
   ).toEqual(["7", "9"]);
 });
 
+test("a composed house's inputs reach the door and the walk that read it", () => {
+  const parts = { "7/front.d1": door, "7/front.w1": win };
+  const out = byKey(run([row("b1", "form.parts", parts, "seen")], single, { "form.parts": parts }));
+  for (const key of ["house", "door.positions", "front_walk.paths"])
+    expect(out[key]!.inputs.keys).toContain("form.parts");
+});
+
 test("a building nobody described gets a house of estimated parts and a frame claim", () => {
   const out = byKey(run([]));
   expect(out.house).toMatchObject({ method: "estimated", confidence: "low" });

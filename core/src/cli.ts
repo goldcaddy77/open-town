@@ -11,6 +11,8 @@
 //   opentown publish [--town ID] [--packs DIR]...   write a release to ARTIFACT_STORE_URL and flip live.json
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
+//   opentown trace [--town ID]               by kind, how many current facts have a source, a license, a true date,
+//                                            an unknown date and inputs; lists the facts that have neither a source nor inputs
 //   opentown clean-estimates [--dry-run]      delete estimate rows nothing refers to; prints the claims table size before and after
 //   opentown backfill-intervals [--dry-run] [--remap-source OLD=NEW]... [--vacuum-full]
 //                                             collapse duplicate claim, outline and link rows into intervals and
@@ -45,6 +47,7 @@ import { resolveTown } from "./resolve";
 import { restoreDates } from "./restore-dates";
 import { storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
+import { formatTrace, linkTrace, traceReport } from "./trace";
 
 const REPO = resolvePath(import.meta.dir, "../..");
 
@@ -213,6 +216,18 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "trace": {
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, arg(all, "--town")))
+          process.stdout.write(
+            `town ${t}\n${formatTrace(await traceReport(sql, t), await linkTrace(sql, t))}`,
+          );
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
     case "clean-estimates": {
       const sql = connect(databaseUrl());
       try {
@@ -360,7 +375,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | sync | resolve | flagged | publish | things | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | sync | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
