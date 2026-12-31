@@ -190,6 +190,26 @@ test("with a reference and no mirror claim, the party wall decides the hand, as 
   ]);
 });
 
+test("a guessed plan.mirror carries no method of its own, and a seen one replaces it so inherited parts read seen", () => {
+  const plan = [
+    { entity_id: "p1", stable_key: "plan-a", size: { scope: "home" as const, width_m: 6, depth_m: 10 } },
+  ];
+  const base = [
+    row("p1", "form.parts", { "front.w1": win }, "seen"),
+    row("b1", "plan.ref", { "7": { plan: "plan-a" } }, "seen"),
+  ];
+  const guessed = byKey(run(base, pair, {}, plan));
+  expect(guessed["plan.mirror"]!.method).toBeUndefined();
+  const before = House.parse(guessed.house!.value).parts.find((p) => p.part.id === "front.w1")!;
+  expect(before.p[0]).toBe("estimated");
+
+  const said = byKey(run([...base, row("b1", "plan.mirror", { "7": true }, "seen")], pair, {}, plan));
+  expect(said["plan.mirror"]).toBeUndefined();
+  const after = House.parse(said.house!.value).parts.find((p) => p.part.id === "front.w1")!;
+  expect(after.p[3]).toBe("plan");
+  expect(after.p[0]).toBe("seen");
+});
+
 test("left- and right-hand copies get opposite mirrors, every inherited part reads estimated, and width sets the fit", () => {
   const claims = [
     row("p1", "form.parts", { "front.w1": win, "front.d1": door }, "seen"),

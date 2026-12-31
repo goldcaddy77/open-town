@@ -9,6 +9,7 @@
 //   opentown house promote FILE --home LABEL --plan ID    a checked home turned into a plan (prints, writes nothing)
 //   opentown resolve [--town ID]              claims to resolved values, estimates and checks
 //   opentown publish [--town ID] [--packs DIR]...   write a release to ARTIFACT_STORE_URL and flip live.json
+//   opentown plan-candidates FILE [--json]  groups of look-alike homes as one plan, with the proof still missing (writes nothing)
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
 //   opentown trace [--town ID]               by kind, how many current facts have a source, a license, a true date,
@@ -144,6 +145,13 @@ async function main(argv: string[]) {
       }
       const { run } = await import("./compose/house-cli");
       const r = run(sub, rest);
+      process.stdout.write(r.out);
+      if (r.code) process.exit(r.code);
+      return;
+    }
+    case "plan-candidates": {
+      const { runPlanCandidates } = await import("./compose/plan-candidates");
+      const r = runPlanCandidates(all);
       process.stdout.write(r.out);
       if (r.code) process.exit(r.code);
       return;
@@ -375,7 +383,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | sync | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | retract | erase | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
