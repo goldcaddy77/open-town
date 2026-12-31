@@ -22,7 +22,7 @@ export const RENUMBER_MOVE_M = 5;
 export const RENUMBER_SHARE = 0.1;
 /** A length this many times the median of its column cannot be in the same unit. */
 export const LENGTH_OUTLIER_RATIO = 3;
-/** Widths and trunk diameters have long tails (an avenue beside side streets, a veteran tree among saplings). */
+/** Widths, trunk diameters and tree crowns have long tails (an avenue beside side streets, a veteran tree among saplings). */
 export const LENGTH_OUTLIER_RATIO_WIDE = 6;
 export const LENGTH_MIN_VALUES = 5;
 /** A column's median that moves by this factor from the last load changed unit. */
@@ -148,7 +148,7 @@ const median = (v: number[]) => {
 };
 
 const ELEVATION = /elevation/;
-const WIDE_TAILED = /(width|dbh|diameter)/;
+const WIDE_TAILED = /(width|dbh|diameter|crown)/;
 /** The one list of yes/no spellings: the check below accepts these, and `convertValue` reads the first as true and the second as false. */
 export const TRUE_WORDS = /^(y|yes|true|t|1)$/i;
 export const FALSE_WORDS = /^(n|no|false|f|0)$/i;
