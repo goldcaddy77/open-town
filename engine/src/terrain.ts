@@ -1,6 +1,7 @@
 // The ground mesh with real heights: square pieces from `selectLeaves`, fine near the walker and coarse away,
 // joined into one mesh a material (two draw calls). See docs/ground.md.
 import * as THREE from "three";
+import { finishNow } from "../oc/slices.mjs";
 import type { Ground, Pt } from "./ground";
 import { healSeams } from "./seams";
 import {
@@ -20,20 +21,59 @@ interface Piece {
   min: Pt;
   size: number;
   grass: number[];
-  concrete: number[];
+  concrete: Drawable;
   /** The paving, by material group. */
   paving: Record<number, number[]>;
+}
+
+/** Triangle vertices and their flat normals, as the typed arrays a mesh takes. */
+interface Drawable {
+  pos: Float32Array;
+  normals: Float32Array;
+  /** Texture coordinates, on the ground's own pieces when it is textured. */
+  uv: Float32Array | null;
 }
 
 /** A piece's vertices after healing, valid while the pieces touching it are the same ones. */
 interface Healed {
   touching: string;
-  grass: number[];
-  paving: Map<number, number[]>;
+  grass: Drawable;
+  paving: Map<number, Drawable>;
 }
+
+/** Flat normals a triangle, the same numbers `computeVertexNormals` gives on a mesh that shares no vertex. */
+function flatNormals(pos: Float32Array): Float32Array {
+  const out = new Float32Array(pos.length);
+  for (let t = 0; t + 8 < pos.length; t += 9) {
+    const cbx = pos[t + 6]! - pos[t + 3]!;
+    const cby = pos[t + 7]! - pos[t + 4]!;
+    const cbz = pos[t + 8]! - pos[t + 5]!;
+    const abx = pos[t]! - pos[t + 3]!;
+    const aby = pos[t + 1]! - pos[t + 4]!;
+    const abz = pos[t + 2]! - pos[t + 5]!;
+    const x = cby * abz - cbz * aby;
+    const y = cbz * abx - cbx * abz;
+    const z = cbx * aby - cby * abx;
+    const len = Math.hypot(x, y, z) || 1;
+    for (let v = 0; v < 9; v += 3) {
+      out[t + v] = x / len;
+      out[t + v + 1] = y / len;
+      out[t + v + 2] = z / len;
+    }
+  }
+  return out;
+}
+
+const drawable = (list: readonly number[], uv: Float32Array | null = null): Drawable => {
+  const pos = Float32Array.from(list);
+  return { pos, normals: flatNormals(pos), uv };
+};
 
 /** Slack when deciding that two squares touch, metres: more than the seam tolerance, far less than a piece. */
 const TOUCH_M = 1e-3;
+
+/** A slice of joining stops after the piece that takes it past this many triangles copied. */
+const JOIN_SLICE_TRIANGLES = 4000;
 
 /** Pieces kept after they leave sight, so walking back needs no rebuild. */
 const KEEP = 600;
@@ -48,8 +88,8 @@ export class Terrain {
   private at: Pt | null = null;
   /** Healed vertices a piece, kept between steps: a step heals only the pieces that are new or beside a new one. */
   private healed = new Map<string, Healed>();
-  /** Work counted: the triangles `healSeams` was given since the last reset. */
-  readonly work = { healedTriangles: 0 };
+  /** Work counted: the triangles made, given to `healSeams` and copied into the joined ground since the last reset. */
+  readonly work = { madeTriangles: 0, healedTriangles: 0, joinedTriangles: 0 };
   private readonly grassMesh: THREE.Mesh;
   private readonly concreteMesh: THREE.Mesh;
   /** One mesh per paving material, made when the first piece with it is drawn. */
@@ -138,63 +178,107 @@ export class Terrain {
       this.work.healedTriangles += list.length / 9;
       return list;
     };
-    const paving = new Map<number, number[]>();
+    const paving = new Map<number, Drawable>();
     // A paving holds the points of the grass and of every other paving beside it, not the grass's alone.
     const lists = Object.entries(piece.paving);
     if (lists.length) {
       const neighbours = piece.grass.concat(grassBeside, witness);
-      for (const [g, list] of lists) paving.set(Number(g), healSeams(count(list) as number[], neighbours));
+      for (const [g, list] of lists)
+        paving.set(Number(g), drawable(healSeams(count(list) as number[], neighbours)));
     }
     // Paving holds the vertices the grass beside it holds, and the grass those of the paving: no hairline between them.
     const grass = healSeams(count(piece.grass) as number[], grassBeside.concat(witness));
-    return { touching: signature, grass, paving };
-  }
-
-  /** The pieces now drawn, joined into one mesh a material: the ground is a single draw call, not one per piece. */
-  private join(keys: Iterable<string>): void {
-    const list = [...keys];
-    const near = this.touching(list);
-    const healed = new Map<string, Healed>();
-    const grass: number[] = [];
-    const concrete: number[] = [];
-    const joinedPaving = new Map<number, number[]>();
-    for (const k of list) {
-      const p = this.pieces.get(k)!;
-      const h = this.heal(k, near.get(k)!);
-      healed.set(k, h);
-      for (const v of h.grass) grass.push(v);
-      for (const v of p.concrete) concrete.push(v);
-      for (const [g, verts] of h.paving) {
-        const into = joinedPaving.get(g) ?? [];
-        for (const v of verts) into.push(v);
-        joinedPaving.set(g, into);
+    let uv: Float32Array | null = null;
+    if (this.uv) {
+      uv = new Float32Array((grass.length / 3) * 2);
+      for (let k = 0; k < grass.length; k += 3) {
+        const [u, v] = this.uv(grass[k]!, -grass[k + 2]!);
+        uv[(k / 3) * 2] = u;
+        uv[(k / 3) * 2 + 1] = v;
       }
     }
-    this.healed = healed;
-    const uv: number[] = [];
-    if (this.uv) for (let k = 0; k < grass.length; k += 3) uv.push(...this.uv(grass[k]!, -grass[k + 2]!));
-    const geometry = (pos: number[], uvs: number[] | null) => {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-      if (uvs?.length) g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-      g.computeVertexNormals();
-      return g;
+    const result = { touching: signature, grass: drawable(grass, uv), paving };
+    this.healed.set(key, result);
+    return result;
+  }
+
+  /**
+   * The pieces now drawn, joined into one mesh a material: the ground is a single draw call, not one per piece. A
+   * generator: it stops after each piece healed and after every `JOIN_SLICE_TRIANGLES` triangles copied, and the drawn ground is swapped in one go at the
+   * end, so a run that is stopped halfway leaves what is drawn as it was (and the pieces healed so far kept).
+   */
+  private *join(keys: Iterable<string>): Generator<void, void> {
+    const list = [...keys];
+    const near = this.touching(list);
+    yield;
+    const healed: Healed[] = [];
+    for (const k of list) {
+      const was = this.work.healedTriangles;
+      healed.push(this.heal(k, near.get(k)!));
+      // A piece healed before and still valid cost nothing: no stop for it.
+      if (this.work.healedTriangles !== was) yield;
+    }
+    // One typed array a mesh, of the size it will have, filled a piece at a time.
+    const sizes = { grass: 0, concrete: 0, paving: new Map<number, number>() };
+    list.forEach((k, i) => {
+      sizes.grass += healed[i]!.grass.pos.length;
+      sizes.concrete += this.pieces.get(k)!.concrete.pos.length;
+      for (const [g, d] of healed[i]!.paving) sizes.paving.set(g, (sizes.paving.get(g) ?? 0) + d.pos.length);
+    });
+    const joined = (len: number, uv: boolean): Drawable => ({
+      pos: new Float32Array(len),
+      normals: new Float32Array(len),
+      uv: uv ? new Float32Array((len / 3) * 2) : null,
+    });
+    const grass = joined(sizes.grass, !!this.uv);
+    const concrete = joined(sizes.concrete, false);
+    const joinedPaving = new Map([...sizes.paving].map(([g, len]) => [g, joined(len, false)] as const));
+    const at = { grass: 0, concrete: 0, paving: new Map<number, number>() };
+    const copy = (into: Drawable, from: Drawable, offset: number) => {
+      into.pos.set(from.pos, offset);
+      into.normals.set(from.normals, offset);
+      if (into.uv && from.uv) into.uv.set(from.uv, (offset / 3) * 2);
+      this.work.joinedTriangles += from.pos.length / 9;
     };
-    const set = (m: THREE.Mesh, pos: number[], uvs: number[] | null) => {
+    let sliceFrom = this.work.joinedTriangles;
+    for (const [i, k] of list.entries()) {
+      const h = healed[i]!;
+      copy(grass, h.grass, at.grass);
+      at.grass += h.grass.pos.length;
+      const c = this.pieces.get(k)!.concrete;
+      copy(concrete, c, at.concrete);
+      at.concrete += c.pos.length;
+      for (const [g, d] of h.paving) {
+        const o = at.paving.get(g) ?? 0;
+        copy(joinedPaving.get(g)!, d, o);
+        at.paving.set(g, o + d.pos.length);
+      }
+      // Copying is quick: stop once a slice has copied this many triangles, not after every piece.
+      if (this.work.joinedTriangles - sliceFrom >= JOIN_SLICE_TRIANGLES) {
+        sliceFrom = this.work.joinedTriangles;
+        yield;
+      }
+    }
+    // Swapped in one go: nothing above touched what is drawn.
+    const set = (m: THREE.Mesh, d: Drawable) => {
       m.geometry.dispose();
-      m.geometry = geometry(pos, uvs);
-      m.visible = pos.length > 0;
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(d.pos, 3));
+      g.setAttribute("normal", new THREE.BufferAttribute(d.normals, 3));
+      if (d.uv?.length) g.setAttribute("uv", new THREE.BufferAttribute(d.uv, 2));
+      m.geometry = g;
+      m.visible = d.pos.length > 0;
     };
-    set(this.grassMesh, grass, this.uv ? uv : null);
-    set(this.concreteMesh, concrete, null);
-    for (const [g, list] of joinedPaving) {
+    set(this.grassMesh, grass);
+    set(this.concreteMesh, concrete);
+    for (const [g, d] of joinedPaving) {
       let m = this.pavingMeshes.get(g);
       if (!m) {
         m = new THREE.Mesh(new THREE.BufferGeometry(), this.pavingMaterials[g] ?? this.concrete);
         this.pavingMeshes.set(g, m);
         this.place(m);
       }
-      set(m, list, null);
+      set(m, d);
     }
     // A material no piece in sight uses now draws nothing.
     for (const [g, m] of this.pavingMeshes)
@@ -206,6 +290,8 @@ export class Terrain {
     this.pickable.length = 0;
     for (const m of [this.grassMesh, this.concreteMesh, ...this.pavingMeshes.values()])
       if (m.visible) this.pickable.push(m);
+    const kept = new Set(list);
+    for (const k of this.healed.keys()) if (!kept.has(k)) this.healed.delete(k);
   }
 
   private makePiece(l: Leaf, extra: SideNodes): Piece {
@@ -216,13 +302,10 @@ export class Terrain {
       extra,
       l.simplify ?? 0,
     );
-    return {
-      min: l.min,
-      size: l.size,
-      grass: m.ground,
-      concrete: [...m.floor, ...m.walls],
-      paving: m.paving,
-    };
+    const concrete = drawable([...m.floor, ...m.walls]);
+    this.work.madeTriangles +=
+      (m.ground.length + concrete.pos.length + Object.values(m.paving).reduce((n, v) => n + v.length, 0)) / 9;
+    return { min: l.min, size: l.size, grass: m.ground, concrete, paving: m.paving };
   }
 
   /** Pieces wanted that are not built yet. */
@@ -256,17 +339,35 @@ export class Terrain {
     }
     if (!ran || this.waiting.length) return false;
     this.shown = new Set(this.wanted);
-    this.join(this.shown);
+    finishNow(this.join(this.shown));
     return true;
   }
 
   /**
-   * Chooses the pieces for a walker at `(e, n)`; true when the set drawn changed and a frame must be drawn. A piece
-   * further than `nearM` from the walker is left to `buildWaiting` (none is, by default), so it is not a hole near him.
+   * The steps that choose the pieces for a walker at `(e, n)`, or null when he has not moved far enough to need any
+   * (unless `force`). It stops after each piece made or healed and every `JOIN_SLICE_TRIANGLES` triangles copied; its result is true when the set drawn changed
+   * and a frame must be drawn. A piece further than `nearM` from the walker is left to `buildWaiting` (none is, by
+   * default), so it is not a hole near him. A run stopped for a newer one leaves the drawn ground as it was and keeps
+   * the pieces made and healed so far.
    */
-  update(e: number, n: number, force = false, nearM = Number.POSITIVE_INFINITY): boolean {
-    if (!force && this.at && Math.hypot(e - this.at[0], n - this.at[1]) < LEAF_MIN_M / 2) return false;
+  steps(
+    e: number,
+    n: number,
+    force = false,
+    nearM = Number.POSITIVE_INFINITY,
+  ): Generator<void, boolean> | null {
+    if (!force && this.at && Math.hypot(e - this.at[0], n - this.at[1]) < LEAF_MIN_M / 2) return null;
     this.at = [e, n];
+    return this.choose(e, n, nearM);
+  }
+
+  /** `steps` run to the end at once: for the proof render, a forced change and the first picture. */
+  update(e: number, n: number, force = false, nearM = Number.POSITIVE_INFINITY): boolean {
+    const s = this.steps(e, n, force, nearM);
+    return s ? finishNow(s) : false;
+  }
+
+  private *choose(e: number, n: number, nearM: number): Generator<void, boolean> {
     const leaves = selectLeaves(
       this.min,
       this.max,
@@ -276,8 +377,9 @@ export class Terrain {
         isFlat((a, b) => this.ground.landHeight(a, b), m, s, flatWithin(d)),
       (m, s, tol) => this.ground.simplifiable(m, [m[0] + s, m[1] + s], tol),
     );
+    yield;
     const next = new Set<string>();
-    this.waiting = [];
+    const waiting: Terrain["waiting"] = [];
     // A piece beside a different neighbour holds other nodes on that side, so it is another mesh: the key says so.
     const shared = sharedNodes(leaves);
     for (const [i, l] of leaves.entries()) {
@@ -286,20 +388,28 @@ export class Terrain {
       if (this.pieces.has(key)) continue;
       const far =
         Math.hypot(l.min[0] + l.size / 2 - e, l.min[1] + l.size / 2 - n) - l.size * Math.SQRT1_2 > nearM;
-      if (far) this.waiting.push({ key, leaf: l, extra: shared[i]! });
-      else this.pieces.set(key, this.makePiece(l, shared[i]!));
+      if (far) waiting.push({ key, leaf: l, extra: shared[i]! });
+      else {
+        this.pieces.set(key, this.makePiece(l, shared[i]!));
+        yield;
+      }
     }
-    this.wanted = next;
     const drawn = new Set<string>();
     for (const k of next) if (this.pieces.has(k)) drawn.add(k);
     let same = drawn.size === this.shown.size;
     for (const k of drawn) if (!this.shown.has(k)) same = false;
-    if (same) return false;
     // Ground already drawn stays until the far pieces are made: `buildWaiting` then swaps the whole set at once, so
     // no hole opens in the distance while he walks. Only the first picture is drawn with the far ground missing.
-    if (this.waiting.length && this.shown.size) return false;
+    if (same || (waiting.length && this.shown.size)) {
+      this.waiting = waiting;
+      this.wanted = next;
+      return false;
+    }
+    yield* this.join(drawn);
+    // What is waited for changes with what is drawn, so a run stopped inside `join` leaves both as they were.
+    this.waiting = waiting;
+    this.wanted = next;
     this.shown = drawn;
-    this.join(drawn);
     // Pieces long out of sight are let go, the oldest first.
     for (const k of this.pieces.keys()) {
       if (this.pieces.size <= KEEP) break;

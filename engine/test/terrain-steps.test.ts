@@ -1,6 +1,6 @@
 // A walk heals only what a step changed: the pieces new to the set or beside one that came or went. The ground after
 // the walk is the ground built at once. An invented hillside of 60 outlines in two materials on the widest ground
-// (a 2 km square), walked 336 m. The file's time is printed by the runner; it builds each piece as the terrain does.
+// (a 2 km square), walked 336 m. Measured: about 8 s for the file, over the usual 5 s, because each test builds a 2 km ground piece by piece as the terrain does.
 import { expect, test } from "bun:test";
 import * as THREE from "three";
 import { Ground, type Paving, type Pt } from "../src/ground";
@@ -24,7 +24,7 @@ const START = -200;
 /** Where the walk ends, on the same 8 m lattice it steps by. */
 const END = 136;
 const mat = () => new THREE.MeshBasicMaterial();
-const setup = () => {
+const setup = (uv: ((e: number, n: number) => [number, number]) | null = null) => {
   const drawn: THREE.Mesh[] = [];
   const terrain = new Terrain(
     new THREE.Scene(),
@@ -34,7 +34,7 @@ const setup = () => {
     mat(),
     mat(),
     [mat(), mat()],
-    null,
+    uv,
     drawn,
   );
   return { terrain, drawn };
@@ -125,4 +125,151 @@ test("the ground after a walk is the ground built at once in the same place", ()
   );
   const fromOnce = once.drawn.map((m) => triangleSet(positions(m)));
   for (const w of whole) expect(fromOnce).toContainEqual(w);
+});
+
+/** The most triangles one slice may make or heal (one piece's worth) or join. Measured on this hillside: under 300 made or healed, under 5000 joined. */
+const SLICE_LIMITS = { made: 500, healed: 500, joined: 5000 };
+const stepsTo = (t: Terrain, e: number) => t.steps(e, 10);
+const total = (m: THREE.Mesh[]) => m.map((x) => positions(x).length).join(",");
+
+test("a walking step is cut into slices that each make, heal or join a bounded number of triangles", () => {
+  const { terrain } = setup();
+  terrain.update(START, 10, true);
+  const w = terrain.work;
+  const most = { made: 0, healed: 0, joined: 0 };
+  let slices = 0;
+  for (let e = START + 8; e <= END; e += 8) {
+    const run = stepsTo(terrain, e);
+    if (!run) continue;
+    for (;;) {
+      const before = { ...w };
+      const r = run.next();
+      most.made = Math.max(most.made, w.madeTriangles - before.madeTriangles);
+      most.healed = Math.max(most.healed, w.healedTriangles - before.healedTriangles);
+      most.joined = Math.max(most.joined, w.joinedTriangles - before.joinedTriangles);
+      slices++;
+      if (r.done) break;
+    }
+  }
+  expect(slices).toBeGreaterThan(200);
+  expect(most.made).toBeGreaterThan(0);
+  expect(most.healed).toBeGreaterThan(0);
+  expect(most.joined).toBeGreaterThan(0);
+  for (const k of Object.keys(SLICE_LIMITS) as (keyof typeof SLICE_LIMITS)[])
+    expect(most[k]).toBeLessThanOrEqual(SLICE_LIMITS[k]);
+});
+
+test("the drawn ground does not change until the new one is complete, then equals the ground built at once", () => {
+  const walked = setup();
+  walked.terrain.update(START, 10, true);
+  const first = total(walked.drawn);
+  const run = stepsTo(walked.terrain, START + 64)!;
+  const meshes = [...walked.drawn];
+  const before = meshes.map((m) => m.geometry);
+  let r = run.next();
+  let slices = 0;
+  while (!r.done) {
+    slices++;
+    // Every slice before the last leaves the same geometry objects in the same meshes.
+    expect(walked.drawn.map((m) => m.geometry)).toEqual(before);
+    r = run.next();
+  }
+  expect(slices).toBeGreaterThan(5);
+  expect(r.value).toBe(true);
+  expect(total(walked.drawn)).not.toBe(first);
+  const once = setup();
+  once.terrain.update(START + 64, 10, true);
+  const sets = (d: THREE.Mesh[]) =>
+    d.map((m) => triangleSet(positions(m))).sort((a, b) => b.length - a.length);
+  expect(sets(walked.drawn)).toEqual(sets(once.drawn));
+  // The normals are those a mesh computes for itself.
+  for (const m of walked.drawn) {
+    const g = m.geometry.clone();
+    g.deleteAttribute("normal");
+    g.computeVertexNormals();
+    const a = Array.from(m.geometry.getAttribute("normal").array);
+    const b = Array.from(g.getAttribute("normal").array);
+    expect(a.length).toBe(b.length);
+    for (let i = 0; i < a.length; i++) expect(Math.abs(a[i]! - b[i]!)).toBeLessThan(1e-5);
+  }
+});
+
+/** A step gets this many slices before the walker has moved on: fewer than a whole step needs. */
+const SLICES_BEFORE_REPLACED = 100;
+
+test("a walker who never stops still gets the new ground, because each newer step keeps the work already done", () => {
+  const { terrain, drawn } = setup();
+  terrain.update(START, 10, true);
+  const start = total(drawn);
+  let swaps = 0;
+  let stopped = 0;
+  // A step is stopped after a few slices, before it can finish, and the next begins 4 m further on, the nearest the walker's place changes the choice.
+  for (let e = START + 8; e <= END; e += 4) {
+    const run = stepsTo(terrain, e);
+    if (!run) continue;
+    for (let i = 0; i < SLICES_BEFORE_REPLACED; i++) {
+      const r = run.next();
+      if (r.done) {
+        if (r.value) swaps++;
+        break;
+      }
+      if (i === SLICES_BEFORE_REPLACED - 1) {
+        run.return(false);
+        stopped++;
+      }
+    }
+  }
+  expect(stopped).toBeGreaterThan(10);
+  expect(swaps).toBeGreaterThan(0);
+  expect(total(drawn)).not.toBe(start);
+});
+
+test("the texture coordinates of a walked ground equal those of the ground built at once", () => {
+  const uv = (e: number, n: number): [number, number] => [e / 10, n / 10];
+  const walked = setup(uv);
+  walked.terrain.update(START, 10, true);
+  for (let e = START + 8; e <= END; e += 8) walked.terrain.update(e, 10);
+  const once = setup(uv);
+  once.terrain.update(END, 10, true);
+  const grass = (d: THREE.Mesh[]) => d.find((m) => m.geometry.getAttribute("uv"))!;
+  const a = grass(walked.drawn);
+  const b = grass(once.drawn);
+  const pairs = (m: THREE.Mesh) => {
+    const p = positions(m);
+    const u = Array.from(m.geometry.getAttribute("uv").array);
+    expect(u.length).toBe((p.length / 3) * 2);
+    return Array.from({ length: p.length / 3 }, (_, i) =>
+      [p[i * 3], p[i * 3 + 1], p[i * 3 + 2], u[i * 2], u[i * 2 + 1]]
+        .map((x) => Math.round(x! * 1e4))
+        .join(","),
+    ).sort();
+  };
+  expect(pairs(a)).toEqual(pairs(b));
+});
+
+test("far ground still waited for stays waited for until a step has joined it, and a step stopped inside the join changes nothing", () => {
+  const { terrain, drawn } = setup();
+  terrain.update(START, 10, true, 120);
+  const waiting = terrain.pending();
+  expect(waiting).toBeGreaterThan(0);
+  const before = drawn.map((m) => m.geometry);
+  // A step with no near limit makes the far pieces itself: stopped on every slice before its last, nothing moves.
+  const healedBefore = terrain.work.healedTriangles;
+  const run = terrain.steps(START + 64, 10)!;
+  let r = run.next();
+  while (!r.done) {
+    expect(terrain.pending()).toBe(waiting);
+    expect(drawn.map((m) => m.geometry)).toEqual(before);
+    // Stop once the step has begun healing: the pieces are all made, and only the join is left.
+    if (terrain.work.healedTriangles > healedBefore) break;
+    r = run.next();
+  }
+  run.return(false);
+  expect(r.done).toBe(false);
+  expect(terrain.pending()).toBe(waiting);
+  // Run to the end instead: the far ground is drawn and nothing is waited for.
+  const second = terrain.steps(START + 128, 10)!;
+  let d = second.next();
+  while (!d.done) d = second.next();
+  expect(terrain.pending()).toBe(0);
 });
