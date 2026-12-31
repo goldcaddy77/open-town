@@ -6,6 +6,7 @@ import type * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { LoadedModel } from "../house/model";
 import type { Way } from "../way";
+import type { BuiltChunk, Triangles } from "../worker/chunk-builder";
 
 export interface RecipeContext {
   frame: Projector;
@@ -53,6 +54,26 @@ export interface Walkway {
   line: [number, number][];
 }
 
+/** One piece of a layer's far detail, built after the first frame. */
+export interface DeferredJob {
+  /** Arrays for the chunk builder, which a module worker can turn into buffers; absent for work that is the main thread's. */
+  chunk?: { tris: Triangles; eye: [number, number, number] };
+  /** Makes the meshes on the main thread, from the worker's buffers when they came back, else building them itself. */
+  finish(built?: BuiltChunk): Built["pickables"];
+  /** True when the job changes a mesh already standing, so a draw is wanted even when it hands out no new mesh. */
+  touches?: boolean;
+}
+
+/** Meshes a recipe left to build after the first frame. */
+export interface Deferred {
+  /** Jobs not yet handed out. */
+  remaining(): number;
+  /** The job nearest `focus` (x and z of the scene, metres), or null when none is left. */
+  next(focus: [number, number]): DeferredJob | null;
+  /** The main-thread path (no worker): builds the nearest jobs until `budgetMs` is spent, at least one; returns what to pick. */
+  step(budgetMs: number, focus: [number, number]): Built["pickables"];
+}
+
 export interface Built {
   object: THREE.Object3D;
   /** For picking: which feature a mesh triangle (or an instanced mesh's instance) belongs to. */
@@ -65,6 +86,8 @@ export interface Built {
     surface?: string;
   }[];
   features: ChunkFeature[];
+  /** Cell meshes built later, in slices; `ready` waits for them. */
+  deferred?: Deferred;
   solids?: Solid[];
   walkways?: Walkway[];
   /** Moves a look with the clock (seconds); true when something in view changed, so a frame is drawn. Costs nothing out of view. */

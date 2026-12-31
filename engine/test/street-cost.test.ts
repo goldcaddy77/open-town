@@ -205,3 +205,22 @@ test("roads, curbs, sidewalks and driveways of 60 roads and 300 drives stay unde
   expect(crownColumns(0.06)).toBe(2);
   expect(crownColumns(0.2)).toBe(4);
 });
+
+test("a skirt asks the ground about each place along a road edge once, not once for each span and quad beside it", () => {
+  const t = town(1, 1);
+  const asked = new Map<string, number>();
+  const ctx = {
+    ...ctxOf(t),
+    groundHeight: (e: number, n: number) => {
+      const key = `${e.toFixed(6)},${n.toFixed(6)}`;
+      asked.set(key, (asked.get(key) ?? 0) + 1);
+      return t.g.height(e, n);
+    },
+  };
+  ribbon.build(t.roads.slice(0, 1), t.spec, ctx);
+  const total = [...asked.values()].reduce((a, b) => a + b, 0);
+  expect(total).toBeGreaterThan(0);
+  // Nine questions for each skirt place, one answer each: no place is asked about more than a few times.
+  expect(Math.max(...asked.values())).toBeLessThanOrEqual(4);
+  expect(total / asked.size).toBeLessThan(1.6);
+});

@@ -204,30 +204,47 @@ export interface Footing {
   lowest: number;
 }
 
+/** The footprint with its last side run back to its first corner. */
+function closedRing(outline: readonly Pt[]): readonly Pt[] {
+  const first = outline[0];
+  const last = outline.at(-1);
+  return first && last && (first[0] !== last[0] || first[1] !== last[1]) ? [...outline, first] : outline;
+}
+
 /**
- * `floor` fixes the floor height where something else already stood the building on the ground. `open` says
- * where the footprint has an opening (a garage under the house) that no foundation is carried across.
+ * The floor height of a building: `floor` where something else already stood it on the ground, else the ground
+ * under its doors, else across its front. The cheap half of `footing`: no foundation is made.
  */
-export function footing(
+export function floorOf(
   outline: readonly Pt[],
   bearingDeg: unknown,
   ground: Heights,
   floor?: number,
-  open?: (e: number, n: number) => boolean,
   doors?: readonly Door[],
-): Footing {
-  const first = outline[0];
-  const last = outline.at(-1);
-  // Open or closed, the footprint's last side runs back to its first corner.
-  const ring =
-    first && last && (first[0] !== last[0] || first[1] !== last[1]) ? [...outline, first] : outline;
+): number {
+  const ring = closedRing(outline);
   const known = doors?.filter((d) => Number.isFinite(d.at[0]) && Number.isFinite(d.at[1])) ?? [];
   const middle = floor === undefined && known.length ? ringMedian(ring, ground) : undefined;
-  const y =
+  return (
     floor ??
     (known.length
       ? known.reduce((t, d) => t + doorGround(d, ground, middle), 0) / known.length
-      : frontGround(ring, bearingDeg, ground));
+      : frontGround(ring, bearingDeg, ground))
+  );
+}
+
+/**
+ * The foundation of a building whose floor is at `y`: triangles from the floor down to the ground where the ground
+ * is lower. `open` says where the footprint has an opening (a garage under the house) that none is carried across.
+ * The costly half of `footing`, so a page can build it after its first frame.
+ */
+export function skirtOf(
+  outline: readonly Pt[],
+  y: number,
+  ground: Heights,
+  open?: (e: number, n: number) => boolean,
+): { skirt: number[]; lowest: number } {
+  const ring = closedRing(outline);
   const skirt: number[] = [];
   let lowest = y;
   for (let i = 0; i + 1 < ring.length; i++) {
@@ -261,5 +278,18 @@ export function footing(
       prev = { p, g };
     }
   }
-  return { y, skirt, lowest };
+  return { skirt, lowest };
+}
+
+/** `floor` fixes the floor height where something else already stood the building on the ground. */
+export function footing(
+  outline: readonly Pt[],
+  bearingDeg: unknown,
+  ground: Heights,
+  floor?: number,
+  open?: (e: number, n: number) => boolean,
+  doors?: readonly Door[],
+): Footing {
+  const y = floorOf(outline, bearingDeg, ground, floor, doors);
+  return { y, ...skirtOf(outline, y, ground, open) };
 }

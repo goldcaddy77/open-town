@@ -16,6 +16,7 @@ import {
   SMALL,
   splitTriangles,
   textureMemory,
+  walkRates,
 } from "../src/scene";
 import { loadScene } from "./scenes";
 
@@ -208,6 +209,38 @@ test("frame rate is the middle frame and the slowest 5% over the last ten second
   )!;
   expect(row.ok).toBe(false);
   expect(row.kind).toBe("min");
+});
+
+test("a zero-length frame sample is dropped and does not blank the frame rate", () => {
+  const frames = [
+    { at: 1000, ms: 0 },
+    ...Array.from({ length: 20 }, (_, i) => ({ at: 1010 + i * 20, ms: 20 })),
+  ];
+  expect(frameRates(frames, 2000)).toEqual({ middle: 50, slow: 50 });
+  // Only zero-length samples leave nothing to read, and a negative time is still a fault.
+  expect(frameRates([{ at: 1000, ms: 0 }], 2000)).toBeNull();
+  expect(frameRates([...frames, { at: 1500, ms: -3 }], 2000)).toBeNull();
+});
+
+test("the last walk's numbers are still there a minute after the walker stops, at every tick between", () => {
+  // Ten seconds of walking at 60 fps, the last frame slow (a stop, a slow frame at the very end).
+  const walk = [
+    ...Array.from({ length: 599 }, (_, i) => ({ at: 1000 + i * 16.7, ms: 16.7 })),
+    { at: 10_980, ms: 40 },
+  ];
+  let shown = walkRates(walk, 11_000, null);
+  expect(shown).toEqual({ middle: 1000 / 16.7, slow: 1000 / 16.7 });
+  const walked = shown;
+  // The 1-second tick runs for a minute with no new frame: the numbers never move, whatever the window would hold.
+  for (let now = 12_000; now <= 71_000; now += 50) {
+    shown = walkRates(walk, now, shown);
+    expect(shown).toEqual(walked);
+  }
+  // A new walk replaces them; with no walk yet there is nothing to show.
+  const next = Array.from({ length: 5 }, (_, i) => ({ at: 80_000 + i * 50, ms: 50 }));
+  expect(walkRates(next, 81_000, shown)).toEqual({ middle: 20, slow: 20 });
+  expect(walkRates([], 1000, null)).toBeNull();
+  expect(walkRates([], 90_000, walked)).toEqual(walked);
 });
 
 test("first frame compile time and triangles per home fill their rows", () => {

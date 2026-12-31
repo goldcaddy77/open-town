@@ -158,18 +158,19 @@ const SKIRT_LOOK: readonly (readonly [number, number])[] = [
   [0.75, 7],
 ];
 
-/**
- * How far below `y` a skirt must reach to meet the ground, however steep the land falls: the lowest ground within the
- * blend all round the corner `(e, n)`, less a margin; never less than `SKIRT_M`. Every face that meets at a corner
- * (a skirt along an edge, the face across an end) reaches the same depth there, so no slit is left between them.
- */
-function skirtDepth(ground: (e: number, n: number) => number, e: number, n: number, y: number): number {
+/** How far a skirt hanging from height `y` reaches when the lowest ground beside it is `low`. */
+function depthFrom(low: number, y: number): number {
+  return Math.max(SKIRT_M, y - low + SKIRT_BELOW_M);
+}
+
+/** The lowest ground around `(e, n)` that a skirt there must reach: nine height questions, so ask once per place. */
+function skirtLow(ground: (e: number, n: number) => number, e: number, n: number): number {
   let low = ground(e, n);
   for (const [d, k] of SKIRT_LOOK) {
     const a = (k * Math.PI) / 4;
     low = Math.min(low, ground(e + Math.cos(a) * d, n + Math.sin(a) * d));
   }
-  return Math.max(SKIRT_M, y - low + SKIRT_BELOW_M);
+  return low;
 }
 
 /**
@@ -179,7 +180,7 @@ function skirtDepth(ground: (e: number, n: number) => number, e: number, n: numb
 function depthCuts(t0: number, t1: number, len: number, depth: (t: number) => number): number[] {
   const steps = Math.ceil(((t1 - t0) * len) / WAY_NODE_M);
   if (steps < 2) return [];
-  const ts = Array.from({ length: steps + 1 }, (_, k) => t0 + ((t1 - t0) * k) / steps);
+  const ts = Array.from({ length: steps + 1 }, (_, k) => (k === steps ? t1 : t0 + ((t1 - t0) * k) / steps));
   const ds = ts.map(depth);
   const out: number[] = [];
   const split = (a: number, b: number) => {
@@ -236,16 +237,26 @@ function wall(
     };
     for (const range of only ? only.filter((r) => r.segment === i) : [{ segment: i, t0: 0, t1: 1 }]) {
       const bends = [range.t0, ...way.bends(i, range.t0, range.t1), range.t1];
+      // Each cut is looked at by the span before it, the span after it and both quads beside it: ask the ground once.
+      const lows = new Map<number, number>();
+      const lowAt = (t: number) => {
+        let low = lows.get(t);
+        if (low === undefined) {
+          const v = at(t);
+          low = skirtLow(ground!, v[0], v[1]);
+          lows.set(t, low);
+        }
+        return low;
+      };
       // A skirt over falling ground is also cut where its depth leaves a straight run between two cuts.
       const cuts = ground
         ? bends.flatMap((t, k) =>
             k + 1 < bends.length
               ? [
                   t,
-                  ...depthCuts(t, bends[k + 1]!, seg, (u) => {
-                    const v = at(u);
-                    return skirtDepth(ground, v[0], v[1], way.surface(way.along(i, u), off) + y1);
-                  }),
+                  ...depthCuts(t, bends[k + 1]!, seg, (u) =>
+                    depthFrom(lowAt(u), way.surface(way.along(i, u), off) + y1),
+                  ),
                 ]
               : [t],
           )
@@ -256,11 +267,11 @@ function wall(
         const [a, b] = [at(t0), at(t1)];
         const [sa, sb] = [way.surface(way.along(i, t0), off), way.surface(way.along(i, t1), off)];
         // A skirt hangs to the lowest ground beside it, however far down that is.
-        const down = (v: [number, number], sv: number) =>
-          ground ? Math.min(y0, y1 - skirtDepth(ground, v[0], v[1], sv + y1)) : y0;
+        const down = (t: number, sv: number) =>
+          ground ? Math.min(y0, y1 - depthFrom(lowAt(t), sv + y1)) : y0;
         const lo: [number, number, number, number][] = [
-          [a[0], sa + down(a, sa), -a[1], 0],
-          [b[0], sb + down(b, sb), -b[1], 0],
+          [a[0], sa + down(t0, sa), -a[1], 0],
+          [b[0], sb + down(t1, sb), -b[1], 0],
         ];
         const hi: [number, number, number, number][] = [
           [b[0], sb + y1, -b[1], 0],
@@ -359,6 +370,16 @@ function cap(
     ...(way.right > half + CURB_W_M ? [-(half + CURB_W_M)] : []),
   ];
   const offs = [...new Set(cuts)].sort((a, b) => a - b);
+  // Two bands share each offset between them: its ground is asked once.
+  const lows = new Map<number, number>();
+  const lowAt = (o: number, e: number, n: number) => {
+    let low = lows.get(o);
+    if (low === undefined) {
+      low = skirtLow(ground, e, n);
+      lows.set(o, low);
+    }
+    return low;
+  };
   // The end at the start of the line faces back along it, the end at its finish faces on.
   for (let k = 0; k + 1 < offs.length; k++) {
     const [o0, o1] = [offs[k]!, offs[k + 1]!];
@@ -367,9 +388,9 @@ function cap(
     const [e1, n1] = [v[0] + nv[0] * o1, v[1] + nv[1] * o1];
     const pa: [number, number, number] = [e0, way.surface(s, o0) + top(mid), -n0];
     const pb: [number, number, number] = [e1, way.surface(s, o1) + top(mid), -n1];
-    const down = (e: number, n: number, y: number) => y - skirtDepth(ground, e, n, y);
-    const la: [number, number, number] = [pa[0], down(e0, n0, pa[1]), pa[2]];
-    const lb: [number, number, number] = [pb[0], down(e1, n1, pb[1]), pb[2]];
+    const down = (low: number, y: number) => y - depthFrom(low, y);
+    const la: [number, number, number] = [pa[0], down(lowAt(o0, e0, n0), pa[1]), pa[2]];
+    const lb: [number, number, number] = [pb[0], down(lowAt(o1, e1, n1), pb[1]), pb[2]];
     // Going from o0 to o1 is travelling left across the line; wound that way the face looks backwards along it.
     const tri = atEnd ? [la, lb, pb, la, pb, pa] : [lb, la, pa, lb, pa, pb];
     for (const p of tri) out.pos.push(p[0], p[1], p[2]);

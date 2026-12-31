@@ -123,6 +123,13 @@ describe("the ratchet", () => {
     expect(VIEWS.back!.e).toBeGreaterThan(VIEWS.street!.e);
   });
 
+  test("the counted loads wait for the town past the area, and the timing load does not", () => {
+    expect(urlFor("t", "street")).toContain("perfstable=1");
+    expect(urlFor("t", "street", true)).toContain("perfstable=1");
+    expect(urlFor("t", "street", false)).not.toContain("perfstable");
+    expect(urlFor("t", "street", false)).toContain("perf=1&exact=1");
+  });
+
   test("the table prints every count of every view", () => {
     const text = table(compare({ street: counts(1), back: counts(2) }, base()).rows);
     for (const view of ["street", "back"])

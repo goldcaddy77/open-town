@@ -71,6 +71,9 @@ for (const lowPower of [true, false]) {
     const built = headless(() =>
       building.build([house("a", 0), house("b", 500)], { recipe: "building" }, ctx),
     );
+    // The far cells are built after the first frame: build them all here.
+    const cells = [...built.pickables];
+    while (built.deferred?.remaining()) cells.push(...built.deferred.step(Infinity, [0, 0]));
     // The 24 m near box looks straight down at the first building.
     const cam = new THREE.OrthographicCamera(-12, 12, 12, -12, 1, 200);
     cam.position.set(0, 100, 0);
@@ -83,7 +86,7 @@ for (const lowPower of [true, false]) {
     const total = [0, 0];
     const inBox = [0, 0];
     const names = new Set<string>();
-    for (const q of built.pickables) {
+    for (const q of cells) {
       const m = q.mesh;
       if (!m.castShadow || !/^building-(chunk|tiles)/.test(m.name)) continue;
       names.add(m.name.startsWith("building-chunk") ? "chunk" : "tiles");

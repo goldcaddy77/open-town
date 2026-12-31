@@ -1,7 +1,7 @@
 // The `building` recipe: measured footprint and heights, an estimated or recorded roof form, and
 // facade textures by wall material. Each building sits on its own ground, so heights are measured
 // from its base. Built with the carried shell builder, which keeps per-building triangle ranges.
-import { type ChunkFeature, hasBlocks, type RenderSpec } from "@opentown/contracts";
+import { type ChunkFeature, House, hasBlocks, type RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { BLANK, buildShells, ROOF, TRIANGLE_FLOATS } from "../../oc/building-geometry.mjs";
 import { FACADE_KINDS } from "../../oc/facades.js";
@@ -22,7 +22,7 @@ import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { eraTile } from "../render/tile-era";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
-import { cellKey } from "../scene/detail";
+import { CELL_M, cellKey } from "../scene/detail";
 import type { Level } from "../scene/level";
 import {
   shellColours,
@@ -32,12 +32,21 @@ import {
   surfaceUVs,
   wallPattern,
 } from "../surface";
-import { BufferPool, buildChunk } from "../worker/chunk-builder";
+import { BufferPool, buildChunk, type Triangles } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
-import { type Door, footing } from "./footing";
+import { type Door, floorOf, skirtOf } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
-import { type Built, defineRecipe, num, type RecipeContext, ringsOf, type Solid } from "./types";
+import {
+  type Built,
+  type Deferred,
+  type DeferredJob,
+  defineRecipe,
+  num,
+  type RecipeContext,
+  ringsOf,
+  type Solid,
+} from "./types";
 
 /** The texture-array layer of a surface: the single-path renderer reads this instead of a material per batch. */
 export function surfaceLayer(kind: string, variant: number, surface: number): number {
@@ -58,8 +67,8 @@ const HEX = /^#[0-9a-f]{6}$/i;
 const color = (v: unknown, fallback: string) =>
   new THREE.Color(typeof v === "string" && HEX.test(v) ? v : fallback);
 
-// Buffers for the merged arrays; the recipe is synchronous, so it builds on this thread and the worker
-// entry (installWorker) serves callers that stream chunks.
+// Buffers for the merged arrays on this thread: the fallback when no worker starts. With a worker, the
+// worker entry (installWorker) builds the cells' geometry instead.
 const pool = new BufferPool();
 
 /** Natural clay tones for a brick wall whose colour nobody stated; one is chosen from the building's stable id. */
@@ -164,19 +173,16 @@ export const building = defineRecipe({
     }[] = [];
     const owners: number[] = [];
     const solids: Solid[] = [];
-    const houses: LevelledHouse[] = [];
-    /** The shell input row of each entry of `houses`. */
-    const houseRows: number[] = [];
+    /** Described houses whose parts are built after the first frame: where each stands (x and z, metres) and how to build it. */
+    const pending: { at: [number, number]; make: () => LevelledHouse | null }[] = [];
+    const memo = memoOf<LevelledHouse["built"] | null>();
     const models: PlacedModel[] = [];
     // Each building stands at the ground under its front door; a foundation reaches down to the ground round it.
     const stand = ctx.baseHeight ?? ctx.groundHeight;
-    const skirts: number[] = [];
-    /** The feature each foundation triangle belongs to, so a tap on it opens its building. */
-    const skirtOwners: number[] = [];
-    const addSkirt = (tris: number[], owner: number) => {
-      skirts.push(...tris);
-      for (let k = 0; k < tris.length; k += 9) skirtOwners.push(owner);
-    };
+    /** Foundations not yet made: they are the largest step of the layer, so they are built after the first frame, nearest first. */
+    const skirtWaits: SkirtWait[] = [];
+    const addSkirt = (ring: [number, number][], y: number, owner: number, open?: SkirtWait["open"]) =>
+      skirtWaits.push({ ring, y, owner, open, at: centroid(ring) });
     // The floor height of each building's first footprint, where its doors and steps are set.
     const floors = new Map<number, number>();
     const lifts: number[] = [];
@@ -194,7 +200,7 @@ export const building = defineRecipe({
             solids.push({ id: p._id, ring });
             // No foundation closes the garage opening where the drive meets the house.
             const open = drive && ((e: number, n: number) => nearPolygon(drive.cut.polygon, e, n, 0.5));
-            addSkirt(footing(ring, undefined, stand, ground, open || undefined).skirt, i);
+            addSkirt(ring, ground, i, open || undefined);
           }
         return;
       }
@@ -235,55 +241,75 @@ export const building = defineRecipe({
           blocks,
         });
         if (!model.vertices.length) continue;
-        const fp = footing(
-          ring,
-          p["frame.front_bearing_deg"],
-          stand,
-          undefined,
-          undefined,
-          footingDoors(f, ctx),
-        );
-        if (!floors.has(i)) floors.set(i, fp.y);
-        addSkirt(fp.skirt, i);
+        const floorY = floorOf(ring, p["frame.front_bearing_deg"], stand, undefined, footingDoors(f, ctx));
+        if (!floors.has(i)) floors.set(i, floorY);
+        addSkirt(ring, floorY, i);
         const eaveM = (eave ?? top) - base;
         const foundation = ctx.settings["estimate.foundation_m"];
         const clay = unstatedClay(p, ctx.hash(p._id));
+        // A described house's parts are built after the first frame; whether it is described is settled now,
+        // because the shell draws no openings of its own for it.
         const withBlocks = { blocks, issues: read?.issues };
-        const built = houseOf(
-          f,
-          ring,
-          eaveM,
-          top - base,
-          roofOf,
-          foundation,
-          0,
-          clay,
-          ctx.lowPower,
-          withBlocks,
-        );
-        const near = houseOf(
-          f,
-          ring,
-          eaveM,
-          top - base,
-          roofOf,
-          foundation,
-          1,
-          clay,
-          ctx.lowPower,
-          withBlocks,
-        );
-        // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
-        const far = near ? { ...near, mesh: new Mesher(), drawn: [] } : null;
-        if (built && near && far) {
-          const all = [built, near, far] as LevelledHouse["built"];
-          houseRows.push(inputs.length);
-          houses.push({
-            owner: i,
-            lift: fp.y,
-            built: all,
-            parts: all.map((b) => pickedParts(b)) as LevelledHouse["parts"],
-          });
+        const built = described(p);
+        if (built) {
+          const row = inputs.length;
+          const lift = floorY;
+          const [cx, cz] = centroid(ring);
+          const make = (): LevelledHouse | null => {
+            const all = memo(
+              houseKey(
+                p,
+                ring,
+                eaveM,
+                top - base,
+                roofOf,
+                foundation,
+                clay,
+                ctx.lowPower,
+                blocks,
+                read?.issues,
+              ),
+              () => {
+                const l0 = houseOf(
+                  f,
+                  ring,
+                  eaveM,
+                  top - base,
+                  roofOf,
+                  foundation,
+                  0,
+                  clay,
+                  ctx.lowPower,
+                  withBlocks,
+                );
+                const l1 = houseOf(
+                  f,
+                  ring,
+                  eaveM,
+                  top - base,
+                  roofOf,
+                  foundation,
+                  1,
+                  clay,
+                  ctx.lowPower,
+                  withBlocks,
+                );
+                // Level 2 draws no parts: an empty mesh, so the house is not parsed and framed a third time.
+                const l2 = l1 ? { ...l1, mesh: new Mesher(), drawn: [] } : null;
+                return l0 && l1 && l2 ? ([l0, l1, l2] as LevelledHouse["built"]) : null;
+              },
+            );
+            return all
+              ? {
+                  owner: i,
+                  lift,
+                  built: all,
+                  parts: all.map((b) => pickedParts(b)) as LevelledHouse["parts"],
+                  shellTriangles: shellOf.get(row) ?? 0,
+                }
+              : null;
+          };
+          pending.push({ at: [cx, cz], make });
         }
         const stories = typeof p.stories === "number" ? (p.stories as number) : undefined;
         inputs.push({
@@ -297,7 +323,7 @@ export const building = defineRecipe({
           forceBlank: built ? () => true : undefined,
         });
         owners.push(i);
-        lifts.push(fp.y);
+        lifts.push(floorY);
         // An unstated finish is the house's own wall or roof finish, so the shell and its parts agree.
         const wallFinish = houseFinish(p, "wall");
         const roofFinish = houseFinish(p, "roof");
@@ -458,13 +484,12 @@ export const building = defineRecipe({
       }
       shellOf.set(row, drawn);
     });
-    houses.forEach((h, k) => {
-      h.shellTriangles = shellOf.get(houseRows[k]!) ?? 0;
-    });
     const group = new THREE.Group();
     group.name = "building";
     group.scale.setScalar(FOOT_M);
     const pickables: Built["pickables"] = [];
+    /** The cell meshes and house parts not yet built: the page builds them after the first frame, nearest the walker first. */
+    const waiting: Waiting[] = [];
     if (count) {
       const timeData = packVersions(versions);
       const { time, color } = createTimeTextures(timeData);
@@ -480,39 +505,53 @@ export const building = defineRecipe({
       // One mesh per 50 m cell, each with its own bounds, so a shadow camera skips the cells outside its box.
       const cellTris = new Map<string, number[]>();
       triCell.forEach((c, t) => {
-        cellTris.set(c, [...(cellTris.get(c) ?? []), t]);
+        const list = cellTris.get(c);
+        if (list) list.push(t);
+        else cellTris.set(c, [t]);
       });
-      for (const pick of cellTris.values()) {
-        const part = {
-          position: new Float32Array(pick.length * 9),
-          uv: new Float32Array(pick.length * 6),
-          version: new Uint32Array(pick.length),
-          layer: new Uint32Array(pick.length),
-          wall: new Uint32Array(pick.length),
-          glass: new Uint8Array(pick.length),
-          shade: new Float32Array(pick.length * 3),
-        };
-        pick.forEach((t, i) => {
-          part.position.set(tris.position.subarray(t * 9, t * 9 + 9), i * 9);
-          part.uv.set(tris.uv.subarray(t * 6, t * 6 + 6), i * 6);
-          part.version[i] = tris.version[t]!;
-          part.layer[i] = tris.layer[t]!;
-          part.wall[i] = tris.wall[t]!;
-          part.glass[i] = tris.glass[t]!;
-          part.shade.set(tris.shade.subarray(t * 3, t * 3 + 3), i * 3);
+      for (const [cell, pick] of cellTris) {
+        const [cx, cz] = cell.split(",").map(Number) as [number, number];
+        waiting.push({
+          at: [(cx + 0.5) * CELL_M, (cz + 0.5) * CELL_M],
+          make: () => {
+            const part: Triangles = {
+              position: new Float32Array(pick.length * 9),
+              uv: new Float32Array(pick.length * 6),
+              version: new Uint32Array(pick.length),
+              layer: new Uint32Array(pick.length),
+              wall: new Uint32Array(pick.length),
+              glass: new Uint8Array(pick.length),
+              shade: new Float32Array(pick.length * 3),
+            };
+            pick.forEach((t, i) => {
+              part.position.set(tris.position.subarray(t * 9, t * 9 + 9), i * 9);
+              part.uv.set(tris.uv.subarray(t * 6, t * 6 + 6), i * 6);
+              part.version[i] = tris.version[t]!;
+              part.layer[i] = tris.layer[t]!;
+              part.wall[i] = tris.wall[t]!;
+              part.glass[i] = tris.glass[t]!;
+              part.shade.set(tris.shade.subarray(t * 3, t * 3 + 3), i * 3);
+            });
+            const eye: [number, number, number] = [0, 0, 0];
+            return {
+              chunk: { tris: part, eye },
+              finish: (made) => {
+                const built = made ?? buildChunk(part, eye, pool);
+                const g = chunkGeometry(built.opaque);
+                g.computeVertexNormals();
+                g.computeBoundingSphere();
+                const mesh = new THREE.Mesh(g, material);
+                mesh.customDepthMaterial = depth;
+                mesh.castShadow = true;
+                mesh.receiveShadow = true;
+                mesh.name = "building-chunk";
+                group.add(mesh);
+                // The cell's mesh keeps its triangles in input order, so a face index is a place in `pick`.
+                return [{ mesh, owner: (face: number) => owner[pick[face]!] ?? -1 }];
+              },
+            };
+          },
         });
-        const built = buildChunk(part, [0, 0, 0], pool);
-        const g = chunkGeometry(built.opaque);
-        g.computeVertexNormals();
-        g.computeBoundingSphere();
-        const mesh = new THREE.Mesh(g, material);
-        mesh.customDepthMaterial = depth;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        mesh.name = "building-chunk";
-        group.add(mesh);
-        // The cell's mesh keeps its triangles in input order, so a face index is a place in `pick`.
-        pickables.push({ mesh, owner: (face) => owner[pick[face]!] ?? -1 });
       }
     }
     // One mesh per tile pattern drawn, in metres beside the scaled group: draw calls follow the patterns, not the houses.
@@ -553,35 +592,42 @@ export const building = defineRecipe({
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
-    if (skirts.length) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(skirts, 3));
-      g.computeVertexNormals();
-      const foundation = new THREE.Mesh(
-        g,
-        new THREE.MeshLambertMaterial({ color: "#8d8a84", side: THREE.DoubleSide }),
-      );
-      foundation.name = "foundation";
-      foundation.receiveShadow = true;
-      foundation.castShadow = !ctx.lowPower;
-      root.add(foundation);
-      pickables.push({ mesh: foundation, owner: (face) => skirtOwners[face] ?? -1 });
+    // The parts of a described house are built after the first frame, each 50 m cell's houses into one `HouseLevels`
+    // once the last of them is made: the meshes are the ones a single build would have made, cell by cell.
+    const byCell = new Map<string, { houses: LevelledHouse[]; left: number }>();
+    const entries = pending.map((e) => ({ ...e, cell: cellKey(e.at[0], e.at[1]) }));
+    for (const e of entries) {
+      const c = byCell.get(e.cell) ?? { houses: [], left: 0 };
+      c.left++;
+      byCell.set(e.cell, c);
     }
-    if (houses.length) {
-      const levels = new HouseLevels(
-        houses,
-        (pattern) => surfaceMaterial(ctx.lowPower, pattern),
-        ctx.lowPower,
-      );
-      root.add(levels);
-      pickables.push(...levels.pickables());
+    for (const e of entries) {
+      const cell = byCell.get(e.cell)!;
+      waiting.push({
+        at: e.at,
+        make: () => ({
+          finish: () => {
+            const h = e.make();
+            if (h) cell.houses.push(h);
+            if (--cell.left > 0 || !cell.houses.length) return [];
+            const levels = new HouseLevels(
+              cell.houses.sort((a, b) => a.owner - b.owner),
+              (pattern) => surfaceMaterial(ctx.lowPower, pattern),
+              ctx.lowPower,
+            );
+            root.add(levels);
+            return levels.pickables();
+          },
+        }),
+      });
     }
+    foundationJobs(skirtWaits, stand, ctx.lowPower, root, waiting);
     if (models.length) {
       const drawn = buildModels(models, ctx.frame, undefined, stand);
       root.add(drawn.object);
       pickables.push(...drawn.pickables);
     }
-    return { object: root, pickables, features, solids };
+    return { object: root, pickables, features, solids, deferred: deferredJobs(waiting) };
   },
 });
 
@@ -712,4 +758,170 @@ function pickedParts(built: HouseBuilt): PickedPart[] {
       estimated: partEstimated(d.how),
     }),
   );
+}
+
+/** A building's foundation, waiting to be made: its footprint, its floor height and the feature it belongs to. */
+interface SkirtWait {
+  ring: [number, number][];
+  y: number;
+  owner: number;
+  open?: (e: number, n: number) => boolean;
+  /** x and z of the scene, metres. */
+  at: [number, number];
+}
+
+/**
+ * Queues the foundations, one job per 50 m cell. They all go into the layer's one `foundation` mesh, which stands in
+ * the scene from the first job that makes a triangle and grows with each after it, so the finished mesh holds the
+ * triangles one build of every foundation would have made, in the same single draw call.
+ */
+function foundationJobs(
+  skirtWaits: SkirtWait[],
+  ground: (e: number, n: number) => number,
+  lowPower: boolean,
+  root: THREE.Object3D,
+  waiting: Waiting[],
+): void {
+  const cells = new Map<string, SkirtWait[]>();
+  for (const w of skirtWaits) {
+    const key = cellKey(w.at[0], w.at[1]);
+    cells.set(key, [...(cells.get(key) ?? []), w]);
+  }
+  const positions: number[] = [];
+  const normals: number[] = [];
+  /** The feature each foundation triangle belongs to, so a tap on it opens its building. */
+  const owners: number[] = [];
+  let mesh: THREE.Mesh | null = null;
+  for (const group of cells.values()) {
+    const sum: [number, number] = [0, 0];
+    for (const w of group) {
+      sum[0] += w.at[0];
+      sum[1] += w.at[1];
+    }
+    waiting.push({
+      at: [sum[0] / group.length, sum[1] / group.length],
+      make: () => ({
+        touches: true,
+        finish: () => {
+          const fresh: number[] = [];
+          for (const w of group) {
+            const { skirt } = skirtOf(w.ring, w.y, ground, w.open);
+            for (let k = 0; k < skirt.length; k++) fresh.push(skirt[k]!);
+            for (let k = 0; k < skirt.length; k += 9) owners.push(w.owner);
+          }
+          if (!fresh.length) return [];
+          // Normals are made for the new triangles only; the old ones keep theirs.
+          const part = new THREE.BufferGeometry();
+          part.setAttribute("position", new THREE.Float32BufferAttribute(fresh, 3));
+          part.computeVertexNormals();
+          for (let k = 0; k < fresh.length; k++) positions.push(fresh[k]!);
+          const made = part.getAttribute("normal").array;
+          for (let k = 0; k < made.length; k++) normals.push(made[k]!);
+          part.dispose();
+          const g = new THREE.BufferGeometry();
+          g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+          g.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+          if (mesh) {
+            mesh.geometry.dispose();
+            mesh.geometry = g;
+            return [];
+          }
+          mesh = new THREE.Mesh(
+            g,
+            new THREE.MeshLambertMaterial({ color: "#8d8a84", side: THREE.DoubleSide }),
+          );
+          mesh.name = "foundation";
+          mesh.receiveShadow = true;
+          mesh.castShadow = !lowPower;
+          root.add(mesh);
+          return [{ mesh, owner: (face: number) => owners[face] ?? -1 }];
+        },
+      }),
+    });
+  }
+}
+
+/** A piece of the layer's detail not yet built, and where it stands (x and z of the scene, metres). */
+interface Waiting {
+  at: [number, number];
+  make(): DeferredJob;
+}
+
+/**
+ * What a building layer has left to build. `next` hands out the job nearest `focus`; `step` runs the nearest
+ * jobs on this thread until `budgetMs` is spent, at least one.
+ */
+function deferredJobs(waiting: Waiting[]): Deferred {
+  const next = (focus: [number, number]): DeferredJob | null => {
+    let best = -1;
+    let bestD = Infinity;
+    waiting.forEach((w, i) => {
+      const d = Math.hypot(w.at[0] - focus[0], w.at[1] - focus[1]);
+      if (d < bestD) {
+        bestD = d;
+        best = i;
+      }
+    });
+    return best < 0 ? null : waiting.splice(best, 1)[0]!.make();
+  };
+  return {
+    remaining: () => waiting.length,
+    next,
+    step(budgetMs, focus) {
+      const done: Built["pickables"] = [];
+      const from = performance.now();
+      let ran = 0;
+      while (waiting.length && (!ran || performance.now() - from < budgetMs)) {
+        done.push(...next(focus)!.finish());
+        ran++;
+      }
+      return done;
+    },
+  };
+}
+
+/** Whether a house is described well enough to draw its own parts: the shell then draws no openings. */
+function described(p: Record<string, unknown>): boolean {
+  const bearing = p["frame.front_bearing_deg"];
+  return (
+    p.house !== undefined &&
+    p.house !== null &&
+    typeof bearing === "number" &&
+    Number.isFinite(bearing) &&
+    House.safeParse(p.house).success
+  );
+}
+
+/** The middle of a ring, in the scene's x and z (east, and south as the scene's z). */
+function centroid(ring: [number, number][]): [number, number] {
+  let e = 0;
+  let n = 0;
+  for (const [x, y] of ring) {
+    e += x;
+    n += y;
+  }
+  return [e / ring.length, -n / ring.length];
+}
+
+/** Everything a house's parts are built from: two houses with the same key are the same parts. */
+function houseKey(p: Record<string, unknown>, ...rest: unknown[]): string {
+  return JSON.stringify([
+    p.house,
+    p["frame.front_bearing_deg"],
+    p["form.frame"],
+    p["wall.color"],
+    p["trim.color"],
+    p["roof.color"],
+    (p.homes as { homes?: { span?: unknown }[] } | undefined)?.homes?.map((h) => h.span),
+    ...rest,
+  ]);
+}
+
+/** Builds each key's value once per layer. */
+function memoOf<T>(): (key: string, make: () => T) => T {
+  const done = new Map<string, T>();
+  return (key, make) => {
+    if (!done.has(key)) done.set(key, make());
+    return done.get(key)!;
+  };
 }
