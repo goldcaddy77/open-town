@@ -394,6 +394,8 @@ export const entity_links = pgTable(
     confidence: text("confidence").notNull(),
     as_of: date("as_of"),
     asserted_seq: bigint("asserted_seq", { mode: "bigint" }),
+    /** When the link arrived; a row from before this column carries the day the column was added. */
+    created_at: created(),
   },
   (t) => [
     index("entity_links_from").on(t.from_entity_id, t.rel),

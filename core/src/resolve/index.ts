@@ -131,7 +131,7 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
       tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent,
       c.value_hash, c.base_value_hash
     FROM claims c
-    JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+    JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId} AND e.valid_to_window IS NULL
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
     JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${claimCounts(sql, "c", "tp")}
     JOIN packs p ON p.id = v.pack_id
@@ -368,13 +368,14 @@ async function writeClaims(
   seq?: () => Promise<string>,
 ) {
   const ids = rows.map(() => randomUUID());
+  if (!rows.length) return ids;
   for (let i = 0; i < rows.length; i += 5000) {
     const b = rows.slice(i, i + 5000);
     const at = seq ? await seq() : null;
     await sql`INSERT INTO claims (id, entity_id, key, value, pack_version_id, method, confidence, note, source_id, as_of,
         value_hash, base_value_hash, recipe_version, asserted_seq, source_namespace, external_id)
       SELECT id, e, k, v::jsonb, ${versionId}::uuid, m, c, n, src, d, opentown_value_hash(v::jsonb), bh, ${recipe}, ${at}::bigint,
-        ${seq ? "resolve" : null}, ${seq ? "resolve" : null}
+        'resolve', ${seq ? "resolve" : null}
       FROM unnest(${ids.slice(i, i + 5000)}::uuid[], ${b.map((r) => r.entity_id)}::uuid[], ${b.map((r) => r.key)}::text[], ${b.map((r) => JSON.stringify(r.value))}::text[],
         ${b.map((r) => r.method)}::text[], ${b.map((r) => r.confidence)}::text[], ${b.map((r) => r.note ?? null)}::text[],
         ${b.map((r) => r.source_id ?? null)}::uuid[], ${b.map((r) => r.as_of ?? null)}::date[], ${b.map((r) => r.base_hash ?? null)}::text[])
@@ -936,7 +937,7 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
       `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
        SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, s.key, $2::uuid
        FROM geometry_claims g
-       JOIN entities e ON e.id = g.entity_id AND e.town_id = $1
+       JOIN entities e ON e.id = g.entity_id AND e.town_id = $1 AND e.valid_to_window IS NULL
        JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
        JOIN town_packs tp ON tp.town_id = $1 AND tp.pack_id = v.pack_id AND tp.enabled AND ${GEOMETRY_COUNTS_TEXT("g", "tp")}
        LEFT JOIN sources s ON s.id = g.source_id
