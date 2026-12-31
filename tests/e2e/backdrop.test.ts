@@ -5,14 +5,15 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Backdrop, projector, ReleaseManifest } from "@opentown/contracts";
+import { Backdrop, type Chunk, projector, ReleaseManifest } from "@opentown/contracts";
 import { type Browser, chromium } from "playwright-core";
 import { PNG } from "pngjs";
 import { WOOD_LAYER } from "../../core/src/publish/backdrop";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
-import { pictureTest, steadyIds } from "../support/picture";
+import { FAR_ROAD_CAMERA, farRoadMiddlePixels } from "../support/far-road-line";
+import { isRoadGrey, pictureTest, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
@@ -93,6 +94,19 @@ beforeAll(async () => {
       geometry: { type: "Point", coordinates: ll(at[0], at[1]) },
     });
   }
+  // A row along each side of the street's last stretch past the area's edge (within 15 m of its line), close enough to be seen clearly.
+  for (const side of [1, -1])
+    for (let k = 0; k < 8; k++)
+      trees.push({
+        type: "Feature",
+        properties: {
+          tree_no: `FE-${side}-${k}`,
+          habit: k % 3 === 0 ? "conifer" : "round",
+          height: 12,
+          spread: 6,
+        },
+        geometry: { type: "Point", coordinates: ll(25 + k * 18, (4 / 170) * (25 + k * 18) + side * 10) },
+      });
   // A wood beyond the east end of the street.
   const wood = {
     type: "Feature",
@@ -215,18 +229,34 @@ test("the release carries one background file for the area, with buildings, tree
   expect(file.sectors.some((s) => s.trees.length)).toBe(true);
   expect(file.sectors.some((s) => s.wood.length)).toBe(true);
   // No name, label or address is in it.
-  expect(JSON.stringify(file)).not.toMatch(/FAR-|FT-|WOOD-1|ORCHARD|KILN|testville/i);
+  expect(JSON.stringify(file)).not.toMatch(/FAR-|FT-|FE-|WOOD-1|ORCHARD|KILN|testville/i);
 });
 
-async function render(light: "light" | "dark"): Promise<PNG> {
+test("the published streets layer keeps Orchard Way's whole recorded line, to its end", () => {
+  const live = read("data/testville/live.json");
+  const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
+  const feats = m.chunks.flatMap((c) =>
+    c.layers.streets ? (read(`data/${c.layers.streets.url}`) as Chunk).features : [],
+  );
+  const ends = feats
+    .filter((f) => f.properties["road.name"] === "ORCHARD WAY")
+    .flatMap((f) => {
+      const g = f.geometry as { type: string; coordinates: number[][] | number[][][] };
+      const lines = (g.type === "MultiLineString" ? g.coordinates : [g.coordinates]) as number[][][];
+      return lines.map((ln) => ln[ln.length - 1]!);
+    });
+  expect(ends).toContainEqual([174.7805, -41.2905]);
+});
+
+async function render(light: "light" | "dark", at = { e: -150, n: 0 }, pitch_deg = 4): Promise<PNG> {
   const page = await browser.newPage({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   // From inside the area, down the street to the east and past its edge.
   const camera = JSON.stringify({
-    position: { e: -150, n: 0, u: 1.6 },
+    position: { e: at.e, n: at.n, u: 1.6 },
     yaw_deg: 90,
-    pitch_deg: 4,
+    pitch_deg,
     roll_deg: 0,
     vfov_deg: 60,
   });
@@ -245,3 +275,25 @@ async function render(light: "light" | "dark"): Promise<PNG> {
 
 pictureTest("backdrop-street-light.png", () => render("light"));
 pictureTest("backdrop-street-dark.png", () => render("dark"));
+// Close to the edge, looking east along the street between rows of far trees: each stands on the ground, trunk and all.
+// Pitched 12 degrees up so the near road, whose grain the machines draw differently, is a thin band at the bottom
+// and the picture is mostly grass, trees and sky, while the trunks still meet the ground in view.
+pictureTest("backdrop-edge-trees.png", () => render("light", { e: -10, n: 0 }, 12));
+
+// Along the middle line of the far road (the street running from the area's centre out to the far end), nothing but
+// the road shows: the lawn never cuts through it at any distance. Points are projected from the street's own
+// line, so they follow it as it drifts off the camera's axis.
+test("the far road keeps its colour along its middle line, not the lawn's", async () => {
+  const png = await render("light", { e: -10, n: 0 }, 12);
+  const cam = { ...FAR_ROAD_CAMERA, width: png.width, height: png.height };
+  const seen: string[] = [];
+  const wrong: unknown[] = [];
+  for (const { p, at } of farRoadMiddlePixels(cam)) {
+    if (!at) continue;
+    seen.push(`${at.x},${at.y}`);
+    if (!isRoadGrey(png, at.x, at.y)) wrong.push({ e: p.e, ...at });
+  }
+  expect(wrong).toEqual([]);
+  // Distinct pixels: the points really are spread along the road, not one place.
+  expect(new Set(seen).size).toBeGreaterThan(15);
+}, 120_000);

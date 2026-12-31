@@ -68,6 +68,13 @@ import { WAY_SINK_M, type Way } from "./way";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1 texel radius keeps edges close to the old soft look. */
 const SHADOW_RADIUS = 1;
+/**
+ * Flat ground is one sheet, pushed back by a constant only: 0 for the slope term, a few steps of the depth buffer for
+ * the rest. Measured with one sheet: 8, 12 and 16 keep the far road over the lawn, 4 is too small, and 20 and up
+ * lifts the lawn above the land 0.5 m under it (the guard in flat-ground.test.ts). 12 is the middle.
+ */
+export const FLAT_GROUND_OFFSET_FACTOR = 0;
+export const FLAT_GROUND_OFFSET_UNITS = 12;
 
 export interface ViewerOptions {
   canvas: HTMLCanvasElement;
@@ -471,9 +478,17 @@ export async function createViewer(opts: ViewerOptions) {
       );
   const groundMat = (() => {
     const g = mats.grass;
-    if (!g) return new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
-    const m = g.mat.clone() as THREE.MeshLambertMaterial;
+    const m = g
+      ? (g.mat.clone() as THREE.MeshLambertMaterial)
+      : new THREE.MeshLambertMaterial({ color: "#7c9a5a" });
     m.vertexColors = false;
+    // Flat ground is drawn alone (sloped ground is Terrain's, with its own offset): a constant push back in depth,
+    // never a slope term, which at a low angle would push the lawn behind the land 0.5 m under it far out.
+    if (!field) {
+      m.polygonOffset = true;
+      m.polygonOffsetFactor = FLAT_GROUND_OFFSET_FACTOR;
+      m.polygonOffsetUnits = FLAT_GROUND_OFFSET_UNITS;
+    }
     return lawnMaterial(m, lowPower);
   })();
   const groundMeshes: THREE.Mesh[] = [];

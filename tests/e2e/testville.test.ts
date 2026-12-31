@@ -18,7 +18,7 @@ import { inspectFeature } from "../../engine/src/inspect";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
-import { meanDiff, pictureTest, steadyIds } from "../support/picture";
+import { isRoadGrey, meanDiff, pictureTest, project, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
@@ -270,6 +270,30 @@ async function look(at: { e: number; n: number }, yaw: number, u: number, pitch:
 // The slant starts south of the houses: a start inside one is moved to the road by walk mode.
 pictureTest("testville-lawn-3m.png", () => look({ e: -41, n: 6.5 }, 0, 1.6, -28));
 pictureTest("testville-lawn-slant-45m.png", () => look({ e: -41, n: -35 }, 0, 45, -35));
+
+// From 45 m up the road's height over the lawn is a fraction of one depth step: along the north street's middle
+// line (due north, 9 m wide) the lawn must not cut through it. Points are projected from the street's own line.
+test("from 45 m up, the street's middle line shows the road's colour, not the lawn's", async () => {
+  const png = await look({ e: -41, n: -35 }, 0, 45, -35);
+  const cam = {
+    at: { e: -41, n: -35, u: 45 },
+    yaw_deg: 0,
+    pitch_deg: -35,
+    vfov_deg: 60,
+    width: png.width,
+    height: png.height,
+  };
+  const seen: string[] = [];
+  const wrong: unknown[] = [];
+  for (let n = 80; n <= 108; n += 2) {
+    const at = project(cam, { e: 0, n, u: 0.005 });
+    if (!at || at.x < 0 || at.y < 0 || at.x >= png.width || at.y >= png.height) continue;
+    seen.push(`${at.x},${at.y}`);
+    if (!isRoadGrey(png, at.x, at.y)) wrong.push({ n, ...at });
+  }
+  expect(wrong).toEqual([]);
+  expect(new Set(seen).size).toBeGreaterThan(10);
+}, 120_000);
 
 // Ordered era levels on the invented town: light massing, textured walls with flat roofs, textured walls and shingle roofs.
 for (const level of [1, 2, 3]) pictureTest(`testville-era-${level}.png`, () => render(level));

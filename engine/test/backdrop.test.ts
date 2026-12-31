@@ -7,13 +7,14 @@ import {
   type Backdrop,
   type BlobRef,
   sectorTriangles,
+  treeTriangles,
   visibleSectors,
 } from "@opentown/contracts";
 import * as THREE from "three";
 import { buildBackdrop } from "../../core/src/publish/backdrop";
 import { AREA_HALF, AREA_RING, inventedTown } from "../../tests/support/backdrop-town";
 import { confine, insideArea } from "../src/bounds";
-import { attachBackdrop, backdropGroup, sectorSoup } from "../src/render/backdrop";
+import { attachBackdrop, backdropGroup, LAND_DROP_M, landAt, sectorSoup } from "../src/render/backdrop";
 
 const { file } = buildBackdrop(inventedTown(6000, 2500));
 const haze: [number, number, number] = [0.8, 0.88, 0.92];
@@ -299,7 +300,8 @@ test("on a sloped town the background stands on the area's ground and meets it a
 });
 
 test("on curved, cross-sloped ground every road corner stands 5 mm above the ground at its own place", () => {
-  const ground = (e: number, n: number) => 20 + 0.03 * e - 0.02 * n + 3 * Math.sin(e / 40) + 2 * Math.cos(n / 25);
+  const ground = (e: number, n: number) =>
+    20 + 0.03 * e - 0.02 * n + 3 * Math.sin(e / 40) + 2 * Math.cos(n / 25);
   const bumpy = buildBackdrop({ ...inventedTown(), originH: 0 }).file;
   const [ax, ay] = bumpy.at;
   const key = (x: number, z: number) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
@@ -314,12 +316,9 @@ test("on curved, cross-sloped ground every road corner stands 5 mm above the gro
   let strips = 0;
   for (const s of bumpy.sectors)
     for (let i = 0; i < s.roads.length; i += 5) {
-      const [x1, y1, x2, y2] = [s.roads[i]!, s.roads[i + 1]!, s.roads[i + 2]!, s.roads[i + 3]!].map((v) => v / 10) as [
-        number,
-        number,
-        number,
-        number,
-      ];
+      const [x1, y1, x2, y2] = [s.roads[i]!, s.roads[i + 1]!, s.roads[i + 2]!, s.roads[i + 3]!].map(
+        (v) => v / 10,
+      ) as [number, number, number, number];
       const len = Math.hypot(x2 - x1, y2 - y1) || 1;
       const nx = (-(y2 - y1) / len) * (s.roads[i + 4]! / 20);
       const ny = ((x2 - x1) / len) * (s.roads[i + 4]! / 20);
@@ -344,4 +343,131 @@ test("on curved, cross-sloped ground every road corner stands 5 mm above the gro
       strips++;
     }
   expect(strips).toBeGreaterThan(50);
+});
+
+test("a far tree's colour does not change when the area's centre is rounded a decimetre differently", () => {
+  let checked = 0;
+  for (let k = 0; k < BACKDROP_SECTORS; k++) {
+    const w = file.sectors[k]!;
+    const only = (trees: number[]): Backdrop => ({
+      ...file,
+      sectors: file.sectors.map((x, j) =>
+        j === k ? { ...x, near: [], far: [], wood: [], roads: [], trees } : x,
+      ),
+    });
+    // Every tree one decimetre east and north: what a centre rounded the other way would give.
+    const a = sectorSoup(only(w.trees), k, haze).colors;
+    const b = sectorSoup(only(w.trees.map((v, i) => (i % 5 < 2 ? v + 1 : v))), k, haze).colors;
+    expect(b.length).toBe(a.length);
+    // The haze moves with distance by far less than the gap between two palette shades.
+    for (let i = 0; i < a.length; i++) expect(Math.abs(a[i]! - b[i]!)).toBeLessThan(0.002);
+    checked += a.length > 0 ? 1 : 0;
+  }
+  expect(checked).toBeGreaterThan(3);
+});
+
+test("every far tree stands on the land: its lowest drawn point is at or below the land under it", () => {
+  const bare = { ...file, land: { ...file.land, cells: file.land.cells.map(() => [] as number[]) } };
+  let checked = 0;
+  let conifers = 0;
+  for (let s = 0; s < BACKDROP_SECTORS; s++) {
+    const w = file.sectors[s]!;
+    for (let i = 0; i < w.trees.length; i += 5) {
+      const one = {
+        ...bare,
+        sectors: bare.sectors.map((x, k) =>
+          k === s ? { ...x, near: [], far: [], wood: [], roads: [], trees: w.trees.slice(i, i + 5) } : x,
+        ),
+      };
+      const ys: number[] = [];
+      const { positions } = sectorSoup(one, s, haze);
+      for (let p = 1; p < positions.length; p += 3) ys.push(positions[p]!);
+      expect(ys.length).toBe(treeTriangles(w.trees[i + 4] === 1) * 3);
+      const land = landAt(file, w.trees[i]!, w.trees[i + 1]!);
+      expect(Math.min(...ys)).toBeLessThanOrEqual(land - LAND_DROP_M);
+      // The crown is still as tall as the file says.
+      expect(Math.max(...ys)).toBeCloseTo(land + w.trees[i + 2]! / 10, 5);
+      // A rounded crown ends in one apex: no flat ring of vertices sits at the full height.
+      const top = Math.max(...ys);
+      expect(ys.filter((y) => Math.abs(y - top) < 1e-6).length).toBe(w.trees[i + 4] === 1 ? 4 : 6);
+      checked++;
+      if (w.trees[i + 4] === 1) conifers++;
+    }
+  }
+  expect(checked).toBeGreaterThan(100);
+  expect(conifers).toBeGreaterThan(0);
+});
+
+/** The file with flat land at the datum and nothing drawn but what a test keeps. */
+const flatLand = { ...file, land: { ...file.land, h: file.land.h.map(() => 0) } };
+const only = (
+  f: Backdrop,
+  keep: "land" | "roads" | "trees",
+  trees?: { s: number; at: number[] },
+): Backdrop => ({
+  ...f,
+  land: keep === "land" ? f.land : { ...f.land, cells: f.land.cells.map(() => [] as number[]) },
+  sectors: f.sectors.map((x, k) => ({
+    ...x,
+    near: [],
+    far: [],
+    wood: [],
+    roads: keep === "roads" ? x.roads : [],
+    trees: keep === "trees" && trees?.s === k ? trees.at : [],
+  })),
+});
+const heightsOf = (
+  f: Backdrop,
+  groundHeight?: (e: number, n: number) => number,
+  only1?: number,
+): number[] => {
+  const ys: number[] = [];
+  for (let s = only1 ?? 0; s < (only1 === undefined ? BACKDROP_SECTORS : only1 + 1); s++) {
+    const { positions } = sectorSoup(f, s, haze, groundHeight);
+    for (let p = 1; p < positions.length; p += 3) ys.push(positions[p]!);
+  }
+  return ys;
+};
+
+test("on flat ground, far land is under the area's ground, which is under a far road, which is under the area's street", () => {
+  const AREA_GROUND_M = 0;
+  const AREA_STREET_MIN_M = 0.01;
+  const roads = heightsOf(only(flatLand, "roads"));
+  const land = heightsOf(only(flatLand, "land"));
+  expect(roads.length).toBeGreaterThan(0);
+  expect(land.length).toBeGreaterThan(0);
+  // Each corner of a far road is 5 mm up, whatever its distance: above the ground, under the street.
+  for (const y of roads) {
+    expect(y).toBeGreaterThan(AREA_GROUND_M);
+    expect(y).toBeLessThan(AREA_STREET_MIN_M);
+  }
+  // Far land is the drop under the ground, at every distance.
+  for (const y of land) expect(y).toBeCloseTo(AREA_GROUND_M - LAND_DROP_M, 9);
+  // The gaps hold at several distances from the area's edge, not only at its edge.
+  const reach = flatLand.sectors.flatMap((x) =>
+    Array.from(
+      { length: x.roads.length / 5 },
+      (_, k) => Math.hypot(x.roads[k * 5 + 2]! / 10, x.roads[k * 5 + 3]! / 10) - flatLand.radius_m,
+    ),
+  );
+  expect(Math.max(...reach)).toBeGreaterThan(250);
+  expect(Math.min(...reach)).toBeLessThan(Math.max(...reach) - 150);
+});
+
+test("with the area's ground at a height, a far tree's lowest point is under the land there too", () => {
+  // A level well off the datum, so a soup that ignored the ground's height would not pass by luck.
+  const level = 25;
+  const raised = { ...flatLand, ref_m: level };
+  let checked = 0;
+  for (let s = 0; s < BACKDROP_SECTORS && checked < 150; s++) {
+    const w = raised.sectors[s]!;
+    for (let i = 0; i < w.trees.length && checked < 150; i += 5) {
+      const f = only(raised, "trees", { s, at: w.trees.slice(i, i + 5) });
+      const ys = heightsOf(f, () => level, s);
+      expect(Math.min(...ys)).toBeLessThanOrEqual(level - LAND_DROP_M);
+      expect(Math.min(...ys)).toBeGreaterThan(0);
+      checked++;
+    }
+  }
+  expect(checked).toBeGreaterThan(0);
 });
