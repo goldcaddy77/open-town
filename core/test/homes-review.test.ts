@@ -10,7 +10,7 @@ import { discoverPacks, installOrder } from "../src/packs";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
 import { localStore } from "../src/store";
-import { syncPacks } from "../src/sync";
+import { revokePackVersion, syncPacks } from "../src/sync";
 
 const ROOT = join(import.meta.dir, "../..");
 const CORE = join(ROOT, "packs/core");
@@ -153,3 +153,43 @@ test("an address point corrected out of a building stops counting there", async 
   await resolveTown(db.sql, TOWN);
   expect(await label(db, "15")).toEqual({ v: "15 ORCHARD WAY", method: "reported" });
 }, 60_000);
+
+test("two changes that landed under one pack version both install, each under its own stored version", async () => {
+  const db = await freshDatabase("same_version");
+  dbs.push(db);
+  const [first] = installOrder(discoverPacks([CORE]));
+  const root = scratch();
+  const copy = join(root, "core");
+  cpSync(CORE, copy, { recursive: true });
+  writeFileSync(join(copy, "landed-second.txt"), "different contents, same version");
+  const [second] = discoverPacks([copy]);
+  const a = await installPack(db.sql, first!);
+  const b = await installPack(db.sql, second!);
+  expect(a.version).toBe(first!.manifest.version);
+  expect(b.version).toBe(`${first!.manifest.version}+${second!.contentSha256.slice(0, 8)}`);
+  expect(b.created).toBe(true);
+  // The same content again is a no-op.
+  const again = await installPack(db.sql, second!);
+  expect(again).toMatchObject({ created: false, version: b.version, versionId: b.versionId });
+});
+
+test("sync names the stored version it installed, and never ingests a revoked same-number pack into the earlier row", async () => {
+  const db = await freshDatabase("same_version_sync");
+  dbs.push(db);
+  const root = scratch();
+  const copy = join(root, "core");
+  cpSync(CORE, copy, { recursive: true });
+  writeFileSync(join(copy, "landed-second.txt"), "different contents, same version");
+  const [second] = discoverPacks([copy]);
+  const stored = `${second!.manifest.version}+${second!.contentSha256.slice(0, 8)}`;
+  await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV]);
+  const res = await syncPacks(db.sql, [copy, HOUSE_KEYS, TV]);
+  expect(res.installed).toEqual([`${second!.manifest.name}@${stored}`]);
+  await revokePackVersion(db.sql, second!.manifest.name, stored, "bad");
+  // The revoked pack is still on disk; the town stands on the earlier row, which it does not match.
+  const before = (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM claims`)[0]!.n;
+  const again = await syncPacks(db.sql, [copy, HOUSE_KEYS, TV]);
+  expect(again.ingested.filter((i) => i.pack === second!.manifest.name)).toEqual([]);
+  const after = (await db.sql<{ n: number }[]>`SELECT count(*)::int AS n FROM claims`)[0]!.n;
+  expect(after).toBe(before);
+}, 120_000);

@@ -23,6 +23,8 @@ export async function syncPacks(
   const packs = installOrder(discoverPacks(roots));
   const byName = new Map<string, LoadedPack>(packs.map((p) => [p.manifest.name, p]));
   const installed: string[] = [];
+  // The exact version row each pack on disk was stored as, so a town's active row is matched by id.
+  const storedVersionId = new Map<string, string>();
   // What each town stood on before this run, so a version that is held can be put back.
   const standing = new Map(
     (
@@ -32,9 +34,10 @@ export async function syncPacks(
   );
   for (const p of packs) {
     const r = await installPack(sql, p);
+    storedVersionId.set(p.manifest.name, r.versionId);
     if (r.created) {
-      installed.push(`${p.manifest.name}@${p.manifest.version}`);
-      log(`installed ${p.manifest.name}@${p.manifest.version}`);
+      installed.push(`${p.manifest.name}@${r.version}`);
+      log(`installed ${p.manifest.name}@${r.version}`);
     }
     if (p.manifest.applies_to) await attachWidePack(sql, r, p.manifest);
   }
@@ -60,7 +63,7 @@ export async function syncPacks(
     for (const a of attached) {
       const p = byName.get(a.name);
       if (!p) continue;
-      if (p.manifest.version !== a.version) continue;
+      if (storedVersionId.get(a.name) !== a.version_id) continue;
       let counts: Record<string, number>;
       try {
         counts = await ingestPackForTown({
