@@ -350,6 +350,96 @@ test("a house replaced by a duplex closes via replaced_by, and a reused old id r
   const [onNew] =
     await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE entity_id = ${duplex!.id}::uuid AND as_of = '2025-03-01'`;
   expect(onNew!.n).toBe(1);
+
+  // Replacing kept every older fact as history: the demolished house still holds its claims and outlines.
+  const [kept] = await db.sql`SELECT
+    (SELECT count(*)::int FROM claims WHERE entity_id = ${old!.id}::uuid) AS claims,
+    (SELECT count(*)::int FROM geometry_claims WHERE entity_id = ${old!.id}::uuid) AS outlines`;
+  expect(kept!.claims).toBeGreaterThan(0);
+  expect(kept!.outlines).toBeGreaterThan(0);
+  // Every fact written on the way names its source and says when it arrived, on both incarnations.
+  const [bare] = await db.sql`SELECT
+    (SELECT count(*)::int FROM claims WHERE source_id IS NULL AND source_namespace IS NULL) AS claims,
+    (SELECT count(*)::int FROM geometry_claims WHERE source_id IS NULL AND source_namespace IS NULL) AS outlines`;
+  expect(bare).toEqual({ claims: 0, outlines: 0 });
+  const [stamped] = await db.sql`SELECT count(*)::int AS n FROM geometry_claims
+    WHERE entity_id IN (${old!.id}::uuid, ${duplex!.id}::uuid) AND created_at IS NOT NULL AND source_namespace = 'homes'`;
+  expect(stamped!.n).toBeGreaterThan(1);
+});
+
+// ---- replacing a home, resolved ----
+const dwelling = (version: string, ring: Feature["geometry"], built: number, asOf: string): PackDef => ({
+  ...home(version, ring, built, asOf),
+  name: "zz-dwell-gis",
+  source: "dwell",
+  layer: "dwell",
+  entity_kind: "gis_dwelling",
+  attrs: [{ key: "dwell.units", from: "units", type: "number" }],
+});
+const notes: PackDef = {
+  name: "zz-notes-gis",
+  precedence: 30,
+  source: "notes",
+  layer: "notes",
+  entity_kind: "gis_note",
+  geometry: "point",
+  method: "recorded",
+  attrs: [{ key: "note.text", from: "text", type: "string" }],
+  features: [{ id: "N-1", geometry: point(100, 100), props: { text: "kept" } }],
+};
+
+test("replacing a home through intake, matching and resolving only retires its facts: all stay, none is current", async () => {
+  await sync(dwelling("1.0.0", box(0, 250, 12, 10), 1950, "2020-01-01"), notes);
+  const [before] = await db.sql`SELECT id FROM entities WHERE kind = 'gis_dwelling'`;
+  const oldId = before!.id as string;
+  // A second pack's fact and a link, both about the house that is about to be replaced.
+  const [nv] =
+    await db.sql`SELECT v.id FROM pack_versions v JOIN packs p ON p.id = v.pack_id WHERE p.name = 'zz-notes-gis'`;
+  await db.sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, source_namespace)
+    VALUES (${oldId}::uuid, 'note.text', '"seen"', ${nv!.id}::uuid, 'recorded', 'high', 'notes')`;
+  // A link from the house, made before it is replaced: replacing must leave it alone.
+  const [note] = await db.sql`SELECT id FROM entities WHERE kind = 'gis_note' AND stable_key = 'N-1'`;
+  await db.sql`INSERT INTO entity_links (from_entity_id, to_entity_id, rel, pack_version_id, method, confidence)
+    VALUES (${oldId}::uuid, ${note!.id}::uuid, 'noted_by', ${nv!.id}::uuid, 'recorded', 'high')`;
+  await sync(dwelling("1.0.1", box(0, 250, 14, 10), 2024, "2024-06-01"), notes);
+  const [dup] = await db.sql`SELECT id FROM entities WHERE kind = 'gis_dwelling' AND valid_to_window IS NULL`;
+  const newId = dup!.id as string;
+  expect(newId).not.toBe(oldId);
+  await resolveTown(db.sql, TOWN);
+
+  // Nothing was erased: the old house keeps its entity, claims, outlines and link.
+  const [kept] = await db.sql`SELECT
+    (SELECT count(*)::int FROM entities WHERE id = ${oldId}::uuid) AS entity,
+    (SELECT count(*)::int FROM claims WHERE entity_id = ${oldId}::uuid) AS claims,
+    (SELECT count(*)::int FROM geometry_claims WHERE entity_id = ${oldId}::uuid) AS outlines,
+    (SELECT count(*)::int FROM entity_links WHERE from_entity_id = ${oldId}::uuid) AS links`;
+  expect(kept!.entity).toBe(1);
+  expect(kept!.claims).toBeGreaterThanOrEqual(2);
+  expect(kept!.outlines).toBeGreaterThan(0);
+  expect(kept!.links).toBe(1);
+  // The replacing pack's older facts about it are retracted, as history.
+  const [gone] = await db.sql`SELECT
+    (SELECT count(*)::int FROM claims c JOIN claim_retractions r ON r.claim_id = c.id
+      WHERE c.entity_id = ${oldId}::uuid AND c.source_namespace = 'dwell') AS claims,
+    (SELECT count(*)::int FROM geometry_claims g JOIN geometry_claim_retractions r ON r.geometry_claim_id = g.id
+      WHERE g.entity_id = ${oldId}::uuid) AS outlines`;
+  expect(gone!.claims).toBeGreaterThan(0);
+  expect(gone!.outlines).toBeGreaterThan(0);
+  // Only the new incarnation is current.
+  const current =
+    await db.sql`SELECT DISTINCT entity_id FROM resolved WHERE entity_id IN (${oldId}::uuid, ${newId}::uuid)`;
+  expect(current.map((r) => r.entity_id)).toEqual([newId]);
+  const shapes =
+    await db.sql`SELECT DISTINCT entity_id FROM resolved_geometry WHERE entity_id IN (${oldId}::uuid, ${newId}::uuid)`;
+  expect(shapes.map((r) => r.entity_id)).toEqual([newId]);
+  // Every fact about either house names its source and when it arrived.
+  const [bare] = await db.sql`SELECT
+    (SELECT count(*)::int FROM claims WHERE entity_id IN (${oldId}::uuid, ${newId}::uuid)
+      AND (created_at IS NULL OR (source_id IS NULL AND source_namespace IS NULL))) AS claims,
+    (SELECT count(*)::int FROM geometry_claims WHERE entity_id IN (${oldId}::uuid, ${newId}::uuid)
+      AND (created_at IS NULL OR (source_id IS NULL AND source_namespace IS NULL))) AS outlines,
+    (SELECT count(*)::int FROM entity_links WHERE created_at IS NULL OR pack_version_id IS NULL) AS links`;
+  expect(bare).toEqual({ claims: 0, outlines: 0, links: 0 });
 });
 
 // ---- a rowhouse block and its units ----
