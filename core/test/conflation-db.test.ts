@@ -11,6 +11,7 @@ import { CARD, TERMS_URL } from "../../tests/support/card";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
+import { GONE_NOTE } from "../src/resolve/gone";
 import { localStore } from "../src/store";
 import { syncPacks } from "../src/sync";
 
@@ -69,6 +70,8 @@ interface PackDef {
   features: Feature[];
   geometry_as_of?: string;
   render?: Record<string, unknown>;
+  /** The layer is the authority on whether its things exist. */
+  existence_authority?: true;
 }
 
 function writePack(root: string, p: PackDef) {
@@ -128,6 +131,7 @@ function writePack(root: string, p: PackDef) {
           geometry_as_of: p.geometry_as_of,
           conflate: p.conflate,
           render: p.render,
+          existence_authority: p.existence_authority,
         },
       ],
     }),
@@ -238,7 +242,8 @@ test("trees: 1 m exclusion, curb-order refinement, yard trees minted, a tramplin
     SELECT count(*)::int AS n FROM geometry_claims a JOIN geometry_claims b ON a.entity_id < b.entity_id
     JOIN entities e ON e.id = a.entity_id AND e.kind = 'tree'
     JOIN entities f ON f.id = b.entity_id AND f.kind = 'tree'
-    WHERE ST_Distance(a.geom::geography, b.geom::geography) <= 1.0`;
+    WHERE NOT EXISTS (SELECT 1 FROM geometry_claim_retractions r WHERE r.geometry_claim_id IN (a.id, b.id))
+      AND ST_Distance(a.geom::geography, b.geom::geography) <= 1.0`;
   expect(stacked!.n).toBe(0);
 
   // Credit stays where it began: the census keeps its species, LiDAR adds only heights and the yard tree.
@@ -253,10 +258,20 @@ test("trees: 1 m exclusion, curb-order refinement, yard trees minted, a tramplin
     "lidar:T1:tree.height_m",
     "lidar:T2:tree.height_m",
   ]);
-  // The trampling pack wrote no row of any kind.
-  const [wrote] = await db.sql`SELECT (SELECT count(*) FROM claims WHERE source_namespace = 'dump')::int
-    + (SELECT count(*) FROM geometry_claims WHERE source_namespace = 'dump')::int AS n`;
-  expect(wrote!.n).toBe(0);
+  // The trampling pack made nothing current: every row it wrote is kept as a fact that lost, closed with its reason.
+  const [current] = await db.sql`SELECT
+    (SELECT count(*) FROM claims c WHERE c.source_namespace = 'dump' AND ${db.sql.unsafe(open("c"))})::int
+    + (SELECT count(*) FROM geometry_claims g WHERE g.source_namespace = 'dump'
+      AND NOT EXISTS (SELECT 1 FROM geometry_claim_retractions r WHERE r.geometry_claim_id = g.id))::int AS n`;
+  expect(current!.n).toBe(0);
+  const lost = await db.sql`SELECT e.stable_key AS k, c.key, c.as_of::text AS as_of, r.reason
+    FROM claims c JOIN claim_retractions r ON r.claim_id = c.id JOIN entities e ON e.id = c.entity_id
+    WHERE c.source_namespace = 'dump' ORDER BY 1, 2`;
+  expect(lost.length).toBeGreaterThan(0);
+  for (const l of lost) expect(l.reason).toStartWith("rejected: ");
+  const outlines = await db.sql`SELECT g.external_id FROM geometry_claims g
+    JOIN geometry_claim_retractions r ON r.geometry_claim_id = g.id WHERE g.source_namespace = 'dump' ORDER BY 1`;
+  expect(outlines.map((o) => o.external_id)).toEqual(["dump/D1", "dump/D2"]);
 });
 
 // ---- an id-unstable pack ----
@@ -678,7 +693,8 @@ test("two sources and two records of one source on one spot publish no two trees
       .unsafe(
         `SELECT count(*)::int AS n FROM entities a JOIN entities b ON a.id < b.id AND b.kind = 'dtree'
         JOIN geometry_claims ga ON ga.entity_id = a.id JOIN geometry_claims gb ON gb.entity_id = b.id
-        WHERE a.kind = 'dtree' AND ST_DWithin(ga.geom::geography, gb.geom::geography, 1) ${where}`,
+        WHERE a.kind = 'dtree' AND ST_DWithin(ga.geom::geography, gb.geom::geography, 1)
+        AND NOT EXISTS (SELECT 1 FROM geometry_claim_retractions r WHERE r.geometry_claim_id IN (ga.id, gb.id)) ${where}`,
       )
       .then((x) => x[0]!.n as number);
   expect(await pairs("")).toBe(1);
@@ -742,4 +758,257 @@ test("a pack that would double the trees the town has from its source writes not
   const [on] = await db.sql`SELECT v.version, v.status FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
     JOIN pack_versions v ON v.id = tp.active_version_id WHERE p.name = 'zz-htree-htrees'`;
   expect(on).toMatchObject({ version: "1.0.0", status: "active" });
+});
+
+// ---- a list that says what exists ----
+const register = (version: string, ids: string[], asOf: string | undefined): PackDef => ({
+  name: "zz-register-gis",
+  version,
+  precedence: 10,
+  source: "register",
+  layer: "register",
+  entity_kind: "gis_plot",
+  geometry: "point",
+  method: "recorded",
+  attrs: [{ key: "plot.label", from: "label", type: "string" }],
+  geometry_as_of: asOf,
+  existence_authority: true,
+  features: ids.map((id, i) => ({ id, geometry: point(20 * i, -200), props: { label: `plot ${id}` } })),
+});
+// Another source of the same plots, stronger, listing them by the same ids on its own day.
+const visits = (version: string, ids: string[], asOf: string, label = "walked"): PackDef => ({
+  name: "zz-visits-gis",
+  version,
+  precedence: 90,
+  source: "visits",
+  layer: "visits",
+  entity_kind: "gis_plot",
+  geometry: "point",
+  method: "measured",
+  attrs: [{ key: "plot.note", from: "label", type: "string" }],
+  geometry_as_of: asOf,
+  features: ids.map((id, i) => ({ id, geometry: point(20 * i, -200), props: { label } })),
+});
+const PLOTS = Array.from({ length: 8 }, (_, i) => `P-${i + 1}`);
+const presentOf = async (key: string) => {
+  const rows = await db.sql`SELECT r.value FROM resolved r JOIN entities e ON e.id = r.entity_id
+    WHERE e.kind = 'gis_plot' AND e.stable_key = ${key} AND r.key = 'thing.present'`;
+  return rows.map((r) => r.value);
+};
+
+test("a record that leaves a layer that says what exists is stored gone: an older source cannot bring it back, a newer one does", async () => {
+  await sync(register("1.0.0", PLOTS, "2024-01-01"), visits("1.0.0", PLOTS, "2023-06-01"));
+  await resolveTown(db.sql, TOWN);
+  expect(await presentOf("P-8")).toEqual([]);
+  // The register drops P-8 on a later day.
+  const r = await sync(register("1.0.1", PLOTS.slice(0, 7), "2025-01-01"));
+  expect(countsOf(r, "zz-register-gis")).toMatchObject({ register_gone: 1 });
+  const [fact] =
+    await db.sql`SELECT c.value, c.as_of::text AS as_of, c.source_namespace AS ns, c.external_id, c.note
+    FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.kind = 'gis_plot' AND e.stable_key = 'P-8' AND c.key = 'thing.present' AND ${db.sql.unsafe(open("c"))}`;
+  expect(fact).toMatchObject({
+    value: false,
+    as_of: "2025-01-01",
+    ns: "register",
+    external_id: "register/P-8",
+    note: "gone: left the list of its source",
+  });
+  await resolveTown(db.sql, TOWN);
+  expect(await presentOf("P-8")).toEqual([false]);
+  expect(await presentOf("P-7")).toEqual([]);
+  // Nothing about it was deleted: the entity and its older outline and facts are all still stored.
+  const [kept] = await db.sql`SELECT
+    (SELECT count(*)::int FROM entities WHERE kind = 'gis_plot' AND stable_key = 'P-8') AS entity,
+    (SELECT count(*)::int FROM geometry_claims g JOIN entities e ON e.id = g.entity_id
+      WHERE e.stable_key = 'P-8' AND e.kind = 'gis_plot') AS outlines`;
+  expect(kept).toEqual({ entity: 1, outlines: 2 });
+
+  // An older source (June 2023, stronger than the register) still lists it with a changed word: it stays gone.
+  await sync(visits("1.0.1", PLOTS, "2023-06-01", "walked again"));
+  await resolveTown(db.sql, TOWN);
+  expect(await presentOf("P-8")).toEqual([false]);
+
+  // The same load again changes nothing, and writes no second gone fact.
+  const [before] =
+    await db.sql`SELECT count(*)::int AS n FROM claims WHERE note = 'gone: left the list of its source'`;
+  await sync(register("1.0.1", PLOTS.slice(0, 7), "2025-01-01"));
+  const [after] =
+    await db.sql`SELECT count(*)::int AS n FROM claims WHERE note = 'gone: left the list of its source'`;
+  expect(after!.n).toBe(before!.n);
+
+  // A source newer than the gone fact lists it again: it is back.
+  await sync(visits("1.0.2", PLOTS, "2025-06-01", "walked in June"));
+  await resolveTown(db.sql, TOWN);
+  expect(await presentOf("P-8")).toEqual([]);
+
+  // The register lists it again, then drops it again on a later day: the first gone fact is closed, the second opens.
+  await sync(register("1.0.2", PLOTS, "2025-07-01"));
+  await sync(register("1.0.3", PLOTS.slice(0, 7), "2026-01-01"));
+  await resolveTown(db.sql, TOWN);
+  expect(await presentOf("P-8")).toEqual([false]);
+  const dates =
+    await db.sql`SELECT c.as_of::text AS as_of, EXISTS (SELECT 1 FROM claim_retractions r WHERE r.claim_id = c.id) AS closed
+    FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.kind = 'gis_plot' AND e.stable_key = 'P-8' AND c.key = 'thing.present' AND c.note = 'gone: left the list of its source'
+    ORDER BY 1`;
+  expect(dates.map((d) => [d.as_of, d.closed])).toEqual([
+    ["2025-01-01", true],
+    ["2026-01-01", false],
+  ]);
+});
+
+test("a layer with no true date flags what it dropped and writes no gone fact", async () => {
+  const undated = (version: string, ids: string[]): PackDef => ({
+    ...register(version, ids, undefined),
+    name: "zz-undated-gis",
+    source: "undated",
+    layer: "undated",
+    entity_kind: "gis_lot",
+    attrs: [{ key: "lot.label", from: "label", type: "string" }],
+  });
+  await sync(undated("1.0.0", PLOTS));
+  const r = await sync(undated("1.0.1", PLOTS.slice(0, 7)));
+  expect(countsOf(r, "zz-undated-gis")).toMatchObject({ undated_dropped_undated: 1 });
+  const [gone] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.kind = 'gis_lot' AND c.note = 'gone: left the list of its source'`;
+  expect(gone!.n).toBe(0);
+});
+
+test("a load refused as short writes no gone fact", async () => {
+  const many = Array.from({ length: 20 }, (_, i) => `R-${i + 1}`);
+  const short = (version: string, ids: string[]): PackDef => ({
+    ...register(version, ids, version === "1.0.0" ? "2024-01-01" : "2025-01-01"),
+    name: "zz-short-gis",
+    source: "shortreg",
+    layer: "shortreg",
+    entity_kind: "gis_parcel",
+    attrs: [{ key: "parcel.label", from: "label", type: "string" }],
+  });
+  await sync(short("1.0.0", many));
+  const r = await sync(short("1.0.1", many.slice(0, 12)));
+  expect(r.ingested.find((i) => i.pack === "zz-short-gis")).toBeUndefined();
+  expect(r.held.map((h) => [h.pack, h.layer])).toContainEqual(["zz-short-gis", "shortreg"]);
+  const [gone] = await db.sql`SELECT count(*)::int AS n FROM claims c JOIN entities e ON e.id = c.entity_id
+    WHERE e.kind = 'gis_parcel' AND c.note = 'gone: left the list of its source'`;
+  expect(gone!.n).toBe(0);
+});
+
+test("two outlines of one building: the weaker is stored as suppressed by the one drawn", async () => {
+  const lot = (name: string, source: string, precedence: number, x: number): PackDef => ({
+    name,
+    precedence,
+    source,
+    layer: source,
+    entity_kind: "gis_overlap",
+    geometry: "polygon",
+    method: "recorded",
+    attrs: [{ key: `${source}.units`, from: "units", type: "number" }],
+    conflate: { kind: "building", id_stability: "stable" },
+    geometry_as_of: "2024-01-01",
+    features: [{ id: `${source}-1`, geometry: box(x, -180, 10, 10), props: { units: 1 } }],
+  });
+  await sync(lot("zz-ovl-a-gis", "ovla", 60, 0));
+  await sync(lot("zz-ovl-a-gis", "ovla", 60, 0), lot("zz-ovl-b-gis", "ovlb", 20, 5));
+  const rows = await db.sql`SELECT e.stable_key AS k, s.stable_key AS by FROM entities e
+    LEFT JOIN entities s ON s.id = e.suppressed_by WHERE e.kind = 'gis_overlap' ORDER BY 1`;
+  expect(rows.map((r) => [r.k, r.by])).toEqual([
+    ["ovla-1", null],
+    ["ovlb-1", "ovla-1"],
+  ]);
+});
+
+test("a building hidden by another is shown again once the one that hid it is dropped from its authority list", async () => {
+  const lot = (
+    version: string,
+    name: string,
+    source: string,
+    precedence: number,
+    x: number,
+    asOf: string,
+    ids: string[],
+  ): PackDef => ({
+    name,
+    version,
+    precedence,
+    source,
+    layer: source,
+    entity_kind: "gis_drop",
+    geometry: "polygon",
+    method: "recorded",
+    attrs: [{ key: `${source}.units`, from: "units", type: "number" }],
+    conflate: { kind: "building", id_stability: "stable" },
+    existence_authority: precedence > 50 ? true : undefined,
+    geometry_as_of: asOf,
+    features: ids.map((id) => ({
+      id,
+      geometry: box(x + 40 * (Number(id.split("-")[1]) - 1), -160, 10, 10),
+      props: { units: 1 },
+    })),
+  });
+  const ids = ["a-1", "a-2", "a-3", "a-4", "a-5", "a-6", "a-7", "a-8"];
+  await sync(
+    lot("1.0.0", "zz-drop-a-gis", "dropa", 60, 0, "2024-01-01", ids),
+    lot("1.0.0", "zz-drop-b-gis", "dropb", 20, 5, "2024-01-01", ["b-1"]),
+  );
+  const by = () =>
+    db.sql`SELECT s.stable_key AS by FROM entities e LEFT JOIN entities s ON s.id = e.suppressed_by
+      WHERE e.kind = 'gis_drop' AND e.stable_key = 'b-1'`.then((r) => r[0]?.by ?? null);
+  expect(await by()).toBe("a-1");
+  await sync(lot("1.0.1", "zz-drop-a-gis", "dropa", 60, 0, "2025-01-01", ids.slice(1)));
+  expect(await by()).toBeNull();
+});
+
+test("a dropped thing brought back by a newer source stays drawn on that source's next load, and a later dated load of the authority writes no new gone fact", async () => {
+  const lot = (
+    version: string,
+    name: string,
+    source: string,
+    precedence: number,
+    asOf: string,
+    ids: string[],
+    authority: boolean,
+  ): PackDef => ({
+    name,
+    version,
+    precedence,
+    source,
+    layer: source,
+    entity_kind: "gis_back",
+    geometry: "polygon",
+    method: "recorded",
+    attrs: [{ key: `${source}.units`, from: "units", type: "number" }],
+    conflate: { kind: "building", id_stability: "stable" },
+    existence_authority: authority ? true : undefined,
+    geometry_as_of: asOf,
+    features: ids.map((id) => ({
+      id,
+      geometry: box(40 * (Number(id.split("-")[1]) - 1), -140, 10, 10),
+      props: { units: 1 },
+    })),
+  });
+  const all = ["c-1", "c-2", "c-3", "c-4", "c-5", "c-6", "c-7", "c-8"];
+  const rest = all.slice(0, 7);
+  const census = (v: string, d: string, ids: string[]) => lot(v, "zz-back-a-gis", "backa", 60, d, ids, true);
+  const later = (v: string) => lot(v, "zz-back-b-gis", "backb", 20, "2025-06-01", ["c-8"], false);
+  const open = async (table: "claims" | "geometry_claims", rt: string, fk: string) => {
+    const [r] = await db.sql`SELECT count(*)::int AS n FROM ${db.sql(table)} x
+      JOIN entities e ON e.id = x.entity_id
+      WHERE e.kind = 'gis_back' AND e.stable_key = 'c-8' AND x.source_namespace LIKE '%backb%'
+        AND NOT EXISTS (SELECT 1 FROM ${db.sql(rt)} r WHERE r.${db.sql(fk)} = x.id)`;
+    return r!.n as number;
+  };
+  await sync(census("1.0.0", "2024-01-01", all));
+  await sync(census("1.0.1", "2025-01-01", rest));
+  await sync(census("1.0.1", "2025-01-01", rest), later("1.0.0"));
+  expect(await open("geometry_claims", "geometry_claim_retractions", "geometry_claim_id")).toBe(1);
+  await sync(census("1.0.1", "2025-01-01", rest), later("1.0.1"));
+  expect(await open("geometry_claims", "geometry_claim_retractions", "geometry_claim_id")).toBe(1);
+  const gone = () =>
+    db.sql`SELECT count(*)::int AS n FROM claims x JOIN entities e ON e.id = x.entity_id
+      WHERE e.kind = 'gis_back' AND x.note = ${GONE_NOTE}`.then((r) => r[0]!.n as number);
+  const before = await gone();
+  const again = await sync(census("1.0.2", "2025-09-01", rest), later("1.0.1"));
+  expect(await gone()).toBe(before);
+  expect(countsOf(again, "zz-back-a-gis")["backa_gone"] ?? 0).toBe(0);
 });

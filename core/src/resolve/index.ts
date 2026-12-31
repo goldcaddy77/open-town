@@ -22,6 +22,7 @@ import {
   claimCounts,
   claimOpen,
   GEOMETRY_COUNTS_TEXT,
+  geometryCounts,
   lazyEvent,
   linkCounts,
   sha256Hex,
@@ -45,6 +46,7 @@ import {
   reviewCorrections,
 } from "./corrections";
 import { type EntriesWinner, mergeEntries } from "./entries";
+import { GONE_KEYS, GONE_NOTE, settleGone } from "./gone";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
@@ -75,6 +77,7 @@ const CODE_FILES = [
   "resolve/corrections.ts",
   "resolve/seeders.ts",
   "resolve/entries.ts",
+  "resolve/gone.ts",
   "estimators/index.ts",
   "estimators/diff.ts",
   "estimators/homes.ts",
@@ -112,6 +115,8 @@ interface ClaimRow {
   pack: string;
   /** The source says there is no such thing. */
   asserted_absent: boolean;
+  /** A list's own "gone" for the thing: weighed by date against every observation, never by strength. */
+  gone?: boolean;
   value_hash?: string | null;
   base_value_hash?: string | null;
 }
@@ -148,7 +153,8 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
           JOIN claims pc ON pc.id = d.parent_claim_id JOIN sources ps ON ps.id = pc.source_id
           WHERE d.child_claim_id = c.id)) ELSE s.source_updated_at END AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS edited_on,
       tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent,
-      c.value_hash, c.base_value_hash
+      c.value_hash, c.base_value_hash,
+      (c.note = ${GONE_NOTE} AND c.key IN ${sql([...GONE_KEYS])} AND c.value = 'false'::jsonb) AS gone
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId} AND e.valid_to_window IS NULL
     JOIN pack_versions v ON v.id = c.pack_version_id AND v.status <> 'revoked'
@@ -159,7 +165,29 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
       AND (p.name <> ${SEEDER_ESTIMATES} OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
   if (refs.size)
     for (const r of rows) if (r.source_id && refs.has(r.source_id)) r.source_key = refs.get(r.source_id)!;
-  return rows;
+  return await withGoneSettled(sql, townId, rows);
+}
+
+/**
+ * Applies the gone rule (see `settleGone`). The outlines' dates are read only for the things that have a
+ * gone fact, in batches, and a pin on the key is looked up only when there is one.
+ */
+async function withGoneSettled(sql: Sql, townId: string, rows: ClaimRow[]): Promise<ClaimRow[]> {
+  const ids = [...new Set(rows.filter((r) => r.gone).map((r) => r.entity_id))];
+  if (!ids.length) return rows;
+  const outlines = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += 5000) {
+    const found = await sql<{ entity_id: string; seen: string }[]>`
+      SELECT g.entity_id, to_char(max(${storedTrueDate(sql, "g", "v")}), 'YYYY-MM-DD') AS seen
+      FROM geometry_claims g
+      JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
+      JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${geometryCounts(sql, "g", "tp")}
+      WHERE g.entity_id = ANY(${ids.slice(i, i + 5000)}::uuid[])
+      GROUP BY g.entity_id`;
+    for (const f of found) if (f.seen) outlines.set(f.entity_id, f.seen);
+  }
+  const pins = new Set((await loadPins(sql, townId)).values());
+  return settleGone(rows, outlines, pins);
 }
 
 /**
