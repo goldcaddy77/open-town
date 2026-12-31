@@ -15,6 +15,7 @@ import {
   SIDES,
   type CompilerSide as Side,
 } from "./plan";
+import { crown, type Facet, mound, seedOf } from "./plants";
 
 type Block = Plan["blocks"][number];
 
@@ -245,7 +246,11 @@ function hull(id: string, parentId: string, blk: Block, d: Description): PascalN
         .filter(([k]) => used.has(k))
         .map(([k, position]) => ({ id: k, position })),
       edges: [...edges].map(([k, vertexIds]) => ({ id: k, vertexIds })),
-      faces: faces.map(([k, vertexIds, materialSlot]) => ({ id: k, vertexIds, materialSlot })),
+      faces: faces.map(([k, vertexIds, materialSlot]) => ({
+        id: k,
+        vertexIds,
+        materialSlot,
+      })),
     },
     slots: paint({ wall: "wall", roof: "roof" }),
   };
@@ -261,11 +266,22 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
   };
   const ground = "level_ground";
   nodes.push({ type: "building", id: "building_yard" });
-  nodes.push({ type: "level", id: ground, parentId: "building_yard", height: 3 });
+  nodes.push({
+    type: "level",
+    id: ground,
+    parentId: "building_yard",
+    height: 3,
+  });
   // Raised things (a porch's posts and railing) stand on a level lifted to the porch floor.
   const raised = "level_porch";
   nodes.push({ type: "building", id: "building_porch" });
-  nodes.push({ type: "level", id: raised, parentId: "building_porch", height: 3, baseElevation: d.floor_m });
+  nodes.push({
+    type: "level",
+    id: raised,
+    parentId: "building_porch",
+    height: 3,
+    baseElevation: d.floor_m,
+  });
 
   const blockRole = (blk: Block, kind: string, until: Record<string, number>, rest = NEAR): Role => ({
     kind,
@@ -280,10 +296,22 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
     nodes.push({ type: "building", id: building });
     const heights = Array.from({ length: blk.storeys }, (_, k) => d.storey_m + (k === 0 ? d.floor_m : 0));
     heights.forEach((height, k) => {
-      nodes.push({ type: "level", id: `level_${b}_${k}`, parentId: building, level: k, height });
+      nodes.push({
+        type: "level",
+        id: `level_${b}_${k}`,
+        parentId: building,
+        level: k,
+        height,
+      });
     });
     const top = `level_${b}_top`;
-    nodes.push({ type: "level", id: top, parentId: building, level: blk.storeys, height: 1 });
+    nodes.push({
+      type: "level",
+      id: top,
+      parentId: building,
+      level: blk.storeys,
+      height: 1,
+    });
 
     // A plinth round the base of the walls, in the foundation finish.
     add(
@@ -433,7 +461,13 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
           // The wedge's length runs along x: turned to lie along the wall's outward direction.
           turnAlong(w.n),
         ),
-        { kind: "cross_gable_far", source: g.id, until: {}, rest: FAR, from: FAR },
+        {
+          kind: "cross_gable_far",
+          source: g.id,
+          until: {},
+          rest: FAR,
+          from: FAR,
+        },
       );
     }
     // The far version has no holes cut in its walls: a plain shell, with each opening laid on it as a thin box.
@@ -568,7 +602,13 @@ export function houseNodes(plan: Plan, d: Description): { nodes: PascalNode[]; r
         {
           kind: o.kind,
           source: o.id,
-          until: { panel: MIDDLE, glass: MIDDLE, frame: MIDDLE, reveal: MIDDLE, "casing-a": MIDDLE },
+          until: {
+            panel: MIDDLE,
+            glass: MIDDLE,
+            frame: MIDDLE,
+            reveal: MIDDLE,
+            "casing-a": MIDDLE,
+          },
           rest: NEAR,
         },
       );
@@ -594,7 +634,10 @@ function doorSegments(
   glass: "none" | "top" | "half" | "full" = "none",
   grid: { cols: number; rows: number } | undefined = undefined,
 ) {
-  const { cols: lights, rows: lightRows } = grid ?? { cols: glass === "top" ? 3 : 1, rows: 1 };
+  const { cols: lights, rows: lightRows } = grid ?? {
+    cols: glass === "top" ? 3 : 1,
+    rows: 1,
+  };
   const panes = Array.from({ length: lightRows }, () => ({
     type: "glass" as const,
     heightRatio: 1 / lightRows,
@@ -628,7 +671,12 @@ function doorSegments(
 const turnAlong = (t: readonly [number, number]) => Math.atan2(-t[1], t[0]);
 
 type Add = (n: PascalNode, role: Role) => void;
-const partOf = (kind: string, source: string, rest = MIDDLE): Role => ({ kind, source, until: {}, rest });
+const partOf = (kind: string, source: string, rest = MIDDLE): Role => ({
+  kind,
+  source,
+  until: {},
+  rest,
+});
 
 /**
  * A solid whose side view is `profile` ((z, y) pairs, z out of the wall, y up) and that is `w` wide along x. A
@@ -676,7 +724,11 @@ function prism(
     }
     const c = [0, 1, 2].map((q) => p.reduce((s, v) => s + v[q]!, 0) / p.length);
     const out = nor[0]! * (c[0]! - mid[0]!) + nor[1]! * (c[1]! - mid[1]!) + nor[2]! * (c[2]! - mid[2]!);
-    return { id: `f${k}`, vertexIds: out < 0 ? [...ring].reverse() : ring, materialSlot: "body" };
+    return {
+      id: `f${k}`,
+      vertexIds: out < 0 ? [...ring].reverse() : ring,
+      materialSlot: "body",
+    };
   });
   const edges = new Map<string, [string, string]>();
   for (const f of faces)
@@ -751,7 +803,14 @@ function roofParts(plan: Plan, blk: Block, d: Description, segment: string, add:
         height: x.h,
         roofType: x.roof,
         roofHeight: roofH,
-        slots: paint({ wall, gable: wall, interior: wall, top: "roof", side: "trim", edge: "trim" }),
+        slots: paint({
+          wall,
+          gable: wall,
+          interior: wall,
+          top: "roof",
+          side: "trim",
+          edge: "trim",
+        }),
       },
       partOf("dormer", x.id),
     );
@@ -1115,7 +1174,13 @@ function garage(
         doorType: "garage-sectional",
         garagePanelCount: x.panels,
         handle: false,
-        slots: paint({ panel: x.finish, frame: "trim", glass: "glass", hardware: "trim", reveal: "trim" }),
+        slots: paint({
+          panel: x.finish,
+          frame: "trim",
+          glass: "glass",
+          hardware: "trim",
+          reveal: "trim",
+        }),
       },
       partOf("garage_door", x.id, NEAR),
     );
@@ -1384,7 +1449,12 @@ function porch(
         end: [pb[0], pb[2]],
         height: 0.92,
         style: "guard",
-        slots: paint({ posts: "railing", infill: "railing", base: "railing", rail: "railing" }),
+        slots: paint({
+          posts: "railing",
+          infill: "railing",
+          base: "railing",
+          rail: "railing",
+        }),
       },
       role("railing", { posts: MIDDLE, rail: MIDDLE }, NEAR),
     );
@@ -1633,9 +1703,19 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
           style: "picket",
           postSpacing: f.post_gap,
           postCap: "none",
-          slots: paint({ posts: "fence", infill: "fence", base: "fence", rail: "fence" }),
+          slots: paint({
+            posts: "fence",
+            infill: "fence",
+            base: "fence",
+            rail: "fence",
+          }),
         },
-        { kind: "fence", source: f.side, until: { posts: FAR, rail: MIDDLE }, rest: NEAR },
+        {
+          kind: "fence",
+          source: f.side,
+          until: { posts: FAR, rail: MIDDLE },
+          rest: NEAR,
+        },
       );
     const length = Math.hypot(z[0] - a[0], z[2] - a[2]);
     f.gates.forEach((gate, i) => {
@@ -1647,9 +1727,19 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
           center: gate.at * length,
           width: gate.w,
           ...(gate.open ? { openAngle: 90 } : {}),
-          slots: paint({ posts: "fence", infill: "fence", base: "fence", rail: "fence" }),
+          slots: paint({
+            posts: "fence",
+            infill: "fence",
+            base: "fence",
+            rail: "fence",
+          }),
         },
-        { kind: "gate", source: `${f.side}.gate${i}`, until: { posts: MIDDLE, rail: MIDDLE }, rest: NEAR },
+        {
+          kind: "gate",
+          source: `${f.side}.gate${i}`,
+          until: { posts: MIDDLE, rail: MIDDLE },
+          rest: NEAR,
+        },
       );
     });
   }
@@ -1688,23 +1778,8 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
           ),
           partOf("shrub", s.id, MIDDLE),
         );
-      continue;
     }
-    add(
-      {
-        type: "hedge",
-        id: `hedge_${sanitize(s.id)}`,
-        parentId: ground,
-        path: [
-          [s.x - s.size / 2, s.z],
-          [s.x + s.size / 2, s.z],
-        ],
-        height: s.size * 0.8,
-        width: s.size * 0.7,
-        slots: paint({ foliage: "hedge" }),
-      },
-      { kind: "shrub", source: s.id, until: {}, rest: MIDDLE },
-    );
+    // From half a metre: a loose mound, drawn as triangles of its own once the nodes are built (see `plants`).
   }
   for (const t of plan.yard.trees) {
     const id = sanitize(t.id);
@@ -1716,7 +1791,7 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
         position: [t.x, 0, t.z],
         heightM: t.height,
         spreadM: t.height * 0.56,
-        seed: [...t.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) | 0, 7),
+        seed: seedOf(t.id),
         slots: paint({ bark: "trunk", foliage: t.finish }),
       },
       { kind: "tree", source: t.id, until: {}, rest: MIDDLE },
@@ -1737,6 +1812,26 @@ function yard(plan: Plan, ground: string, add: (n: PascalNode, role: Role) => vo
 
 /** Shrubs smaller than this are drawn as tufts. */
 const TUFT = 0.5;
+
+/** The soft plants of a plan: each tree's crown and each shrub from half a metre, as triangles of their own. */
+function plants(plan: Plan): { kind: string; source: string; finish: FinishName; facets: Facet[] }[] {
+  return [
+    ...plan.yard.trees.map((t) => ({
+      kind: "tree.foliage",
+      source: t.id,
+      finish: t.finish as FinishName,
+      facets: crown(t.x, t.z, t.height, t.id),
+    })),
+    ...plan.yard.shrubs
+      .filter((s) => s.size >= TUFT)
+      .map((s) => ({
+        kind: "shrub.foliage",
+        source: s.id,
+        finish: "hedge" as FinishName,
+        facets: mound(s.x, s.z, s.size, s.id),
+      })),
+  ];
+}
 
 /** A finish name Pascal handed back, as one of ours; null stays null so the build can refuse it. */
 function finishOf(name: string | null): FinishName | null {
@@ -1894,6 +1989,8 @@ export function compileHouse(planRaw: unknown, descRaw: unknown): { mesh: Mesh; 
     const role = roles.get(p.node);
     if (!role) throw new Error(`${p.node}: a node the compiler made with no role`);
     const slotName = p.slot.split(":").pop()!;
+    // A tree's crown is drawn by `plants`; Pascal's light one is left out.
+    if (role.kind === "tree" && slotName === "foliage") return { part: -1, finish: null, wall: false };
     const part = b.begin(
       `${role.kind}.${slotName}`,
       role.source,
@@ -1908,11 +2005,16 @@ export function compileHouse(planRaw: unknown, descRaw: unknown): { mesh: Mesh; 
   });
   for (let i = 0; i < drawn.part.length; i++) {
     const { part, finish, wall } = ids[drawn.part[i]!]!;
+    if (part < 0) continue;
     const p = drawn.pos;
     const out = [drawn.out[i * 3]!, drawn.out[i * 3 + 1]!, drawn.out[i * 3 + 2]!] as const;
     const corner = (k: number): V3 => [p[i * 9 + k * 3]!, p[i * 9 + k * 3 + 1]!, p[i * 9 + k * 3 + 2]!];
     const tri: [V3, V3, V3] = [corner(0), corner(1), corner(2)];
     for (const [x, y, z] of wall ? cutAtHeights(tri, cuts) : [tri]) b.tri(x, y, z, out, finish, part);
+  }
+  for (const p of plants(plan)) {
+    const part = b.begin(p.kind, p.source, MIDDLE, NEAR);
+    for (const f of p.facets) b.tri(f.tri[0], f.tri[1], f.tri[2], f.out, p.finish, part);
   }
   const mesh = b.build();
   assertDrawn(plan, d, mesh);
