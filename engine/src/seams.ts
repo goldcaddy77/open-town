@@ -5,6 +5,13 @@
 const ON_EDGE_M = 1e-6;
 /** Cell of the hash the vertices are found by, metres. */
 const CELL_M = 2;
+/** Cell numbers are made from the two cell indices, each shifted to be positive and spread so no two cells share one. */
+const CELL_OFFSET = 2 ** 25;
+const CELL_SPAN = 2 ** 26;
+
+function* cellPoints(bucket: number[] | undefined): Generator<[number[], number]> {
+  if (bucket) for (let i = 0; i < bucket.length; i += 3) yield [bucket, i];
+}
 
 /**
  * Splits every triangle of a flat list (x, y, z per vertex, three vertices a triangle) at the vertices that lie on its
@@ -14,17 +21,30 @@ const CELL_M = 2;
  */
 export function healSeams(pos: readonly number[], also: readonly number[] = []): number[] {
   const count = Math.floor(pos.length / 9);
-  const cells = new Map<string, [number, number, number][]>();
-  const cell = (x: number, z: number) => `${Math.floor(x / CELL_M)},${Math.floor(z / CELL_M)}`;
-  const seen = new Set<string>();
+  // Cells are keyed by one number, and each holds its points flat (x, y, z): no string is made per vertex.
+  const cells = new Map<number, number[]>();
+  const cellId = (cx: number, cz: number) => (cx + CELL_OFFSET) * CELL_SPAN + (cz + CELL_OFFSET);
   const known = (x: number, y: number, z: number) => {
-    const id = `${Math.round(x * 1e5)},${Math.round(z * 1e5)}`;
-    if (seen.has(id)) return;
-    seen.add(id);
-    const c = cell(x, z);
-    const bucket = cells.get(c);
-    if (bucket) bucket.push([x, y, z]);
-    else cells.set(c, [[x, y, z]]);
+    const id = cellId(Math.floor(x / CELL_M), Math.floor(z / CELL_M));
+    const bucket = cells.get(id);
+    if (!bucket) {
+      cells.set(id, [x, y, z]);
+      return;
+    }
+    // One point a place (to a hundredth of a millimetre): a bucket holds a few, so a scan is cheap.
+    const [rx, rz] = [Math.round(x * 1e5), Math.round(z * 1e5)];
+    for (let i = 0; i < bucket.length; i += 3)
+      if (Math.round(bucket[i]! * 1e5) === rx && Math.round(bucket[i + 2]! * 1e5) === rz) {
+        // Two pieces may hold one place at two heights: the lower wins whatever the order, so a piece heals the same
+        // alone with its neighbours as in the whole ground.
+        if (y < bucket[i + 1]!) {
+          bucket[i] = x;
+          bucket[i + 1] = y;
+          bucket[i + 2] = z;
+        }
+        return;
+      }
+    bucket.push(x, y, z);
   };
   for (const [list, n] of [
     [pos, count * 3],
@@ -52,7 +72,8 @@ export function healSeams(pos: readonly number[], also: readonly number[] = []):
               Math.min(hi[1]!, Math.max(zAt(x0), zAt(x1)) + ON_EDGE_M),
             ];
       for (let cz = Math.floor(zlo / CELL_M); cz <= Math.floor(zhi / CELL_M); cz++)
-        for (const v of cells.get(`${cx},${cz}`) ?? []) {
+        for (const [bucket, i] of cellPoints(cells.get(cellId(cx, cz)))) {
+          const v: [number, number, number] = [bucket[i]!, bucket[i + 1]!, bucket[i + 2]!];
           const s = ((v[0] - a[0]!) * ex + (v[2] - a[2]!) * ez) / len2;
           if (s <= 0 || s >= 1) continue;
           // Too near an end is that end.

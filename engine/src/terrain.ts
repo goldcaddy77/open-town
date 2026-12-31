@@ -16,11 +16,24 @@ import {
 
 /** One piece's vertices: ground (with texture coordinates when the ground is textured) and cut floors and walls. */
 interface Piece {
+  /** The piece's square on the ground, which decides what touches it. */
+  min: Pt;
+  size: number;
   grass: number[];
   concrete: number[];
   /** The paving, by material group. */
   paving: Record<number, number[]>;
 }
+
+/** A piece's vertices after healing, valid while the pieces touching it are the same ones. */
+interface Healed {
+  touching: string;
+  grass: number[];
+  paving: Map<number, number[]>;
+}
+
+/** Slack when deciding that two squares touch, metres: more than the seam tolerance, far less than a piece. */
+const TOUCH_M = 1e-3;
 
 /** Pieces kept after they leave sight, so walking back needs no rebuild. */
 const KEEP = 600;
@@ -33,6 +46,10 @@ export class Terrain {
   /** Pieces wanted but not yet built: far from the walker, built in slices by `build`. */
   private waiting: { key: string; leaf: Leaf; extra: SideNodes }[] = [];
   private at: Pt | null = null;
+  /** Healed vertices a piece, kept between steps: a step heals only the pieces that are new or beside a new one. */
+  private healed = new Map<string, Healed>();
+  /** Work counted: the triangles `healSeams` was given since the last reset. */
+  readonly work = { healedTriangles: 0 };
   private readonly grassMesh: THREE.Mesh;
   private readonly concreteMesh: THREE.Mesh;
   /** One mesh per paving material, made when the first piece with it is drawn. */
@@ -75,26 +92,88 @@ export class Terrain {
     return [...this.pavingMeshes.values()].includes(m as THREE.Mesh);
   }
 
-  /** The pieces now drawn, joined into one mesh a material: the ground is a single draw call, not one per piece. */
-  private join(keys: Iterable<string>): void {
-    const joined: number[] = [];
-    const concrete: number[] = [];
-    const joinedPaving = new Map<number, number[]>();
+  /** The keys of the drawn pieces whose squares touch each piece's (itself included), found through a grid of the squares. */
+  private touching(keys: readonly string[]): Map<string, string[]> {
+    const grid = new Map<string, string[]>();
+    const cellOf = (v: number) => Math.floor(v / LEAF_MIN_M);
+    const cells = (p: Piece) => {
+      const out: string[] = [];
+      for (let i = cellOf(p.min[0] - TOUCH_M); i <= cellOf(p.min[0] + p.size + TOUCH_M); i++)
+        for (let j = cellOf(p.min[1] - TOUCH_M); j <= cellOf(p.min[1] + p.size + TOUCH_M); j++)
+          out.push(`${i},${j}`);
+      return out;
+    };
+    for (const k of keys)
+      for (const c of cells(this.pieces.get(k)!)) grid.set(c, [...(grid.get(c) ?? []), k]);
+    const result = new Map<string, string[]>();
     for (const k of keys) {
       const p = this.pieces.get(k)!;
-      for (const v of p.grass) joined.push(v);
+      const near = new Set<string>();
+      for (const c of cells(p))
+        for (const o of grid.get(c)!) {
+          const q = this.pieces.get(o)!;
+          if (
+            q.min[0] <= p.min[0] + p.size + TOUCH_M &&
+            p.min[0] <= q.min[0] + q.size + TOUCH_M &&
+            q.min[1] <= p.min[1] + p.size + TOUCH_M &&
+            p.min[1] <= q.min[1] + q.size + TOUCH_M
+          )
+            near.add(o);
+        }
+      result.set(k, [...near].sort());
+    }
+    return result;
+  }
+
+  /**
+   * The healed vertices of a piece: the same as healing the whole joined ground, because a vertex lies on an edge of
+   * the piece only when it belongs to a piece whose square touches this one's.
+   */
+  private heal(key: string, touching: readonly string[]): Healed {
+    const signature = touching.join("|");
+    const kept = this.healed.get(key);
+    if (kept && kept.touching === signature) return kept;
+    const piece = this.pieces.get(key)!;
+    const others = touching.map((k) => this.pieces.get(k)!);
+    const witness: number[] = [];
+    for (const o of others) for (const list of Object.values(o.paving)) for (const v of list) witness.push(v);
+    const grassBeside: number[] = [];
+    for (const o of others) if (o !== piece) for (const v of o.grass) grassBeside.push(v);
+    const count = (list: readonly number[]) => {
+      this.work.healedTriangles += list.length / 9;
+      return list;
+    };
+    const paving = new Map<number, number[]>();
+    // A paving holds the points of the grass and of every other paving beside it, not the grass's alone.
+    const neighbours = piece.grass.concat(grassBeside, witness);
+    for (const [g, list] of Object.entries(piece.paving))
+      paving.set(Number(g), healSeams(count(list) as number[], neighbours));
+    // Paving holds the vertices the grass beside it holds, and the grass those of the paving: no hairline between them.
+    const grass = healSeams(count(piece.grass) as number[], grassBeside.concat(witness));
+    return { touching: signature, grass, paving };
+  }
+
+  /** The pieces now drawn, joined into one mesh a material: the ground is a single draw call, not one per piece. */
+  private join(keys: Iterable<string>): void {
+    const list = [...keys];
+    const near = this.touching(list);
+    const healed = new Map<string, Healed>();
+    const grass: number[] = [];
+    const concrete: number[] = [];
+    const joinedPaving = new Map<number, number[]>();
+    for (const k of list) {
+      const p = this.pieces.get(k)!;
+      const h = this.heal(k, near.get(k)!);
+      healed.set(k, h);
+      for (const v of h.grass) grass.push(v);
       for (const v of p.concrete) concrete.push(v);
-      for (const [g, list] of Object.entries(p.paving)) {
-        const into = joinedPaving.get(Number(g)) ?? [];
-        for (const v of list) into.push(v);
-        joinedPaving.set(Number(g), into);
+      for (const [g, verts] of h.paving) {
+        const into = joinedPaving.get(g) ?? [];
+        for (const v of verts) into.push(v);
+        joinedPaving.set(g, into);
       }
     }
-    // Where a vertex of one piece lies on an edge of another (a road's opening cuts across pieces), both hold it.
-    // Paving holds the vertices the grass beside it holds, and the grass those of the paving: no hairline between them.
-    const witness: number[] = [];
-    for (const list of joinedPaving.values()) for (const v of list) witness.push(v);
-    const grass = healSeams(joined, witness);
+    this.healed = healed;
     const uv: number[] = [];
     if (this.uv) for (let k = 0; k < grass.length; k += 3) uv.push(...this.uv(grass[k]!, -grass[k + 2]!));
     const geometry = (pos: number[], uvs: number[] | null) => {
@@ -111,8 +190,6 @@ export class Terrain {
     };
     set(this.grassMesh, grass, this.uv ? uv : null);
     set(this.concreteMesh, concrete, null);
-    // A paving holds the points of the grass and of every other paving beside it, not the grass's alone.
-    const neighbours = joined.concat(witness);
     for (const [g, list] of joinedPaving) {
       let m = this.pavingMeshes.get(g);
       if (!m) {
@@ -120,7 +197,7 @@ export class Terrain {
         this.pavingMeshes.set(g, m);
         this.place(m);
       }
-      set(m, healSeams(list, neighbours), null);
+      set(m, list, null);
     }
     // A material no piece in sight uses now draws nothing.
     for (const [g, m] of this.pavingMeshes)
@@ -142,7 +219,13 @@ export class Terrain {
       extra,
       l.simplify ?? 0,
     );
-    return { grass: m.ground, concrete: [...m.floor, ...m.walls], paving: m.paving };
+    return {
+      min: l.min,
+      size: l.size,
+      grass: m.ground,
+      concrete: [...m.floor, ...m.walls],
+      paving: m.paving,
+    };
   }
 
   /** Pieces wanted that are not built yet. */
