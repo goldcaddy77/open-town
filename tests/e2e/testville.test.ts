@@ -712,7 +712,8 @@ test("a new layer is a pack folder: no code changes, new entities, new pixels, i
   expect(info.rows.map((x) => x.key)).toEqual(["bench.seats", "bench.material"]);
   const withBenches = await render();
   expect(meanDiff(first, withBenches)).toBeGreaterThan(0);
-}, 120_000);
+  // Two full renders, a sync and a publish: 120 s was set when it made one render.
+}, 240_000);
 
 type Finger = { id: number; x: number; y: number };
 

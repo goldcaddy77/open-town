@@ -40,7 +40,7 @@ beforeAll(async () => {
   await buildSite({ out, packs: [...PACKS, join(work, "zz-hill"), join(work, "zz-paint")] });
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
-}, 240_000);
+}, 360_000);
 
 afterAll(async () => {
   await browser?.close();
@@ -101,11 +101,16 @@ function stillYellow(png: PNG, rows: Map<number, [number, number]>): number {
 }
 test("paint does not flicker when the camera moves a little", async () => {
   const cameras = [WALK, ...[0.1, 0.2, 0.3].map((d) => camera(-145 + d, -1, 1.6, 2))];
-  const [first, ...rest] = (await Promise.all(cameras.map((c) => render(c)))) as [PNG, ...PNG[]];
+  // Two software-GL pages at a time: four at once starve each other and a page can miss its 60 s ready wait.
+  const frames = [
+    ...(await Promise.all(cameras.slice(0, 2).map((c) => render(c)))),
+    ...(await Promise.all(cameras.slice(2).map((c) => render(c)))),
+  ];
+  const [first, ...rest] = frames as [PNG, ...PNG[]];
   const rows = yellowRows(first);
   expect(rows.size).toBeGreaterThan(20);
   // The same frame with no paint in it keeps no yellow rows: the count really tells paint from road, kerb and wall.
   const blank = new PNG({ width: first.width, height: first.height });
   expect(stillYellow(blank, rows)).toBe(0);
   for (const f of rest) expect(stillYellow(f, rows)).toBeGreaterThan(rows.size * 0.8);
-}, 240_000);
+}, 360_000);
