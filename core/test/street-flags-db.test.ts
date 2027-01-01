@@ -61,8 +61,9 @@ const glb = Buffer.from(
 ).toString("base64");
 
 /** A corner of each finished house's outline, and the way its front faces (towards the street). */
-const SOUTH_HOUSE = { at: [174.7795638, -41.2906608], bearing: 0, label: "8 " };
-const NORTH_HOUSE = { at: [174.7795527, -41.2903435], bearing: 180, label: "7 " };
+/** `modelErrorM`: how much longer (or, below zero, shorter) the apron in its model is than the one that meets the recorded edge. */
+const SOUTH_HOUSE = { at: [174.7795638, -41.2906608], bearing: 0, label: "8 ", modelErrorM: 0.3 };
+const NORTH_HOUSE = { at: [174.7795527, -41.2903435], bearing: 180, label: "7 ", modelErrorM: -0.3 };
 const DRIVE_END_Z = 8;
 
 /** The apron that meets the recorded pavement's edge: from the drive's end to the street's near edge. */
@@ -75,7 +76,13 @@ function modelClaim(stableKey: string, h: typeof SOUTH_HOUSE) {
     at: h.at,
     front_bearing_deg: h.bearing,
     finishes: { wall: { color: "#aabbcc", title: "Wall", method: "observed_photo" } },
-    drive: { x: [-1, 1], z: [0, DRIVE_END_Z], drop_m: 0.5, apron_m: apronToRecordedEdge(h), finish: "wall" },
+    drive: {
+      x: [-1, 1],
+      z: [0, DRIVE_END_Z],
+      drop_m: 0.5,
+      apron_m: apronToRecordedEdge(h) + h.modelErrorM,
+      finish: "wall",
+    },
     glb,
   };
   return {
@@ -294,7 +301,7 @@ test("moves are saved as objects, counted, and told by taps, also over rows hold
   expect(inspectFeature(again.manifest, again.layer("streets"), placed!).notes).toContain(ROAD_ESTIMATED);
 }, 180_000);
 
-test("a finished house's driveway ends at the drawn pavement's edge, for a road moved toward it and away", async () => {
+test("a finished house's driveway ends at the drawn pavement's edge, for a road moved toward it and away, whatever length its model held", async () => {
   await setUp();
   const shown = await resolveAndPublish(join(dir!, "out"));
   const roads = shown.all("streets").flatMap((f) => linesOf(f.geometry as Parameters<typeof linesOf>[0]));
@@ -304,7 +311,8 @@ test("a finished house's driveway ends at the drawn pavement's edge, for a road 
   ] as const) {
     const { apron, edgeGap } = apronEnd(shown, house, roads);
     expect(Math.abs(edgeGap)).toBeLessThan(0.05);
-    // The pavement moved south by SHIFT_M: toward the south house (shorter apron), away from the north one.
+    // The pavement moved south by SHIFT_M: toward the south house (shorter apron), away from the north one,
+    // and the length its model held (0.3 m too long, 0.3 m too short) makes no difference.
     expect(apron - apronToRecordedEdge(house)).toBeCloseTo(grows ? SHIFT_M : -SHIFT_M, 1);
   }
 }, 180_000);

@@ -62,8 +62,8 @@ Where two ring corners are exactly as near the pole, the drop goes to the one wi
 
 Curbs, sidewalks and driveway aprons are drawn from the published line, so they move with it. The front
 walks and the walker's street graph are estimated from the drawn line. A finished house model's
-`drive.apron_m` is lengthened or shortened by how far the drawn road lies from the house compared with
-the recorded one.
+`drive.apron_m` is set so the paving runs along the drive to the drawn pavement's edge, whatever length the model
+held and whether or not the road moved. A driveway whose paving stops well short of a street keeps its length.
 
 ## The release's count
 
