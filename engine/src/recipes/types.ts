@@ -135,13 +135,21 @@ export function num(f: ChunkFeature, spec: RenderSpec, specKey: string, fallback
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-/** Outer rings of a polygon feature in local metres (east, north). */
-export function ringsOf(f: ChunkFeature, frame: Projector): [number, number][][] {
+/** Each polygon of a feature in local metres (east, north): its outer ring and its holes (islands in a pond). */
+export function polygonsOf(
+  f: ChunkFeature,
+  frame: Projector,
+): { ring: [number, number][]; holes: [number, number][][] }[] {
   const g = f.geometry;
   const polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
-  return polys.map((p) =>
-    p[0]!.map(([lon, lat]) => frame.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
-  );
+  const local = (r: readonly (readonly number[])[]) =>
+    r.map(([lon, lat]) => frame.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]);
+  return polys.map((p) => ({ ring: local(p[0]!), holes: p.slice(1).map(local) }));
+}
+
+/** Outer rings of a polygon feature in local metres (east, north). */
+export function ringsOf(f: ChunkFeature, frame: Projector): [number, number][][] {
+  return polygonsOf(f, frame).map((p) => p.ring);
 }
 
 export function linesOf(f: ChunkFeature, frame: Projector): [number, number][][] {

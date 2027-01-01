@@ -83,6 +83,7 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
+import { baseFeatureId, type StartPoint, startPointNear, startPointsFor } from "./start-points";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
@@ -134,8 +135,14 @@ export interface ViewerOptions {
   area?: string | null;
   /** Mode features found by the site's build-time glob, keyed by id. */
   features: Record<string, () => Promise<FeatureDefinition>>;
-  ui: FeatureContext["ui"];
+  ui: Omit<FeatureContext["ui"], "setAction">;
   stick?: HTMLElement | null;
+  /** Where held pads (oars) are drawn in place of the stick. */
+  pads?: HTMLElement | null;
+  /** The one action button: a mode's own ("Leave boat") or the start of another mode ("Row") near its start point; null clears it. */
+  onAction?: (action: { label: string; run(): void } | null) => void;
+  /** Told when the running mode changes; `base` is true for the walking mode, the only one the map switch suits. */
+  onMode?: (id: string, base: boolean) => void;
   /** `now` for the live sun, an ISO time for that moment; nothing for the default fixed summer afternoon. */
   time?: string | null;
   /** Fixed time (the default summer afternoon when absent) and camera, device pixel ratio 1, no animation: for proof and golden renders. */
@@ -812,7 +819,7 @@ export async function createViewer(opts: ViewerOptions) {
   const invalidate = () => {
     dirty = true;
   };
-  const input = createInput(opts.canvas, opts.stick ?? null, invalidate);
+  const input = createInput(opts.canvas, opts.stick ?? null, invalidate, opts.pads ?? null);
   let last = performance.now();
   let dt = 0;
 
@@ -858,6 +865,7 @@ export async function createViewer(opts: ViewerOptions) {
       move: (e, n, de, dn) =>
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
+      inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
       nearestRoadPoint(e, n) {
         if (!nav) return null;
         const at = nav.nearest(toEngine(e), toEngine(n));
@@ -910,20 +918,34 @@ export async function createViewer(opts: ViewerOptions) {
         return i && part ? { ...i, part } : i;
       },
     },
-    ui: opts.ui,
+    modes: { leave: (to) => leaveMode(to) },
+    ui: {
+      ...opts.ui,
+      setAction(action) {
+        if (!action) offered = null;
+        opts.onAction?.(action);
+      },
+    },
     invalidate,
   };
+  // The start point whose button is showing, so the button is told only when it changes.
+  let offered: StartPoint | null = null;
+  let leaveMode: (to: CameraSpec) => void = () => {};
 
-  // The first enabled mode feature the town lists.
+  // The base mode is walk when the town enables it (the published list is in alphabetical order, so its first entry
+  // is not the base), else the first enabled feature the town lists.
   const enabled = manifest.features.map((f) => f.id).filter((id) => opts.features[id]);
   if (!enabled.length) throw new Error("this town enables no feature this site knows");
-  const def = await opts.features[enabled[0]!]!();
-  const settings = def.settings
-    ? def.settings.parse(manifest.features.find((f) => f.id === def.id)?.settings ?? {})
-    : {};
-  const mode: FeatureInstance = def.setup(ctx, settings);
+  const settingsOf = (d: FeatureDefinition) =>
+    d.settings ? d.settings.parse(manifest.features.find((f) => f.id === d.id)?.settings ?? {}) : {};
+  const baseId = baseFeatureId(enabled)!;
+  const def = await opts.features[baseId]!();
+  const baseMode: FeatureInstance = def.setup(ctx, settingsOf(def));
+  let mode: FeatureInstance = baseMode;
+  let modeId = def.id;
   if (resume) sharedUniforms.seq.value = resume.seq;
-  mode.enter(startCamera);
+  baseMode.enter(startCamera);
+  opts.onMode?.(modeId, true);
   // A streamed town's land and squares arrive after the camera is placed: until the walker moves, the camera is
   // seated again on the ground as it comes in, at the same height above it (or the height a proof render asks for).
   let seat: { x: number; z: number; stand: number; above: number } | null = loaded.streamed
@@ -946,6 +968,71 @@ export async function createViewer(opts: ViewerOptions) {
     camera.position.y = stand + seat.above;
     invalidate();
   };
+
+  // Other enabled modes start where the town's data says (a dock): found from data alone, their code loads on the tap.
+  // A streamed area builds only the squares near the walker, so it has no whole pond to row on: no start is offered.
+  const startPoints = startPointsFor(
+    loaded.streamed,
+    enabled,
+    baseId,
+    manifest.settings,
+    (lon, lat) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
+  );
+  // While another mode runs, a reload would start walking at the boat: keep where the walker boarded instead.
+  let walkerSpec: ReturnType<typeof cameraSpecOf> | null = null;
+  let changing = false;
+  const startMode = async (at: StartPoint) => {
+    if (changing || switching || view !== "street" || modeId !== def.id) return;
+    changing = true;
+    try {
+      const other = await opts.features[at.featureId]!();
+      // The walker may have moved on or the viewer closed while the code loaded.
+      if (disposed || switching || view !== "street" || modeId !== def.id) return;
+      const next = other.setup(ctx, settingsOf(other));
+      walkerSpec = cameraSpecOf(camera);
+      baseMode.exit();
+      mode = next;
+      modeId = other.id;
+      offered = null;
+      opts.onAction?.(null);
+      opts.ui.showInspection(null);
+      opts.onMode?.(modeId, false);
+      input.taps(); // Taps made before the mode began are not for it.
+      next.enter({
+        position: { e: at.e, n: at.n, u: 0 },
+        yaw_deg: at.yaw_deg,
+        pitch_deg: 0,
+        roll_deg: 0,
+        vfov_deg: camera.fov,
+      });
+      invalidate();
+    } finally {
+      changing = false;
+    }
+  };
+  leaveMode = (to) => {
+    if (modeId === def.id) return;
+    mode.exit();
+    input.setPads(null);
+    opts.onAction?.(null);
+    mode = baseMode;
+    modeId = def.id;
+    input.taps(); // Taps made on the boat's picture must not act on the walker's.
+    baseMode.enter(to);
+    opts.onMode?.(modeId, true);
+    offerStart();
+    invalidate();
+  };
+  // Shows the start button while the walker stands at a start point.
+  function offerStart() {
+    const at =
+      modeId === def.id && view === "street" && startPoints.length
+        ? startPointNear(startPoints, camera.position.x, -camera.position.z)
+        : null;
+    if (at === offered || modeId !== def.id) return;
+    offered = at;
+    opts.onAction?.(at ? { label: at.label, run: () => void startMode(at).catch(console.error) } : null);
+  }
 
   const resize = () => {
     const w = opts.canvas.clientWidth || opts.canvas.width;
@@ -1176,7 +1263,8 @@ export async function createViewer(opts: ViewerOptions) {
   };
   const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
   const setView = async (to: "street" | "map") => {
-    if (to === view || switching) return view;
+    // The map suits walking only: a boat is left by its own button.
+    if (to === view || switching || changing || modeId !== def.id) return view;
     switching = true;
     pictureTriangles = null;
     try {
@@ -1223,6 +1311,7 @@ export async function createViewer(opts: ViewerOptions) {
         opts.ui.setHint(null);
       }
       view = to;
+      offerStart();
       shadowFollowDirty();
       invalidate();
     } finally {
@@ -1254,6 +1343,7 @@ export async function createViewer(opts: ViewerOptions) {
     const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
     movingNow = moving;
     streamStep?.();
+    offerStart();
     if (pickTiers()) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
@@ -1526,7 +1616,10 @@ export async function createViewer(opts: ViewerOptions) {
   const keepPlace = () => {
     if (disposed || !seqReady) return;
     try {
-      saveResume(sessionStorage, resumeId, { camera: cameraSpecOf(camera), seq: sharedUniforms.seq.value });
+      saveResume(sessionStorage, resumeId, {
+        camera: modeId !== def.id && walkerSpec ? walkerSpec : cameraSpecOf(camera),
+        seq: sharedUniforms.seq.value,
+      });
     } catch {
       // Storage the page may not use only costs the resume.
     }

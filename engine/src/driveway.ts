@@ -2,6 +2,7 @@
 // `driveway.garage_drop_m` and `driveway.home`. A flat one is paving; a cut one is a Ground cut
 // that slopes down to a garage under the house. The curb helpers split a road's curb where a
 // driveway crosses it. No three.js here: same input, same output.
+import earcut from "earcut";
 import type { Cut, Pt } from "./ground";
 import { polygonArea } from "./ground";
 
@@ -140,6 +141,36 @@ export function triangulate(ringIn: readonly Pt[]): [number, number, number][] {
     if (!clipped) break;
   }
   if (idx.length === 3) out.push([idx[0]!, idx[1]!, idx[2]!]);
+  return out;
+}
+
+/**
+ * Triangles of a polygon with holes (a pond with islands), as corner triples, each counter-clockwise. The outline
+ * and each hole are made simple rings without a closing vertex first.
+ */
+export function triangulateWithHoles(
+  outline: readonly Pt[],
+  holes: readonly (readonly Pt[])[],
+): [Pt, Pt, Pt][] {
+  const outer = ringCcw(outline);
+  if (outer.length < 3) return [];
+  const inner = holes.map((h) => ringCcw(h)).filter((h) => h.length >= 3);
+  const all: Pt[] = [...outer];
+  const starts: number[] = [];
+  for (const h of inner) {
+    starts.push(all.length);
+    all.push(...h);
+  }
+  const ix = earcut(
+    all.flatMap((p) => [p[0], p[1]]),
+    starts,
+  );
+  const out: [Pt, Pt, Pt][] = [];
+  for (let k = 0; k + 2 < ix.length; k += 3) {
+    const [a, b, c] = [all[ix[k]!]!, all[ix[k + 1]!]!, all[ix[k + 2]!]!];
+    const cr = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    out.push(cr < 0 ? [a, c, b] : [a, b, c]);
+  }
   return out;
 }
 

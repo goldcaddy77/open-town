@@ -24,7 +24,7 @@ function partsOfThePage(): string[] {
   for (const f of readdirSync(join(ROOT, "features"), { withFileTypes: true })) {
     if (!f.isDirectory()) continue;
     const src = read(`features/${f.name}/src/feature.ts`);
-    const id = /\bid: "([^"]+)"/.exec(src)?.[1];
+    const id = /\bid: "([^"]+)",\s*kind:/.exec(src)?.[1];
     if (id) out.push(`mode:${id}`);
   }
   return out;

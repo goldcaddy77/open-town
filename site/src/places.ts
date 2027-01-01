@@ -63,6 +63,15 @@ export const PLACES: Place[] = [
     covers: ["mode:walk"],
     reason: "Walking is how every page opens, so it needs no link; where the walker stands is in the camera.",
   },
+  {
+    name: "Rowing",
+    kind: "mode",
+    address: "none",
+    key: null,
+    covers: ["mode:row", "panel:pads"],
+    reason:
+      "A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls.",
+  },
   // Each way of getting around adds its own entry with its `?go=` link when it is built (bike, car, drone, row).
   // A year adds `?year=` when the year slider is built.
   ...[

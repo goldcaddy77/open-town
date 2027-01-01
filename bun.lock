@@ -50,6 +50,14 @@
         "@types/three": "0.188.0",
       },
     },
+    "features/row": {
+      "name": "@opentown/feature-row",
+      "dependencies": {
+        "@opentown/contracts": "workspace:*",
+        "@opentown/engine": "workspace:*",
+        "zod": "^4",
+      },
+    },
     "features/walk": {
       "name": "@opentown/feature-walk",
       "dependencies": {
@@ -162,6 +170,8 @@
     "@opentown/core": ["@opentown/core@workspace:core"],
 
     "@opentown/engine": ["@opentown/engine@workspace:engine"],
+
+    "@opentown/feature-row": ["@opentown/feature-row@workspace:features/row"],
 
     "@opentown/feature-walk": ["@opentown/feature-walk@workspace:features/walk"],
 

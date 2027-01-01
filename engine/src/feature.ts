@@ -4,6 +4,9 @@
 import type { CameraSpec, ReleaseManifest } from "@opentown/contracts";
 import type * as THREE from "three";
 import type { z } from "zod";
+import type { Pad } from "./input";
+
+export type { Pad };
 
 export interface InspectRow {
   key: string;
@@ -76,6 +79,14 @@ export interface FeatureContext {
     axes(): [number, number];
     /** Taps since the last frame, in canvas pixels. */
     taps(): { x: number; y: number }[];
+    /** True while the pad `id` (see `setPads`) is held by a thumb or one of its keys; a bare key name (`escape`) also works. */
+    held(name: string): boolean;
+    /** Puts held pads on screen in place of the walking stick (null brings the stick back). Each pad names its own keys. */
+    setPads(pads: Pad[] | null): void;
+  };
+  modes: {
+    /** Ends this mode and puts the base mode (walk) back, standing at `to`. */
+    leave(to: CameraSpec): void;
   };
   query: {
     /** Ground height at a point, metres. Through the Ground module (flat base lowered by cuts). */
@@ -85,6 +96,8 @@ export interface FeatureContext {
     /** The drawn height of the water at a point (its level plus the ripple now), metres; null where there is no water. */
     waterHeightAt(e: number, n: number): number | null;
     inside(e: number, n: number): boolean;
+    /** Whether a point is inside the town's published area (a town with no outline is all area). */
+    inArea(e: number, n: number): boolean;
     nearestRoadPoint(
       e: number,
       n: number,
@@ -100,12 +113,18 @@ export interface FeatureContext {
   ui: {
     showInspection(i: Inspection | null): void;
     setHint(text: string | null): void;
+    /** One button on screen beside the controls ("Leave boat"); null removes it. */
+    setAction(action: { label: string; run(): void } | null): void;
   };
   /** Requests a re-render (the loop renders on demand when nothing moves). */
   invalidate(): void;
 }
 
 export interface FeatureInstance {
+  /**
+   * Starts the mode at `start`. A mode other than the base one is entered where the town lists a start point
+   * for it (setting `<id>.start_points`, see start-points.ts), and stands on the ground there.
+   */
   enter(start: CameraSpec): void;
   /** Returns true while something is still moving, so the loop keeps rendering. */
   update(dt: number): boolean;

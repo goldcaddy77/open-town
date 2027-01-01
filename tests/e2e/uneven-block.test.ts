@@ -58,6 +58,7 @@ const geojson = (features: unknown[]) => JSON.stringify({ type: "FeatureCollecti
 function writeBlockPack(dir: string) {
   mkdirSync(join(dir, "data"), { recursive: true });
   const [[e0, e1], [n0, n1]] = [POND.e, POND.n];
+  const dock = lonLat(0, n0 - 6);
   const ring = [lonLat(e0, n0), lonLat(e1, n0), lonLat(e1, n1), lonLat(e0, n1), lonLat(e0, n0)];
   writeFileSync(
     join(dir, "data/ponds.geojson"),
@@ -176,6 +177,8 @@ function writeBlockPack(dir: string) {
       kind: "layer",
       title: "An uneven block (invented): a pond, a crowned lane and a bridge",
       applies_to: { towns: "*" },
+      // Where the boat starts: on the grass just south of the pond's near shore, facing north over the water.
+      settings: { "row.start_points": [{ lon: dock[0], lat: dock[1], yaw_deg: 0 }] },
       licenses: [
         {
           id: "testville-open",
@@ -372,6 +375,8 @@ beforeAll(async () => {
   // The pond from its south-west shore, clear of every road, the lane on its bank from the low land south of it
   // looking at where it meets the cross lane, and two drives close together where the lane's curb drops, from the grass on the far side of the lane (about 9 m back from
   // its south edge) looking north across it, so the road is a narrow band and grass fills the near half of the frame.
+  // The start point of the boat, on the grass 6 m south of the pond's near shore.
+  views.dock = cameraAt(0, POND.n[0] - 6, 0, 0);
   views.shore = cameraAt(-230, 126, 10, -6);
   views.bank = cameraAt(-40, -125, 73, -8);
   // The eye is lifted after load (see lifts): the bank there falls 1.4 m, so at walking height the south sidewalk and
@@ -401,11 +406,16 @@ afterAll(async () => {
   for (const d of [out, work]) if (d) rmSync(d, { recursive: true, force: true });
 }, 60_000);
 
-async function open(view: string, light: "light" | "dark"): Promise<{ page: Page; errors: string[] }> {
+/** Opens a view. `picture` is the page the picture tests shoot: it draws no buttons, so a test that taps turns it off. */
+async function open(
+  view: string,
+  light: "light" | "dark",
+  picture = true,
+): Promise<{ page: Page; errors: string[] }> {
   const page: Page = await browser.newPage({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const q = `render=1&time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(views[view]!)}`;
+  const q = `${picture ? "render=1&" : ""}time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(views[view]!)}`;
   await page.goto(`http://localhost:${server.port}/testville/block?${q}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 90_000,
@@ -458,6 +468,57 @@ for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving"
       expect(state.stats?.drawCalls).toBeLessThan(120);
     }, 120_000);
 }
+
+// The whole way: the town's data lists a start point, its button shows there, Row puts the oars on the screen, and
+// Leave boat puts the walker back on the shore with the Row button offered again.
+test("at the start point Row shows the oars, and Leave boat puts the walker back on the shore", async () => {
+  const { page, errors } = await open("dock", "light", false);
+  const action = page.locator("#action");
+  await action.waitFor({ state: "visible", timeout: 30_000 });
+  expect(await action.textContent()).toBe("Row");
+  await action.click();
+  await page.locator("#pads").waitFor({ state: "visible", timeout: 30_000 });
+  expect(await page.locator("#pads .pad").count()).toBe(2);
+  expect(await action.textContent()).toBe("Leave boat");
+  // On a phone held sideways the button must not cover the only words on how to row.
+  for (const size of [
+    { width: 800, height: 360 },
+    { width: 812, height: 375 },
+  ]) {
+    await page.setViewportSize(size);
+    const hint = await page.locator("#hint").boundingBox();
+    const button = await action.boundingBox();
+    expect(hint).not.toBeNull();
+    expect(button!.y).toBeGreaterThanOrEqual(hint!.y + hint!.height);
+    // Nor either pad: it sits in the gap between them.
+    for (const pad of await page.locator("#pads .pad").all()) {
+      const p = (await pad.boundingBox())!;
+      expect(button!.x + button!.width <= p.x || button!.x >= p.x + p.width).toBe(true);
+    }
+  }
+  // A held pad moves the boat: the two parts joined on the page.
+  const where = () => page.evaluate(() => window.__opentownWhere!());
+  const before = await where();
+  const padBox = (await page.locator("#pads .pad").first().boundingBox())!;
+  await page.mouse.move(padBox.x + padBox.width / 2, padBox.y + padBox.height / 2);
+  await page.mouse.down();
+  await page.waitForFunction(
+    (from) => {
+      const [x, y] = window.__opentownWhere!();
+      return Math.hypot(x - from[0]!, y - from[1]!) > 0.05;
+    },
+    before,
+    { timeout: 30_000 },
+  );
+  await page.mouse.up();
+  await action.click();
+  await page.locator("#pads").waitFor({ state: "hidden", timeout: 30_000 });
+  await page.waitForFunction(() => document.getElementById("action")?.textContent === "Row", null, {
+    timeout: 30_000,
+  });
+  await page.close();
+  expect(errors).toEqual([]);
+}, 120_000);
 
 pictureTest("uneven-block-light.png", () => render("light"));
 pictureTest("uneven-block-dark.png", () => render("dark"));

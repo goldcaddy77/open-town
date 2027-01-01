@@ -12,6 +12,13 @@ export { ERA_EXTRAS, ERA_LOOK, ERA_MAX, ERA_MIN, EraRamp, eraUniform } from "./r
 export { setEraLevel, sharedUniforms } from "./render/shared";
 export * from "./scene";
 export {
+  baseFeatureId,
+  START_RADIUS_M,
+  type StartPoint,
+  startPointNear,
+  startPointsOf,
+} from "./start-points";
+export {
   patternOf,
   shellColours,
   splitAtHeights,
