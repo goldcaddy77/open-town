@@ -617,9 +617,10 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
     }
   for (const [key, list] of exByKey) {
     list.sort((a, b) => a.d - b.d || cmpStr(a.ent.id, b.ent.id));
-    const best = list[0]!;
-    if (best.d > cm(rules.exclusion_m!) || blocked(st, best.ent, best.inc)) continue;
-    const tied = list.filter((x) => x.d - best.d <= cm(marginM) && !blocked(st, x.ent, x.inc));
+    const open = list.filter((x) => !blocked(st, x.ent, x.inc));
+    const best = open[0];
+    if (!best || best.d > cm(rules.exclusion_m!)) continue;
+    const tied = open.filter((x) => x.d - best.d <= cm(marginM));
     if (tied.length < 2) continue;
     unsure.add(key);
     listAmbiguous(

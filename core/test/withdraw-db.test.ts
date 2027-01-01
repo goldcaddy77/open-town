@@ -268,14 +268,14 @@ test("a second source for a kind the town already draws is refused unless the la
     name: "zz-ss-a",
     source: "ssa",
     entity_kind: "tree",
-    features: [{ id: "S1", x: 0, y: 360, v: "a" }],
+    features: [{ id: "S1", x: 0, y: -200, v: "a" }],
   };
   const second = (conflate?: Record<string, unknown>): PackDef => ({
     name: "zz-ss-b",
     source: "ssb",
     entity_kind: "tree",
     precedence: 40,
-    features: [{ id: "S9", x: 200, y: 360, v: "b" }],
+    features: [{ id: "S9", x: 200, y: -200, v: "b" }],
     conflate,
   });
   expect((await sync([first])).held).toEqual([]);
@@ -303,8 +303,8 @@ test("a load that would move an id between trees waits for a look; naming its li
     precedence: 80,
     conflate: { kind: "tree", id_stability: "stable", accuracy_m: 1, tree_authority: "census" },
     features: [
-      { id: "H1", x: 0, y: 400, v: "a" },
-      { id: "H2", x: 6 + x, y: 400, v: "b" },
+      { id: "H1", x: 0, y: -160, v: "a" },
+      { id: "H2", x: 6 + x, y: -160, v: "b" },
     ],
   });
   await sync([census(0)]);
@@ -312,8 +312,8 @@ test("a load that would move an id between trees waits for a look; naming its li
   const swapped: PackDef = {
     ...census(1),
     features: [
-      { id: "H1", x: 6, y: 400, v: "a" },
-      { id: "H2", x: 0, y: 400, v: "b" },
+      { id: "H1", x: 6, y: -160, v: "a" },
+      { id: "H2", x: 0, y: -160, v: "b" },
     ],
   };
   const held = await sync([swapped]);
@@ -337,7 +337,7 @@ test("detach takes one record off the thing it was wrongly matched to, with its 
     source: "dttrees",
     entity_kind: "dt_tree",
     conflate: { kind: "tree", id_stability: "stable", accuracy_m: 1, tree_authority: "census" },
-    features: [{ id: "D1", x: 0, y: 440, v: "one" }],
+    features: [{ id: "D1", x: 0, y: -120, v: "one" }],
   });
   await sync([pack("1.0.0")]);
   const [alias] =
@@ -370,8 +370,8 @@ test("check-pack shows the middle difference and keeps nothing; a source past th
     attribute,
     registers: false,
     features: [
-      { id: "1", x: 0, y: 480, v },
-      { id: "2", x: 30, y: 480, v },
+      { id: "1", x: 0, y: -80, v },
+      { id: "2", x: 30, y: -80, v },
     ],
     ...extra,
   });
@@ -405,10 +405,16 @@ test("remove-pack is not stopped by the facts the resolver wrote on the things t
     source: "rspoles",
     entity_kind: "pole",
     render: { recipe: "pole" },
-    features: [{ id: "L1", x: 0, y: 520, v: "a" }],
+    features: [{ id: "L1", x: 0, y: 45, v: "a" }],
   };
   await sync([poles]);
   await resolveTown(db.sql, TOWN);
+  // The resolver really wrote a fact on the pole, or the test would prove nothing.
+  const [est] = await db.sql`SELECT count(*)::int AS n FROM claims c
+    JOIN pack_versions v ON v.id = c.pack_version_id JOIN packs p ON p.id = v.pack_id
+    JOIN entities e ON e.id = c.entity_id
+    WHERE p.name = 'core-estimates' AND e.stable_key LIKE '%L1' AND c.key = 'pole.heading_deg'`;
+  expect(est!.n).toBeGreaterThan(0);
   const removed = await removePack(db.sql, "zz-rs-poles", "loaded by mistake");
   expect(removed.closed.claims).toBeGreaterThan(0);
 });

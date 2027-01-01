@@ -1808,9 +1808,12 @@ async function withdrawalsFingerprint(sql: Sql, townId: string): Promise<string>
     SELECT (SELECT md5(string_agg(x.claim_id::text || ':' || x.retracted_seq::text, ',' ORDER BY x.claim_id))
         FROM claim_retractions x JOIN claims c ON c.id = x.claim_id
         JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+        LEFT JOIN pack_versions cv ON cv.id = c.pack_version_id
         LEFT JOIN pack_versions xv ON xv.id = x.pack_version_id
         LEFT JOIN packs xp ON xp.id = xv.pack_id
-        WHERE xp.name IS NULL OR xp.name NOT IN (${SEEDER_DERIVED}, ${SEEDER_ESTIMATES})) AS h,
+        WHERE (xp.name IS NULL OR xp.name NOT IN (${SEEDER_DERIVED}, ${SEEDER_ESTIMATES}))
+          AND (cv.id IS NULL OR cv.status <> 'revoked')
+          AND (xv.id IS NULL OR xv.status <> 'revoked')) AS h,
       (SELECT md5(string_agg(d.value_hmac || d.scope_rule || d.erased_at::text, ',' ORDER BY d.value_hmac, d.scope_rule))
         FROM claim_redactions d WHERE d.town_id = ${townId}) AS g`;
   return r?.h || r?.g ? `${r.h ?? ""}|${r.g ?? ""}` : "";

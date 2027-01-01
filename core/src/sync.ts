@@ -61,7 +61,9 @@ export async function syncPacks(
   const standing = new Map(
     (
       await sql<{ town_id: string; pack_id: string; active_version_id: string }[]>`
-        SELECT town_id, pack_id, active_version_id FROM town_packs`
+        SELECT tp.town_id, tp.pack_id, tp.active_version_id FROM town_packs tp
+        JOIN pack_versions v ON v.id = tp.active_version_id
+        WHERE tp.enabled AND v.status <> 'revoked'`
     ).map((r) => [`${r.town_id}\u0000${r.pack_id}`, r.active_version_id]),
   );
   for (const p of packs) {

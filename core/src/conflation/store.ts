@@ -492,7 +492,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
   ).length;
   // Only what the source stands on now counts: a record taken off by hand, or a pack taken out, leaves nothing to double.
   const standing =
-    aliasRows.some((a) => !a.detached) || rows.some((r) => r.drawn && r.drawn_ns === job.namespace);
+    aliasRows.some((a) => !a.detached) || rows.some((r) => r.drawn && (r.drawn_ns ?? r.ns) === job.namespace);
   if (mintedHere > matchedHere && standing)
     throw new HeldSync(job.prefix.replace(/\/$/, ""), mintedHere, matchedHere);
 
