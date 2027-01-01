@@ -2081,8 +2081,10 @@ export async function createViewer(opts: ViewerOptions) {
     ctx,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,
+    /** Draws once and publishes the counts, so a test that moved the camera reads the new view's numbers. */
     render() {
       drawFrame();
+      publish();
     },
     /** For browser tests: puts the camera back, redraws the shadow box under it and the picture once, and publishes the counts. */
     settle(position: THREE.Vector3, quaternion: THREE.Quaternion) {
