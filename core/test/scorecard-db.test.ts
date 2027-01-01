@@ -39,6 +39,14 @@ afterAll(async () => {
 });
 
 const keysOf = async (name: string) => (await scorecardKeys(db.sql, townId, name, 1000))!.keys;
+/** Links are append-only: the guard steps aside for one statement in its own transaction, then is back. */
+const setLinkConfidence = (where: string, id: string | null, confidence: string) =>
+  db.sql.begin(async (tx) => {
+    await tx.unsafe("ALTER TABLE entity_links DISABLE TRIGGER entity_links_append_only");
+    if (id) await tx`UPDATE entity_links SET confidence = ${confidence} WHERE id = ${id}`;
+    else await tx`UPDATE entity_links SET confidence = ${confidence} WHERE confidence = ${where}`;
+    await tx.unsafe("ALTER TABLE entity_links ENABLE TRIGGER entity_links_append_only");
+  });
 const plant = (kind: string, stableKey: string) => db.sql`
   INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
   VALUES (${townId}, ${kind}, ${stableKey}, ${versionId})`;
@@ -54,7 +62,7 @@ test("a building with no parcel, an address in no building, a home with no build
     WHERE l.rel = 'on_parcel' AND l.confidence <> 'disputed' AND l.asserted_seq IS NOT NULL AND ${linkOpen(db.sql, "l")}
     ORDER BY l.id LIMIT 1`;
   expect(link).toBeDefined();
-  await db.sql`UPDATE entity_links SET confidence = 'disputed' WHERE id = ${link!.id}`;
+  await setLinkConfidence("", link!.id, "disputed");
   const [value] = await db.sql<{ entity_id: string; key: string; stable_key: string }[]>`
     SELECT r.entity_id, r.key, e.stable_key FROM resolved r JOIN entities e ON e.id = r.entity_id
     AND e.town_id = ${townId} AND e.valid_to_window IS NULL AND e.suppressed_by IS NULL
@@ -152,7 +160,7 @@ test("a town with none of those misses scores zero on every count", async () => 
   const misses = async () =>
     Object.entries((await scorecard(db.sql, townId)).counts).filter(([, l]) => l.count > 0);
   for (let pass = 0; pass < 10 && (await misses()).length; pass++) {
-    await db.sql`UPDATE entity_links SET confidence = 'high' WHERE confidence = 'disputed'`;
+    await setLinkConfidence("disputed", null, "high");
     for (const [name] of await misses())
       for (const key of (await scorecardKeys(db.sql, townId, name, 100000))!.keys)
         await db.sql`UPDATE entities SET valid_to_window = daterange('2020-01-01', '2020-01-01', '[]')
