@@ -275,8 +275,6 @@ test("a sky picture that fails to load keeps the painted sky and adds no sky cre
   }
 }, 60_000);
 
-let first: PNG;
-
 test("an empty database becomes a served site with a valid release", () => {
   const live = read("data/testville/live.json");
   const m = ReleaseManifest.parse(read(`data/${live.manifest.url}`));
@@ -295,10 +293,7 @@ test("the built bundle names no town either", () => {
     for (const text of js) expect(text.includes(name)).toBe(false);
 });
 
-pictureTest("testville-cam1.png", async () => {
-  first = await render();
-  return first;
-});
+pictureTest("testville-cam1.png", () => render());
 
 // Summer lawn and haze at phone size: standing looking at a lawn 3 m ahead, and 45 m up looking down at a slant.
 // The street at eye height is testville-cam1.png above. Up there the camera is lifted after the page is ready.
@@ -693,6 +688,8 @@ test("a single house reads as before: its own address and no homes list", async 
 }, 60_000);
 
 test("a new layer is a pack folder: no code changes, new entities, new pixels, inspectable", async () => {
+  // Its own picture, taken before the new pack is installed; no picture test has to run first.
+  const first = await render();
   const sql = connect(db.url);
   try {
     const r = await syncPacks(sql, [...PACKS, EXTRA]);
