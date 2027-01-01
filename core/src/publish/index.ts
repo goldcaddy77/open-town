@@ -2098,7 +2098,7 @@ async function compileTown(a: {
     const split = spotShards(spots);
     const shards: Record<string, BlobRef> = {};
     for (const [key, file] of [...split.shards].sort(([x], [y]) => x.localeCompare(y)))
-      shards[key] = await a.put(file, "overview", Object.keys(file));
+      shards[key] = await a.put(file, "inspect", Object.keys(file));
     manifest.spots = { chars: split.chars, shards };
   }
   const rough = roughFileSize(blobs);

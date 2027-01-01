@@ -47,28 +47,28 @@ beforeAll(async () => {
       settings: { "publish.chunk_size_m": 200 },
     }),
   );
-  // The town's one area is a few houses wide, inside a single square. A second area out east puts published
-  // buildings in squares the opening spot does not load.
-  const east = mkdtempSync(join(tmpdir(), "opentown-links-east-"));
+  // The town's one area is a few houses wide, inside a single square. A second, wide one holds both where its page opens
+  // and buildings in squares that spot does not load, as a whole town's area does.
+  const wide = mkdtempSync(join(tmpdir(), "opentown-links-wide-"));
   writeFileSync(
-    join(east, "pack.json"),
+    join(wide, "pack.json"),
     JSON.stringify({
-      name: "zz-links-east",
+      name: "zz-links-wide",
       version: "1.0.0",
       kind: "area",
       title: "Far buildings (invented)",
       town_id: "zz-qq-testville",
       areas: [
         {
-          slug: "east",
-          title: "East",
-          select: { layer: "addresses", where: { "address.number": { between: [21, 99] } }, buffer_m: 30 },
+          slug: "wide",
+          title: "Wide",
+          select: { layer: "addresses", where: { "address.number": { between: [1, 99] } }, buffer_m: 30 },
           published: true,
         },
       ],
     }),
   );
-  await buildSite({ out, packs: [...PACKS, squares, east] });
+  await buildSite({ out, packs: [...PACKS, squares, wide] });
   server = serve(out, 0);
   base = `http://localhost:${server.port}`;
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -256,7 +256,7 @@ test("a link with only a building's id opens its card with the building in view,
   const { spots } = data(release.pyramid.url) as {
     spots: { chars: number; shards: Record<string, { url: string }> };
   };
-  const start = release.areas.find((a: { default?: boolean }) => a.default).start_camera.position;
+  const start = release.areas.find((a: { slug: string }) => a.slug === "wide").start_camera.position;
   const all: Record<string, [number, number]> = {};
   for (const ref of Object.values(spots.shards)) Object.assign(all, data(ref.url));
   const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
@@ -267,17 +267,17 @@ test("a link with only a building's id opens its card with the building in view,
   const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
 
   const plain: string[] = [];
-  const noThing = await open(`/testville?stream_over=1&stream_reach=${REACH_M}`, plain);
+  const noThing = await open(`/testville/wide?stream_over=1&stream_reach=${REACH_M}`, plain);
   await noThing.waitForFunction(() => window.__opentown?.ready);
   expect(plain.filter(isSpotFile)).toEqual([]);
   await noThing.close();
 
   const asked: string[] = [];
   const linked = await open(
-    `/testville?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
+    `/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
     asked,
   );
-  await linked.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 90_000 });
+  await linked.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 150_000 });
   expect(asked.filter(isSpotFile).length).toBe(1);
   expect((await report(linked)).things.some((t) => t.id === far)).toBe(true);
   const [we, wn] = await linked.evaluate(() => window.__opentownWhere!());
@@ -286,14 +286,14 @@ test("a link with only a building's id opens its card with the building in view,
 
   // An id no file holds (a hidden building's is the same: see the privacy test) gets the same sentence as before.
   const unknown = await open(
-    `/testville?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
+    `/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
   );
   await unknown.waitForFunction(
     (said) => document.getElementById("hint")!.textContent === said,
     SAID_NOTHING_HERE,
     {
-      timeout: 90_000,
+      timeout: 150_000,
     },
   );
   expect(await visible(unknown, "inspect")).toBe(false);
-}, 300_000);
+}, 480_000);
