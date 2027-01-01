@@ -790,14 +790,14 @@ export async function publishTown(
             };
           }
         }
-        // A roof below its eave is never published: the top falls back to the estimate.
+        // A roof below its eave is never published: the top is raised to the eave, as an estimate.
         const eaveM = props["height.eave_elevation_m"];
         const topM = props["height.top_elevation_m"];
         if (
           !roofAboveEave(typeof eaveM === "number" ? eaveM : null, typeof topM === "number" ? topM : null)
         ) {
-          delete props["height.top_elevation_m"];
-          delete props._p["height.top_elevation_m"];
+          props["height.top_elevation_m"] = eaveM;
+          props._p["height.top_elevation_m"] = ["estimated", "low", null];
           delete doubts["height.top_elevation_m"];
         }
         if (props.homes !== undefined) props.homes = compactHomes(props.homes);

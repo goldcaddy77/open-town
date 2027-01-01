@@ -93,3 +93,18 @@ test("an outline a finished house keeps is never listed as a switch", () => {
   expect(outlineSwitches(rows, (id) => id, new Set(["h1"]))).toEqual([]);
   expect(outlineSwitches(rows, (id) => id, new Set(["h2"]))).toHaveLength(1);
 });
+
+test("a reviewed house's outline that the build-year rule replaces is listed; an unreviewed one is not", () => {
+  const o = (id: string, method: "measured" | "recorded", as_of: string, source_key: string) => ({
+    ...row(id, "h1", { method, as_of, source_key }),
+    role: "footprint",
+    precision: "day" as const,
+  });
+  const rows = [o("A", "measured", "2000-01-01", "old"), o("N", "recorded", "2015-01-01", "new")];
+  const era = (reviewed: boolean) => ({ builtYear: () => 2005, reviewed: () => reviewed });
+  expect(outlineSwitches(rows, (id) => id, undefined, era(true))).toEqual([
+    { key: "outline.footprint", from: "old", to: "new", count: 1, examples: ["h1"] },
+  ]);
+  expect(outlineSwitches(rows, (id) => id, undefined, era(false))).toEqual([]);
+  expect(outlineSwitches(rows, (id) => id, new Set(["h1"]), era(true))).toEqual([]);
+});

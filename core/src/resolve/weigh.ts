@@ -112,8 +112,16 @@ export function weighAll(
       if (w) won.set(dep, w);
       else won.delete(dep);
     }
-    // A roof below its eave is never published: the top is dropped and the roof is estimated.
-    if (!roofAboveEave(num(won.get(EAVE)), num(won.get(TOP)))) won.delete(TOP);
+    // A roof below its eave is never published: the top is replaced by an estimate no lower than the eave.
+    const eave = num(won.get(EAVE));
+    const top = won.get(TOP);
+    if (top && !roofAboveEave(eave, num(top))) {
+      const fit = (keys.get(TOP) ?? []).filter(
+        (c) =>
+          c.method === "estimated" && !c.asserted_absent && typeof c.value === "number" && c.value >= eave!,
+      );
+      won.set(TOP, (fit.length ? pick(fit) : null) ?? atEave(top, eave!));
+    }
     out.set(entity, won);
   }
   return out;
@@ -151,16 +159,31 @@ function withoutSupersededSources(claims: PartClaim[], built: number | null): Pa
     bySource.set(s, [...(bySource.get(s) ?? []), c]);
   }
   const drop = new Set<string>();
+  const later = (list: PartClaim[]) => new Set(list.filter((c) => c.as_of && !oldOf(c)).map((c) => c.part));
   for (const [s, list] of bySource) {
-    const old = list.filter(oldOf);
-    if (!old.length) continue;
-    const need = new Set(old.map((c) => c.part));
-    const covered = [...bySource].some(([o, ol]) => {
-      if (o === s) return false;
-      const parts = new Set(ol.filter((c) => c.as_of && !oldOf(c)).map((c) => c.part));
+    if (!list.some(oldOf)) continue;
+    const need = new Set(list.map((c) => c.part));
+    const covers = (ol: PartClaim[]) => {
+      const parts = later(ol);
       return [...need].every((p) => parts.has(p));
-    });
-    if (covered) for (const c of old) drop.add(c.id);
+    };
+    const others = [...bySource].filter(([o]) => o !== s);
+    if (others.some(([, ol]) => covers(ol))) for (const c of list) drop.add(c.id);
+    // The old set stays together: a later source that covers only some of its parts cannot take over.
+    else
+      for (const [, ol] of others)
+        if (ol.some((c) => c.as_of && !oldOf(c))) for (const c of ol) drop.add(c.id);
   }
   return claims.filter((c) => !drop.has(c.id));
 }
+
+/** A top raised to the eave: an estimate standing on the eave, for a top that fell below it. */
+export const atEave = (top: Winner | EntriesWinner, eaveM: number): Winner => ({
+  ...(top as Winner),
+  value: eaveM,
+  method: "estimated",
+  confidence: "low",
+  pinned: false,
+  disputed: false,
+  flags: undefined,
+});

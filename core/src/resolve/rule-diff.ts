@@ -3,8 +3,9 @@
 import { METHODS, type Method } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { geometryCounts } from "../db/intervals";
-import { storedTrueDate } from "../true-date";
+import { storedPrecisionText, storedTrueDate } from "../true-date";
 import { reviewCorrections } from "./corrections";
+import { type EraCandidate, weighByEra } from "./currency";
 import {
   type ClaimRow,
   loadClaims,
@@ -15,7 +16,7 @@ import {
   townSettings,
   withoutRetired,
 } from "./index";
-import { type Candidate, pick } from "./pick";
+import type { Candidate } from "./pick";
 import { type WeighRow, type WeighRules, weighAll } from "./weigh";
 
 /** The name a town gives this list when it says it has looked at it: `--reviewed` or a pack's `rule_diff.reviewed`. */
@@ -107,24 +108,38 @@ const sorted = (out: Map<string, Switch>): Switch[] =>
     (a, b) => a.key.localeCompare(b.key) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to),
   );
 
-/** The outlines that switch: the order before against the one order, on every (thing, role). */
+/** What the build-year rule needs to weigh a thing's outlines, as `currencyCheck` does. */
+export interface OutlineEra {
+  /** The year the present house was built, or null (also for an outbuilding, which the rule never moves). */
+  builtYear: (entityId: string) => number | null;
+  reviewed: (entityId: string) => boolean;
+}
+
+type OutlineRow = EraCandidate & { entity_id: string; role: string };
+
+/**
+ * The outlines that switch: the order before against the one order, on every (thing, role). The new side is
+ * weighed by the build-year rule as `currencyCheck` does, so an outline it would replace is listed too.
+ */
 export function outlineSwitches(
-  rows: (Candidate & { entity_id: string; role: string })[],
+  rows: OutlineRow[],
   nameOf: (entityId: string) => string,
   /** Things whose outline resolve keeps as it is (a finished house): never a switch. */
   kept?: ReadonlySet<string>,
+  era?: OutlineEra,
 ): Switch[] {
-  const groups = new Map<string, (Candidate & { entity_id: string; role: string })[]>();
+  const groups = new Map<string, OutlineRow[]>();
   for (const r of rows) {
     const g = `${r.entity_id}\u0000${r.role}`;
     groups.set(g, [...(groups.get(g) ?? []), r]);
   }
   const out = new Map<string, Switch>();
   for (const list of groups.values()) {
-    if (kept?.has(list[0]!.entity_id)) continue;
+    const entity = list[0]!.entity_id;
+    if (kept?.has(entity)) continue;
     const old = [...list].sort(compareLegacy)[0]!;
-    const now = pick(list)!;
-    if (old.id !== now.id) note(out, `outline.${old.role}`, label(old), label(now), nameOf(old.entity_id));
+    const now = weighByEra(list, era?.builtYear(entity) ?? null, era?.reviewed(entity) ?? false).winner!;
+    if (old.id !== now.id) note(out, `outline.${old.role}`, label(old), label(now), nameOf(entity));
   }
   return sorted(out);
 }
@@ -143,9 +158,24 @@ export async function ruleDiffReport(sql: Sql, townId: string): Promise<Switch[]
     (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE merge = 'by_entry'`).map((r) => r.key),
   );
   const rules = { reviewed: reviewedHouses(settings, names) };
-  const outlines = await sql<(Candidate & { entity_id: string; role: string })[]>`
+  const weighed = weighAll(kept as WeighRow[], pins, byEntry, rules);
+  const era: OutlineEra = {
+    builtYear: (id) => {
+      const w = weighed.get(id);
+      const v = w?.get("built.year");
+      return w?.get("structure.kind")?.value === "outbuilding" ||
+        !v ||
+        v.asserted_absent ||
+        !Number.isInteger(v.value)
+        ? null
+        : (v.value as number);
+    },
+    reviewed: rules.reviewed,
+  };
+  const outlines = await sql<OutlineRow[]>`
     SELECT g.id, g.entity_id, g.role, g.id::text AS value, g.method, g.confidence, tp.precedence,
-      to_char(${storedTrueDate(sql, "g", "v")}, 'YYYY-MM-DD') AS as_of, s.key AS source_key, false AS asserted_absent
+      to_char(${storedTrueDate(sql, "g", "v")}, 'YYYY-MM-DD') AS as_of,
+      ${sql.unsafe(storedPrecisionText("g", "v"))} AS precision, s.key AS source_key, false AS asserted_absent
     FROM geometry_claims g
     JOIN entities e ON e.id = g.entity_id AND e.town_id = ${townId} AND e.valid_to_window IS NULL
     JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
@@ -161,7 +191,7 @@ export async function ruleDiffReport(sql: Sql, townId: string): Promise<Switch[]
   );
   return [
     ...ruleDiff(kept, pins, nameOf, byEntry, rules),
-    ...outlineSwitches(outlines, nameOf, finished),
+    ...outlineSwitches(outlines, nameOf, finished, era),
   ].sort((a, b) => a.key.localeCompare(b.key) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
 }
 

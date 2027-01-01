@@ -104,7 +104,7 @@ test("heights and address parts come from one source together; a hand-set part o
   expect([a.get("address.number")!.value, a.get("address.street")!.value]).toEqual([14, "Elm"]);
 });
 
-test("a colour word and a ridge direction follow their value's source; a roof below its eave is dropped", () => {
+test("a colour word and a ridge direction follow their value's source; a roof below its eave is raised to it", () => {
   const w = win([
     row("wall.color", "#ffffff", { source_key: "A", as_of: "2025-01-01" }),
     row("wall.color", "#00ff00", { source_key: "B", as_of: "2020-01-01" }),
@@ -117,7 +117,7 @@ test("a colour word and a ridge direction follow their value's source; a roof be
   expect(w.get("wall.color")!.value).toBe("#ffffff");
   expect(w.has("wall.color_word")).toBe(false);
   expect(w.has("roof.ridge_bearing_deg")).toBe(false);
-  expect(w.has("height.top_elevation_m")).toBe(false);
+  expect(w.get("height.top_elevation_m")).toMatchObject({ value: 8, method: "estimated" });
   expect(w.get("height.eave_elevation_m")!.value).toBe(8);
   // the winner's own source still gives its word
   const own = win([
@@ -239,4 +239,49 @@ test("a ridge direction follows the roof form: a weaker source's ridge is not sh
     row("roof.ridge_bearing_deg", 90, { source_key: "B", as_of: "2020-01-01" }),
   ]);
   expect(w.has("roof.ridge_bearing_deg")).toBe(false);
+});
+
+test("a top below the eave comes out as an estimate at or above the eave, never missing", () => {
+  const top = (w: ReturnType<typeof win>) => w.get(H.top)!;
+  // measured eave, a measured top below it
+  const a = win([
+    row(H.base, 10, { method: "measured", source_key: "A" }),
+    row(H.eave, 18, { method: "measured", source_key: "A" }),
+    row(H.top, 17.5, { method: "measured", source_key: "A" }),
+  ]);
+  expect(top(a)).toMatchObject({ value: 18, method: "estimated" });
+  // the estimator's own top below a measured eave
+  const b = win([
+    row(H.base, 10, { method: "measured", source_key: "A" }),
+    row(H.eave, 18, { method: "measured", source_key: "A" }),
+    row(H.top, 17, { method: "estimated", source_key: "est" }),
+  ]);
+  expect(top(b)).toMatchObject({ value: 18, method: "estimated" });
+  // an eave set by hand above a measured top; an estimate that clears the eave is used as it stands
+  const c = win([
+    row(H.eave, 18.5, { spoken: true }),
+    row(H.top, 18, { method: "measured", source_key: "A" }),
+    row(H.top, 19, { method: "estimated", source_key: "est" }),
+  ]);
+  expect(top(c)).toMatchObject({ value: 19, method: "estimated" });
+  // a top already above the eave is left alone
+  const d = win([row(H.eave, 8), row(H.top, 9)]);
+  expect(top(d)).toMatchObject({ value: 9, method: "recorded" });
+});
+
+test("on a reviewed house an old source's set stays together against a later source with fewer or other parts", () => {
+  const A = (key: string, value: unknown, as_of = "2000-01-01") =>
+    row(key, value, { method: "measured", as_of, source_key: "A" });
+  const N = (key: string, value: unknown) =>
+    row(key, value, { method: "measured", as_of: "2015-01-01", source_key: "N" });
+  const heights = (rows: WeighRow[]) => {
+    const w = win([row("built.year", 2005), ...rows], { reviewed: () => true });
+    return [w.get(H.base)?.value, w.get(H.eave)?.value, w.get(H.top)?.value];
+  };
+  // the same number of parts, but not the same parts
+  expect(heights([A(H.base, 20), A(H.eave, 26), N(H.base, 15), N(H.top, 25)])).toEqual([20, 26, undefined]);
+  // one source with mixed dates moves whole or not at all
+  expect(
+    heights([A(H.base, 20, "2012-01-01"), A(H.eave, 26), A(H.top, 29), N(H.eave, 21), N(H.top, 24)]),
+  ).toEqual([20, 26, 29]);
 });
