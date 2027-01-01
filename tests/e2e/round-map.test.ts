@@ -52,7 +52,11 @@ async function open(size: { width: number; height: number }, dark = false): Prom
     deviceScaleFactor: 1,
     colorScheme: dark ? "dark" : "light",
   });
-  await page.goto(`http://localhost:${server.port}/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  // Not the load event: a software renderer can keep it waiting past the default limit. The waits below are for ready.
+  await page.goto(`http://localhost:${server.port}/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`, {
+    waitUntil: "commit",
+    timeout: 60_000,
+  });
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 60_000,
   });
