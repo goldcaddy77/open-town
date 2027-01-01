@@ -4,7 +4,6 @@
 import {
   type CameraSpec,
   CHUNK_M,
-  type ChunkFeature,
   projector,
   readSkySetting,
   type ViewPick,
@@ -62,7 +61,7 @@ import {
   pickArea,
 } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
-import { addShapes, emptyShapes, mergeShapes } from "./map-shapes";
+import { addShapes, emptyShapes } from "./map-shapes";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
@@ -102,6 +101,7 @@ import {
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
+import { TownOutlines } from "./streaming/outlines";
 import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
 import {
   createStreamCache,
@@ -154,6 +154,8 @@ export interface ViewerOptions {
   stick?: HTMLElement | null;
   /** The round map's canvas, a corner of the page over the scene; without it the map panel does not run. A drag that starts on it looks around. */
   round?: HTMLCanvasElement | null;
+  /** Told once the round map is drawing, so the page shows it and lets go of the switch it replaces; never when it could not start. */
+  onRoundReady?: () => void;
   /** Told when the round map (not the page's own switch) changed the view. */
   onView?: (view: "street" | "map") => void;
   /** Where held pads (oars) are drawn in place of the stick. */
@@ -785,11 +787,8 @@ export async function createViewer(opts: ViewerOptions) {
   const streetOwner = new Map<THREE.Object3D, Street["pickables"][number]>();
   const streetGround = new Set<THREE.Object3D>();
   let streetTrees: TreeLevels[] = [];
-  // Changes whenever the squares drawn as a full street change, so the round map knows to read its outlines again.
-  let mapRevision = 0;
   const useStreets = (list: Street[]) => {
     streets = list;
-    mapRevision++;
     streetTrees = [];
     for (const s of list)
       s.group.traverse((o) => {
@@ -958,52 +957,39 @@ export async function createViewer(opts: ViewerOptions) {
       surface: opts.round ?? null,
       dark,
       shapes: () => mapShapes(),
-      revision: () => mapRevision,
+      revision: () => outlines?.revision ?? 0,
+      need: (part) => outlines?.need(part),
       extent: () => ({ minE, maxE, minN, maxN }),
       view: () => view,
       focus: () => mapFocus(),
       tapped: () => input.roundTaps(),
       openOverhead() {
-        setView("map").then((now) => opts.onView?.(now), console.error);
+        // Afresh, above where the walker stands now, not where an earlier visit left the view. A second tap while
+        // the first is still opening changes nothing, so the page is told once.
+        const before = view;
+        setView("map", { fresh: true }).then((now) => {
+          if (now !== before) opts.onView?.(now);
+        }, console.error);
       },
     },
     invalidate,
   };
-  // The round map's outlines: read from the layers once for a whole area, and for each square of a streamed town once.
+  // The round map's outlines: read from the layers once for a whole area; a streamed town's come from its own reader,
+  // which takes the squares the map needs a few at a time and keeps what it has read.
   const toLocalPt = (lon: number, lat: number): [number, number] => {
     const l = frame.toLocal(lon, lat, 0);
     return [l[0], l[1]];
   };
-  const squareShapes = new WeakMap<Street, MapShapes>();
-  let shapesMade: { revision: number; shapes: MapShapes } | null = null;
+  let outlines: TownOutlines | null = null;
+  let wholeShapes: MapShapes | null = null;
   const mapShapes = (): MapShapes => {
-    if (shapesMade?.revision === mapRevision) return shapesMade.shapes;
-    let shapes: MapShapes;
-    if (loaded.streamed) {
-      shapes = mergeShapes(
-        streets.map((s) => {
-          let m = squareShapes.get(s);
-          if (!m) {
-            m = emptyShapes();
-            const byLayer = new Map<(typeof manifest.layers)[number], ChunkFeature[]>();
-            for (const { layer, feature } of s.byId.values()) {
-              const list = byLayer.get(layer);
-              if (list) list.push(feature);
-              else byLayer.set(layer, [feature]);
-            }
-            for (const [layer, list] of byLayer) addShapes(m, layer, list, toLocalPt);
-            squareShapes.set(s, m);
-          }
-          return m;
-        }),
-      );
-    } else {
-      shapes = emptyShapes();
+    if (loaded.streamed) return outlines?.shapes() ?? emptyShapes();
+    if (!wholeShapes) {
+      wholeShapes = emptyShapes();
       for (const layer of manifest.layers)
-        addShapes(shapes, layer, loaded.layers.get(layer.key) ?? [], toLocalPt);
+        addShapes(wholeShapes, layer, loaded.layers.get(layer.key) ?? [], toLocalPt);
     }
-    shapesMade = { revision: mapRevision, shapes };
-    return shapes;
+    return wholeShapes;
   };
   // Where the walker stands and faces; overhead, the ground in the middle of the screen and the way the view faces.
   const aim = new THREE.Vector3();
@@ -1290,6 +1276,8 @@ export async function createViewer(opts: ViewerOptions) {
   let drawsAtLastDetail = 0;
   /** Every call to the renderer, including the second pass a still frame takes when measuring: a walking frame makes one. */
   let drawPasses = 0;
+  // What the panels (the round map) cost on this thread, for a browser test that holds them to a millisecond a frame.
+  const panelTime = { ms: 0, frames: 0 };
   /** How long each slice of far detail took on this thread, for the printed table: how many, the longest and how many passed their budget. */
   const sliceLog = { count: 0, maxMs: 0, overBudget: 0 };
   const drawFrame = (afterFirstRender?: () => void) => {
@@ -1359,7 +1347,7 @@ export async function createViewer(opts: ViewerOptions) {
     return hit ? hit.point.y : groundAt(e, n) + 12;
   };
   const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
-  const setView = async (to: "street" | "map") => {
+  const setView = async (to: "street" | "map", how: { fresh?: boolean } = {}) => {
     // The map suits walking only: a boat is left by its own button.
     if (to === view || switching || changing || modeId !== def.id) return view;
     switching = true;
@@ -1388,7 +1376,7 @@ export async function createViewer(opts: ViewerOptions) {
         input.enable(false);
         opts.ui.showInspection(null);
         opts.ui.setHint("Drag to move. Pinch to zoom. Two fingers turn the view.");
-        map.enter();
+        map.enter(how);
         // From high up the whole town is in view: keep the haze from washing it away.
         const fog = scene.fog as THREE.Fog;
         // Never past the ground's edge, or its straight border shows against the sky.
@@ -1439,7 +1427,12 @@ export async function createViewer(opts: ViewerOptions) {
     last = now;
     const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
     movingNow = moving;
-    for (const panel of panels) panel.update(dt);
+    if (panels.length) {
+      const from = performance.now();
+      for (const panel of panels) panel.update(dt);
+      panelTime.ms += performance.now() - from;
+      panelTime.frames++;
+    }
     streamStep?.();
     offerStart();
     if (pickTiers()) {
@@ -1856,6 +1849,14 @@ export async function createViewer(opts: ViewerOptions) {
       }
       return made;
     };
+    // The round map's outlines, read from the layer files of the squares it asks for, when it asks.
+    outlines = new TownOutlines({
+      files: () => filesOf(p),
+      size: chunkM,
+      toLocal: toLocalPt,
+      changed: invalidate,
+      onError: (e, cell) => console.warn(`the round map could not read the outlines of square ${cell}`, e),
+    });
     // The index is read now, with the rough files, so the opening square's street files start as soon as it is in.
     void filesOf(p).then(
       (files) => {
@@ -2049,6 +2050,7 @@ export async function createViewer(opts: ViewerOptions) {
       const panel = d.setup(ctx, settingsOf(d));
       panel.enter(startCamera);
       panels.push(panel);
+      if (id === "minimap") opts.onRoundReady?.();
     }
   };
   void Promise.all([firstView, cellsBuilt])
@@ -2186,6 +2188,8 @@ export async function createViewer(opts: ViewerOptions) {
     detailLeft: () => deferredLeft() + inFlight,
     /** Calls to the renderer so far; a browser test reads it each animation frame to show a walk draws once a frame. */
     drawPasses: () => drawPasses,
+    /** The time panels took in frame updates so far, milliseconds, and the frames they ran in. */
+    panelTime: () => ({ ...panelTime }),
     /** The far detail's slices on this thread: how many, the longest (ms), how many passed `budgetMs`. */
     sliceLog: () => ({ ...sliceLog, budgetMs: CELL_SLICE_MS }),
     /** Resolves when a streamed town shows its land with the rough houses and streets in view; at once for an area opened whole. */

@@ -136,6 +136,12 @@ export interface FeatureContext {
     shapes(): MapShapes;
     /** A number that changes when `shapes` does (a square of a streamed town came in). */
     revision(): number;
+    /**
+     * Says which part of the town the map draws next: a disc round a point in local metres, or "whole". A streamed
+     * town reads the outlines of those squares now (nearest first, a few files at a time) and `shapes` fills in as
+     * they arrive; a town loaded whole ignores it. Cheap to call every frame.
+     */
+    need(part: { e: number; n: number; radiusM: number } | "whole"): void;
     /** The area's extent in local metres. */
     extent(): { minE: number; maxE: number; minN: number; maxN: number };
     /** The view now: street level, or the overhead map. */

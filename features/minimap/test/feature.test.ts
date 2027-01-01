@@ -2,11 +2,15 @@
 // never touches the 3D scene, and what a frame costs while walking.
 import { expect, test } from "bun:test";
 import type { MapShapes } from "@opentown/engine";
+import { ROUND_SIZE_PX } from "../src/config";
 import feature from "../src/feature";
 
 type Calls = { fills: number; strokes: number; clears: number };
 
-function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
+function rig(
+  shapes: MapShapes = { roads: [], buildings: [], water: [] },
+  settings: Record<string, unknown> = {},
+) {
   const calls: Calls = { fills: 0, strokes: 0, clears: 0 };
   const g = new Proxy(
     {},
@@ -20,7 +24,16 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
       set: () => true,
     },
   );
-  const surface = { width: 0, height: 0, getContext: () => g } as unknown as HTMLCanvasElement;
+  const attrs: Record<string, string> = {};
+  const surface = {
+    width: 0,
+    height: 0,
+    getContext: () => g,
+    setAttribute: (k: string, v: string) => {
+      attrs[k] = v;
+    },
+  } as unknown as HTMLCanvasElement;
+  const needs: unknown[] = [];
   const state = {
     view: "street" as "street" | "map",
     focus: { e: 0, n: 0, headingRad: 0 },
@@ -35,7 +48,7 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
     scene: untouchable,
     camera: untouchable,
     renderer: untouchable,
-    town: { manifest: {}, settings: {} as Record<string, unknown> },
+    town: { manifest: {}, settings },
     map: {
       surface,
       get dark() {
@@ -51,6 +64,7 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
         state.taps = 0;
         return t;
       },
+      need: (part: unknown) => needs.push(part),
       openOverhead: () => {
         state.opened++;
       },
@@ -58,7 +72,7 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
   };
   const instance = feature.setup(ctx as never, {} as never);
   instance.enter({} as never);
-  return { calls, state, instance, surface };
+  return { calls, state, instance, surface, attrs, needs };
 }
 
 function assertNever(): never {
@@ -158,4 +172,47 @@ test("walking and turning through a town of 2,000 buildings costs under 1 ms a f
   }
   const perFrameMs = (performance.now() - t0) / frames;
   expect(perFrameMs).toBeLessThan(1);
+});
+
+test("it asks for the squares the disc shows: 200 m round you while walking, the whole town overhead", () => {
+  const { state, instance, needs } = rig();
+  state.focus = { e: 40, n: -25, headingRad: 1 };
+  instance.update(0.016);
+  expect(needs.at(-1)).toEqual({ e: 40, n: -25, radiusM: 200 });
+  state.view = "map";
+  instance.update(0.016);
+  expect(needs.at(-1)).toBe("whole");
+});
+
+test("the radius a town sets is the radius it asks for and the label names, held to 50 to 500 m", () => {
+  const set = (v: unknown) => rig({ roads: [], buildings: [], water: [] }, { "minimap.radius_m": v });
+  const a = set(350);
+  a.instance.update(0.016);
+  expect(a.needs.at(-1)).toMatchObject({ radiusM: 350 });
+  expect(a.attrs["aria-label"]).toContain("350 metres");
+  const b = set(5000);
+  b.instance.update(0.016);
+  expect(b.needs.at(-1)).toMatchObject({ radiusM: 500 });
+  const c = set("far");
+  c.instance.update(0.016);
+  expect(c.needs.at(-1)).toMatchObject({ radiusM: 200 });
+});
+
+test("the label says a tap opens the overhead view only while walking", () => {
+  const { state, instance, attrs } = rig();
+  instance.update(0.016);
+  expect([attrs.role, attrs["aria-label"]]).toEqual([
+    "button",
+    "Map of the 200 metres around you. Tap to see the town from above.",
+  ]);
+  state.view = "map";
+  instance.update(0.016);
+  expect([attrs.role, attrs.tabindex]).toEqual(["img", "-1"]);
+  expect(attrs["aria-label"]).not.toContain("Tap");
+});
+
+test("its size is the size the stylesheet gives the canvas and the stick", async () => {
+  const css = await Bun.file(new URL("../../../site/src/style.css", import.meta.url)).text();
+  const size = /--round-size:\s*(\d+)px/.exec(css)?.[1];
+  expect(Number(size)).toBe(ROUND_SIZE_PX);
 });

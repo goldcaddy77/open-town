@@ -109,7 +109,6 @@ export function drawRound(
   lens: Lens,
   palette: Palette,
   mark: { x: number; y: number; headingRad: number },
-  whole: boolean,
 ): void {
   const { cx, cy, rimPx, k } = lens;
   const size = rimPx * 2;

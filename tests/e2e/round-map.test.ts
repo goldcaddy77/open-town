@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Browser, chromium, type Page } from "playwright-core";
+import { ROUND_SIZE_PX } from "../../features/minimap/src/config";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
@@ -71,7 +72,9 @@ async function boxes(page: Page): Promise<Record<string, Box | null>> {
   return page.evaluate(() => {
     const box = (sel: string) => {
       const el = document.querySelector(sel) as HTMLElement | null;
-      if (!el || el.hidden || getComputedStyle(el).display === "none") return null;
+      if (!el || el.hidden) return null;
+      const st = getComputedStyle(el);
+      if (st.display === "none" || st.visibility === "hidden") return null;
       const r = el.getBoundingClientRect();
       return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
     };
@@ -80,6 +83,7 @@ async function boxes(page: Page): Promise<Record<string, Box | null>> {
       stick: box("#stick"),
       action: box("#action"),
       place: box(".place"),
+      card: box("#inspect"),
       info: box("#credits-open"),
       back: box("#view-switch"),
     };
@@ -89,15 +93,15 @@ async function boxes(page: Page): Promise<Record<string, Box | null>> {
 const meet = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
 function expectClear(b: Record<string, Box | null>, label: string) {
-  const round = b.round!;
-  for (const other of ["stick", "action", "place", "info", "back"] as const) {
+  const round = b.round;
+  for (const other of ["stick", "action", "place", "card", "info", "back"] as const) {
     const o = b[other];
-    if (o) expect([label, other, meet(round, o)]).toEqual([label, other, false]);
+    if (round && o) expect([label, other, meet(round, o)]).toEqual([label, other, false]);
   }
   // The back button is clear of the parts too.
   const back = b.back;
   if (back)
-    for (const other of ["action", "place", "info"] as const) {
+    for (const other of ["action", "place", "card", "info"] as const) {
       const o = b[other];
       if (o) expect([label, "back", other, meet(back, o)]).toEqual([label, "back", other, false]);
     }
@@ -130,9 +134,9 @@ for (const size of SIZES) {
     try {
       const walking = await boxes(page);
       const { round, stick } = walking;
-      expect(round!.width).toBe(120);
-      expect(round!.height).toBe(120);
-      expect(stick!.width).toBe(120);
+      expect(round!.width).toBe(ROUND_SIZE_PX);
+      expect(round!.height).toBe(ROUND_SIZE_PX);
+      expect(stick!.width).toBe(ROUND_SIZE_PX);
       // The same height, and each the same distance from its own edge.
       expect(round!.bottom).toBe(stick!.bottom);
       expect(size.width - round!.right).toBe(stick!.left);
@@ -199,6 +203,63 @@ test("standing still, it makes the 3D scene draw nothing more", async () => {
     const first = await page.evaluate(() => window.__opentown!.drawPasses!());
     await page.waitForTimeout(1000);
     expect(await page.evaluate(() => window.__opentown!.drawPasses!())).toBe(first);
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+test("with a card open it is clear of the card and the Row button, on a phone held sideways and on a wide screen", async () => {
+  for (const size of [
+    { width: 844, height: 390 },
+    { width: 1280, height: 800 },
+  ]) {
+    const page = await open(size);
+    try {
+      // The card opens as a tap on a house opens it: the same element, shown with its widest title.
+      await page.evaluate(() => {
+        const card = document.getElementById("inspect") as HTMLElement;
+        document.getElementById("inspect-title")!.textContent = "A house with a long name";
+        card.hidden = false;
+      });
+      const b = await boxes(page);
+      expect(b.card).not.toBeNull();
+      expectClear(b, `card ${size.width} x ${size.height}`);
+      // A wide, short screen gives the card the corner: the map waits. A tall one has room beside it.
+      expect(b.round === null).toBe(size.height <= 480);
+    } finally {
+      await page.close();
+    }
+  }
+}, 120_000);
+
+test("each frame of the round map costs no more than a millisecond on average, walking and dragging over the whole town", async () => {
+  const page = await open(SIZES[0]!);
+  try {
+    const cost = () =>
+      page.evaluate(() => {
+        const t = window.__opentown!.panelTime!();
+        return { ms: t.ms, frames: t.frames };
+      });
+    const perFrame = (a: { ms: number; frames: number }, b: { ms: number; frames: number }) =>
+      (b.ms - a.ms) / Math.max(1, b.frames - a.frames);
+    // Walking forward for two seconds redraws the disc every frame, on the real canvas.
+    const w0 = await cost();
+    await page.keyboard.down("w");
+    await page.waitForTimeout(2000);
+    await page.keyboard.up("w");
+    const w1 = await cost();
+    expect(w1.frames).toBeGreaterThan(w0.frames);
+    expect(perFrame(w0, w1)).toBeLessThan(1);
+    // Overhead the whole town is drawn; dragging the view moves the mark every frame.
+    await openOverhead(page, SIZES[0]!);
+    const d0 = await cost();
+    await page.mouse.move(200, 250);
+    await page.mouse.down();
+    await page.mouse.move(60, 250, { steps: 40 });
+    await page.mouse.up();
+    const d1 = await cost();
+    expect(d1.frames).toBeGreaterThan(d0.frames);
+    expect(perFrame(d0, d1)).toBeLessThan(1);
   } finally {
     await page.close();
   }

@@ -173,6 +173,10 @@ button {
   touch-action: none;
   cursor: pointer;
 }
+.round-map:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
 /* Overhead a touch on it goes through to the scene: a tap does nothing, a drag moves the map as anywhere else. */
 .round-map.over {
   pointer-events: none;
@@ -182,6 +186,13 @@ button {
 @media (min-width: 720px) {
   #town:has(#inspect:not([hidden])) {
     --round-right: calc(14px + 380px + 14px);
+  }
+}
+/* A phone held sideways has no room beside an open card for the map and the Row button: the map waits until it is closed. */
+@media (max-height: 480px) and (min-width: 720px) {
+  #town:has(#inspect:not([hidden])) .round-map {
+    visibility: hidden;
+    pointer-events: none;
   }
 }
 /* The round map takes the switch's place while walking; overhead the way back sits just left of it. */

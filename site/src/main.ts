@@ -55,6 +55,8 @@ declare global {
       detailLeft?: () => number;
       /** Calls to the renderer so far, for a test that counts draws between animation frames. */
       drawPasses?: () => number;
+      /** What panels (the round map) took in frame updates, milliseconds, and the frames they ran in. */
+      panelTime?: () => { ms: number; frames: number };
       /** The far detail's slices: how many, the longest and how many passed their budget (ms). */
       sliceLog?: () => { count: number; maxMs: number; overBudget: number; budgetMs: number };
     };
@@ -323,10 +325,14 @@ async function openTown(slug: string) {
   // The round map shows while walking (not in a boat), when the town enables it and the page is not a picture.
   let walking = true;
   let roundOn = false;
+  // The disc shows, and the switch it replaces goes, only once the map is drawing: until then (or if its code cannot
+  // load) the page keeps the switch, so there is always a way up.
+  let roundReady = false;
   const syncRound = () => {
     const round = $("round-map");
-    round.hidden = det || !roundOn || !walking;
-    $("town").classList.toggle("has-round", !det && roundOn && walking);
+    const show = !det && roundOn && roundReady && walking;
+    round.hidden = !show;
+    $("town").classList.toggle("has-round", show);
   };
   const viewer = await createViewer({
     lighting: address.light,
@@ -352,6 +358,10 @@ async function openTown(slug: string) {
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     round: det ? null : $<HTMLCanvasElement>("round-map"),
+    onRoundReady: () => {
+      roundReady = true;
+      syncRound();
+    },
     // The round map opened or closed the overhead view: the page follows, as it does for its own switch.
     onView: (now) => {
       showView(now);
@@ -401,6 +411,7 @@ async function openTown(slug: string) {
     ...window.__opentown,
     ready: window.__opentown?.ready ?? false,
     drawPasses: () => viewer.drawPasses(),
+    panelTime: () => viewer.panelTime(),
     sliceLog: () => viewer.sliceLog(),
   };
   try {

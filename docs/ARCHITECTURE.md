@@ -428,16 +428,18 @@ whose pack lists `row` in `town.features`.
 Round map (`features/minimap`, a panel, not a mode): a 120 px disc in the bottom right corner, the mirror of the
 walking stick (the stylesheet's `--round-size`, `--round-in` and `--round-up` are the stick's and its own). Walking, it shows
 the 200 m round the walker with the heading up, north marked on the ring, and a mark at the middle; a tap opens the
-overhead view above where the walker stands, and a drag that starts on it turns the view (`createInput`'s `round`
+overhead view afresh above where the walker stands (never where the last visit left it), and a drag that starts on it turns the view (`createInput`'s `round`
 element: a tap on it is `roundTaps()`, never a scene tap). Overhead it shows the whole town, north up, with the mark
 at the ground in the middle of the screen, and it lets touches through to the scene. The radius (`minimap.radius_m`,
 50 to 500 m, default 200) and the size are named in `features/minimap/src/config.ts`. It draws on a 2D canvas from
-`ctx.map.shapes()`, the outlines of the roads, buildings and water already loaded (`engine/src/map-shapes.ts`; a
-streamed town has those of the squares drawn so far, and `ctx.map.revision()` says when more came in), cut to the
+`ctx.map.shapes()`, the outlines of the roads, buildings and water (`engine/src/map-shapes.ts`). A streamed town has
+its own reader for them (`engine/src/streaming/outlines.ts`): the map says what it shows with `ctx.map.need()` (the
+disc round the walker, or the whole town), the squares' layer files are read nearest first, four at a time, each once,
+and `ctx.map.revision()` says when more came in. Its colours follow how the scene is lit, its ring the page's scheme. It is cut to the
 disc, and only when the walker moved or turned by three quarters of a pixel (`needsDraw`). It adds no 3D pass and
 costs under 1 ms a frame (`features/minimap/test/feature.test.ts`). A town turns it on by listing `minimap` in
 `town.features`; the viewer starts it after the first picture and the far detail (`PANEL_FEATURE_IDS`), and a proof
-render has none. Boxes at three screen sizes: `tests/e2e/round-map.test.ts`.
+render has none. While a card is open on a phone held sideways the disc waits. Boxes at three screen sizes, with a card open, and its cost in a browser: `tests/e2e/round-map.test.ts`.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.

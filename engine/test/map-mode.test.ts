@@ -219,3 +219,57 @@ test("lifting an id the tracker does not hold leaves the starts and settled as t
   t.move(2, { x: 300, y: 300 });
   expect(t.judge()).toBeNull();
 });
+
+test("entering afresh lifts above where the walker stands now; entering again keeps the last visit", async () => {
+  const THREE = await import("three");
+  const { createMapMode } = await import("../src/map-mode");
+  const camera = new THREE.PerspectiveCamera();
+  camera.rotation.order = "YXZ";
+  const root = new EventTarget();
+  const hadWindow = "window" in globalThis;
+  if (!hadWindow) (globalThis as Record<string, unknown>).window = new EventTarget();
+  const canvas = Object.assign(new EventTarget(), {
+    style: {},
+    hasAttribute: () => true,
+    getRootNode: () => root,
+    setPointerCapture() {},
+    releasePointerCapture() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 400 }),
+    ownerDocument: globalThis.document,
+  }) as unknown as HTMLElement;
+  const mode = await createMapMode({
+    scene: new THREE.Scene(),
+    camera,
+    canvas,
+    groundHeight: () => 0,
+    extent: { minE: -500, maxE: 500, minN: -500, maxN: 500 },
+    eyeHeightM: 1.6,
+    invalidate() {},
+  });
+  const stand = (x: number, z: number, yaw: number) => {
+    camera.position.set(x, 1.6, z);
+    camera.rotation.set(0, yaw, 0);
+    camera.updateMatrixWorld(true);
+  };
+  stand(10, -20, 0.5);
+  mode.enter();
+  expect(camera.position.x).toBeCloseTo(10, 6);
+  expect(camera.position.y).toBeCloseTo(71.6, 6);
+  // The visit ends with the camera moved away.
+  camera.position.set(300, 40, 100);
+  mode.exit();
+  // The walker has walked and turned since.
+  stand(-80, 60, -1.2);
+  mode.enter({ fresh: true });
+  expect([camera.position.x, camera.position.y, camera.position.z]).toEqual([-80, 71.6, 60]);
+  expect(camera.rotation.y).toBeCloseTo(-1.2, 6);
+  mode.exit();
+  // Without `fresh` the last visit is restored.
+  stand(5, 5, 0);
+  mode.enter();
+  expect(camera.position.x).toBeCloseTo(-80, 6);
+  expect(camera.rotation.y).toBeCloseTo(-1.2, 6);
+  mode.exit();
+  mode.dispose();
+  if (!hadWindow) delete (globalThis as Record<string, unknown>).window;
+});

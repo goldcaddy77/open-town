@@ -4,6 +4,8 @@
 // outlines the viewer already holds, so it adds no 3D pass, and only when you moved or turned enough to see it.
 // A drag that starts on it turns the view like anywhere else: the input layer tells a drag from a tap.
 // Nothing in it names a place: the outlines come from the town's own layers.
+// Colours: the disc's ground, streets, buildings and water follow how the scene is lit (`ctx.map.dark`), so the disc
+// and the scene read as one picture; the ring round it follows the page's light or dark scheme through the stylesheet.
 import { defineFeature } from "@opentown/engine";
 import { ROUND_SIZE_PX, radiusFrom } from "./config";
 import { DARK, drawRound, LIGHT, type Prepared, prepare, type Surface } from "./draw";
@@ -20,6 +22,7 @@ export default defineFeature({
     let shown: Shown | null = null;
     let data: Prepared | null = null;
     let dataRevision = -1;
+    let labelledWhole: boolean | null = null;
     return {
       enter() {
         if (!surface) return;
@@ -36,10 +39,24 @@ export default defineFeature({
         const taps = ctx.map.tapped();
         if (taps > 0 && ctx.map.view() === "street") ctx.map.openOverhead();
         const whole = ctx.map.view() === "map";
+        // What a screen reader hears says what a tap does now: walking it opens the overhead view; overhead it does nothing.
+        if (labelledWhole !== whole) {
+          surface?.setAttribute(
+            "aria-label",
+            whole
+              ? "Map of the whole town, north up. Your place is marked."
+              : `Map of the ${radiusM} metres around you. Tap to see the town from above.`,
+          );
+          surface?.setAttribute("role", whole ? "img" : "button");
+          surface?.setAttribute("tabindex", whole ? "-1" : "0");
+          labelledWhole = whole;
+        }
         const focus = ctx.map.focus();
         const look = whole
           ? wholeTown(ctx.map.extent())
           : { e: focus.e, n: focus.n, headingRad: focus.headingRad, radiusM };
+        // A streamed town reads the outlines of what the disc shows, nearest first, and the disc fills in as they come.
+        ctx.map.need(whole ? "whole" : { e: look.e, n: look.n, radiusM });
         const next: Shown = {
           look,
           whole,
@@ -60,14 +77,11 @@ export default defineFeature({
         const dy = at[1]! - lens.cy;
         const out = Math.hypot(dx, dy);
         const kept = out > limit ? limit / out : 1;
-        drawRound(
-          g,
-          data,
-          lens,
-          ctx.map.dark ? DARK : LIGHT,
-          { x: lens.cx + dx * kept, y: lens.cy + dy * kept, headingRad: whole ? focus.headingRad : 0 },
-          whole,
-        );
+        drawRound(g, data, lens, ctx.map.dark ? DARK : LIGHT, {
+          x: lens.cx + dx * kept,
+          y: lens.cy + dy * kept,
+          headingRad: whole ? focus.headingRad : 0,
+        });
         shown = next;
         return false;
       },
