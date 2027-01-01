@@ -1842,6 +1842,13 @@ export async function createViewer(opts: ViewerOptions) {
       invalidate();
     });
     const originH = p.manifest.origin_enu_f64[2];
+    // A street's ground above sea level, one function for each street for as long as it is drawn: a strip made on it is known by it.
+    const streetGrounds = new WeakMap<Street, (e: number, n: number) => number>();
+    const streetGroundAt = (st: Street) => {
+      let at = streetGrounds.get(st);
+      if (!at) streetGrounds.set(st, (at = (e, n) => st.ground.height(e, n) + originH));
+      return at;
+    };
     const landAt = (e: number, n: number) => {
       const h = townLand.height(e, n);
       return h === null ? null : h + originH;
@@ -1996,11 +2003,19 @@ export async function createViewer(opts: ViewerOptions) {
       }
       // What walking uses follows the squares drawn as a full street now, and the land leaves them.
       const near = nearOf.get(s.current);
-      const now = near ? `${releaseOf(s.current)}:${near.covered().sort().join(",")}` : "";
+      // A far tile that arrives after its street is drawn changes the key too, so its road is laid on that street at once.
+      const now = near
+        ? `${releaseOf(s.current)}:${near.covered().sort().join(",")}:${s.current.plugin.farRevision}`
+        : "";
       if (now !== usedStreets) {
         usedStreets = now;
-        useStreets(near?.streets() ?? []);
+        const drawn = near?.streets() ?? [];
+        useStreets(drawn);
         townLand.cover(near?.covered() ?? []);
+        // The road past the town line takes the height of the street drawn in its square, in the same step as the land leaves it.
+        s.current.plugin.seatFar(
+          new Map(drawn.map((st) => [`${st.cell[0]}_${st.cell[1]}`, streetGroundAt(st)] as const)),
+        );
         renderer.shadowMap.needsUpdate = true;
         invalidate();
       }

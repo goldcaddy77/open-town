@@ -2067,7 +2067,6 @@ async function compileTown(a: {
     const stretch = (own ? trimNearOverlap(own.states[0]!.parts, local, JOIN_TOL_M) : local)
       .map((ln) => simplifyLine(ln, PAST_LINE_SIMPLIFY_M))
       .filter((ln) => ln.length >= 2);
-    const far = stretch;
     if (!stretch.length) continue;
     if (own) {
       own.states[0]!.far = stretch;
@@ -2076,7 +2075,7 @@ async function compileTown(a: {
     const entry: PyramidFeature = {
       id: r.id,
       cls: "road",
-      states: [{ born_seq: 0, parts: [], far, z: groundAt(far[0]![0]![0], far[0]![0]![1]) }],
+      states: [{ born_seq: 0, parts: [], far: stretch, z: groundAt(stretch[0]![0]![0], stretch[0]![0]![1]) }],
       p: "{}",
       facade: { uv_cm: roadWidthCm(r.props, layerOf.get(r.layer)?.render) },
       ...(r.props["road.bridge"] === true ||

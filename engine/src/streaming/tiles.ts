@@ -6,7 +6,14 @@
 // Tile meshes stay in the tile's own frame, near the origin, with the offset on the mesh. The tile group turns
 // the index's east-north-up frame to the engine's (x east, y up, z minus north) with one rotation.
 
-import { CameraSpec, decodeBinary, unpackCellId } from "@opentown/contracts";
+import {
+  CameraSpec,
+  CHUNK_M,
+  type DecodedBlob,
+  decodeBinary,
+  type FeatureRecord,
+  unpackCellId,
+} from "@opentown/contracts";
 import {
   DEFAULT_DOWNLOAD_QUEUE,
   DEFAULT_LRU_CACHE,
@@ -109,10 +116,24 @@ export interface TileMeshDeps {
 
 const sharedPool = new BufferPool();
 
+/** What a tile's mesh is made of beside its bytes: the fine strip of a far tile's square is made from part of it, on a land of its own. */
+export interface TileMeshOptions {
+  /** The decoded tile, when the caller has it already. */
+  blob?: DecodedBlob;
+  /** The longest a road's stretch is left between two points laid on the land, metres. */
+  stepM?: number;
+  /** Which features are drawn. */
+  only?: (feature: FeatureRecord) => boolean;
+}
+
 /** One tile's bytes to one mesh: positioned by its origin, every vertex carrying an index into the version table. */
-export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
-  const blob = decodeBinary(bytes);
-  const { tris, parts, tints, tintOf } = trianglesOf(blob, deps.landAt);
+export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps, options: TileMeshOptions = {}): THREE.Mesh {
+  const blob = options.blob ?? decodeBinary(bytes);
+  const { tris, parts, tints, tintOf } = trianglesOf(blob, {
+    ...(deps.landAt ? { landAt: deps.landAt } : {}),
+    ...(options.stepM !== undefined ? { stepM: options.stepM } : {}),
+    ...(options.only ? { only: options.only } : {}),
+  });
   // Each triangle's version row is the one its feature was born with, and its colour is its own: the table holds one
   // row for each pair of those the tile uses, so a recorded colour reaches the picture and a tree is not a wall.
   const rows: Version[] = [];
@@ -192,6 +213,40 @@ export interface StreetSite {
   street: Street | null;
 }
 
+/** The square a far piece is in, as the grid cell `i_j` of the area's index: the one its points' mean is in (a far piece is cut to a square). */
+export function squareOfPiece(f: FeatureRecord): string {
+  let [e, n] = [0, 0];
+  for (const p of f.points_cm) {
+    e += p[0];
+    n += p[1];
+  }
+  const k = Math.max(1, f.points_cm.length);
+  return `${Math.floor(e / k / 100 / CHUNK_M)}_${Math.floor(n / k / 100 / CHUNK_M)}`;
+}
+
+/**
+ * The ground drawn in each square that shows a full street now, by square (`i_j`): a function from east and north, in
+ * metres, to the height drawn there above sea level. The same function is given for as long as the same street is.
+ */
+export type SquareGrounds = ReadonlyMap<string, LandAt>;
+
+/** A far tile's own road stretches, for the plugin to seat on a street's ground. */
+interface FarSite {
+  root: THREE.Group;
+  blob: DecodedBlob;
+  bytes: Uint8Array;
+  coarse: THREE.Mesh;
+  /** The coarse mesh's triangles of each square, as ranges of triangles. */
+  squares: Map<string, { first: number; count: number }[]>;
+  /** The coarse triangles' corners, kept while a square's are hidden. */
+  hidden: Map<string, Uint32Array[]>;
+  /** The fine strip of each square that has one, and the ground it lies on. */
+  strips: Map<string, { mesh: THREE.Mesh; ground: LandAt }>;
+}
+
+/** A road past the town line is laid on a street's ground at points this far apart, metres: a bank in a scan is a few metres wide. */
+export const SEATED_STEP_M = 1;
+
 /** The library plugin: our records in, meshes out. Every other duty (fetching, queueing, picking) is the library's. */
 export class TownTilesPlugin {
   name = "OPENTOWN_TILES_PLUGIN";
@@ -202,13 +257,20 @@ export class TownTilesPlugin {
   dropped = 0;
   /** The street-level tiles the library holds now, by their group. */
   readonly sites = new Map<THREE.Object3D, StreetSite>();
+  /** The far tiles (a superchunk's roads past the town line) the library holds now, by their group. */
+  private readonly farSites = new Map<THREE.Object3D, FarSite>();
+  /** Bumps whenever a far tile comes or goes, so the page seats the new one. */
+  farRevision = 0;
   constructor(private deps: TileMeshDeps) {}
-  async parseToMesh(buffer: ArrayBuffer, _tile: unknown, extension: string): Promise<THREE.Object3D | null> {
+  async parseToMesh(buffer: ArrayBuffer, tile: unknown, extension: string): Promise<THREE.Object3D | null> {
     if (extension !== "bin") return null;
     await this.deps.landReady;
     await this.deps.yieldTurn?.();
     this.made++;
-    const box = tileMeshOf(new Uint8Array(buffer), this.deps);
+    const bytes = new Uint8Array(buffer);
+    const isFar = (tile as { extras?: { far?: unknown } } | null)?.extras?.far === true;
+    const blob = isFar ? decodeBinary(bytes) : undefined;
+    const box = tileMeshOf(bytes, this.deps, blob ? { blob } : {});
     const data = box.userData.town as TileMeshData;
     const root = new THREE.Group();
     root.name = box.name;
@@ -222,13 +284,100 @@ export class TownTilesPlugin {
         box,
         street: null,
       });
+    if (blob) this.holdFar(root, box, bytes, blob);
     return root;
+  }
+  private holdFar(root: THREE.Group, coarse: THREE.Mesh, bytes: Uint8Array, blob: DecodedBlob): void {
+    // The square of each of the tile's pieces, in the order `parts` has them: asked of every feature that is drawn, none kept.
+    const keys: string[] = [];
+    trianglesOf(blob, {
+      only: (f) => {
+        keys.push(squareOfPiece(f));
+        return false;
+      },
+    });
+    const squares = new Map<string, { first: number; count: number }[]>();
+    (coarse.userData.town as TileMeshData).parts.forEach((p, i) => {
+      const key = keys[i]!;
+      const list = squares.get(key);
+      if (list) list.push({ first: p.first, count: p.count });
+      else squares.set(key, [{ first: p.first, count: p.count }]);
+    });
+    // An index of its own, counting every triangle, is what hides a square's pieces: the library tracks the geometry itself.
+    const corners = coarse.geometry.getAttribute("position").count;
+    coarse.geometry.setIndex(
+      new THREE.BufferAttribute(
+        Uint32Array.from({ length: corners }, (_, i) => i),
+        1,
+      ),
+    );
+    this.farSites.set(root, { root, blob, bytes, coarse, squares, hidden: new Map(), strips: new Map() });
+    this.farRevision++;
+  }
+  /**
+   * Lays each far tile's road on the street drawn in its square. A square with a street and no fine strip gets one: the
+   * square's pieces made again on that street's ground in short steps, with the coarse pieces of the square hidden. A
+   * square whose street is gone, or is another, loses its strip and shows the coarse pieces again (or gets a new strip).
+   */
+  seatFar(grounds: SquareGrounds): void {
+    for (const site of this.farSites.values()) {
+      for (const key of site.squares.keys()) {
+        const want = grounds.get(key);
+        const have = site.strips.get(key);
+        if (have && have.ground === want) continue;
+        if (have) this.unseat(site, key);
+        if (want) this.seat(site, key, want);
+      }
+    }
+  }
+  private seat(site: FarSite, key: string, ground: LandAt): void {
+    const mesh = tileMeshOf(
+      site.bytes,
+      { ...this.deps, landAt: ground },
+      { blob: site.blob, stepM: SEATED_STEP_M, only: (f) => squareOfPiece(f) === key },
+    );
+    mesh.name = `${site.coarse.name}-seated`;
+    site.root.add(mesh);
+    site.strips.set(key, { mesh, ground });
+    const index = site.coarse.geometry.index!;
+    const saved: Uint32Array[] = [];
+    for (const { first, count } of site.squares.get(key)!) {
+      saved.push(index.array.slice(first * 3, (first + count) * 3) as Uint32Array);
+      (index.array as Uint32Array).fill(0, first * 3, (first + count) * 3);
+    }
+    site.hidden.set(key, saved);
+    index.needsUpdate = true;
+  }
+  private unseat(site: FarSite, key: string): void {
+    const strip = site.strips.get(key);
+    if (strip) this.freeStrip(strip.mesh);
+    site.strips.delete(key);
+    const saved = site.hidden.get(key);
+    if (!saved) return;
+    const index = site.coarse.geometry.index!;
+    site.squares.get(key)!.forEach(({ first }, i) => {
+      (index.array as Uint32Array).set(saved[i]!, first * 3);
+    });
+    site.hidden.delete(key);
+    index.needsUpdate = true;
+  }
+  /** A fine strip is ours, not the library's: it takes the strip out and frees its geometry and the material made for it. */
+  private freeStrip(mesh: THREE.Mesh): void {
+    mesh.removeFromParent();
+    mesh.geometry.dispose();
+    if (typeof this.deps.material === "function") (mesh.material as THREE.Material).dispose();
   }
   disposeTile(tile: LibraryTile): void {
     const scene = tile.engineData?.scene;
     if (!scene) return;
     this.sites.get(scene)?.street?.dispose();
     this.sites.delete(scene);
+    const far = this.farSites.get(scene);
+    if (far) {
+      for (const { mesh } of far.strips.values()) this.freeStrip(mesh);
+      this.farSites.delete(scene);
+      this.farRevision++;
+    }
     // Collected first: taking a child out while walking the list would skip its sibling.
     const meshes: THREE.Mesh[] = [];
     scene.traverse((o) => {
