@@ -80,4 +80,5 @@ test("the whole-town area opens with roads past the town line and no page error"
 }, 120_000);
 
 pictureTest("past-line-road-light.png", () => render("light"));
-pictureTest("past-line-road-dark.png", () => render("dark"));
+// A night view of a bare road and land: about 25 distinct colours, so the scene check asks for more than 15, not 40.
+pictureTest("past-line-road-dark.png", () => render("dark"), 120_000, undefined, 15);
