@@ -1089,9 +1089,9 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
     const keptJson = JSON.stringify(kept);
     await tx.unsafe(
       `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
-       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, COALESCE($3::jsonb ->> s.id::text, s.key), $2::uuid
+       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, COALESCE($3::text::jsonb ->> s.id::text, s.key), $2::uuid
        ${GEOMETRY_CANDIDATES}
-       LEFT JOIN jsonb_to_recordset($4::jsonb) AS k(entity_id uuid, role text, claim uuid) ON k.entity_id = g.entity_id AND k.role = g.role
+       LEFT JOIN jsonb_to_recordset($4::text::jsonb) AS k(entity_id uuid, role text, claim uuid) ON k.entity_id = g.entity_id AND k.role = g.role
        ORDER BY g.entity_id, g.role, COALESCE(g.id = k.claim, false) DESC, ${GEOMETRY_ORDER}`,
       [
         townId,
@@ -1105,9 +1105,9 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
         `UPDATE resolved_geometry rg SET flags = COALESCE(rg.flags, '{}'::jsonb) || jsonb_build_object('newer_outline',
            jsonb_build_object('claim', top.id, 'geometry_as_of', to_char(top.day, 'YYYY-MM-DD'), 'source', top.source_key))
          FROM (SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, ${storedTrueDateText("g", "v")} AS day,
-             COALESCE($2::jsonb ->> s.id::text, s.key) AS source_key
+             COALESCE($2::text::jsonb ->> s.id::text, s.key) AS source_key
            ${GEOMETRY_CANDIDATES}
-           WHERE g.entity_id IN (SELECT entity_id FROM jsonb_to_recordset($3::jsonb) AS k(entity_id uuid))
+           WHERE g.entity_id IN (SELECT entity_id FROM jsonb_to_recordset($3::text::jsonb) AS k(entity_id uuid))
            ORDER BY g.entity_id, g.role, ${GEOMETRY_ORDER}) top
          WHERE top.entity_id = rg.entity_id AND top.role = rg.role AND top.id <> rg.geometry_claim_id`,
         [
