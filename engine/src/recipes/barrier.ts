@@ -7,7 +7,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
-import { type Built, defineRecipe, linesOf, type RecipeContext } from "./types";
+import { type Built, defineSteppedRecipe, linesOf, type RecipeContext } from "./types";
 
 export const BARRIER_KINDS = [
   "picket",
@@ -263,9 +263,9 @@ function ribbon(len: number, h: number, d: number): THREE.BufferGeometry {
   return g;
 }
 
-export const barrier = defineRecipe({
+export const barrier = defineSteppedRecipe({
   name: "barrier",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
     const group = new BarrierLevels();
     group.name = "barrier";
     const pickables: Built["pickables"] = [];
@@ -274,7 +274,7 @@ export const barrier = defineRecipe({
     const postList: { owner: number; at: [number, number]; h: number; size: number; color: string }[] = [];
     const picketList: { owner: number; at: [number, number]; yaw: number; h: number; color: string }[] = [];
 
-    features.forEach((f, i) => {
+    for (const [i, f] of features.entries()) {
       const rawKind = readString(f, spec, "kind", "barrier.kind") ?? spec.default_kind;
       const kind: BarrierKind = isBarrierKind(rawKind) ? rawKind : "picket";
       const info = KINDS[kind];
@@ -354,7 +354,8 @@ export const barrier = defineRecipe({
           postList.push({ owner: i, at, h: plan.height + (vinyl ? CAP_HEIGHT + 0.04 : 0.05), size, color });
         for (const p of plan.pickets) picketList.push({ ...p, owner: i, h: plan.height, color });
       }
-    });
+      yield 1;
+    }
 
     // Cells of the grid: 100 m, or wider so a large area is at most CELLS_ACROSS cells across.
     let lo = [Infinity, Infinity];

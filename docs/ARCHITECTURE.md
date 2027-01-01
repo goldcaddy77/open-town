@@ -365,7 +365,7 @@ no scheduler, cache or picker of its own.
   square's tile; each street-level tile shows its simple form. For the nearest squares (within about 170 m,
   never more than nine, one built at a time) `street.ts` reads the square's own layer files and the ground
   of the eight squares round it from the area's index and builds it with the recipes, `Ground`, `heightfield`
-  and `roadWays` a small area uses, a layer at a time with a turn of the page between. Roads are cut at the
+  and `roadWays` a small area uses, in small steps (a few roads, a piece of ground, one feature of a layer) with a turn of the page between as the time slice is used. Roads are cut at the
   square's edge so two squares never draw one twice. The street is put in the tile's own group and the
   simple form leaves in the same step, so a square is never empty; when the walker moves on it is freed and
   the simple form is drawn again (`near.ts`). Walking uses the near squares' own ground, walls and picking.

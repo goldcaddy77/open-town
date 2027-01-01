@@ -414,15 +414,15 @@ function distanceOutside(ring: readonly Pt[], e: number, n: number): number {
 
 export class Ground {
   readonly cuts: Cut[];
-  readonly ways: readonly Way[];
-  readonly waters: readonly (Water & { ring: Pt[]; lo: Pt; hi: Pt })[];
+  readonly ways: Way[];
+  readonly waters: (Water & { ring: Pt[]; lo: Pt; hi: Pt })[];
   readonly lots: readonly (Lot & { ring: Pt[]; lo: Pt; hi: Pt })[];
   private readonly base: Base;
   private collide: Wall[] | null = null;
   private collideCuts = -1;
   private boxes: Buckets<{ lo: Pt; hi: Pt }> | null = null;
   private boxesCuts = -1;
-  private holes: Buckets<{ poly: Pt[]; lo: Pt; hi: Pt }> | null = null;
+  private readonly holes = new Buckets<{ poly: Pt[]; lo: Pt; hi: Pt }>();
   /** Which ways, lots, ponds and cuts lie near a point: a height looks at those only, however many there are. */
   private readonly wayIndex = new Buckets<Way>();
   private readonly lotIndex = new Buckets<Ground["lots"][number]>();
@@ -451,19 +451,43 @@ export class Ground {
   ) {
     this.base = opts.base ?? flat;
     this.cuts = opts.cuts ?? [];
-    this.ways = opts.ways ?? [];
-    this.waters = (opts.waters ?? []).map((w) => {
-      const ring = ringCcw(w.polygon);
-      return { ...w, ring, ...boxOf(ring, WATER_BLEND_M) };
-    });
-    for (const w of this.waters) this.waterIndex.add(w, w.lo, w.hi);
-    for (const w of this.ways) if (!w.straight && w.line.length >= 2) this.wayIndex.add(w, w.lo, w.hi);
+    this.ways = [];
+    this.waters = [];
+    this.addWays(opts.ways ?? []);
+    this.addWaters(opts.waters ?? []);
     this.lots = (opts.lots ?? []).map((l) => {
       const ring = ccw(l.polygon);
       return { ...l, ring, ...boxOf(ring, l.blend_m ?? LOT_BLEND_M) };
     });
     for (const l of this.lots) this.lotIndex.add(l, l.lo, l.hi);
     this.layOut(opts.pavings ?? []);
+  }
+
+  /** Takes in ways after the ground is made: what a caller that builds in small steps adds a few at a time, before the first mesh or height is asked for. */
+  addWays(ways: readonly Way[]): void {
+    for (const w of ways) {
+      this.ways.push(w);
+      if (!w.straight && w.line.length >= 2) this.wayIndex.add(w, w.lo, w.hi);
+      // The ground is open under every way's strip: the outline is found here, in the step that adds the way, not in the first mesh.
+      for (const poly of w.footprint()) this.addHole(poly);
+    }
+  }
+
+  /** Takes in waters after the ground is made, as `addWays` does. */
+  addWaters(waters: readonly Water[]): void {
+    for (const w of waters) {
+      const ring = ringCcw(w.polygon);
+      const item = { ...w, ring, ...boxOf(ring, WATER_BLEND_M) };
+      this.waters.push(item);
+      this.waterIndex.add(item, item.lo, item.hi);
+      // A pond's outline in convex pieces: the ground is open inside it, and the water is drawn there.
+      for (const [a, b, c] of triangulate(ring)) this.addHole([ring[a]!, ring[b]!, ring[c]!]);
+    }
+  }
+
+  private addHole(poly: Pt[]): void {
+    const box = boxOf(poly);
+    this.holes.add({ poly, ...box }, box.lo, box.hi);
   }
 
   /** Takes in paving, lowest rank first (the sort is stable, so the earlier of two equals): the order they take ground from the grass. */
@@ -630,19 +654,6 @@ export class Ground {
   /** The outlines the ground is left open under (every way's strip) that reach a square. */
   private holesIn(min: Pt, max: Pt): Pt[][] {
     if (!this.ways.length && !this.waters.length) return [];
-    if (!this.holes) {
-      this.holes = new Buckets();
-      for (const poly of [
-        ...this.ways.flatMap((w) => w.footprint()),
-        // A pond's outline in convex pieces: the ground is open inside it, and the water is drawn there.
-        ...this.waters.flatMap((w) =>
-          triangulate(w.ring).map(([a, b, c]) => [w.ring[a]!, w.ring[b]!, w.ring[c]!] as Pt[]),
-        ),
-      ]) {
-        const box = boxOf(poly);
-        this.holes.add({ poly, ...box }, box.lo, box.hi);
-      }
-    }
     return this.holes
       .within(min, max)
       .filter((h) => !(max[0] < h.lo[0] || min[0] > h.hi[0] || max[1] < h.lo[1] || min[1] > h.hi[1]))

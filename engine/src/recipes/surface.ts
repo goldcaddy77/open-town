@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { planDriveway, triangulate } from "../driveway";
 import { polygonArea } from "../ground";
 import { featurePaint, lieOnRoad, PAINT_FIT_M, PAINT_HEX, PAINT_LIFT_M, roadHeight } from "./line";
-import { type Built, defineRecipe, type RecipeContext, ringsOf } from "./types";
+import { type Built, defineSteppedRecipe, type RecipeContext, ringsOf } from "./types";
 import { buildWater, WATER_LOOK_NAME } from "./water";
 
 /** Paving sits this far above the ground so it never fights it, metres. */
@@ -208,9 +208,9 @@ export function pavingsOf(
   return out;
 }
 
-export const surface = defineRecipe({
+export const surface = defineSteppedRecipe({
   name: "surface",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
     const onRoad = lieOnRoad(spec);
     const lifted = onRoad
       ? roadHeight(
@@ -222,7 +222,7 @@ export const surface = defineRecipe({
     const owners: number[] = [];
     // A layer that names `color_from` draws each paint as its own mesh; one that does not draws one, as always.
     const painted = new Map<string, { pos: number[]; owners: number[] }>();
-    features.forEach((f, i) => {
+    for (const [i, f] of features.entries()) {
       const paint = featurePaint(f, spec);
       const into = paint ? (painted.get(paint) ?? { pos: [], owners: [] }) : { pos, owners };
       if (paint) painted.set(paint, into);
@@ -245,7 +245,8 @@ export const surface = defineRecipe({
         for (const v of tri) into.pos.push(v);
         for (let k = 0; k < tri.length / 9; k++) into.owners.push(i);
       }
-    });
+      yield 1;
+    }
     const group = new THREE.Group();
     group.name = "surface";
     if (pos.length && spec.look === WATER_LOOK_NAME) {

@@ -5,7 +5,7 @@ import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import { withSeqFilter } from "../render/shared";
 import { pixelSpanM, wireMaterial, wireRadiusM, wireWidthM } from "../render/wire";
-import { type Built, defineRecipe, num, pointOf, type RecipeContext } from "./types";
+import { type Built, defineSteppedRecipe, num, pointOf, type RecipeContext } from "./types";
 
 /** What a feature says about its hardware; a kit that ignores a field just does not draw it. */
 interface Hardware {
@@ -293,19 +293,19 @@ export class WireSet extends THREE.LOD {
 }
 
 /** Shared by `prop` and `pole`: one kit per point, turned to its heading, hardware from the standard pole keys. */
-export function buildProps(
+export function* buildPropSteps(
   features: ChunkFeature[],
   spec: RenderSpec,
   ctx: RecipeContext,
   name: string,
   model: string,
-): Built {
+): Generator<number, Built> {
   const parts = new Map<string, { geoms: THREE.BufferGeometry[]; owners: number[] }>();
   // Poles, hydrants and signs stand on a sidewalk's top where they stand on one.
   const stand = ctx.standHeight ?? ctx.groundHeight;
-  features.forEach((f, i) => {
+  for (const [i, f] of features.entries()) {
     const at = pointOf(f, ctx.frame);
-    if (!at) return;
+    if (!at) continue;
     const stated = typeof spec.model === "string" && spec.model in KITS ? spec.model : model;
     const kind = text(f, spec, "kind", "pole.kind");
     const utility = flag(f, spec, "utility", "pole.utility");
@@ -328,7 +328,8 @@ export function buildProps(
       bucket.geoms.push(placed);
       for (let t = 0; t < placed.attributes.position!.count / 3; t++) bucket.owners.push(i);
     }
-  });
+    yield 1;
+  }
   const group = new THREE.Group();
   group.name = name;
   const pickables: Built["pickables"] = [];
@@ -339,9 +340,9 @@ export function buildProps(
       string,
       { tris: number[]; edges: number[]; owners: number[]; parts: PickedPart[] }
     >();
-    features.forEach((f, i) => {
+    for (const [i, f] of features.entries()) {
       const at = pointOf(f, ctx.frame);
-      if (!at) return;
+      if (!at) continue;
       const key = `${Math.floor(at[0] / cell)}:${Math.floor(at[1] / cell)}`;
       const bucket = cells.get(key) ?? { tris: [], edges: [], owners: [], parts: [] };
       cells.set(key, bucket);
@@ -369,7 +370,8 @@ export function buildProps(
           }
         }
       }
-    });
+      yield 1;
+    }
     const material = wireMaterial();
     for (const { tris, edges, owners, parts: picked } of cells.values()) {
       if (!tris.length) continue;
@@ -395,15 +397,15 @@ export function buildProps(
   return { object: group, pickables, features };
 }
 
-export const prop = defineRecipe({
+export const prop = defineSteppedRecipe({
   name: "prop",
-  build: (features, spec, ctx) => buildProps(features, spec, ctx, "prop", "kit:post"),
+  steps: (features, spec, ctx) => buildPropSteps(features, spec, ctx, "prop", "kit:post"),
 });
 
 /** A utility or lamp pole: the prop kits with the standard `pole.*` keys read by default. */
-export const pole = defineRecipe({
+export const pole = defineSteppedRecipe({
   name: "pole",
-  build: (features, spec, ctx) => buildProps(features, spec, ctx, "pole", "kit:pole"),
+  steps: (features, spec, ctx) => buildPropSteps(features, spec, ctx, "pole", "kit:pole"),
 });
 
 export function mergeNonIndexed(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
