@@ -18,6 +18,7 @@ import { partEstimated, partSentence, partTitle } from "../house/words";
 import type { TilePattern } from "../materials";
 import { layerIndex, ROOF_LAYER } from "../render/atlas";
 import { chunkDepthMaterial, chunkGeometry, chunkMaterial } from "../render/chunk-mesh";
+import { compactNormals, unitBytes } from "../render/compact";
 import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { eraTile } from "../render/tile-era";
@@ -37,6 +38,7 @@ import type { RoofForm } from "./building-form";
 import { entranceMeshes } from "./entrances";
 import { type Door, floorOf, skirtOf } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
+import { ShellLevels } from "./shell-levels";
 import {
   type Built,
   type Deferred,
@@ -305,7 +307,8 @@ export const building = defineRecipe({
                   lift,
                   built: all,
                   parts: all.map((b) => pickedParts(b)) as LevelledHouse["parts"],
-                  shellTriangles: shellOf.get(row) ?? 0,
+                  shellTriangles: shellOf.get(row)?.[0] ?? 0,
+                  farShellTriangles: shellOf.get(row)?.[1] ?? 0,
                 }
               : null;
           };
@@ -363,7 +366,7 @@ export const building = defineRecipe({
     }, 0);
     // A house's wall and roof triangles are drawn at every level, so the speed page counts them in each.
     // Counted as drawn, after the walls are cut at each shaded band.
-    const shellOf = new Map<number, number>();
+    const shellOf = new Map<number, [number, number]>();
     const tris = {
       position: new Float32Array(count * 9),
       uv: new Float32Array(count * 6),
@@ -389,7 +392,15 @@ export const building = defineRecipe({
     /** The tile triangles by pattern, in metres: positions, vertex colours and the feature each belongs to. */
     const tileGroups = new Map<
       string,
-      { pattern: TilePattern; pos: number[]; col: number[]; owners: number[] }
+      {
+        pattern: TilePattern;
+        cell: string;
+        pos: number[];
+        col: number[];
+        owners: number[];
+        /** The same group as drawn beyond 150 m: a wall is one flat face, not cut at each shaded band. */
+        far: { pos: number[]; col: number[]; owners: number[] };
+      }
     >();
     /** The 50 m cell of each shell input row, from the middle of its triangles: a cell is one mesh with its own bounds. */
     const cellOfRow = new Map<number, string>();
@@ -411,13 +422,22 @@ export const building = defineRecipe({
       col: Float32Array,
       who: number,
       cell: string,
+      /** The shape and colours beyond 150 m, where they differ from the near ones. */
+      far: { pos: Float32Array; col: Float32Array } = { pos, col },
     ) => {
       const key = `${pattern}|${cell}`;
       let g = tileGroups.get(key);
-      if (!g) tileGroups.set(key, (g = { pattern, pos: [], col: [], owners: [] }));
+      if (!g)
+        tileGroups.set(
+          key,
+          (g = { pattern, cell, pos: [], col: [], owners: [], far: { pos: [], col: [], owners: [] } }),
+        );
       for (const x of pos) g.pos.push(x);
       for (const x of col) g.col.push(x);
       for (let k = 0; k < pos.length; k += 9) g.owners.push(who);
+      for (const x of far.pos) g.far.pos.push(x);
+      for (const x of far.col) g.far.col.push(x);
+      for (let k = 0; k < far.pos.length; k += 9) g.far.owners.push(who);
     };
     let n = 0;
     rows.forEach(([row, range], i) => {
@@ -426,6 +446,7 @@ export const building = defineRecipe({
       const wallPos: number[] = [];
       const roofPos: number[] = [];
       let drawn = 0;
+      let farDrawn = 0;
       for (let t = range.start; t < range.end; t++) {
         const surface = shells.surfaces[t] as number;
         const k = t * TRIANGLE_FLOATS;
@@ -451,6 +472,7 @@ export const building = defineRecipe({
         triCell.push(cellOfRow.get(row)!);
         n++;
         drawn++;
+        farDrawn++;
       }
       const rgb = (c: THREE.Color): [number, number, number] => [c.r, c.g, c.b];
       if (roofPos.length) {
@@ -464,6 +486,7 @@ export const building = defineRecipe({
           cellOfRow.get(row)!,
         );
         drawn += pos.length / 9;
+        farDrawn += pos.length / 9;
       }
       if (wallPos.length && look.pattern) {
         const floor = Math.min(...wallPos.filter((_, q) => q % 3 === 1));
@@ -473,16 +496,20 @@ export const building = defineRecipe({
           floor + 0.4,
           ...(eave === null ? [] : [eave - 0.6]),
         ]);
+        // Beyond 150 m a band of shade 0.4 m or 0.6 m deep is under a fifth of a degree: one face, in the unshaded colour.
+        const flat = new Float32Array(wallPos);
         addTiles(
           look.pattern,
           wall,
           shellColours(wall, rgb(look.wall), floor, eave),
           owners[row]!,
           cellOfRow.get(row)!,
+          { pos: flat, col: shellColours(flat, rgb(look.wall), -Infinity, null) },
         );
         drawn += wall.length / 9;
+        farDrawn += flat.length / 9;
       }
-      shellOf.set(row, drawn);
+      shellOf.set(row, [drawn, farDrawn]);
     });
     const group = new THREE.Group();
     group.name = "building";
@@ -539,6 +566,7 @@ export const building = defineRecipe({
                 const built = made ?? buildChunk(part, eye, pool);
                 const g = chunkGeometry(built.opaque);
                 g.computeVertexNormals();
+                compactNormals(g);
                 g.computeBoundingSphere();
                 const mesh = new THREE.Mesh(g, material);
                 mesh.customDepthMaterial = depth;
@@ -554,27 +582,55 @@ export const building = defineRecipe({
         });
       }
     }
-    // One mesh per tile pattern drawn, in metres beside the scaled group: draw calls follow the patterns, not the houses.
+    // One mesh per tile pattern and 50 m cell, in metres beside the scaled group. A cell with a wall drawn in bands has a second,
+    // flat mesh for when the whole cell is beyond 150 m (`ShellLevels`): the same tile, one face a wall.
     const tileRoot = new THREE.Group();
     tileRoot.name = "building-tiles";
-    for (const { pattern, ...g } of tileGroups.values()) {
-      const pos = new Float32Array(g.pos);
+    const shellLevels = new ShellLevels();
+    tileRoot.add(shellLevels);
+    const tileMaterials = new Map<TilePattern, THREE.Material>();
+    const tileMaterial = (pattern: TilePattern) => {
+      let m = tileMaterials.get(pattern);
+      if (!m) {
+        m = eraTile(surfaceMaterial(ctx.lowPower, pattern, false), pattern === "asphalt_shingle");
+        tileMaterials.set(pattern, m);
+      }
+      return m;
+    };
+    const tileMesh = (
+      pattern: TilePattern,
+      cell: string,
+      side: { pos: number[]; col: number[]; owners: number[] },
+      name: string,
+    ) => {
+      const pos = new Float32Array(side.pos);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-      geo.setAttribute("color", new THREE.Float32BufferAttribute(g.col, 3));
+      geo.setAttribute("color", unitBytes(side.col, 3));
       geo.setAttribute("uv", new THREE.BufferAttribute(surfaceUVs(pos, ...surfaceTileSize(pattern)), 2));
       geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(
-        geo,
-        eraTile(surfaceMaterial(ctx.lowPower, pattern, false), pattern === "asphalt_shingle"),
-      );
+      compactNormals(geo);
       geo.computeBoundingSphere();
-      mesh.name = `building-tiles-${pattern}`;
+      const mesh = new THREE.Mesh(geo, tileMaterial(pattern));
+      mesh.name = name;
       mesh.userData.pattern = pattern;
+      mesh.userData.cell = cell;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      tileRoot.add(mesh);
-      pickables.push({ mesh, owner: (face) => g.owners[face] ?? -1 });
+      pickables.push({ mesh, owner: (face) => side.owners[face] ?? -1 });
+      return mesh;
+    };
+    for (const g of tileGroups.values()) {
+      const near = tileMesh(g.pattern, g.cell, g, `building-tiles-${g.pattern}`);
+      tileRoot.add(near);
+      // Walls in bands: a second mesh, drawn instead of the first where the whole cell is far.
+      if (g.far.pos.length !== g.pos.length) {
+        const far = tileMesh(g.pattern, g.cell, g.far, `building-tiles-far-${g.pattern}`);
+        far.visible = false;
+        far.userData.far = true;
+        tileRoot.add(far);
+        shellLevels.pair(g.cell, near, far);
+      }
     }
     // Doors and walks are metres, not the carried engine units: a sibling group, so tapping them taps the house.
     const root = new THREE.Group();
@@ -592,6 +648,13 @@ export const building = defineRecipe({
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
+    // One material for each pattern, shared by every cell's parts.
+    const partMaterials = new Map<TilePattern, THREE.Material>();
+    const partMaterial = (pattern: TilePattern) => {
+      let m = partMaterials.get(pattern);
+      if (!m) partMaterials.set(pattern, (m = surfaceMaterial(ctx.lowPower, pattern)));
+      return m;
+    };
     // The parts of a described house are built after the first frame, each 50 m cell's houses into one `HouseLevels`
     // once the last of them is made: the meshes are the ones a single build would have made, cell by cell.
     const byCell = new Map<string, { houses: LevelledHouse[]; left: number }>();
@@ -612,7 +675,7 @@ export const building = defineRecipe({
             if (--cell.left > 0 || !cell.houses.length) return [];
             const levels = new HouseLevels(
               cell.houses.sort((a, b) => a.owner - b.owner),
-              (pattern) => surfaceMaterial(ctx.lowPower, pattern),
+              partMaterial,
               ctx.lowPower,
             );
             root.add(levels);

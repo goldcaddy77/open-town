@@ -49,6 +49,7 @@ import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
+import { ShellLevels } from "./recipes/shell-levels";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
@@ -1889,7 +1890,7 @@ export async function createViewer(opts: ViewerOptions) {
       // No walking frame may run after this: stop the loop, and sort houses and trees afresh from the pose.
       renderer.setAnimationLoop(null);
       scene.traverse((o) => {
-        if (o instanceof HouseLevels) o.reset();
+        if (o instanceof HouseLevels || o instanceof ShellLevels) o.reset();
       });
       for (const lv of treeLevels) {
         lv.reset();

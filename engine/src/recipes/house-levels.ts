@@ -7,6 +7,7 @@ import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { HouseBuilt } from "../house/build";
 import type { TilePattern } from "../materials";
+import { compactNormals, indexArray, unitBytes } from "../render/compact";
 import { cellKey, levelAt } from "../scene/detail";
 import type { Level } from "../scene/level";
 import { patternOf, surfaceTileSize, surfaceUVs, wallPattern } from "../surface";
@@ -25,8 +26,10 @@ export interface LevelledHouse {
   /** The house built at each level, 0 to 2. */
   built: [HouseBuilt, HouseBuilt, HouseBuilt];
   parts: [PickedPart[], PickedPart[], PickedPart[]];
-  /** Wall and roof triangles of the house's shell, drawn at every level from the merged building mesh. */
+  /** Wall and roof triangles of the house's shell, drawn at levels 0 and 1 from the merged building meshes. */
   shellTriangles?: number;
+  /** The same at level 2, where a wall is one flat face (`ShellLevels`); the near count where it is not given. */
+  farShellTriangles?: number;
 }
 
 interface Slice {
@@ -67,21 +70,24 @@ export class HouseLevels extends THREE.LOD {
     const cells = new Map<string, number[]>();
     this.centres.forEach((c, i) => {
       const key = cellKey(c[0], c[1]);
-      cells.set(key, [...(cells.get(key) ?? []), i]);
+      const list = cells.get(key);
+      if (list) list.push(i);
+      else cells.set(key, [i]);
     });
+    // A level, pattern and cell with no triangle has no mesh: level 2 draws no parts, and a cell holds few patterns.
     for (const level of [0, 1, 2] as const)
       for (const pattern of patterns)
-        for (const [cell, members] of cells)
-          this.slices.push(
-            this.slice(
-              level,
-              pattern,
-              cell,
-              new Set(members),
-              typeof material === "function" ? material(pattern) : material,
-              lowPower,
-            ),
+        for (const [cell, members] of cells) {
+          const made = this.slice(
+            level,
+            pattern,
+            cell,
+            new Set(members),
+            () => (typeof material === "function" ? material(pattern) : material),
+            lowPower,
           );
+          if (made) this.slices.push(made);
+        }
   }
 
   private slice(
@@ -89,9 +95,9 @@ export class HouseLevels extends THREE.LOD {
     pattern: TilePattern,
     cell: string,
     members: Set<number>,
-    material: THREE.Material,
+    material: () => THREE.Material,
     lowPower: boolean,
-  ): Slice {
+  ): Slice | null {
     const pos: number[] = [];
     const col: number[] = [];
     const owners: number[] = [];
@@ -116,17 +122,20 @@ export class HouseLevels extends THREE.LOD {
       }
       end.push(owners.length);
     });
+    if (!owners.length) return null;
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+    // Within 60 m (level 0) the colours and normals stay whole floats; from 60 m out they are bytes, a step under 0.4%.
+    g.setAttribute("color", level === 0 ? new THREE.Float32BufferAttribute(col, 3) : unitBytes(col, 3));
     g.setAttribute("uv", new THREE.Float32BufferAttribute(surfaceUVs(pos, ...surfaceTileSize(pattern)), 2));
     g.computeVertexNormals();
-    const index = new THREE.BufferAttribute(new Uint32Array(owners.length * 3), 1);
+    if (level > 0) compactNormals(g);
+    const index = new THREE.BufferAttribute(indexArray(owners.length * 3, owners.length * 3), 1);
     index.setUsage(THREE.DynamicDrawUsage);
     g.setIndex(index);
     g.setDrawRange(0, 0);
     g.computeBoundingSphere();
-    const mesh = new THREE.Mesh(g, material);
+    const mesh = new THREE.Mesh(g, material());
     mesh.name = `house-parts-L${level}-${pattern}-${cell}`;
     mesh.castShadow = !lowPower;
     mesh.receiveShadow = true;
@@ -151,7 +160,11 @@ export class HouseLevels extends THREE.LOD {
     const worst: [number, number, number] = [0, 0, 0];
     for (const h of this.houses)
       for (const l of [0, 1, 2] as const)
-        worst[l] = Math.max(worst[l], h.built[l].mesh.size + (h.shellTriangles ?? 0));
+        worst[l] = Math.max(
+          worst[l],
+          h.built[l].mesh.size +
+            (l === 2 ? (h.farShellTriangles ?? h.shellTriangles ?? 0) : (h.shellTriangles ?? 0)),
+        );
     return worst;
   }
 
@@ -178,7 +191,7 @@ export class HouseLevels extends THREE.LOD {
     this.slices.forEach((s) => {
       s.drawnTri = [];
       for (const i of chosen[s.level]!) for (let t = s.start[i]!; t < s.end[i]!; t++) s.drawnTri.push(t);
-      const index = s.index.array as Uint32Array;
+      const index = s.index.array as Uint16Array | Uint32Array;
       s.drawnTri.forEach((t, n) => {
         index[n * 3] = t * 3;
         index[n * 3 + 1] = t * 3 + 1;

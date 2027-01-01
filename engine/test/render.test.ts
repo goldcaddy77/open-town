@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import * as THREE from "three";
 import { BLANK, ROOF, WALL } from "../oc/building-geometry.mjs";
 import { surfaceLayer } from "../src/recipes/building";
+import { compactNormals, indexArray, narrowest, unitBytes } from "../src/render/compact";
 import {
   ANISOTROPY,
   type AtlasLayer,
@@ -150,7 +151,12 @@ test("worker build splits glass out, sorts it and resets UVs per wall", () => {
 test("chunk geometry binds the version index as an integer attribute", () => {
   const g = chunkGeometry(buildChunk(tris, [0, 0, 0], new BufferPool()).opaque);
   const a = g.getAttribute("aVersionIdx") as THREE.BufferAttribute;
-  expect(a.array).toBeInstanceOf(Uint32Array);
+  // The narrowest width that holds the numbers: 7 and 9 fit a byte, 70,000 needs 32 bits.
+  expect(a.array).toBeInstanceOf(Uint8Array);
+  expect(
+    chunkGeometry(buildChunk(tris, [0, 0, 0], new BufferPool()).transparent).getAttribute("aVersionIdx")
+      .array,
+  ).toBeInstanceOf(Uint32Array);
   expect(a.gpuType).toBe(THREE.IntType);
   expect(bindsAsInteger(a)).toBe(true);
   expect(bindsAsInteger(g.getAttribute("uv") as THREE.BufferAttribute)).toBe(false);
@@ -463,4 +469,20 @@ test("halving averages each 2 x 2 block in all four channels and drops an odd la
   expect([...halveRgba(odd, 3, 1)]).toEqual(px(20));
   expect(() => halveRgba(new Uint8Array(0), 0, 0)).toThrow(RangeError);
   expect(() => halveRgba(new Uint8Array(7), 2, 1)).toThrow(RangeError);
+});
+
+test("compact buffers: the narrowest integer at each limit, bytes only for 0 to 1, clamped normals", () => {
+  const kind = (top: number) => narrowest(Uint32Array.of(0, top)).constructor.name;
+  expect(narrowest(new Uint32Array(0))).toBeInstanceOf(Uint8Array);
+  expect([255, 256, 65535, 65536].map(kind)).toEqual(["Uint8Array", "Uint16Array", "Uint16Array", "Uint32Array"]);
+  expect(unitBytes([0, 0.5, 1], 3).array).toEqual(Uint8Array.of(0, 128, 255));
+  for (const bad of [-0.1, 1.1, Number.NaN]) expect(unitBytes([0.5, bad, 0.5], 3).array).toBeInstanceOf(Float32Array);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("normal", new THREE.BufferAttribute(Float32Array.of(0, 2, -3), 3));
+  compactNormals(g);
+  const once = (g.getAttribute("normal") as THREE.BufferAttribute).array;
+  expect(once).toEqual(Int8Array.of(0, 127, -127));
+  compactNormals(g);
+  expect((g.getAttribute("normal") as THREE.BufferAttribute).array).toBe(once);
+  expect([65535, 65536].map((n) => indexArray(3, n).constructor.name)).toEqual(["Uint16Array", "Uint32Array"]);
 });
