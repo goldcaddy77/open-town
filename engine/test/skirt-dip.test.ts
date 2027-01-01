@@ -30,7 +30,8 @@ test("a skirt beside a straight, level road reaches down into a trench that fall
     ]),
     road("side", [
       [0, -40],
-      [0, 0],
+      // Ends short of the main road's sidewalk: a road that reaches it opens the sidewalk (street-junction.test.ts).
+      [0, -8],
     ]),
   ];
   const spec = { recipe: "ribbon" } as never;

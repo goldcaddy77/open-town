@@ -189,9 +189,10 @@ export function splitCurb(
   line: readonly Pt[],
   offset: number,
   rings: readonly (readonly Pt[])[],
+  /** The line's normals when its ends are mitered to another piece (`Way.normals`); else the mean of each vertex's two segments. */
+  normals: readonly Pt[] = vertexNormals(line),
 ): CurbPiece[] {
   const pieces: CurbPiece[] = [];
-  const normals = vertexNormals(line);
   const simple = rings.map((r) => ringCcw(r));
   for (let i = 0; i + 1 < line.length; i++) {
     const p = line[i]!;

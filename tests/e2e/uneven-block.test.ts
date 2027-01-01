@@ -154,7 +154,7 @@ function writeBlockPack(dir: string) {
           [100, -84],
           [100, -50],
         ],
-        { crown: 0.06 },
+        { crown: 0.06, label: "CROSS LANE" },
       ),
       // Over the pond, a straight line between its ends.
       way(
@@ -384,6 +384,12 @@ beforeAll(async () => {
   // frame is wider than the pond's 560 m, so all four shores are in view with the land, lane and sky around them: a
   // frame of straight-down water alone is too even in the dark to pass the not-blank check.
   views.above = cameraAt(0, POND.n[0] - 280, 0);
+  // The crowned lane meets the cross lane at (100, -84): from the grass across the street, 22 m off, looking at the mouth,
+  // so the sidewalk and curb stop at it and the near road is a narrow band. Then the cross lane leaving the block
+  // through its south edge (n = -100), from the grass beside it inside the block, so the strip of the far view past the
+  // edge is seen with no grass on it.
+  views.junction = cameraAt(112, -104, 312, -4);
+  views.exit = cameraAt(126, -78, 220, -4);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -434,8 +440,11 @@ test("the release carries the pond whole, the crowned lane, the bridge and the f
   expect((e1 - e0) * (n1 - n0)).toBeGreaterThanOrEqual(150_000);
 }, 60_000);
 
-for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving"]) {
-  for (const light of ["light", "dark"] as const)
+for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving", "junction", "exit"]) {
+  // The new views' pictures are drawn in both lights below; their draw calls do not differ with the light.
+  for (const light of view === "junction" || view === "exit"
+    ? (["light"] as const)
+    : (["light", "dark"] as const))
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
       const { page, errors } = await open(view, light);
       const state = (await page.evaluate(() => window.__opentown)) as {
@@ -459,6 +468,8 @@ for (const [name, view] of [
   ["road-on-bank", "bank"],
   ["curb-drop", "drop"],
   ["paving-on-slope", "paving"],
+  ["street-junction", "junction"],
+  ["street-leaves-area", "exit"],
 ] as const)
   for (const light of ["light", "dark"] as const)
     pictureTest(`${name}-${light}.png`, () => render(light, view));
