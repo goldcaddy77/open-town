@@ -10,6 +10,9 @@ import type { StreetFiles } from "./street";
 /** Files read at once. */
 export const OUTLINE_READS_AT_ONCE = 4;
 
+/** Times a square's read is tried before it is left alone. */
+export const OUTLINE_RETRIES = 3;
+
 /** What the map needs next: a disc round a point in local metres, or the whole town. */
 export type Need = { e: number; n: number; radiusM: number } | "whole";
 
@@ -29,10 +32,13 @@ export interface OutlineOptions {
 export class TownOutlines {
   /** Bumped whenever a square's outlines arrive. */
   revision = 0;
+  /** Outlines by square; a square read for its roads and water alone is kept under `key~r`. */
   private done = new Map<string, MapShapes>();
-  /** Squares read and failed, or being read: not asked for again. */
+  /** Squares read or being read, as `key` or `key~r`: not asked for again unless a read failed. */
   private tried = new Set<string>();
-  private waiting = new Set<string>();
+  private failures = new Map<string, number>();
+  /** Squares wanted, each whole or only for the roads and water that reach in from it. */
+  private waiting = new Map<string, "whole" | "reach">();
   private reading = 0;
   private focus: [number, number] = [0, 0];
   private made: { revision: number; shapes: MapShapes } | null = null;
@@ -46,7 +52,10 @@ export class TownOutlines {
   /** The outlines read so far, as one set; the same object until `revision` changes. */
   shapes(): MapShapes {
     if (this.made?.revision !== this.revision)
-      this.made = { revision: this.revision, shapes: mergeShapes([...this.done.values()]) };
+      this.made = {
+        revision: this.revision,
+        shapes: mergeShapes([...this.done.values()]),
+      };
     return this.made.shapes;
   }
 
@@ -66,20 +75,34 @@ export class TownOutlines {
     void this.open().then(() => {
       if (!this.cells) return;
       for (const [key, cell] of this.cells) {
-        if (this.tried.has(key)) continue;
-        if (n === "whole" || this.within(cell, n)) this.waiting.add(key);
+        if (n === "whole" || this.within(cell, n, 0)) {
+          if (!this.tried.has(key)) this.waiting.set(key, "whole");
+        } else if (
+          this.within(cell, n, this.o.size) &&
+          !this.tried.has(key) &&
+          !this.tried.has(`${key}~r`)
+        ) {
+          // A road or pond is stored whole in the one square that owns it and reaches into its neighbours, as the
+          // street's own reader knows: read the ring of squares beside the disc for those layers.
+          this.waiting.set(key, "reach");
+        }
       }
       this.pump();
     });
   }
 
-  private within(cell: readonly [number, number], n: { e: number; n: number; radiusM: number }): boolean {
+  private within(
+    cell: readonly [number, number],
+    n: { e: number; n: number; radiusM: number },
+    margin: number,
+  ): boolean {
     const s = this.o.size;
+    const r = n.radiusM + margin;
     return (
-      cell[0] * s <= n.e + n.radiusM &&
-      (cell[0] + 1) * s >= n.e - n.radiusM &&
-      cell[1] * s <= n.n + n.radiusM &&
-      (cell[1] + 1) * s >= n.n - n.radiusM
+      cell[0] * s <= n.e + r &&
+      (cell[0] + 1) * s >= n.e - r &&
+      cell[1] * s <= n.n + r &&
+      (cell[1] + 1) * s >= n.n - r
     );
   }
 
@@ -91,8 +114,15 @@ export class TownOutlines {
         this.cells = new Map();
         for (const [key, chunks] of files.index) {
           const [i, j] = key.split("_").map(Number);
-          if (i === undefined || j === undefined || !Number.isFinite(i) || !Number.isFinite(j)) continue;
-          if (chunks.some((c) => Object.keys(c.layers).length)) this.cells.set(key, [i, j]);
+          if (
+            i === undefined ||
+            j === undefined ||
+            !Number.isFinite(i) ||
+            !Number.isFinite(j)
+          )
+            continue;
+          if (chunks.some((c) => Object.keys(c.layers).length))
+            this.cells.set(key, [i, j]);
         }
       })
       .catch((e) => {
@@ -109,7 +139,7 @@ export class TownOutlines {
     while (this.reading < limit && this.waiting.size) {
       let best: string | null = null;
       let bestD = Infinity;
-      for (const key of this.waiting) {
+      for (const key of this.waiting.keys()) {
         const c = this.cells!.get(key)!;
         const d = Math.hypot(
           (c[0] + 0.5) * this.o.size - this.focus[0],
@@ -120,21 +150,32 @@ export class TownOutlines {
           bestD = d;
         }
       }
+      const mode = this.waiting.get(best!)!;
       this.waiting.delete(best!);
-      this.tried.add(best!);
+      this.tried.add(mode === "whole" ? best! : `${best!}~r`);
       this.reading++;
-      void this.read(best!).finally(() => {
+      void this.read(best!, mode).finally(() => {
         this.reading--;
         this.pump();
       });
     }
   }
 
-  private async read(key: string): Promise<void> {
+  private async read(key: string, mode: "whole" | "reach"): Promise<void> {
+    const stored = mode === "whole" ? key : `${key}~r`;
+    // A square already read for its roads and water is read now for its buildings alone.
+    const reached = mode === "whole" && this.done.has(`${key}~r`);
     const files = this.files!;
     const wanted = new Map(
       files.manifest.layers
-        .filter((l) => ["ribbon", "building", "surface"].includes(String(l.render?.recipe)))
+        .filter((l) =>
+          (reached
+            ? ["building"]
+            : mode === "whole"
+              ? ["ribbon", "building", "surface"]
+              : ["ribbon", "surface"]
+          ).includes(String(l.render?.recipe)),
+        )
         .map((l) => [l.key, l]),
     );
     try {
@@ -151,10 +192,20 @@ export class TownOutlines {
           );
         }
       await Promise.all(reads);
-      this.done.set(key, out);
+      if (mode === "reach" && this.done.has(key)) return;
+      this.done.set(stored, out);
+      // A whole read holds what the reach read held, unless that is kept beside it.
+      if (mode === "whole" && !reached) this.done.delete(`${key}~r`);
       this.revision++;
       this.o.changed();
     } catch (e) {
+      // One dropped request must not leave a hole until reload: ask again on the next need, a few times at most.
+      const count = (this.failures.get(stored) ?? 0) + 1;
+      this.failures.set(stored, count);
+      if (count < OUTLINE_RETRIES) {
+        this.tried.delete(stored);
+        this.lastNeed = "";
+      }
       this.o.onError?.(e, key);
     }
   }
