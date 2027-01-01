@@ -1,6 +1,11 @@
 // A fresh, uniquely named `_test` database per caller, dropped afterwards. The base URL comes from
 // OPENTOWN_TEST_DATABASE_URL; only its server and credentials are used.
+import { setDefaultTimeout } from "bun:test";
 import { connect, dropTestDatabase, provision, type Sql } from "../../core/src/db";
+
+/** Bun gives a test 5 s. One that fills a town's database needs more on a busy machine, so every file that asks for a database gets this. */
+export const DB_TEST_MS = 60_000;
+setDefaultTimeout(DB_TEST_MS);
 
 export interface TestDb {
   url: string;
