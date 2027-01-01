@@ -31,6 +31,12 @@ export interface NearOptions {
   onError?(e: unknown, cell: readonly [number, number]): void;
 }
 
+/** Which way the walker faces on the map, a unit step east and north. */
+export type Heading = readonly [number, number];
+
+/** How far round the walker's heading a square's middle may lie to count as in view: the cosine of seventy degrees. */
+const IN_VIEW_COS = 0.34;
+
 /** The distance from a point to a square, metres; 0 inside it. */
 export function distanceToCell(e: number, n: number, cell: readonly [number, number], size: number): number {
   const [w, s] = [cell[0] * size, cell[1] * size];
@@ -71,13 +77,31 @@ export class NearStreets {
       .map((x) => x.site);
   }
 
+  /**
+   * The order the wanted squares are built in: the one the walker stands in, then those in front of them, nearest
+   * first, then those behind. The set is `wanted`'s; only what comes first changes.
+   */
+  buildOrder(e: number, n: number, heading?: Heading): StreetSite[] {
+    const size = this.o.size;
+    const rank = (site: StreetSite): number => {
+      if (distanceToCell(e, n, site.cell, size) === 0) return 0;
+      if (!heading) return 1;
+      const [ce, cn] = [(site.cell[0] + 0.5) * size - e, (site.cell[1] + 0.5) * size - n];
+      return ce * heading[0] + cn * heading[1] > IN_VIEW_COS * Math.hypot(ce, cn) ? 1 : 2;
+    };
+    return this.wanted(e, n)
+      .map((site) => ({ site, rank: rank(site), d: distanceToCell(e, n, site.cell, size) }))
+      .sort((a, b) => a.rank - b.rank || a.d - b.d || a.site.chunkId - b.site.chunkId)
+      .map((x) => x.site);
+  }
+
   /** Whether every square that should show its street has it, or cannot have it: nothing more is coming. */
   ready(e: number, n: number): boolean {
     return this.wanted(e, n).every((s) => s.street !== null || this.failed.has(s));
   }
 
   /** Called every frame: lets go of streets that are no longer wanted and starts the next one that is. Cheap when nothing changed. */
-  update(e: number, n: number): void {
+  update(e: number, n: number, heading?: Heading): void {
     const want = this.wanted(e, n);
     const keep = new Set(want);
     let changed = false;
@@ -87,7 +111,7 @@ export class NearStreets {
         changed = true;
       }
     if (!this.building) {
-      const next = want.find((s) => !s.street && !this.failed.has(s));
+      const next = this.buildOrder(e, n, heading).find((s) => !s.street && !this.failed.has(s));
       if (next) void this.start(next, e, n);
     }
     if (changed) this.changed();

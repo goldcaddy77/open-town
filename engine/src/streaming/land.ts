@@ -105,9 +105,13 @@ export class TownLand {
 /** Whether the flat sheet may give way to the land: every file expected is in, and at least one was expected (no ground means no land file). */
 export const landIsWhole = (have: number, expected: number): boolean => expected > 0 && have >= expected;
 
-/** The land's own material: a plain lawn green, pushed back in depth so a road laid on it at any distance wins. */
+/**
+ * The land's own material: a plain lawn green, pushed back in depth so a road laid on it at any distance wins. It
+ * draws its upper side only: every triangle faces up, and at a crest the near triangle is almost edge-on, so the dark
+ * underside of the one behind it would show through as a thin line.
+ */
 export function landMaterial(): THREE.Material {
-  const m = new THREE.MeshLambertMaterial({ color: "#7c9a5a", side: THREE.DoubleSide });
+  const m = new THREE.MeshLambertMaterial({ color: "#7c9a5a", side: THREE.FrontSide });
   m.polygonOffset = true;
   m.polygonOffsetFactor = 3;
   m.polygonOffsetUnits = 3;

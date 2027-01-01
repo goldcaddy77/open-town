@@ -22,8 +22,13 @@ import {
   buildStreet,
   clipFeature,
   clipLine,
+  STEP_LIMITS,
+  STREET_GROUND_STEP_LOW_M,
+  STREET_GROUND_STEP_M,
+  STEP_UNITS_MAX,
   type StreetFiles,
   type StreetLook,
+  type StreetStep,
   streetFileUrls,
 } from "../src/streaming/street";
 import type { StreetSite } from "../src/streaming/tiles";
@@ -115,7 +120,7 @@ function groundFile(i: number, j: number) {
   };
 }
 
-function world(roads: ChunkFeature[]) {
+function world(roads: ChunkFeature[], trees: ChunkFeature[] = [tree]) {
   const index = new Map<string, ChunkIndex[]>();
   const body = new Map<string, unknown>();
   for (let i = -1; i <= 1; i++)
@@ -132,7 +137,7 @@ function world(roads: ChunkFeature[]) {
     }
   body.set(`https://t.test/d/${url("b")}`, { features: [house] });
   body.set(`https://t.test/d/${url("r")}`, { features: roads });
-  body.set(`https://t.test/d/${url("t")}`, { features: [tree] });
+  body.set(`https://t.test/d/${url("t")}`, { features: trees });
   const asked: string[] = [];
   const files: StreetFiles = {
     manifest,
@@ -552,6 +557,134 @@ describe("a street that leaves", () => {
   });
 });
 
+describe("a square is built in small steps and appears whole", () => {
+  const busy = () =>
+    world(
+      Array.from({ length: 20 }, (_, k) => road(`r${k}`, [10, 10 + k * 8], [190, 10 + k * 8])),
+      Array.from({ length: 20 }, (_, k) =>
+        feature(
+          `t${k}`,
+          { type: "Point", coordinates: at(20 + k * 8, 150) },
+          { "tree.species": "Maple", "tree.height_m": 9, "tree.crown_spread_m": 6, "tree.standing": true },
+        ),
+      ),
+    );
+
+  /** Every step the build reports, for a square with `roads` roads. */
+  const stepsOf = async (roads: number) => {
+    const { files } = world(
+      Array.from({ length: roads }, (_, k) =>
+        road(`r${k}`, [10, 5 + (k % 190)], [190, 5 + (k % 190) + (k % 7)]),
+      ),
+    );
+    const steps: StreetStep[] = [];
+    const street = await headless(() =>
+      buildStreet(files, { ...look(), onStep: (s) => steps.push(s) }, [0, 0]),
+    );
+    return { steps, street };
+  };
+
+  test("every step of the build is named, bounded by its limit, and reported: no step is left out of the table", async () => {
+    // Twice the roads must not mean a bigger step: 20 roads, then 40.
+    for (const roads of [20, 40]) {
+      const { steps, street } = await stepsOf(roads);
+      const names = [...new Set(steps.map((s) => s.name))];
+      // A step with no limit is a piece of work no one bounded.
+      expect(names.filter((n) => !(n in STEP_LIMITS))).toEqual([]);
+      for (const s of steps)
+        if (s.name in STEP_LIMITS) expect(s.units).toBeLessThanOrEqual(STEP_LIMITS[s.name]!);
+      // The road work and the ground's mesh are in the steps, and are many: none is one run over the whole square.
+      for (const name of ["cut roads", "road ways", "road joins", "ground ways", "ground mesh"])
+        expect(steps.filter((s) => s.name === name).length).toBeGreaterThan(1);
+      // Every road is handled by the steps: what they report adds up to the work there is.
+      const sum = (name: string) => steps.filter((s) => s.name === name).reduce((n, s) => n + s.units, 0);
+      expect(sum("road ways")).toBe(roads * 2);
+      expect(sum("ground ways")).toBe(roads);
+      expect(sum("ground mesh")).toBe(50 * 50);
+      // The roads' layer recipe pauses after each road: one step a road, then one step to make its three meshes.
+      expect(sum("layer build")).toBeGreaterThanOrEqual(roads);
+      expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual([]);
+      expect(steps.filter((s) => s.name === "layer merge")).toHaveLength(3);
+      expect(street.group.children.length).toBeGreaterThan(0);
+    }
+  }, 15_000); // the roads of the square are built twice (the square's and the nine's): more than the 5 s default on a busy box
+
+  test("the files of the nine squares are read one step each, and twenty roads are cut in three steps", async () => {
+    const { steps } = await stepsOf(20);
+    expect(steps.filter((s) => s.name === "cut roads").map((s) => s.units)).toEqual([8, 8, 4]);
+    expect(steps.filter((s) => s.name === "read ground")).toHaveLength(9);
+    // Each layer's recipe pauses after every feature and makes its meshes in one last step: three layers, three merges.
+    expect(steps.filter((s) => s.name === "layer merge")).toHaveLength(3);
+    expect(steps.filter((s) => s.name === "layer build").length).toBeGreaterThanOrEqual(22);
+    expect(STEP_UNITS_MAX).toBe(8);
+  });
+
+  test.each([
+    ["the 4 m lattice", false, STREET_GROUND_STEP_M],
+    ["the low-power lattice, whose last piece is short", true, STREET_GROUND_STEP_LOW_M],
+  ])("the ground built in pieces has the same nodes at the same heights as the whole square meshed at once: %s", async (_name, lowPower, cellM) => {
+    const { files } = world([road("r1", [10, 100], [190, 100]), road("r2", [100, 10], [100, 190])]);
+    const street = await headless(() => buildStreet(files, { ...look(), lowPower }, [0, 0]));
+    const nodes = (pos: ArrayLike<number>) => {
+      const out = new Set<string>();
+      for (let k = 0; k < pos.length; k += 3)
+        out.add(`${pos[k]!.toFixed(4)},${pos[k + 1]!.toFixed(4)},${pos[k + 2]!.toFixed(4)}`);
+      return out;
+    };
+    const whole = street.ground.mesh([0, 0], [200, 200], 200 / Math.ceil(200 / cellM - 1e-9));
+    const drawn = street.groundMeshes[0]!.geometry.getAttribute("position").array;
+    expect(drawn.length).toBe(whole.ground.length);
+    expect(nodes(drawn)).toEqual(nodes(whole.ground));
+  });
+
+  test("the square is not in its tile until the whole street is built, and the page gets turns while it is built", async () => {
+    const { files } = busy();
+    const list = [
+      (() => {
+        const box = new THREE.Mesh(new THREE.BufferGeometry());
+        box.geometry.setAttribute("position", new THREE.Float32BufferAttribute(new Float32Array(9), 3));
+        const root = new THREE.Group();
+        root.add(box);
+        return { chunkId: 1, cell: [0, 0] as [number, number], root, box, street: null } as StreetSite;
+      })(),
+    ];
+    const site = list[0]!;
+    let turns = 0;
+    const partial: number[] = [];
+    // The yield hook runs in the middle of the build: the tile must still hold only its simple form then.
+    const watching: StreetLook = {
+      ...look(),
+      yieldTurn: async () => {
+        turns++;
+        partial.push(site.root.children.length + (site.street ? 100 : 0) + site.box.geometry.drawRange.count);
+        await new Promise((r) => setTimeout(r, 0));
+      },
+    };
+    // A clock that moves ten milliseconds each time it is read: every step has used its slice, so each gives the page its turn.
+    const realNow = performance.now.bind(performance);
+    let t = 0;
+    performance.now = () => (t += 10);
+    try {
+      const near = new NearStreets({
+        sites: () => list,
+        build: (cell) => headless(() => buildStreet(files, watching, cell)),
+        size: 200,
+        originH: 0,
+      });
+      near.update(100, 100);
+      expect(site.street).toBeNull();
+      for (let i = 0; i < 400 && !site.street; i++) await new Promise((r) => setTimeout(r, 0));
+    } finally {
+      performance.now = realNow;
+    }
+    expect(turns).toBeGreaterThan(20);
+    // At every turn the tile was one child (its simple form, whole) and the form was still drawn.
+    expect(new Set(partial)).toEqual(new Set([1 + Number.POSITIVE_INFINITY]));
+    expect(site.street).not.toBeNull();
+    expect(site.root.children).toEqual([site.box, site.street!.group]);
+  });
+});
+
 describe("the squares drawn as a full street", () => {
   const sites = (n: number): StreetSite[] =>
     Array.from({ length: n }, (_, k) => {
@@ -629,6 +762,78 @@ describe("the squares drawn as a full street", () => {
     expect(new Set(order).size).toBe(order.length);
     expect(order).toHaveLength(MAX_STREETS);
     expect(near.ready(e, n)).toBe(true);
+  });
+
+  test("the square underfoot is built first, then those in view nearest first, then those behind, however long each build takes", async () => {
+    const [e, n] = [2 * 200 + 100, 2 * 200 + 100];
+    const run = async (delayOf: (cell: string) => number, heading: [number, number] | undefined) => {
+      const list = sites(25);
+      const order: string[] = [];
+      const near = new NearStreets({
+        sites: () => list,
+        build: async (cell) => {
+          order.push(cell.join("_"));
+          for (let k = 0; k < delayOf(cell.join("_")); k++) await turn();
+          return fake(cell);
+        },
+        size: 200,
+        originH: 0,
+        reach: 5000,
+      });
+      for (let i = 0; i < 80; i++) {
+        near.update(e, n, heading);
+        await turn();
+      }
+      return order;
+    };
+    // Facing east: the three squares to the east are in view, the others are beside or behind.
+    const facingEast = ["2_2", "3_2", "3_1", "3_3"];
+    const slowFirst = await run((c) => (c === "2_2" ? 4 : 0), [1, 0]);
+    const slowLast = await run((c) => (c === "3_2" ? 3 : c.startsWith("3") ? 1 : 0), [1, 0]);
+    for (const order of [slowFirst, slowLast]) {
+      expect(order.slice(0, 4)).toEqual(facingEast);
+      // Nothing beside or behind is built before the four.
+      expect(new Set(order.slice(4))).toEqual(new Set(["1_1", "1_2", "1_3", "2_1", "2_3"]));
+    }
+    // Facing west the same squares swap sides; with no heading the order is simply nearest first.
+    const west = await run(() => 0, [-1, 0]);
+    expect(west.slice(0, 4)).toEqual(["2_2", "1_2", "1_1", "1_3"]);
+    expect((await run(() => 0, undefined))[0]).toBe("2_2");
+  });
+
+  test("tiles that arrive behind the walker first do not hold back the square underfoot and those in view that arrive after", async () => {
+    const [e, n] = [2 * 200 + 100, 2 * 200 + 100];
+    const all = sites(25);
+    const byCell = (c: string) => all.find((s) => s.cell.join("_") === c)!;
+    const list: StreetSite[] = [];
+    const order: string[] = [];
+    const near = new NearStreets({
+      sites: () => list,
+      build: async (cell) => {
+        order.push(cell.join("_"));
+        // Each build takes three turns: tiles arrive while one is under way.
+        for (let k = 0; k < 3; k++) await turn();
+        return fake(cell);
+      },
+      size: 200,
+      originH: 0,
+      reach: 5000,
+    });
+    // Two squares behind (west of a walker facing east) arrive first, then the rest, one tile a turn.
+    const arrival = ["1_2", "1_1", "2_2", "3_2", "3_1", "3_3", "2_1", "2_3"];
+    for (const c of arrival) {
+      list.push(byCell(c));
+      near.update(e, n, [1, 0]);
+      await turn();
+    }
+    for (let i = 0; i < 60; i++) {
+      near.update(e, n, [1, 0]);
+      await turn();
+    }
+    // The one behind that was alone when it arrived is under way at once (nothing else could be built), and after it
+    // the square underfoot and the three in view go before the second one behind.
+    expect(order.slice(0, 5)).toEqual(["1_2", "2_2", "3_2", "3_1", "3_3"]);
+    expect(new Set(order.slice(5))).toEqual(new Set(["1_1", "2_1", "2_3"]));
   });
 
   test("a part with its own scale stands where it belongs in a tile that is already shown", async () => {

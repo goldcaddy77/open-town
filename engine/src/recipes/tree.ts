@@ -20,7 +20,7 @@ import {
   trunkGeometry,
 } from "./tree-habits";
 import { boleGeometry, boleShare, leafMask, NEAR_VARIANTS, nearModel, SKELETON_TRUNK } from "./tree-near";
-import { type Built, defineRecipe, pointOf, type RecipeContext } from "./types";
+import { type Built, defineSteppedRecipe, pointOf, type RecipeContext } from "./types";
 
 /** Trees within this far of the camera are drawn near. */
 export const NEAR_M = 35;
@@ -239,16 +239,16 @@ export class TreeLevels extends THREE.LOD {
   now = () => performance.now();
 }
 
-export const tree = defineRecipe({
+export const tree = defineSteppedRecipe({
   name: "tree",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
     const table = (ctx.settings["tree.habit_table"] as Record<string, unknown> | undefined) ?? {};
     const fallback = ctx.settings["tree.default_habit"] ?? "round";
     const defaultHeight = Number(spec.default_height_m ?? 8);
     const all: Put[] = [];
-    features.forEach((f, i) => {
+    for (const [i, f] of features.entries()) {
       const at = pointOf(f, ctx.frame);
-      if (!at || f.properties["tree.standing"] === false) return;
+      if (!at || f.properties["tree.standing"] === false) continue;
       const habit = habitFor(f.properties["tree.habit"], f.properties["tree.species"], table, fallback);
       const { size } = treeSize(habit, treeInputs(f, spec), defaultHeight);
       const seed = ctx.hash(String(f.properties._id ?? i));
@@ -261,7 +261,8 @@ export const tree = defineRecipe({
         variant: seed % NEAR_VARIANTS,
         color: treeColor(seed, habit === "conifer"),
       });
-    });
+      yield 1;
+    }
 
     const q = new THREE.Quaternion();
     const spin = new THREE.Quaternion();

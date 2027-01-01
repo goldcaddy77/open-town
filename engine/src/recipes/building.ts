@@ -43,7 +43,7 @@ import {
   type Built,
   type Deferred,
   type DeferredJob,
-  defineRecipe,
+  defineSteppedRecipe,
   num,
   type RecipeContext,
   ringsOf,
@@ -159,9 +159,9 @@ function nearPolygon(poly: readonly GroundPt[], e: number, n: number, tol: numbe
   });
 }
 
-export const building = defineRecipe({
+export const building = defineSteppedRecipe({
   name: "building",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
     const inputs: unknown[] = [];
     const looks: {
       kind: string;
@@ -188,7 +188,7 @@ export const building = defineRecipe({
     // The floor height of each building's first footprint, where its doors and steps are set.
     const floors = new Map<number, number>();
     const lifts: number[] = [];
-    features.forEach((f, i) => {
+    for (const [i, f] of features.entries()) {
       const p = f.properties;
       const model = ctx.models?.get(p._id);
       if (model) {
@@ -204,12 +204,12 @@ export const building = defineRecipe({
             const open = drive && ((e: number, n: number) => nearPolygon(drive.cut.polygon, e, n, 0.5));
             addSkirt(ring, ground, i, open || undefined);
           }
-        return;
+        continue;
       }
       const base = num(f, spec, "base", "height.base_elevation_m") ?? 0;
       const top = num(f, spec, "top", "height.top_elevation_m");
       const eave = num(f, spec, "eave", "height.eave_elevation_m");
-      if (top === null) return;
+      if (top === null) continue;
       const roof = (ROOF_FORMS.has(p["roof.form"] as RoofForm) ? p["roof.form"] : "flat") as RoofForm;
       const ridge =
         typeof p["roof.ridge_bearing_deg"] === "number" ? (p["roof.ridge_bearing_deg"] as number) : null;
@@ -351,7 +351,8 @@ export const building = defineRecipe({
         });
         solids.push({ id: p._id, ring });
       }
-    });
+      yield 1;
+    }
     const shells = buildShells(inputs);
     // One merged geometry for every wall and roof of the layer: a facade layer, a version and a wall id per triangle.
     const v = shells.vertices as Float32Array;

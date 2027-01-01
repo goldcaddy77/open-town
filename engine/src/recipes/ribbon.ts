@@ -6,7 +6,7 @@ import { FOOT_M } from "../adapters/frame";
 import { type CurbPiece, MIN_SEGMENT_M, splitCurb } from "../driveway";
 import { type Pt, segDistance } from "../ground";
 import { BEND_M, CURB_HEIGHT_M, type Under, WAY_NODE_M, WAY_SINK_M, Way, type WayInput } from "../way";
-import { type Built, defineRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
+import { type Built, defineSteppedRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
 
 /** Height of a curb where a driveway crosses it, metres. */
 export const DROPPED_CURB_M = 0.02;
@@ -144,10 +144,13 @@ type EndName = "start" | "end";
  * with no wedge on the outside of a bend. A turn of more than a right angle is no continuation and is left alone.
  * Returns the normals by entry, and the ends that were joined.
  */
-function joinStreets(entries: Entry[]): {
-  normals: Map<string, { start?: Pt; end?: Pt }>;
-  joined: Set<string>;
-} {
+function* joinStreets(entries: Entry[]): Generator<
+  RoadStep,
+  {
+    normals: Map<string, { start?: Pt; end?: Pt }>;
+    joined: Set<string>;
+  }
+> {
   const normals = new Map<string, { start?: Pt; end?: Pt }>();
   const joined = new Set<string>();
   const byName = new Map<string, { e: Entry; at: EndName }[]>();
@@ -199,6 +202,8 @@ function joinStreets(entries: Entry[]): {
       set(x, x.at === "end" ? 1 : -1);
       set(y, y.at === "start" ? 1 : -1);
     }
+    // One street's pieces are compared with each other; the page may take a turn after each street.
+    yield { name: "join streets", units: 1 };
   }
   return { normals, joined };
 }
@@ -214,27 +219,64 @@ export function roadWays(
   base: (e: number, n: number) => number,
   crown: number,
 ): Map<string, Way> {
+  const steps = roadWaysSteps(features, spec, frame, base, crown);
+  for (let r = steps.next(); ; r = steps.next()) if (r.done) return r.value;
+}
+
+/** One piece of `roadWaysSteps`: what it handled since the last one, so a caller can give the page a turn between. */
+export interface RoadStep {
+  name: string;
+  /** Roads (or streets) handled. */
+  units: number;
+}
+
+/**
+ * `roadWays` as a generator: it yields after each batch of `batch` roads (and each street it joins), so the caller can
+ * give the page a turn between pieces and a long street never holds the page for all of it. Run to the end it gives the
+ * same ways as `roadWays`, which drains it.
+ */
+export function* roadWaysSteps(
+  features: readonly ChunkFeature[],
+  spec: RenderSpec,
+  frame: Projector,
+  base: (e: number, n: number) => number,
+  crown: number,
+  batch = 8,
+): Generator<RoadStep, Map<string, Way>> {
+  /** Runs `one` for each of `list`, yielding after every `batch` of them (and after the last) for what it did. */
+  function* inBatches<T>(
+    name: string,
+    list: readonly T[],
+    one: (item: T) => void,
+  ): Generator<RoadStep, void> {
+    for (let k = 0; k < list.length; k += batch) {
+      for (const item of list.slice(k, k + batch)) one(item);
+      yield { name, units: Math.min(batch, list.length - k) };
+    }
+  }
   const entries: Entry[] = [];
-  for (const f of features)
+  yield* inBatches("road lines", features, (f) =>
     linesOf(f, frame).forEach((line, k) => {
       entries.push({
         key: `${f.properties._id}#${k}`,
         f,
         line: line.map((p) => [p[0], p[1]] as [number, number]),
       });
-    });
-  const { normals, joined } = joinStreets(entries);
+    }),
+  );
+  const { normals, joined } = yield* joinStreets(entries);
   const out = new Map<string, Way>();
-  for (const e of entries)
-    out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {} }));
+  yield* inBatches("road ways", entries, (e) =>
+    out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {} })),
+  );
   // A side street meets the road it ends on at one height: its surface follows that road's where it lies on it, unless that is an overpass.
   const all = [...out.values()];
   const keyOf = new Map<Way, string>([...out].map(([k, w]) => [w, k]));
   const endOn = new Set<string>();
   const follows = new Map<string, NonNullable<WayInput["follow"]>>();
-  for (const e of entries) {
+  yield* inBatches("road joins", entries, (e) => {
     const way = out.get(e.key)!;
-    if (way.straight || way.line.length < 2) continue;
+    if (way.straight || way.line.length < 2) return;
     const follow: NonNullable<WayInput["follow"]> = {};
     for (const at of ["start", "end"] as const) {
       if (joined.has(`${e.key}:${at}`)) continue;
@@ -258,7 +300,7 @@ export function roadWays(
       follows.set(e.key, follow);
       out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {}, follow }));
     }
-  }
+  });
   // Roads that cross along their length (a cross junction, or streets that meet at a joint) share one height too. Of
   // two streets, the one that sorts later takes the one that sorts earlier; a street's own pieces are left alone, and
   // so is a road that ends on another (it has followed it above).
@@ -267,44 +309,55 @@ export function roadWays(
     return typeof name === "string" && name ? `n:${name}` : `k:${e.key}`;
   };
   const order = [...entries].sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0));
-  for (let j = 0; j < order.length; j++) {
-    const e = order[j]!;
-    const way = out.get(e.key)!;
-    if (way.straight || way.line.length < 2) continue;
-    const under: Way[] = [];
-    for (let k = 0; k < j; k++) {
-      const o = order[k]!;
-      if (rank(o) === rank(e) || endOn.has(`${e.key}>${o.key}`) || endOn.has(`${o.key}>${e.key}`)) continue;
-      const other = out.get(o.key)!;
-      if (other.straight || other.line.length < 2 || sameLevel(way, other)) continue;
-      if (
-        other.hi[0] < way.lo[0] ||
-        other.lo[0] > way.hi[0] ||
-        other.hi[1] < way.lo[1] ||
-        other.lo[1] > way.hi[1]
-      )
-        continue;
-      if (linesNear(way.line, other.line, way.half + other.half)) under.push(other);
-    }
-    if (!under.length) continue;
-    const over: NonNullable<WayInput["over"]> = {
-      overpass_m: OVERPASS_M,
-      roads: under.map((other) => (x: number, y: number) => {
-        if (x < other.lo[0] || x > other.hi[0] || y < other.lo[1] || y > other.hi[1]) return null;
-        const h = other.under(x, y);
-        return h && { h: h.h + WAY_SINK_M, crown: h.crown };
-      }),
-    };
-    out.set(
-      e.key,
-      wayOf(e.f, spec, e.line, base, crown, {
-        endNormals: normals.get(e.key) ?? {},
-        ...(follows.has(e.key) ? { follow: follows.get(e.key)! } : {}),
-        over,
-      }),
-    );
-  }
+  yield* inBatches(
+    "road crossings",
+    order.map((e, j) => ({ e, j })),
+    ({ e, j }) => {
+      const way = out.get(e.key)!;
+      if (way.straight || way.line.length < 2) return;
+      const under: Way[] = [];
+      for (let k = 0; k < j; k++) {
+        const o = order[k]!;
+        if (rank(o) === rank(e) || endOn.has(`${e.key}>${o.key}`) || endOn.has(`${o.key}>${e.key}`)) continue;
+        const other = out.get(o.key)!;
+        if (other.straight || other.line.length < 2 || sameLevel(way, other)) continue;
+        if (
+          other.hi[0] < way.lo[0] ||
+          other.lo[0] > way.hi[0] ||
+          other.hi[1] < way.lo[1] ||
+          other.lo[1] > way.hi[1]
+        )
+          continue;
+        if (linesNear(way.line, other.line, way.half + other.half)) under.push(other);
+      }
+      if (!under.length) return;
+      const over: NonNullable<WayInput["over"]> = {
+        overpass_m: OVERPASS_M,
+        roads: under.map((other) => (x: number, y: number) => {
+          if (x < other.lo[0] || x > other.hi[0] || y < other.lo[1] || y > other.hi[1]) return null;
+          const h = other.under(x, y);
+          return h && { h: h.h + WAY_SINK_M, crown: h.crown };
+        }),
+      };
+      out.set(
+        e.key,
+        wayOf(e.f, spec, e.line, base, crown, {
+          endNormals: normals.get(e.key) ?? {},
+          ...(follows.has(e.key) ? { follow: follows.get(e.key)! } : {}),
+          over,
+        }),
+      );
+    },
+  );
   return out;
+}
+
+/** Runs `roadWaysSteps` to its end inside a recipe's steps, passing on one step for each of its own. */
+function* drainRoadSteps(steps: Generator<RoadStep, Map<string, Way>>): Generator<number, Map<string, Way>> {
+  for (let r = steps.next(); ; r = steps.next()) {
+    if (r.done) return r.value;
+    yield r.value.units;
+  }
 }
 
 /** Whether both ways are flat and level at one height: neither can take anything from the other. */
@@ -952,9 +1005,9 @@ function meshOf(
   pickables.push({ mesh, owner: (f) => own[f] ?? -1, surface });
 }
 
-export const ribbon = defineRecipe({
+export const ribbon = defineSteppedRecipe({
   name: "ribbon",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
     const road: Strip = { pos: [], uv: [], owners: [] };
     const walk: Strip = { pos: [], uv: [], owners: [] };
     const curb: Strip = { pos: [], uv: [], owners: [] };
@@ -966,8 +1019,10 @@ export const ribbon = defineRecipe({
     const curbHeight = Number(spec.curb_height_m ?? CURB_HEIGHT_M);
     const ground = ctx.groundHeight;
     // The roads this layer's strips are cut against: the town's ways, or this layer's own where it was given none.
-    const table = ctx.ways?.size ? ctx.ways : roadWays(features, spec, ctx.frame, base, 0);
-    features.forEach((f, i) => {
+    let table: ReadonlyMap<string, Way>;
+    if (ctx.ways?.size) table = ctx.ways;
+    else table = yield* drainRoadSteps(roadWaysSteps(features, spec, ctx.frame, base, 0));
+    for (const [i, f] of features.entries()) {
       // Overlapping strips at junctions: a per-road lift keeps them from fighting for the same pixels.
       // Pieces of one street share a lift, so those that meet hold the same height along their joint.
       const lift = 0.01 + liftStep(f, i) * 0.003;
@@ -1163,7 +1218,9 @@ export const ribbon = defineRecipe({
         if (spec.walkable)
           walkways.push({ id: f.properties._id, name: String(f.properties["road.name"] ?? ""), line });
       });
-    });
+      // The strips are joined into their meshes only after the last road: the page may take a turn between roads.
+      yield 1;
+    }
     const group = new THREE.Group();
     group.name = "ribbon";
     const pickables: Built["pickables"] = [];

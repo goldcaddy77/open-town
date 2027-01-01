@@ -103,6 +103,8 @@ export interface TileMeshDeps {
   landAt?: LandAt;
   /** Resolves when the land is in (or cannot be had): a tile is not made before it, so no road is laid on a land that is not there yet. */
   landReady?: Promise<unknown>;
+  /** Gives the page a turn: waited for before each tile is made, so one tile's work never joins the last one's in a single task. */
+  yieldTurn?: () => Promise<void>;
 }
 
 const sharedPool = new BufferPool();
@@ -202,6 +204,7 @@ export class TownTilesPlugin {
   async parseToMesh(buffer: ArrayBuffer, _tile: unknown, extension: string): Promise<THREE.Object3D | null> {
     if (extension !== "bin") return null;
     await this.deps.landReady;
+    await this.deps.yieldTurn?.();
     this.made++;
     const box = tileMeshOf(new Uint8Array(buffer), this.deps);
     const data = box.userData.town as TileMeshData;
@@ -282,6 +285,7 @@ export interface TownTilesOptions {
   /** The land the town draws, by height above sea level, and when it is in: a road is laid on it. */
   landAt?: LandAt;
   landReady?: Promise<unknown>;
+  yieldTurn?: () => Promise<void>;
 }
 
 export interface TownTiles {
@@ -326,7 +330,8 @@ export function createStreamQueues(maxFetches = 8): {
   download.maxJobsPerOrigin = maxFetches;
   download.priorityCallback = coarseFirst as never;
   const parse = new PriorityQueue();
-  parse.maxJobs = 2;
+  // One tile is made at a time, each in a task of its own: two at once would be one long task.
+  parse.maxJobs = 1;
   parse.priorityCallback = coarseFirst as never;
   return { download, parse };
 }
@@ -359,6 +364,7 @@ export function createTownTiles(o: TownTilesOptions): TownTiles {
     release: o.release,
     ...(o.landAt ? { landAt: o.landAt } : {}),
     ...(o.landReady ? { landReady: o.landReady } : {}),
+    ...(o.yieldTurn ? { yieldTurn: o.yieldTurn } : {}),
   });
   // The index is east-north-up; the engine's frame is x east, y up, z minus north.
   renderer.group.rotation.x = -Math.PI / 2;
@@ -382,6 +388,67 @@ export function isSettled(t: TownTiles): boolean {
     visibleTiles: Set<unknown>;
   };
   return r.stats.queued + r.stats.downloading + r.stats.parsing === 0 && r.visibleTiles.size > 0;
+}
+
+/**
+ * Whether the rough town in view is drawn: at least one tile of houses and streets is shown, not only the land. The
+ * library shows the coarsest tiles first, so this is the first view; finer squares sharpen it after.
+ */
+export function roughTownDrawn(t: TownTiles): boolean {
+  const r = t.renderer as unknown as {
+    visibleTiles: Set<{ engineData?: { scene?: THREE.Object3D | null } }>;
+  };
+  for (const tile of r.visibleTiles) if (tile.engineData?.scene?.userData.town) return true;
+  return false;
+}
+
+/** What the page waits on before it takes its loading picture away. */
+export interface FirstViewGate {
+  /** Resolves once the land is in (or given up on) and the rough town is drawn, or when the wait is over, or when there is nothing to wait for. */
+  readonly opened: Promise<void>;
+  /** The land is in, or given up on. */
+  landIn(): void;
+  /** Told each frame whether the rough town in view is drawn. */
+  offer(townDrawn: boolean): void;
+  /** Opens the gate now: the town cannot be shown, or nothing is left to load. */
+  open(): void;
+}
+
+/**
+ * The first view: the land and the rough houses and streets in view, drawn together. It opens by any one of: both
+ * there, `open` being called (a town that cannot be read, a view with no town in it), or `limitMs` passing, so a
+ * stalled file never keeps the loading picture for good. The timer starts here, so every way out is covered.
+ */
+export function firstViewGate(
+  limitMs: number,
+  timers: { set: (fn: () => void, ms: number) => unknown; clear: (t: unknown) => void } = {
+    set: (fn, ms) => setTimeout(fn, ms),
+    clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+  },
+): FirstViewGate {
+  let land = false;
+  let done = false;
+  let resolve: () => void = () => {};
+  const opened = new Promise<void>((r) => {
+    resolve = r;
+  });
+  const late = timers.set(() => open(), limitMs);
+  function open() {
+    if (done) return;
+    done = true;
+    timers.clear(late);
+    resolve();
+  }
+  return {
+    opened,
+    landIn: () => {
+      land = true;
+    },
+    offer: (townDrawn) => {
+      if (land && townDrawn) open();
+    },
+    open,
+  };
 }
 
 /**

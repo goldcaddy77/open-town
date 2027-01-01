@@ -454,6 +454,8 @@ async function openTown(slug: string) {
     if ((history.state as { panel?: boolean } | null)?.panel) history.back();
     else writeStep("replace", null, { panel: null });
   });
+  // A streamed town keeps its loading picture until the land and the rough houses and streets in view are drawn together.
+  await viewer.firstView;
   $("cover").hidden = true;
   // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
   // Ready means everything is built: the far detail comes after the first frame.
