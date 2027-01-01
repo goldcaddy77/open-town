@@ -202,6 +202,37 @@ test("a reviewed house's heights from before it was built rank below later ones;
   expect(alone.get(H.top)!.flags).toMatchObject({ why: "before_built" });
 });
 
+test("on a reviewed house the build year moves a source whole or not at all", () => {
+  const A = (key: string, value: unknown) =>
+    row(key, value, { method: "measured", as_of: "2000-01-01", source_key: "A" });
+  const base = () => [row("built.year", 2005), A(H.base, 20), A(H.eave, 26), A(H.top, 29)];
+  const N = (key: string, value: unknown, over: Partial<WeighRow> = {}) =>
+    row(key, value, { method: "measured", as_of: "2015-01-01", source_key: "N", ...over });
+  const heights = (extra: WeighRow[]) => {
+    const w = win([...base(), ...extra], { reviewed: () => true });
+    return [w.get(H.base)?.value, w.get(H.eave)?.value, w.get(H.top)?.value];
+  };
+  expect(heights([N(H.base, 15)])).toEqual([20, 26, 29]);
+  expect(heights([N(H.top, 25)])).toEqual([20, 26, 29]);
+  expect(heights([N(H.top, 33)])).toEqual([20, 26, 29]);
+  expect(heights([row(H.top, 24, { method: "estimated", as_of: "2015-01-01", source_key: "P" })])).toEqual([
+    20, 26, 29,
+  ]);
+  // a later source with every part wins whole
+  expect(heights([N(H.base, 15), N(H.eave, 21), N(H.top, 24)])).toEqual([15, 21, 24]);
+  // address: a later number alone does not make "14 Elm"
+  const addr = win(
+    [
+      row("built.year", 2005),
+      row("address.number", "12", { method: "measured", as_of: "2000-01-01", source_key: "A" }),
+      row("address.street", "Elm", { method: "measured", as_of: "2000-01-01", source_key: "A" }),
+      row("address.number", "14", { method: "measured", as_of: "2015-01-01", source_key: "N" }),
+    ],
+    { reviewed: () => true },
+  );
+  expect([addr.get("address.number")?.value, addr.get("address.street")?.value]).toEqual(["12", "Elm"]);
+});
+
 test("a ridge direction follows the roof form: a weaker source's ridge is not shown beside another's form", () => {
   const w = win([
     row("roof.form", "gable", { source_key: "A", as_of: "2025-01-01" }),

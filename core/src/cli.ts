@@ -34,7 +34,7 @@
 //                                            a later version of the pack has loaded (then resolve and publish)
 //   opentown remove-pack NAME --reason R      take a whole pack out, so each town ends as if it had never been loaded;
 //                                            refused, with the list, when other data rests on it
-//   opentown detach --town ID --source KEY --record LAYER/ID --reason R   take one record off the thing it was wrongly
+//   opentown detach --town ID --source KEY --record LAYER/ID --reason R [--reviewed ID]...   take one record off the thing it was wrongly
 //                                            matched to, with its facts, and match it again
 //   opentown retract --town ID --claim ID... --reason R   close claims at a new world event; the past keeps them
 //   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)
@@ -433,7 +433,9 @@ async function main(argv: string[]) {
       const record = arg(all, "--record");
       const reason = arg(all, "--reason");
       if (!only || !source || !record || !reason)
-        throw new Error("usage: opentown detach --town ID --source KEY --record LAYER/ID --reason TEXT");
+        throw new Error(
+          "usage: opentown detach --town ID --source KEY --record LAYER/ID --reason TEXT [--reviewed ID]...",
+        );
       const sql = connect(databaseUrl());
       try {
         const [town] = await towns(sql, only);
@@ -532,7 +534,10 @@ async function main(argv: string[]) {
     }
     case "build-site": {
       const out = arg(all, "--out");
-      if (!out) throw new Error("usage: opentown build-site --out DIR [--packs DIR]... [--data-url ADDRESS]");
+      if (!out)
+        throw new Error(
+          "usage: opentown build-site --out DIR [--packs DIR]... [--data-url ADDRESS] [--reviewed ID]...",
+        );
       const { buildSite } = await import("../../site/build");
       await buildSite({
         out: resolvePath(out),

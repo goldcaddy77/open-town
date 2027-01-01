@@ -53,18 +53,32 @@ export async function refuseUnreviewedRuleDiff(
   sql: Sql,
   onDisk: LoadedPack[],
   reviewed: ReadonlySet<string>,
-): Promise<void> {
-  const named = onDisk.some((p) => ruleDiffReviewed(p.manifest.settings ?? {}, reviewed));
-  if (named) return;
+) {
+  // Only packs the gate lets through count, and each names the list only for the towns it is attached to.
+  const gate = await gatePacks(sql, installOrder(onDisk));
+  const named = gate.packs.filter((p) => ruleDiffReviewed(p.manifest.settings ?? {}, reviewed));
+  const namedFor = (town: string) => named.some((p) => packReaches(p, town, gate.packs));
   for (const t of await sql<{ id: string }[]>`SELECT id FROM towns ORDER BY id`) {
-    if (ruleDiffReviewed(await townSettings(sql, t.id), reviewed)) continue;
+    if (namedFor(t.id) || ruleDiffReviewed(await townSettings(sql, t.id), reviewed)) continue;
     const switches = await ruleDiffReport(sql, t.id);
     if (switches.length)
       throw new Error(
         `town ${t.id}: ${switches.reduce((n, s) => n + s.count, 0)} standing facts would change under the new evidence order; ` +
-          `read \`opentown rule-diff --town ${t.id}\`, then name "${RULE_DIFF_REVIEW_ID}" with --reviewed or in a pack's \`rule_diff.reviewed\` setting. Nothing was written.`,
+          `read \`opentown rule-diff --town ${t.id}\`, then name "${RULE_DIFF_REVIEW_ID}" with --reviewed (it covers this one run) ` +
+          `or in a pack's \`rule_diff.reviewed\` setting (the lasting one). Nothing was written.`,
       );
   }
+  return gate;
+}
+
+/** True when a pack on disk is, or would be, attached to the town: its own town, an area of it, a wide pack, or an include. */
+export function packReaches(p: LoadedPack, town: string, all: LoadedPack[]): boolean {
+  const m = p.manifest;
+  if (m.town?.id === town || m.town_id === town) return true;
+  if (m.applies_to && (m.applies_to.towns === "*" || m.applies_to.towns.includes(town))) return true;
+  return all.some(
+    (o) => o.manifest.town?.id === town && o.manifest.town.includes.some((i) => i.pack === m.name),
+  );
 }
 
 export async function syncPacks(
@@ -74,8 +88,7 @@ export async function syncPacks(
   opts: SyncOptions = {},
 ): Promise<SyncResult> {
   const reviewed = new Set(opts.reviewed ?? []);
-  await refuseUnreviewedRuleDiff(sql, discoverPacks(roots), reviewed);
-  const gate = await gatePacks(sql, installOrder(discoverPacks(roots)));
+  const gate = await refuseUnreviewedRuleDiff(sql, discoverPacks(roots), reviewed);
   const packs = gate.packs;
   for (const h of gate.held) log(`held ${h.pack}: ${h.reason}`);
   for (const c of gate.incomplete) log(`card of ${c.pack}/${c.source} is not full: ${c.gaps.join("; ")}`);

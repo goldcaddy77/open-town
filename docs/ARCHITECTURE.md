@@ -183,10 +183,13 @@ The rules beside it are pure (`core/src/resolve/currency.ts`) and resolve applie
 - **Doubt.** A newer, weaker fact that disagrees with the current one, or an undated one whose value changed at
   the source since, flags it `possibly_outdated` with the newer value in `resolved.flags`; publish carries it as
   `_f.doubts` and the tap view says it.
-- **One source.** Base, eave and top height, and the parts of an address, come from the strongest source that has
-  every part any source has, chosen among claims that are not estimates (an estimate fills only a part that source lacks); a part set by hand overrides only that part. A colour's word, a siding word and a
-  roof's ridge direction follow their value (`wall.color`, `wall.material`, `roof.form`): when the winner's
-  own source gives none, a weaker source's is not shown. A roof below its eave is never published.
+- **One source.** Base, eave and top height, and the parts of an address, come from the strongest source that
+  has every part any source has, chosen among claims that are not estimates (an estimate fills only a part no
+  source gives). Once a house is reviewed, a source made before it was built gives way only whole: to one later,
+  dated, non-estimated source that covers every part it gives; otherwise its set stays together, flagged. A part
+  set by hand overrides only that part. A colour's word, a siding word and a roof's ridge direction follow their
+  value (`wall.color`, `wall.material`, `roof.form`): when the winner's own source gives none, a weaker
+  source's is not shown. A roof below its eave is never published.
 - **Hand and voice.** A pin sets a fact by hand. A source named in `corrections.spoken_sources` is the owner's
   own word: its claims are set by hand and stay until the owner changes them. Any other correction or
   contribution is weighed as `seen`. A pack claim with `unchecked: true` and method `observed_photo` is a photo

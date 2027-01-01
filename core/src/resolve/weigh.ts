@@ -90,18 +90,10 @@ export function weighAll(
     }
     // The parts of one whole come from one source together.
     for (const parts of Object.values(SOURCE_GROUPS)) {
-      let claims: PartClaim[] = [];
+      const claims: PartClaim[] = [];
       for (const key of parts) for (const c of keys.get(key) ?? []) claims.push({ ...c, part: key });
       if (!claims.length) continue;
-      // Once the house is reviewed, claims made before it was built rank below later ones of the group.
-      const later = claims.filter((c) => c.pinned || !madeBeforeBuilt(c, built));
-      if (reviewed && later.length) claims = later;
-      const chosen = pickTogether(claims);
-      // A part only pre-build claims gave stays, flagged, rather than vanishing.
-      for (const key of parts) {
-        const rest = (keys.get(key) ?? []).filter((c) => !claims.some((k) => k.id === c.id));
-        if (!chosen.has(key) && rest.length) chosen.set(key, pick(rest)!);
-      }
+      const chosen = pickTogether(reviewed ? withoutSupersededSources(claims, built) : claims);
       for (const [key, w] of chosen) {
         const list = keys.get(key)!;
         const old = !w.pinned && madeBeforeBuilt(w, built);
@@ -143,4 +135,32 @@ function withDoubt(w: Winner | EntriesWinner, list: WeighRow[], olderThanBuilt: 
     flags.newer_source = rival?.source_key ?? null;
   }
   return { ...(w as Winner), flags };
+}
+
+/**
+ * Once the house is reviewed, a source whose claims were made before it was built gives way only whole:
+ * when one later, dated, non-estimated source covers every part the old source gives. Otherwise the old
+ * source's set stays together (and is flagged). An estimated or undated claim never pushes one out.
+ */
+function withoutSupersededSources(claims: PartClaim[], built: number | null): PartClaim[] {
+  const real = claims.filter((c) => !c.pinned && c.method !== "estimated");
+  const oldOf = (c: PartClaim) => madeBeforeBuilt(c, built);
+  const bySource = new Map<string, PartClaim[]>();
+  for (const c of real) {
+    const s = sourceOf(c) ?? `claim:${c.id}`;
+    bySource.set(s, [...(bySource.get(s) ?? []), c]);
+  }
+  const drop = new Set<string>();
+  for (const [s, list] of bySource) {
+    const old = list.filter(oldOf);
+    if (!old.length) continue;
+    const need = new Set(old.map((c) => c.part));
+    const covered = [...bySource].some(([o, ol]) => {
+      if (o === s) return false;
+      const parts = new Set(ol.filter((c) => c.as_of && !oldOf(c)).map((c) => c.part));
+      return [...need].every((p) => parts.has(p));
+    });
+    if (covered) for (const c of old) drop.add(c.id);
+  }
+  return claims.filter((c) => !drop.has(c.id));
 }

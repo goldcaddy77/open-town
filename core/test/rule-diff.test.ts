@@ -83,3 +83,13 @@ test("an outline that switches is listed under its role", () => {
   );
   expect(out).toEqual([{ key: "outline.footprint", from: "old", to: "new", count: 1, examples: ["h1"] }]);
 });
+
+test("an outline a finished house keeps is never listed as a switch", () => {
+  const o = (id: string, precedence: number, as_of: string, source_key: string) => ({
+    ...row(id, "h1", { precedence, as_of, source_key }),
+    role: "footprint",
+  });
+  const rows = [o("g1", 90, "2010-01-01", "old"), o("g2", 10, "2024-01-01", "new")];
+  expect(outlineSwitches(rows, (id) => id, new Set(["h1"]))).toEqual([]);
+  expect(outlineSwitches(rows, (id) => id, new Set(["h2"]))).toHaveLength(1);
+});

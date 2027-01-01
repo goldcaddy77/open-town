@@ -111,6 +111,8 @@ const sorted = (out: Map<string, Switch>): Switch[] =>
 export function outlineSwitches(
   rows: (Candidate & { entity_id: string; role: string })[],
   nameOf: (entityId: string) => string,
+  /** Things whose outline resolve keeps as it is (a finished house): never a switch. */
+  kept?: ReadonlySet<string>,
 ): Switch[] {
   const groups = new Map<string, (Candidate & { entity_id: string; role: string })[]>();
   for (const r of rows) {
@@ -119,6 +121,7 @@ export function outlineSwitches(
   }
   const out = new Map<string, Switch>();
   for (const list of groups.values()) {
+    if (kept?.has(list[0]!.entity_id)) continue;
     const old = [...list].sort(compareLegacy)[0]!;
     const now = pick(list)!;
     if (old.id !== now.id) note(out, `outline.${old.role}`, label(old), label(now), nameOf(old.entity_id));
@@ -148,9 +151,18 @@ export async function ruleDiffReport(sql: Sql, townId: string): Promise<Switch[]
     JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
     JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${geometryCounts(sql, "g", "tp")}
     LEFT JOIN sources s ON s.id = g.source_id`;
-  return [...ruleDiff(kept, pins, nameOf, byEntry, rules), ...outlineSwitches(outlines, nameOf)].sort(
-    (a, b) => a.key.localeCompare(b.key) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to),
+  // A finished house keeps its outline: resolve never replaces it, so it is never a switch.
+  const finished = new Set(
+    (
+      await sql<{ id: string }[]>`
+        SELECT DISTINCT m.entity_id AS id FROM resolved m JOIN entities e ON e.id = m.entity_id AND e.town_id = ${townId}
+        WHERE m.key = 'house.model' OR (m.key = 'house.description' AND m.value ->> 'approved' = 'true')`
+    ).map((r) => r.id),
   );
+  return [
+    ...ruleDiff(kept, pins, nameOf, byEntry, rules),
+    ...outlineSwitches(outlines, nameOf, finished),
+  ].sort((a, b) => a.key.localeCompare(b.key) || a.from.localeCompare(b.from) || a.to.localeCompare(b.to));
 }
 
 export function formatRuleDiff(town: string, switches: Switch[]): string {
