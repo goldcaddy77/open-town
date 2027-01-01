@@ -1,12 +1,13 @@
 // The pure merge of part claims: entry maps from several sources become one part per entry key.
 // Order of strength: rung (own confirmed, plan confirmed, own recorded, plan recorded, own guess,
-// plan guess, estimator), then method rank, pack precedence, newest `as_of`, then the value and id,
+// plan guess, estimator), then the one order (strength, dated before undated, newest `as_of`, pack precedence), then the value and id,
 // so the result never depends on input order.
 import {
   type Confidence,
   type Method,
   mergePatches,
   methodRank,
+  methodStrength,
   type Part,
   type PartialPart,
   Placement,
@@ -82,14 +83,14 @@ interface Entry {
 
 function compare(a: Entry, b: Entry): number {
   if (a.rung !== b.rung) return a.rung - b.rung;
-  const m = methodRank(a.claim.method) - methodRank(b.claim.method);
+  const m = methodStrength(a.claim.method) - methodStrength(b.claim.method);
   if (m) return m;
-  if (a.claim.precedence !== b.claim.precedence) return b.claim.precedence - a.claim.precedence;
   if (a.claim.as_of !== b.claim.as_of) {
     if (!a.claim.as_of) return 1;
     if (!b.claim.as_of) return -1;
     return a.claim.as_of < b.claim.as_of ? 1 : -1;
   }
+  if (a.claim.precedence !== b.claim.precedence) return b.claim.precedence - a.claim.precedence;
   const va = json(a.patch);
   const vb = json(b.patch);
   if (va !== vb) return va < vb ? -1 : 1;
@@ -98,7 +99,8 @@ function compare(a: Entry, b: Entry): number {
 
 const tied = (a: Entry, b: Entry) =>
   a.rung === b.rung &&
-  methodRank(a.claim.method) === methodRank(b.claim.method) &&
+  methodStrength(a.claim.method) === methodStrength(b.claim.method) &&
+  a.claim.as_of === b.claim.as_of &&
   a.claim.precedence === b.claim.precedence;
 
 const isPlain = (v: unknown): v is Record<string, unknown> =>

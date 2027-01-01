@@ -283,7 +283,7 @@ test("a trampling duplicate pack is dropped and credit stays with the original s
     // weaker conflicting value: dropped as a trample attempt
     tree("dump", "d2", 10.1, 0, {
       precedence: 10,
-      attrs: { species: attr("Birch", "recorded", 10, "2026-01-01") },
+      attrs: { species: attr("Birch", "recorded", 10, "2024-01-01") },
     }),
     // a winning refinement on a key nobody had, and a net-new tree
     tree("dump", "d3", 30.1, 0.1, {
@@ -640,12 +640,15 @@ test("resolution pins decide which record counts, and a pinned correction is lef
   const weak = claim({ id: "t-weak", value: 5, as_of: "2026-03-01", precedence: 10 });
   const strong = claim({ id: "t-strong", value: 3, as_of: "2026-02-01", precedence: 90 });
   const none = reviewCorrections([seenClaim(), weak, strong]);
-  expect(none.retired.map((x) => x.record_id)).toEqual(["t-strong"]);
+  // Between equals the newest wins, whatever the pack rank: the newer weak-pack record decides.
+  expect(none.retired).toEqual([]);
+  expect(none.conflicts.map((x) => x.record_id)).toEqual(["t-weak"]);
+  // A pin is set by hand and outranks the date.
   const pinned = reviewCorrections([seenClaim(), weak, strong], {
-    resolution_pins: [{ entity_id: "b1", key: "levels", claim_id: "t-weak" }],
+    resolution_pins: [{ entity_id: "b1", key: "levels", claim_id: "t-strong" }],
   });
-  expect(pinned.retired).toEqual([]);
-  expect(pinned.conflicts.map((x) => x.record_id)).toEqual(["t-weak"]);
+  expect(pinned.retired.map((x) => x.record_id)).toEqual(["t-strong"]);
+  expect(pinned.conflicts).toEqual([]);
   expect(
     reviewCorrections([seenClaim(), strong], {
       resolution_pins: [{ entity_id: "b1", key: "levels", claim_id: "s1" }],

@@ -163,10 +163,21 @@ in the sync log and the ingest counts (`missing_basement_garages`); nothing is g
 
 ### Resolve
 
-For each entity and key: a pin wins; else the strongest method (`surveyed`, `measured`,
-`observed_photo`, `recorded`, `reported`, `derived`, `estimated`); then the higher pack precedence;
-then the newest `as_of`; then the claim id. An estimate in a high-precedence pack can never beat a
-measurement in a lower one. Equally ranked claims that disagree mark the winner `disputed`.
+For each entity and key, one order decides everywhere (`compareEvidence` in `contracts/src/vocab.ts`;
+the SQL reads the same ladder through `strengthSql`): a pin (set by hand) wins; else the strongest
+method (`surveyed`, `measured`, `observed_photo` and `seen` as equals, `recorded`, `reported`,
+`derived`, `estimated`); inside one strength, dated before undated, the newest `as_of`, the higher pack
+precedence, then the value and the claim id. An estimate in a high-precedence pack can never beat a
+measurement in a lower one, and a newer record of the same kind beats an older one whatever its pack
+rank. Equally strong, equally dated and equally ranked claims that disagree mark the winner `disputed`.
+Outlines, facts, the matcher, house parts and the correction review all use it.
+
+The pure rules beside it live in `core/src/resolve/currency.ts`: an observation made wholly before
+the present house was built (a year or season counts as its last day) ranks below what came after and
+stays, flagged, when alone, once the build year is reviewed (`weighByEra`); a newer weaker fact that
+disagrees marks the current one `possibly_outdated` with the newer value (`doubtOn`); the parts of one
+whole (base, eave and top height; the parts of an address) come from one source together
+(`pickTogether`); a roof below its eave is never published (`roofAboveEave`).
 
 `as_of` is the day a fact was true, or null when that is unknown. A layer says where it comes from with
 `true_date`: a `column` (each record's own date, read strictly: a bare number is a year or milliseconds only

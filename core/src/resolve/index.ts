@@ -9,11 +9,11 @@ import { join } from "node:path";
 import {
   type Confidence,
   type DeriveRule,
-  METHODS,
   type Method,
   type PackManifest,
   PlanSize,
   projector,
+  strengthSql,
 } from "@opentown/contracts";
 import { cutArea, picksEntities } from "../areas";
 import { HOUSE_CLAIM_KEYS, type HouseClaimRow, type PlanSource } from "../compose/estimate-house";
@@ -1033,9 +1033,9 @@ export async function resolveTown(
 async function resolveGeometry(sql: Sql, townId: string, runId: string) {
   await sql.begin(async (tx) => {
     await tx`DELETE FROM resolved_geometry r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
-    // Geometry: same precedence, in SQL. Strongest method, then pack precedence, newest, claim id.
+    // Geometry: same precedence, in SQL. The one order: strength, newest (dated before undated), pack precedence, claim id.
     const stored = storedTrueDateText("g", "v");
-    const rank = `array_position(ARRAY[${METHODS.map((m) => `'${m}'`).join(",")}], g.method)`;
+    const rank = strengthSql("g.method");
     await tx.unsafe(
       `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
        SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, COALESCE($3::jsonb ->> s.id::text, s.key), $2::uuid
@@ -1044,7 +1044,7 @@ async function resolveGeometry(sql: Sql, townId: string, runId: string) {
        JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
        JOIN town_packs tp ON tp.town_id = $1 AND tp.pack_id = v.pack_id AND tp.enabled AND ${GEOMETRY_COUNTS_TEXT("g", "tp")}
        LEFT JOIN sources s ON s.id = g.source_id
-       ORDER BY g.entity_id, g.role, ${rank}, tp.precedence DESC, ${stored} DESC NULLS LAST, g.id`,
+       ORDER BY g.entity_id, g.role, ${rank}, ${stored} DESC NULLS LAST, tp.precedence DESC, g.id`,
       [townId, runId, JSON.stringify(Object.fromEntries(await qualifiedRefs(tx as unknown as Sql, townId)))],
     );
   });
