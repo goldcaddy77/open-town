@@ -6,16 +6,7 @@ import { FOOT_M } from "../adapters/frame";
 import { type Corner, type CornerOptions, findCornersSteps } from "../corner";
 import { type CurbPiece, MIN_SEGMENT_M, ringCcw, splitCurb, triangulate } from "../driveway";
 import { type Pt, segDistance } from "../ground";
-import {
-  BEND_M,
-  CURB_HEIGHT_M,
-  CURB_W_M,
-  type Under,
-  WAY_NODE_M,
-  WAY_SINK_M,
-  Way,
-  type WayInput,
-} from "../way";
+import { BEND_M, CURB_HEIGHT_M, CURB_W_M, WAY_NODE_M, WAY_SINK_M, Way, type WayInput } from "../way";
 import { type Built, defineSteppedRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
 
 /** Height of a curb where a driveway crosses it, metres. */
