@@ -73,8 +73,20 @@ export function readHistory(path: string): WalkResult[] {
   return runs;
 }
 
-/** Walks `url` for `seconds` and reads the speed page's numbers. The url gets `perf=1` so the page measures. */
-export async function walk(url: string, seconds: number): Promise<WalkResult> {
+/** What the speed page says about the walk so far. */
+type Perf = Record<string, number | string | null>;
+
+/**
+ * Walks `url` for `seconds` and reads the speed page's numbers. The url gets `perf=1` so the page measures. The page
+ * keeps only the last ten seconds of frames and publishes about once a second, so the numbers are read every half
+ * second and the worst kept, and one more publish is waited for after the key is let go. `stallMs` holds the page
+ * busy for that long once, halfway through the walk: the proof that a freeze comes out as a number.
+ */
+export async function walk(
+  url: string,
+  seconds: number,
+  options: { stallMs?: number } = {},
+): Promise<WalkResult> {
   const address = new URL(url);
   address.searchParams.set("perf", "1");
   const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -86,16 +98,36 @@ export async function walk(url: string, seconds: number): Promise<WalkResult> {
     });
     const error = await page.evaluate(() => window.__opentown?.error);
     if (error) throw new Error(`the town did not open: ${error}`);
+    const readPerf = () =>
+      page.evaluate(() => (window.__opentown?.stats as { perf?: Perf } | undefined)?.perf ?? null);
+    let worst: Perf | null = null;
+    const keepWorst = async () => {
+      const perf = await readPerf();
+      const ms = perf?.longestFrameMs;
+      if (typeof ms === "number" && ms > Number(worst?.longestFrameMs ?? -1)) worst = perf;
+      return perf;
+    };
     await page.keyboard.down("w");
-    await page.waitForTimeout(seconds * 1000);
+    const end = Date.now() + seconds * 1000;
+    let stalled = options.stallMs === undefined;
+    while (Date.now() < end) {
+      await page.waitForTimeout(500);
+      if (!stalled && Date.now() > end - (seconds * 1000) / 2) {
+        stalled = true;
+        // Not awaited: the page is busy, and the walk goes on after it.
+        void page.evaluate((ms: number) => {
+          const from = performance.now();
+          while (performance.now() - from < ms);
+        }, options.stallMs ?? 0);
+      }
+      await keepWorst();
+    }
     await page.keyboard.up("w");
-    const perf = await page.evaluate(
-      () =>
-        (window.__opentown?.stats as { perf?: Record<string, number | string | null> } | undefined)?.perf ??
-        null,
-    );
-    if (perf?.longestFrameMs === null || perf?.longestFrameMs === undefined)
-      throw new Error("the speed page measured no frame while walking");
+    // The last frames of the walk are published within about a second of the key going up.
+    await page.waitForTimeout(1500);
+    await keepWorst();
+    const perf = worst as Perf | null;
+    if (!perf) throw new Error("the speed page measured no frame while walking");
     return {
       at: new Date().toISOString(),
       url: address.toString(),
@@ -128,8 +160,15 @@ if (import.meta.main) {
   const result = await walk(url, Number(option("--seconds", "12")));
   const baseline = history.filter((r) => r.baseline && r.url === result.url).at(-1);
   const verdict = judgeWalk(result, baseline, history.filter((r) => r.url === result.url).at(-1));
-  if (args.includes("--set-baseline")) result.baseline = true;
+  const setBaseline = args.includes("--set-baseline");
+  if (setBaseline) result.baseline = true;
   appendFileSync(historyPath, `${JSON.stringify(result)}\n`);
+  if (setBaseline) {
+    console.log(
+      `baseline saved: ${Math.round(result.longestFrameMs)} ms (${result.longestFrameParts || "no parts timed"})`,
+    );
+    process.exit(0);
+  }
   console.log(verdict.lines.join("\n"));
   const summary = process.env.GITHUB_STEP_SUMMARY;
   if (summary) appendFileSync(summary, `\`\`\`\n${verdict.lines.join("\n")}\n\`\`\`\n`);

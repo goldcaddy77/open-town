@@ -32,3 +32,14 @@ The row "longest frame while walking (ms)" shows the longest frame of the last w
 in brackets, what ran in it: moving and streaming, trees, water, ground, street trees and water, era and shadow, draw.
 Time none of those account for is "outside the frame" (slices of far building, the worker, the browser). It has no
 limit on the page: the timed walk holds it to the baseline.
+
+## What the checks do not see
+
+- The scripted walk counts the ground only. Tree re-sorting and a streamed town's street trees and squares are not in
+  it; the timed walk sees them, because it measures the whole frame.
+- The speed page's "ground" part times only the first slice of a walking step. The later healing and joining slices run
+  between frames and show under "outside the frame" with far building, the worker and the browser.
+- `tests/e2e/testville.test.ts` walks the invented town with a quarter-second stall and expects the longest frame to
+  read at least 250 ms, so the chain from a frozen frame to the number is proven on every change.
+- The timed walk draws in software (`swiftshader`) so it is the same on any machine; drawing may then weigh on every
+  frame and raise the baseline. Hold it to a baseline taken by the same machine.

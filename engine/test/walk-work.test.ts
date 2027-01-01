@@ -6,8 +6,10 @@ import * as THREE from "three";
 import { Ground } from "../src/ground";
 import { Terrain } from "../src/terrain";
 
-/** The most triangles one walking step (two metres of route) may make, heal and join together. */
-const STEP_WORK_TRIANGLES = 2000;
+/** The most triangles one walking step (two metres of route) may make, heal and join together, with the far pieces built after it. */
+const STEP_WORK_TRIANGLES = 7000;
+/** The most triangles one uninterrupted slice (what runs between two frames) may do. */
+const SLICE_WORK_TRIANGLES = 4000;
 
 const walkRoute = () => {
   const ground = new Ground({ base: (e, n) => 3 * Math.sin(e / 40) * Math.cos(n / 55) });
@@ -18,33 +20,43 @@ const walkRoute = () => {
   while (t.pending()) t.buildWaiting(0, [0, 0]);
   const total = () => t.work.madeTriangles + t.work.healedTriangles + t.work.joinedTriangles;
   const perStep: number[] = [];
-  const yields: number[] = [];
-  // Two hundred metres east at a walking pace of two metres a step, as the viewer steps the ground each frame.
+  const perSlice: number[] = [];
+  const joinedBefore = t.work.joinedTriangles;
+  // Two hundred metres east at a walking pace of two metres a step, as the viewer steps the ground each frame: no
+  // near limit, then the far pieces built after it (`buildWaiting` joins the whole set when the last is made).
   for (let e = 2; e <= 200; e += 2) {
     const before = total();
-    const run = t.steps(e, 0, false, 120);
-    let n = 0;
-    if (run) for (let r = run.next(); !r.done; r = run.next()) n++;
+    const run = t.steps(e, 0);
+    if (run) {
+      let from = total();
+      for (let r = run.next(); ; r = run.next()) {
+        perSlice.push(total() - from);
+        from = total();
+        if (r.done) break;
+      }
+    }
+    if (t.pending()) {
+      const from = total();
+      t.buildWaiting(4, [e, 0]);
+      perSlice.push(total() - from);
+    }
     perStep.push(total() - before);
-    yields.push(n);
-    if (t.pending()) t.buildWaiting(0, [e, 0]);
   }
-  return { perStep, yields };
+  return { perStep, perSlice, joined: t.work.joinedTriangles - joinedBefore };
 };
 
-test("no step of a fixed walk does more than the work budget, so no frame freezes on the ground", () => {
-  const { perStep } = walkRoute();
+test("no step or slice of a fixed walk does more than the work budget, so no frame freezes on the ground", () => {
+  const { perStep, perSlice, joined } = walkRoute();
+  // The walk has to heal and join the ground as the viewer's does, or a budget over little would always pass.
+  expect(joined).toBeGreaterThan(0);
   const worst = Math.max(...perStep);
-  // The walk has to do real work, or a budget over nothing would always pass.
-  expect(perStep.some((w) => w > 0)).toBe(true);
   expect(
     worst,
     `A walking step did ${worst} triangles of work; the budget is ${STEP_WORK_TRIANGLES}. Slice it, or spread it over more steps.`,
   ).toBeLessThanOrEqual(STEP_WORK_TRIANGLES);
-}, 30_000);
-
-test("a step gives the frame back between pieces: it stops more than once when it has work", () => {
-  const { perStep, yields } = walkRoute();
-  for (const [i, w] of perStep.entries())
-    if (w > 0) expect(yields[i], `step ${i} did work and never gave the frame back`).toBeGreaterThan(0);
-}, 30_000);
+  const slice = Math.max(...perSlice);
+  expect(
+    slice,
+    `A slice did ${slice} triangles between two frames; the budget is ${SLICE_WORK_TRIANGLES}.`,
+  ).toBeLessThanOrEqual(SLICE_WORK_TRIANGLES);
+}, 60_000);
