@@ -289,7 +289,11 @@ export class Terrain {
     for (const [g, d] of joinedPaving) {
       let m = this.pavingMeshes.get(g);
       if (!m) {
-        m = new THREE.Mesh(new THREE.BufferGeometry(), this.pavingMaterials[g] ?? this.concrete);
+        // A paving material draws its upper side only, also one added after construction (as the grass, so no
+        // underside shows through a crest); the concrete fallback is left as it is.
+        const paving = this.pavingMaterials[g];
+        if (paving) paving.side = THREE.FrontSide;
+        m = new THREE.Mesh(new THREE.BufferGeometry(), paving ?? this.concrete);
         this.pavingMeshes.set(g, m);
         this.place(m);
       }

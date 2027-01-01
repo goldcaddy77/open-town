@@ -532,7 +532,7 @@ export async function createViewer(opts: ViewerOptions) {
         pavingMats.push(
           new THREE.MeshLambertMaterial({
             color: typeof l.render.color === "string" ? l.render.color : "#8d8b86",
-            side: THREE.DoubleSide,
+            side: THREE.FrontSide,
           }),
         );
         return pavingsOf(loaded.layers.get(l.key) ?? [], l.render, frame).map((p) => ({
@@ -1807,7 +1807,7 @@ export async function createViewer(opts: ViewerOptions) {
       const outlines = farRoadOutlines(file);
       if (!outlines.length) return;
       const group =
-        pavingMats.push(new THREE.MeshLambertMaterial({ color: "#85827c", side: THREE.DoubleSide })) - 1;
+        pavingMats.push(new THREE.MeshLambertMaterial({ color: "#85827c", side: THREE.FrontSide })) - 1;
       groundModel.addPavings(
         outlines.map((polygon) => ({ polygon, rank: PAVING_RANK_OTHER + 1, group, tag: -1, keep: true })),
       );

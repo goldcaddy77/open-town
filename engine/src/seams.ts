@@ -96,25 +96,32 @@ export function healSeams(pos: readonly number[], also: readonly number[] = []):
       continue;
     }
     split = true;
-    // The outline with the extra vertices in it, going round from the first corner; a fan from that corner fills it.
+    // The outline with the extra vertices in it, going round from the first corner; a fan from a corner fills it.
     const ring: number[][] = [];
+    const corner: number[] = [];
     for (let i = 0; i < 3; i++) {
+      corner.push(ring.length);
       ring.push(v[i]!);
       for (const p of edges[i]!) ring.push(p);
     }
     const area = (a: number[], b: number[], c: number[]) =>
       (b[0]! - a[0]!) * (c[2]! - a[2]!) - (b[2]! - a[2]!) * (c[0]! - a[0]!);
+    // Every piece keeps the winding of the triangle it came from (a piece the other way would face down and vanish
+    // under a one-sided material).
+    const sign = Math.sign(area(v[0]!, v[1]!, v[2]!));
+    const kept = (a: number[], b: number[], c: number[]) => area(a, b, c) * sign > 1e-12;
     const push = (a: number[], b: number[], c: number[]) => {
       for (const p of [a, b, c]) out.push(p[0]!, p[1]!, p[2]!);
     };
-    // A fan from a corner that no edge with extra vertices runs through; with none, one from the middle.
-    const apex = ring.findIndex((_, k) =>
-      ring.every((__, i) => {
-        const [b, c] = [ring[i]!, ring[(i + 1) % ring.length]!];
-        return b === ring[k] || c === ring[k] || Math.abs(area(ring[k]!, b, c)) > 1e-12;
-      }),
-    );
-    if (apex >= 0) {
+    // A fan from an original corner that neither edge with extra vertices runs through; with none, one from the middle.
+    const apex = corner.find((k, i) => {
+      if (edges[i]!.length || edges[(i + 2) % 3]!.length) return false;
+      return ring.every((__, j) => {
+        const [b, c] = [ring[j]!, ring[(j + 1) % ring.length]!];
+        return b === ring[k] || c === ring[k] || kept(ring[k]!, b, c);
+      });
+    });
+    if (apex !== undefined) {
       for (let i = 1; i + 1 < ring.length; i++) {
         const [a, b, c] = [ring[apex]!, ring[(apex + i) % ring.length]!, ring[(apex + i + 1) % ring.length]!];
         push(a, b, c);
@@ -123,7 +130,7 @@ export function healSeams(pos: readonly number[], also: readonly number[] = []):
       const mid = [0, 1, 2].map((d) => ring.reduce((sum, p) => sum + p[d]!, 0) / ring.length);
       for (let i = 0; i < ring.length; i++) {
         const [b, c] = [ring[i]!, ring[(i + 1) % ring.length]!];
-        if (Math.abs(area(mid, b, c)) > 1e-12) push(mid, b, c);
+        if (kept(mid, b, c)) push(mid, b, c);
       }
     }
   }
