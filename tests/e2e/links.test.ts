@@ -47,7 +47,28 @@ beforeAll(async () => {
       settings: { "publish.chunk_size_m": 200 },
     }),
   );
-  await buildSite({ out, packs: [...PACKS, squares] });
+  // The town's one area is a few houses wide, inside a single square. A second area out east puts published
+  // buildings in squares the opening spot does not load.
+  const east = mkdtempSync(join(tmpdir(), "opentown-links-east-"));
+  writeFileSync(
+    join(east, "pack.json"),
+    JSON.stringify({
+      name: "zz-links-east",
+      version: "1.0.0",
+      kind: "area",
+      title: "Far buildings (invented)",
+      town_id: "zz-qq-testville",
+      areas: [
+        {
+          slug: "east",
+          title: "East",
+          select: { layer: "addresses", where: { "address.number": { between: [21, 99] } }, buffer_m: 30 },
+          published: true,
+        },
+      ],
+    }),
+  );
+  await buildSite({ out, packs: [...PACKS, squares, east] });
   server = serve(out, 0);
   base = `http://localhost:${server.port}`;
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
