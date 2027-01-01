@@ -109,6 +109,7 @@ test("the count check gives each missing one its reason, counts what a wire keep
     not_redistributable: 1,
     gone: 1,
     past_edge: 1,
+    in_town: 0,
     unexplained: 1,
   });
   expect(addsUp(c)).toBe(false);

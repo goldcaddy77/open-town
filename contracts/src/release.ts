@@ -145,6 +145,8 @@ export const PyramidSuperchunk = z.object({
   lod2: BlobRef.nullable(),
   /** The neighbourhood files, one per 400 m square that has buildings, named by the square's south-west chunk id. */
   lod1: z.array(z.object({ id: z.number().int(), lod1: BlobRef })).default([]),
+  /** The roads past the town line in this superchunk, plain strips in one file that stays drawn while the squares below refine. */
+  far: BlobRef.nullable().default(null),
   /** The superchunk's ground on a coarse grid (a `ChunkGround` file): the page draws the whole town's land from these before any chunk of it loads. */
   land: BlobRef.nullable().default(null),
   /** Provenance of everything in the superchunk, fetched only when something is tapped. */

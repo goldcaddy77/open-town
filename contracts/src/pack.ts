@@ -309,7 +309,12 @@ export const LayerSpec = z.object({
   links: z.array(LinkSpec).default([]),
   render: RenderSpec.optional(),
   inspect: InspectSpec.optional(),
-  /** Only entities inside the town boundary become the town's (default true). */
+  /**
+   * Only entities inside the town boundary become the town's (default true). A road layer that says `false` also
+   * keeps its lines past the town line: the area that ends at the town line draws them, as far as the land is
+   * published, as plain strips in the rough and middle levels. A layer like that which is not `walkable` is drawn only
+   * there, never as a place a walk, a wire or a home's street can attach to.
+   */
   clip_to_town: z.boolean().default(true),
   /** Match records to entities the town already holds, rather than adding one entity per record. */
   conflate: ConflateSpec.optional(),

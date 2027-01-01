@@ -24,6 +24,8 @@ export interface TileSuperchunk {
   bounds: [number, number, number, number];
   z: [number, number];
   lod2: TileFile | null;
+  /** The roads past the town line in the superchunk: a leaf that stays drawn while the squares refine, so no LOD 1 file replaces it. */
+  far?: TileFile | null;
   /** One file per 400 m square that has buildings; `id` is the square's south-west chunk id. */
   lod1: (TileFile & { id: number })[];
   chunks: (TileFile & { id: number })[];
@@ -108,8 +110,18 @@ export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
       });
       // A square with only roads or fences has no neighbourhood file: its chunk files hang from the superchunk.
       const loose = chunks.filter((c) => !squareIds.has(squareIdOfChunkId(c.id))).map(chunkTile);
-      const children = [...mids, ...loose];
-      const whole = union([sc, ...squares, ...chunks]);
+      const farTile: Tile[] = sc.far
+        ? [
+            {
+              boundingVolume: { box: boxOf(sc.far.bounds, sc.far.z) },
+              geometricError: TILE_ERROR_M.lod0,
+              content: { uri: sc.far.uri },
+              extras: { lod: 1, far: true, superchunk_id: sc.id },
+            },
+          ]
+        : [];
+      const children = [...mids, ...loose, ...farTile];
+      const whole = union([sc, ...squares, ...chunks, ...(sc.far ? [sc.far] : [])]);
       return {
         // The parent box holds every child: the superchunk's own bounds and heights cover its LOD 2 file and below.
         boundingVolume: { box: boxOf(whole.bounds, whole.z) },
@@ -121,7 +133,7 @@ export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
       };
     });
   const all = superchunks.length
-    ? union(superchunks.flatMap((sc) => [sc, ...sc.lod1, ...sc.chunks]))
+    ? union(superchunks.flatMap((sc) => [sc, ...sc.lod1, ...sc.chunks, ...(sc.far ? [sc.far] : [])]))
     : { bounds: [0, 0, 0, 0] as [number, number, number, number], z: [0, 0] as [number, number] };
   return {
     asset: { version: "1.1", generator: "opentown publish" },
@@ -201,6 +213,7 @@ export function firstViewFiles(
     if (inside(sc.bounds) && sc.lod2) out.push(sc.lod2.uri);
     for (const q of [...sc.lod1].sort((a, b) => a.id - b.id)) if (inside(q.bounds, radius)) out.push(q.uri);
     for (const c of [...sc.chunks].sort((a, b) => a.id - b.id)) if (inside(c.bounds, radius)) out.push(c.uri);
+    if (sc.far && inside(sc.far.bounds, radius)) out.push(sc.far.uri);
   }
   return out;
 }

@@ -26,6 +26,7 @@ import {
   type ReleaseLayer,
   ReleaseManifest,
   readModelClaim,
+  SUPERCHUNK_M,
   sampleNodes,
   snapCm,
   superchunkIdOfChunkId,
@@ -75,7 +76,14 @@ import {
   turnLine,
   wireEndOf,
 } from "./corrections";
-import { addsUp, describeCount, type KindCount, reconcileKind, sourceEntities } from "./count-check";
+import {
+  addsUp,
+  describeCount,
+  type KindCount,
+  reconcileKind,
+  type SourceEntity,
+  sourceEntities,
+} from "./count-check";
 import { endDropsOnModels, housesWithoutDrop } from "./drops";
 import { roadsNearWalkEnds } from "./front-walk";
 import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
@@ -100,17 +108,27 @@ import {
 import {
   CANOPY_SIDES,
   compilePyramid,
+  JOIN_TOL_M,
   numericIds,
   type PyramidBlob,
   type PyramidFeature,
   type PyramidState,
   roughFileSize,
   roughKeys,
+  simplifyLine,
 } from "./lod";
 import { lookOf } from "./look";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { blobUri, buildPyramidManifest, planPyramid, type WorldEventRow } from "./manifest";
 import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
+import {
+  landCellsOf,
+  PAST_LINE_SIMPLIFY_M,
+  pastLineRole,
+  readPastLine,
+  reconcilePastLine,
+  trimNearOverlap,
+} from "./past-line";
 import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
 import {
@@ -215,6 +233,17 @@ function roundCoords(g: unknown): unknown {
     return typeof g[0] === "number" ? g.map((n) => round7(n as number)) : g.map(roundCoords);
   return g;
 }
+
+/** A road with a stretch past the town line, its lines in lon/lat and the few values the pyramid reads. */
+interface PastLineRoad {
+  id: string;
+  layer: string;
+  lines: number[][][];
+  props: Record<string, unknown>;
+}
+
+/** What a stretch past the town line reads of its road besides its width. */
+const PAST_LINE_KEYS = ["road.bridge", "road.tunnel", "road.grade_separated"];
 
 interface LayerRow {
   key: string;
@@ -357,6 +386,7 @@ export async function publishTown(
     JOIN pack_versions v ON v.id = tp.active_version_id JOIN packs p ON p.id = tp.pack_id
     WHERE tp.town_id = ${townId} AND tp.enabled AND v.status <> 'revoked' ORDER BY tp.precedence DESC, p.name`;
   const versionIds = versions.map((v) => v.id);
+  const manifestOf = new Map(versions.map((v) => [v.id, v.manifest]));
   const layers = await sql<LayerRow[]>`
     SELECT key, title, entity_kind, geometry_type, render, inspect, pack_version_id FROM layers
     WHERE pack_version_id IN ${sql(versionIds)} ORDER BY key`;
@@ -430,6 +460,12 @@ export async function publishTown(
   const areaRows = await sql`SELECT * FROM coverage_areas WHERE town_id = ${townId} AND published
     AND pack_version_id IN ${sql(versionIds)} ORDER BY is_default DESC, slug`;
   if (!areaRows.length) throw new Error(`town ${townId} has no published coverage area`);
+  /**
+   * Whether a layer's roads belong past the town line (`clip_to_town: false`), and whether they are drawn nowhere else.
+   * Only a release with an area that ends at the town line carries them: without one, every layer is drawn as before.
+   */
+  const hasTownLine = areaRows.some((a) => (a.selector as { edge?: string }).edge === "town_line");
+  const pastRoleOf = (l: LayerRow) => (hasTownLine ? pastLineRole(l, manifestOf) : null);
 
   const chunks = new Map<string, Map<string, ChunkFeature[]>>();
   const areas: ReleaseArea[] = [];
@@ -519,6 +555,8 @@ export async function publishTown(
     const rank = (l: LayerRow) => (l.render?.recipe === "pole" ? 2 : l.render?.recipe === "ribbon" ? 1 : 0);
     const order = [...drawn].sort((x, y) => rank(x) - rank(y));
     for (const l of order) {
+      // A layer drawn only past the town line is never cut into a chunk: no walk, wire or street attaches to it.
+      if (pastRoleOf(l) === "only") continue;
       const isPole = l.render?.recipe === "pole";
       // A published home's own street is published too: the stretch its front walk ends at, with the
       // rest of the road where the area already has it. Other roads are cut at the area's edge.
@@ -1090,30 +1128,101 @@ export async function publishTown(
     followMovedPoles(own, movedPoles, movedPoleEnds, P);
   }
   for (const problem of thingProblems) log?.(`thing claim not drawn: ${problem}`);
+  // Roads past the town line: the part of each road of a far layer that lies past the edge of an area that ends at the
+  // town line, over the land the release publishes. Read once for the release, never cut into a chunk.
+  const pastLine = new Map<string, PastLineRoad>();
+  const sourceOfLayer = new Map<string, SourceEntity[]>();
+  const pastLineIds = new Map<string, Set<string>>();
+  const landCells = landCellsOf(chunks.keys(), chunkSize);
+  for (const l of drawn) {
+    if (!l.pack_version_id) continue;
+    const role = pastRoleOf(l);
+    if (!role) continue;
+    const source = await sourceEntities(
+      sql,
+      townId,
+      l.entity_kind,
+      l.geometry_type,
+      policy.hidden,
+      forbidden,
+      versionIds,
+      false,
+    );
+    sourceOfLayer.set(l.key, source);
+    const ids = new Set<string>();
+    pastLineIds.set(l.key, ids);
+    const tally = new Map(source.map((e) => [e.id, e]));
+    for (const a of areaRows) {
+      if ((a.selector as { edge?: string }).edge !== "town_line" || !landCells.length) continue;
+      // One ring for each superchunk that gets a land file: the far road is published only where the land is.
+      const rings = landCells.map(([w, so]) =>
+        [
+          [w, so],
+          [w + SUPERCHUNK_M, so],
+          [w + SUPERCHUNK_M, so + SUPERCHUNK_M],
+          [w, so + SUPERCHUNK_M],
+          [w, so],
+        ].map(([x, y]) => P.toLonLat(x!, y!, 0).slice(0, 2).map(round7)),
+      );
+      const rows = await readPastLine(sql, townId, a.id as string, l.entity_kind, rings, linesOf);
+      const ok = rows.filter((r) => {
+        const t = tally.get(r.id);
+        return t && !t.hidden && !t.suppressed && !t.forbidden && !t.gone && !pastLine.has(r.id);
+      });
+      const leads = new Map<string, Map<string, [string, string, string | null]>>();
+      const said = await resolvedValues(
+        sql,
+        ok.map((r) => r.id),
+        [...PAST_LINE_KEYS, typeof l.render?.width === "string" ? l.render.width : "road.surface_width_m"],
+        leads,
+      );
+      for (const r of ok) {
+        ids.add(r.id);
+        // A value from a source that may not be redistributed is never published, as in a chunk.
+        const props = Object.fromEntries(
+          [...(said.get(r.id) ?? [])].filter(([key]) => {
+            const from = leads.get(r.id)?.get(key)?.[2];
+            return !(from && forbidden.has(from));
+          }),
+        );
+        pastLine.set(r.id, { id: r.id, layer: l.key, lines: r.lines, props });
+      }
+    }
+    log?.(`past the town line: ${l.key} ${ids.size} roads`);
+  }
   // The count check: every kind the packs draw, source against published, each gap with its reason.
   const countCheck: KindCount[] = [];
   for (const l of drawn) {
     if (!l.pack_version_id) continue;
-    const prefix = `${l.key}\u0000`;
-    const published = new Set(
-      [...placed.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)),
-    );
-    const check = reconcileKind(
-      l.key,
-      await sourceEntities(
-        sql,
-        townId,
-        l.entity_kind,
-        l.geometry_type,
-        policy.hidden,
-        forbidden,
-        versionIds,
-        l.render?.recipe === "building",
-      ),
-      published,
-    );
-    countCheck.push(check);
-    log?.(`count check ${describeCount(check)}${addsUp(check) ? "" : " (DOES NOT ADD UP)"}`);
+    const role = pastRoleOf(l);
+    if (role !== "only") {
+      const prefix = `${l.key}\u0000`;
+      const published = new Set(
+        [...placed.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)),
+      );
+      const check = reconcileKind(
+        l.key,
+        sourceOfLayer.get(l.key) ??
+          (await sourceEntities(
+            sql,
+            townId,
+            l.entity_kind,
+            l.geometry_type,
+            policy.hidden,
+            forbidden,
+            versionIds,
+            l.render?.recipe === "building",
+          )),
+        published,
+      );
+      countCheck.push(check);
+      log?.(`count check ${describeCount(check)}${addsUp(check) ? "" : " (DOES NOT ADD UP)"}`);
+    }
+    if (role) {
+      const far = reconcilePastLine(l.key, sourceOfLayer.get(l.key)!, pastLineIds.get(l.key)!);
+      countCheck.push(far);
+      log?.(`count check ${describeCount(far)}${addsUp(far) ? "" : " (DOES NOT ADD UP)"}`);
+    }
   }
 
   // A partial publish reuses what an earlier one made from the same inputs by the same code (see ./reuse).
@@ -1164,7 +1273,11 @@ export async function publishTown(
     );
   // Every road with its recorded and drawn lines (the same where it did not move): a house's apron follows its own street only.
   const roadKinds = [
-    ...new Set(drawn.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
+    ...new Set(
+      drawn
+        .filter((l) => l.render?.recipe === "ribbon" && pastRoleOf(l) !== "only")
+        .map((l) => l.entity_kind),
+    ),
   ];
   const roadSurfaceDefaultM = Number(settings["estimate.road_surface_m"]) || 7;
   const roadPairs: RoadPair[] = (
@@ -1419,6 +1532,7 @@ export async function publishTown(
     forbiddenIds: withheld.ids,
     P,
     chunks,
+    pastLine: [...pastLine.values()],
     drawn,
     ground,
     chunkSize,
@@ -1768,7 +1882,7 @@ function outerRings(
   return [];
 }
 
-const KIND_OF_ROLE = { lod0: "live", lod1: "live", lod2: "overview", past: "past" } as const;
+const KIND_OF_ROLE = { lod0: "live", lod1: "live", lod2: "overview", far: "live", past: "past" } as const;
 /** Roles whose bytes are a JSON file, written like any other and read as text. */
 const JSON_ROLES = { inspect: "inspect", land: "overview" } as const;
 
@@ -1793,6 +1907,8 @@ async function compileTown(a: {
   townId: string;
   P: ReturnType<typeof projector>;
   chunks: Map<string, Map<string, ChunkFeature[]>>;
+  /** Road stretches past the town line, for the rough and middle levels only. */
+  pastLine: PastLineRoad[];
   drawn: LayerRow[];
   ground: GroundOut | null;
   chunkSize: number;
@@ -1938,6 +2054,39 @@ async function compileTown(a: {
         if (cls === "building") buildingIds.push(id);
       }
     }
+  }
+  // Roads past the town line: a road the chunks hold gets its far stretch, a road only drawn past the line is a feature
+  // with no near part. Corners are thinned so a long road past the town stays a few triangles.
+  for (const r of a.pastLine) {
+    const local = r.lines
+      .map((ln) => ln.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]))
+      .filter((ln) => ln.length >= 2);
+    const own = seenIds.get(r.id);
+    // What the road's own cut already draws past the line is not drawn a second time: taken off the full-detail line,
+    // before its corners are thinned, so a gentle curve still follows the cut's corners.
+    const stretch = (own ? trimNearOverlap(own.states[0]!.parts, local, JOIN_TOL_M) : local)
+      .map((ln) => simplifyLine(ln, PAST_LINE_SIMPLIFY_M))
+      .filter((ln) => ln.length >= 2);
+    const far = stretch;
+    if (!stretch.length) continue;
+    if (own) {
+      own.states[0]!.far = stretch;
+      continue;
+    }
+    const entry: PyramidFeature = {
+      id: r.id,
+      cls: "road",
+      states: [{ born_seq: 0, parts: [], far, z: groundAt(far[0]![0]![0], far[0]![0]![1]) }],
+      p: "{}",
+      facade: { uv_cm: roadWidthCm(r.props, layerOf.get(r.layer)?.render) },
+      ...(r.props["road.bridge"] === true ||
+      r.props["road.tunnel"] === true ||
+      r.props["road.grade_separated"] === true
+        ? { grade_separated: true }
+        : {}),
+    };
+    features.push(entry);
+    seenIds.set(r.id, entry);
   }
   if (!features.length) return undefined;
 
