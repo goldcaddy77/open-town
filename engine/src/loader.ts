@@ -413,3 +413,18 @@ export async function loadPyramid(
     },
   };
 }
+
+/**
+ * The centre lines of a road layer's features, for the look-ahead's road graph: each line as east and north pairs, in
+ * the features' own coordinates. A feature that is not a line is skipped.
+ */
+export function roadLinesOf(features: Chunk["features"]): [number, number][][] {
+  const lines: [number, number][][] = [];
+  for (const f of features) {
+    const g = f.geometry;
+    const parts =
+      g.type === "LineString" ? [g.coordinates] : g.type === "MultiLineString" ? g.coordinates : [];
+    for (const p of parts) lines.push(p.map((c): [number, number] => [c[0], c[1]]));
+  }
+  return lines;
+}

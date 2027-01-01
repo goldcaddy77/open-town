@@ -10,10 +10,20 @@ import {
 } from "../../core/src/publish/lod";
 import { buildPyramidManifest, planPyramid } from "../../core/src/publish/manifest";
 import { Ground } from "../src/ground";
-import { loadPyramid } from "../src/loader";
+import { loadPyramid, roadLinesOf } from "../src/loader";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "../src/streaming/early";
 import { landIsWhole, TownLand } from "../src/streaming/land";
 import { NearStreets } from "../src/streaming/near";
+import {
+  collisionFootprints,
+  LOOK_AHEAD_S,
+  lookAheadFor,
+  type MapPoint,
+  RoadGraph,
+  RoadLookAhead,
+  reachAhead,
+  STOP_DWELL_S,
+} from "../src/streaming/road-prefetch";
 import { quickShell } from "../src/streaming/tile-triangles";
 import {
   createStreamCache,
@@ -1014,5 +1024,290 @@ describe("the rough town's files are asked for before the page is ready, and the
       for (const form of ["flat", "gable", "hip", "shed"] as const)
         expect(Math.min(...zs(quickShell(ring, 0, 3, 5, form, 0)))).toBeGreaterThanOrEqual(0);
     });
+  });
+});
+
+describe("the street ahead of a bike or a car is asked for along the roads", () => {
+  // The invented town's roads: a long east-west road, and a cross road every 200 m that runs 400 m each way.
+  const crossAt = [0, 200, 400, 600, 800];
+  const lines = (): MapPoint[][] => [
+    [[0, 0], ...crossAt.slice(1).map((e): MapPoint => [e, 0])],
+    ...crossAt.map((e): [number, number][] => [
+      [e, -400],
+      [e, 0],
+      [e, 400],
+    ]),
+  ];
+  const near = (reach: MapPoint[], p: MapPoint, m = 15) =>
+    reach.some((r) => Math.hypot(r[0] - p[0], r[1] - p[1]) <= m);
+  const heading: MapPoint = [1, 0];
+
+  test("the reach follows both branches of a turn, and is the same length in time", () => {
+    const graph = new RoadGraph(lines());
+    // 10 m/s for 20 s reaches 200 m: from 110 m along, the cross road at 200 m is 90 m on, with 110 m left to use on it.
+    const reach = reachAhead(graph, [110, 0], heading, 10);
+    expect(near(reach, [200, 100])).toBe(true); // north branch of the turn
+    expect(near(reach, [200, -100])).toBe(true); // south branch
+    expect(near(reach, [300, 0])).toBe(true); // straight on
+    expect(near(reach, [20, 0])).toBe(false); // nothing behind
+    expect(reach.every((p) => Math.hypot(p[0] - 110, p[1]) <= 10 * LOOK_AHEAD_S + 1)).toBe(true);
+  });
+
+  test("a stop costs the reach its dwell time", () => {
+    const free = reachAhead(new RoadGraph(lines()), [110, 0], heading, 10);
+    const stopped = reachAhead(new RoadGraph(lines(), [[200, 0]]), [110, 0], heading, 10);
+    // 90 m to the stop takes 9 s, the dwell takes STOP_DWELL_S, so past it the rider has less road left.
+    const farthest = (r: MapPoint[]) =>
+      Math.max(...r.filter((p) => p[0] >= 200).map((p) => Math.hypot(p[0] - 200, p[1])));
+    expect(farthest(free)).toBeCloseTo(110, 0);
+    expect(farthest(stopped)).toBeCloseTo(110 - STOP_DWELL_S * 10, 0);
+  });
+
+  test("a street turned away from is let go, and its tiles stop being asked for", () => {
+    const look = new RoadLookAhead(new RoadGraph(lines()), 60);
+    const east = look.update("bike", [110, 0], heading, 5, 20);
+    expect(near(east, [205, 0])).toBe(true);
+    const askedEast = look.regions.length;
+    expect(askedEast).toBe(east.length);
+    // The rider turns round and takes the cross road north.
+    const north = look.update("bike", [200, 40], [0, 1], 5, 20);
+    expect(near(north, [200, 100])).toBe(true);
+    expect(near(north, [300, 0], 40)).toBe(false);
+    expect(near(north, [20, 0], 40)).toBe(false);
+    expect(look.regions.length).toBe(north.length);
+  });
+
+  test("just after a turn the street taken is in the reach, and a close pile of samples is thinned", () => {
+    const graph = new RoadGraph(lines());
+    // 2 m east and 1 m north of a junction, heading north: the cross road north is on the reach.
+    const turned = reachAhead(graph, [202, 1], [0.05, 1], 6);
+    expect(near(turned, [200, 60], 20)).toBe(true);
+    // A grid with a junction every 25 m: no two samples share one 10 m grid cell.
+    const grid: MapPoint[][] = [];
+    for (let k = 0; k <= 400; k += 25) {
+      grid.push([
+        [0, k],
+        [400, k],
+      ]);
+      grid.push([
+        [k, 0],
+        [k, 400],
+      ]);
+    }
+    const reach = reachAhead(new RoadGraph(grid), [200, 200], undefined, 15);
+    const cells = new Set(reach.map((p) => `${Math.round(p[0] / 10)}_${Math.round(p[1] / 10)}`));
+    expect(cells.size).toBe(reach.length);
+  });
+
+  test("when walking nothing is asked for", () => {
+    expect(lookAheadFor("walk")).toBe(0);
+    const look = new RoadLookAhead(new RoadGraph(lines()), 60);
+    look.update("bike", [110, 0], heading, 5, 20);
+    expect(look.update("walk", [110, 0], heading, 1.4, 20)).toEqual([]);
+    expect(look.regions).toEqual([]);
+  });
+
+  test("a dead end ends the reach, a standing rider looks both ways and a point off the roads asks for nothing", () => {
+    const graph = new RoadGraph([
+      [
+        [0, 0],
+        [50, 0],
+      ],
+    ]);
+    const reach = reachAhead(graph, [10, 0], [1, 0], 10);
+    expect(Math.max(...reach.map((p) => p[0]))).toBe(50);
+    const roads = new RoadGraph(lines());
+    expect(reachAhead(roads, [110, 0], heading, 0)).toEqual([]); // no pace at all: no reach
+    // A rider stopped at a light still has a street ahead of them, at the slowest pace of the way of moving.
+    const stopped = new RoadLookAhead(roads, 60).update("bike", [110, 0], heading, 0, 20);
+    expect(near(stopped, [60, 0])).toBe(true);
+    expect(near(stopped, [160, 0])).toBe(true);
+    const both = reachAhead(roads, [110, 0], undefined, 5);
+    expect(near(both, [60, 0])).toBe(true);
+    expect(near(both, [160, 0])).toBe(true);
+    expect(reachAhead(new RoadGraph([]), [0, 0], heading, 10)).toEqual([]);
+  });
+
+  describe("through the tile library", () => {
+    // Roads through the invented town away from north = 0: one east-west at 350 m, one cross road at 800 m.
+    const roads = () =>
+      new RoadGraph([
+        [
+          [0, 350],
+          [800, 350],
+          [1600, 350],
+        ],
+        [
+          [800, 0],
+          [800, 350],
+          [800, 1400],
+        ],
+      ]);
+    const lod0Of = (pub: Published, entity: string) =>
+      [...pub.byUrl].find(([, b]) => b.role === "lod0" && b.entities.includes(entity))![0];
+    const asksFor = (mem: { asked: string[] }, pub: Published, entity: string) =>
+      mem.asked.includes(lod0Of(pub, entity));
+    /** Whether the library holds a full-detail tile within `withinM` of this spot. */
+    const holdsLod0At = (t: TownTiles, e: number, n: number, withinM = 0) =>
+      [
+        ...(
+          t.renderer.lruCache as unknown as {
+            itemSet: Map<
+              { extras: { lod: number }; boundingVolume: { box: number[] }; engineData: { scene?: unknown } },
+              unknown
+            >;
+          }
+        ).itemSet.keys(),
+      ].some(
+        (x) =>
+          x.extras?.lod === 0 &&
+          !!x.engineData.scene &&
+          Math.abs(e - x.boundingVolume.box[0]!) <= x.boundingVolume.box[3]! + withinM &&
+          Math.abs(n - x.boundingVolume.box[1]!) <= x.boundingVolume.box[7]! + withinM,
+      );
+    const far = () => camera([90000, 10, 90000], [120000, 10, 90000]);
+
+    test("the squares on the reach are asked for at full detail, in the tile set's own frame, and nothing else", async () => {
+      const pub = publish("a");
+      const look = new RoadLookAhead(roads(), 60);
+      const { tiles, mem } = await open(pub, "a");
+      tiles.renderer.registerPlugin(look.plugin);
+      look.update("drive", [300, 350], [1, 0], 15, 20);
+      await frames(tiles, far(), 40);
+      // 15 m/s for 20 s from 300 m reaches 600 m along the road at 350 m north.
+      for (const e of ["h-3-3", "h-5-3", "h-6-3"]) expect(asksFor(mem, pub, e)).toBe(true);
+      // Nothing on the far side of town is asked for.
+      for (const e of ["h-12-12", "h-3-14"]) expect(asksFor(mem, pub, e)).toBe(false);
+      tiles.renderer.dispose();
+    });
+
+    test("spheres centred at the wrong height ask for nothing, and at the town's height ask for its squares", async () => {
+      const pub = publish("a");
+      const look = new RoadLookAhead(roads(), 60);
+      const { tiles, mem } = await open(pub, "a");
+      tiles.renderer.registerPlugin(look.plugin);
+      // The invented houses stand 20 m above sea level; a sphere of 60 m at 400 m misses them.
+      look.update("drive", [300, 350], [1, 0], 15, 400);
+      await frames(tiles, far(), 40);
+      expect(asksFor(mem, pub, "h-3-3")).toBe(false);
+      look.update("drive", [300, 350], [1, 0], 15, 20);
+      await frames(tiles, far(), 40);
+      expect(asksFor(mem, pub, "h-3-3")).toBe(true);
+      tiles.renderer.dispose();
+    });
+
+    test("a street turned away from is no longer asked for, and the library lets its tiles go", async () => {
+      const pub = publish("a");
+      const look = new RoadLookAhead(roads(), 60);
+      const small = { maxBytes: 400_000, minBytes: 390_000 };
+      const cache = createStreamCache({ ...STREAM_DEFAULTS, ...small });
+      const { tiles } = await open(pub, "a", { config: small, cache });
+      tiles.renderer.registerPlugin(look.plugin);
+      const shownAt = (e: number, n: number) => holdsLod0At(tiles, e, n);
+      look.update("drive", [300, 350], [1, 0], 15, 20);
+      await frames(tiles, far(), 80, undefined, 5);
+      expect(shownAt(520, 300)).toBe(true);
+      // Turns round and goes west: the east squares are let go, the west ones are held.
+      look.update("drive", [300, 350], [-1, 0], 15, 20);
+      await frames(tiles, far(), 80, undefined, 5);
+      expect(shownAt(520, 300)).toBe(false);
+      expect(shownAt(120, 300)).toBe(true);
+      tiles.renderer.dispose();
+    });
+
+    test("a ride and a drive stay under the byte cap, and no street within 50 m of the rider is rough", async () => {
+      const pub = publish("a");
+      for (const [mode, speed] of [
+        ["bike", 6],
+        ["drive", 15],
+      ] as const) {
+        const look = new RoadLookAhead(roads(), 60);
+        // Roomy enough for the ride's working set: a square's four full-detail siblings are swapped in together.
+        const small = { maxBytes: 750_000, minBytes: 600_000 };
+        const cache = createStreamCache({ ...STREAM_DEFAULTS, ...small });
+        const { tiles } = await open(pub, "a", { config: small, cache });
+        tiles.renderer.registerPlugin(look.plugin);
+        let peak = 0;
+        let rough = 0;
+        let bare = 0;
+        // One step a second along the east-west road; the camera is the rider's own, at eye height, looking ahead.
+        for (let e = 40; e <= 760; e += speed) {
+          look.update(mode, [e, 350], [1, 0], speed, 20);
+          // A second of riding is long enough for what was asked for to arrive.
+          await frames(
+            tiles,
+            camera([e, 2, -350], [e + 80, 2, -350]),
+            30,
+            () => {
+              peak = Math.max(peak, cache.cachedBytes);
+            },
+            3,
+          );
+          // What is drawn, not merely held: a coarser tile within 50 m of the rider is a rough street.
+          const drawn = [
+            ...(
+              tiles.renderer as unknown as {
+                visibleTiles: Set<{ extras: { lod: number }; boundingVolume: { box: number[] } }>;
+              }
+            ).visibleTiles,
+          ].filter(
+            (x) =>
+              Math.abs(e - x.boundingVolume.box[0]!) <= x.boundingVolume.box[3]! + 50 &&
+              Math.abs(350 - x.boundingVolume.box[1]!) <= x.boundingVolume.box[7]! + 50,
+          );
+          if (drawn.some((x) => x.extras?.lod !== 0)) rough++;
+          if (!drawn.some((x) => x.extras?.lod === 0)) bare++;
+        }
+        expect({ mode, rough, bare }).toEqual({ mode, rough: 0, bare: 0 });
+        expect(peak).toBeGreaterThan(0);
+        expect(peak).toBeLessThanOrEqual(small.maxBytes + biggestTile(pub));
+        tiles.renderer.dispose();
+      }
+    });
+  });
+
+  test("a square's building list for collision is its full one, or its outline while the full one is not there", () => {
+    expect(collisionFootprints([{ lod0: ["a"], lod1: ["x"] }, { lod1: ["b"] }, {}])).toEqual(["a", "b"]);
+  });
+
+  test("a road layer's lines come out of its features, and other shapes are skipped", () => {
+    const f = (geometry: unknown) => ({ type: "Feature", geometry, properties: {} }) as never;
+    const got = roadLinesOf([
+      f({
+        type: "LineString",
+        coordinates: [
+          [0, 0, 5],
+          [1, 1],
+        ],
+      }),
+      f({
+        type: "MultiLineString",
+        coordinates: [
+          [
+            [2, 2],
+            [3, 3],
+          ],
+          [
+            [4, 4],
+            [5, 5],
+          ],
+        ],
+      }),
+      f({ type: "Point", coordinates: [9, 9] }),
+    ]);
+    expect(got).toEqual([
+      [
+        [0, 0],
+        [1, 1],
+      ],
+      [
+        [2, 2],
+        [3, 3],
+      ],
+      [
+        [4, 4],
+        [5, 5],
+      ],
+    ]);
   });
 });

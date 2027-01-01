@@ -231,6 +231,29 @@ what the resolver wrote must name inputs. `opentown trace` prints, by kind, how 
 an unknown date and inputs, and lists those with neither a source nor inputs; publish refuses while
 any exist (`core/src/trace.ts`).
 
+### The scorecard
+
+`opentown scorecard [--town ID] [--json]` says how clean the joined town is. It reads only, and counts things that
+stand: not ended, not suppressed, still with an outline or a current claim from a source (a record its source dropped is not counted), and not resolved as gone. Every name comes from the town's packs: the kinds and links its layers declare and the
+attributes its packs define. Each count is printed with the total it is out of, so it also reads as a share. Output is
+`{town, totals, counts}`; the keys of `totals` and `counts` come from the packs, so two runs compare key for key.
+
+- `totals`: by kind, how many things of the kind stand.
+- `unjoined:SUBJECT:REL:OTHER`: things of kind SUBJECT that no standing thing of kind OTHER is linked to by REL. A
+  building with no `on_parcel` parcel (`unjoined:building:on_parcel:parcel`); an address no building `contains`
+  (`unjoined:address:contains:building`); a home no building points at by `has_record` (`unjoined:home:has_record:building`).
+  It is out of the total of the SUBJECT kind. A `contains` link counts only while the resolved outlines still hold the
+  target, as in the resolver. `same_as` is never counted: a thing with no twin is not a miss.
+- `disputed_link:REL`: standing links of relation REL whose confidence is `disputed`, out of all standing links of REL.
+- `disputed_value:KEY`: resolved values of attribute KEY whose confidence is `disputed` (equal sources disagree), out of
+  all resolved values of KEY on standing things.
+- Splitting by kind: where the source says what kind of thing it is (a park's address rightly has no building), a town
+  pack names the attribute in the setting `scorecard.split_by`, as `{"address": "address.use"}`; the `unjoined` count of
+  that kind then carries `by_kind`, its count per value (`unknown` when the thing has none).
+
+`--list NAME` prints the stable keys behind one count, in order, at most `--limit` (200 by default); a disputed link
+reads `FROM -> TO`. It prints no address, street or name, only stable keys. Code: `core/src/report.ts`.
+
 ### Estimates
 
 | Key | Rule (tables and numbers come from settings) |

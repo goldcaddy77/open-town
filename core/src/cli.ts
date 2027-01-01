@@ -20,6 +20,8 @@
 //   opentown rule-diff [--town ID] [--json]    every standing fact that switches under the new evidence order, by key and pair of
 //                                              sources; writes nothing. `sync` refuses the first release until it is named reviewed
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, outlines and facts older than the house, newer outlines a finished house keeps out
+//   opentown scorecard [--town ID] [--json] [--list COUNT] [--limit N]   how clean the joined town is: what is not joined, what is in dispute;
+//                                            --list prints the stable keys behind one count (writes nothing)
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
 //   opentown trace [--town ID]               by kind, how many current facts have a source, a license, a true date,
 //                                            an unknown date and inputs; lists the facts that have neither a source nor inputs
@@ -63,7 +65,7 @@ import { type EraseTarget, eraseTarget, purgeManifest, retractClaims } from "./p
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { listThings } from "./publish/corrections";
 import { livePageFromSite, writeTownList } from "./publish/live";
-import { flaggedReport } from "./report";
+import { flaggedReport, formatScorecard, scorecard, scorecardKeys } from "./report";
 import { resolveTown } from "./resolve";
 import { formatRuleDiff, ruleDiffReport } from "./resolve/rule-diff";
 import { restoreDates } from "./restore-dates";
@@ -297,6 +299,35 @@ async function main(argv: string[]) {
       try {
         for (const t of await towns(sql, arg(all, "--town")))
           console.log(JSON.stringify({ town: t, ...(await flaggedReport(sql, t)) }, null, 2));
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "scorecard": {
+      // Counts of what is not joined and what is in dispute, per town. Reads only.
+      const sql = connect(databaseUrl());
+      try {
+        const list = arg(all, "--list");
+        const usage = "usage: opentown scorecard [--town ID] [--json] [--list COUNT --town ID [--limit N]]";
+        if (all.includes("--list") && (!list || list.startsWith("--") || !arg(all, "--town")))
+          throw new Error(usage);
+        const limit = Number(arg(all, "--limit") ?? 200);
+        if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a whole number above 0");
+        for (const t of await towns(sql, arg(all, "--town"))) {
+          if (list) {
+            const found = await scorecardKeys(sql, t, list, limit);
+            if (!found) throw new Error(`no count ${list} in the scorecard of ${t}; run opentown scorecard`);
+            if (all.includes("--json"))
+              console.log(JSON.stringify({ town: t, name: list, ...found }, null, 2));
+            else {
+              for (const k of found.keys) console.log(k);
+              if (found.count > found.keys.length)
+                console.log(`... ${found.count - found.keys.length} more (--limit)`);
+            }
+          } else if (all.includes("--json")) console.log(JSON.stringify(await scorecard(sql, t), null, 2));
+          else process.stdout.write(formatScorecard(await scorecard(sql, t)));
+        }
       } finally {
         await sql.end();
       }
@@ -555,7 +586,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | rule-diff | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | rule-diff | scorecard | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)
