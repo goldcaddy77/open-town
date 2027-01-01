@@ -1225,6 +1225,7 @@ export async function publishTown(
     bases,
     fillBox: true,
   });
+  assertGroundCut(grids.length, ground);
   // The town past each area's edge: one small file an area, a failure leaves the area without one.
   for (const [i, a] of areaRows.entries()) {
     try {
@@ -1517,25 +1518,43 @@ export async function publishedAreaCount(sql: Sql, townId: string): Promise<numb
   return r!.n as number;
 }
 
-function centroidOf(geom: { type: string; coordinates: unknown }): [number, number] {
+/** A release whose packs hold ground heights and that got no ground stops: every house would stand from sea level. */
+export function assertGroundCut(gridCount: number, ground: GroundOut | null): void {
+  if (gridCount > 0 && !ground)
+    throw new Error("the packs hold ground heights, but this release got no ground");
+}
+
+/** The mean of a shape's corners, a collection's included. */
+export function centroidOf(geom: {
+  type: string;
+  coordinates?: unknown;
+  geometries?: unknown;
+}): [number, number] {
   const pts: number[][] = [];
   const walk = (c: unknown) => {
     if (Array.isArray(c) && typeof c[0] === "number") pts.push(c as number[]);
     else if (Array.isArray(c)) for (const x of c) walk(x);
   };
-  walk(geom.coordinates);
+  const into = (g: { coordinates?: unknown; geometries?: unknown }) => {
+    walk(g.coordinates);
+    if (Array.isArray(g.geometries)) for (const x of g.geometries) into(x as typeof g);
+  };
+  into(geom);
   const lon = pts.reduce((s, p) => s + p[0]!, 0) / pts.length;
   const lat = pts.reduce((s, p) => s + p[1]!, 0) / pts.length;
   return [lon, lat];
 }
 
-function chunkOf(
-  geom: { type: string; coordinates: unknown },
+export function chunkOf(
+  geom: { type: string; coordinates?: unknown; geometries?: unknown },
   P: ReturnType<typeof projector>,
   size: number,
 ): string {
   const [lon, lat] = centroidOf(geom);
   const [e, n] = P.toLocal(lon, lat, 0);
+  // One thing with no place used to make a cell called NaN, and the whole release then lost its ground without a word.
+  if (!Number.isFinite(e) || !Number.isFinite(n))
+    throw new Error(`a ${geom.type} has no place on the map: ${JSON.stringify(geom).slice(0, 200)}`);
   return `${Math.floor(e / size)}_${Math.floor(n / size)}`;
 }
 

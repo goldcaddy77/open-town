@@ -527,7 +527,10 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   for (let i = 0; i < rows.length; i += 2000) {
     const batch = rows.slice(i, i + 2000);
     await tx`INSERT INTO stage (k, g, h, d)
-      SELECT k, ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326)), h, d
+      SELECT k, CASE WHEN g::jsonb ->> 'type' IN ('Polygon', 'MultiPolygon')
+        -- An outline that crosses itself is repaired into surfaces, lines and points: only the surfaces are the outline.
+        THEN ST_CollectionExtract(ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326)), 3)
+        ELSE ST_MakeValid(ST_SetSRID(ST_GeomFromGeoJSON(g), 4326)) END, h, d
       FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.g)}::text[], ${batch.map((r) => r.h)}::text[],
         ${batch.map((r) => r.d)}::date[]) AS t(k, g, h, d)`;
   }
@@ -536,6 +539,15 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
     await tx`INSERT INTO stage_claims (k, key, v, vh, m, d)
       SELECT k, key, v::jsonb, opentown_value_hash(v::jsonb), m, d FROM unnest(${batch.map((r) => r.k)}::text[], ${batch.map((r) => r.key)}::text[],
         ${batch.map((r) => r.v)}::text[], ${batch.map((r) => r.m)}::text[], ${batch.map((r) => r.d)}::date[]) AS t(k, key, v, m, d)`;
+  }
+  // An outline with no surface left after the repair draws nothing: it is left out, and counted.
+  const noSurface =
+    await tx`DELETE FROM stage WHERE ST_IsEmpty(g) AND GeometryType(g) IN ('POLYGON', 'MULTIPOLYGON')`;
+  if (noSurface.count) {
+    job.counts[`${layer.key}_no_surface`] = noSurface.count;
+    job.log?.(
+      `layer ${layer.key}: ${noSurface.count} outlines have no surface after the repair and are left out`,
+    );
   }
   // Without these, the claim insert below compares every claim with every staged row
   // (minutes for a whole town); with them it is a few seconds.
