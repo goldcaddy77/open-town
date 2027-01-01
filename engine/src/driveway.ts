@@ -153,6 +153,7 @@ export function triangulateWithHoles(
   holes: readonly (readonly Pt[])[],
 ): [Pt, Pt, Pt][] {
   const outer = ringCcw(outline);
+  if (outer.length < 3) return [];
   const inner = holes.map((h) => ringCcw(h)).filter((h) => h.length >= 3);
   const all: Pt[] = [...outer];
   const starts: number[] = [];

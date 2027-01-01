@@ -602,8 +602,14 @@ export class Ground {
       for (const w of this.waterIndex.at(e, n)) {
         this.work.candidates++;
         if (e < w.lo[0] || e > w.hi[0] || n < w.lo[1] || n > w.hi[1] || w.ring.length < 3) continue;
-        if (w.holes?.some((hole) => insideSimple(hole, e, n))) continue;
-        const d = distanceOutside(w.ring, e, n);
+        let d = distanceOutside(w.ring, e, n);
+        // On an island the land blends in from its shore, so every side of the island meets the water alike.
+        const island = w.holes?.find((hole) => insideSimple(hole, e, n));
+        if (island) {
+          d = Number.POSITIVE_INFINITY;
+          for (let i = 0; i < island.length; i++)
+            d = Math.min(d, segDistance([e, n], pt(island, i), pt(island, i + 1)));
+        }
         if (d < WATER_BLEND_M) mix.add(1 - d / WATER_BLEND_M, w.level - WATER_SINK_M, false);
       }
       h = mix.over(h);

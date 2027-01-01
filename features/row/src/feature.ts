@@ -74,7 +74,7 @@ export default defineFeature({
           position: { e: cam.position.x, n: -cam.position.z, u: 0 },
           yaw_deg: (-cam.rotation.y * 180) / Math.PI,
         };
-        escapeWas = true;
+        escapeWas = ctx.input.held("escape");
         const yaw = (start.yaw_deg * Math.PI) / 180;
         cam.fov = start.vfov_deg;
         cam.updateProjectionMatrix();

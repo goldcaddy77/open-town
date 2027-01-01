@@ -5,7 +5,7 @@ import { type ChunkFeature, projector, RECIPES, RenderSpec } from "@opentown/con
 import * as THREE from "three";
 import { Ground } from "../src/ground";
 import { recipes } from "../src/recipes";
-import { pavingsOf, surface, watersOf } from "../src/recipes/surface";
+import { pavingsOf, surface, surfaceTriangles, watersOf } from "../src/recipes/surface";
 import type { RecipeContext } from "../src/recipes/types";
 import { RIPPLE_HEIGHT_M, rippleHeight, skyLook, windFor } from "../src/recipes/water";
 import { BUDGET, countScene } from "../src/scene";
@@ -220,4 +220,60 @@ test("an island in a pond is no water: the boat finds none there, and the ground
   const g = new Ground({ base: land, waters: [w!] });
   expect(g.height(100, 100)).toBe(land(100, 100));
   expect(g.height(100 + 25, 100)).toBeLessThan(land(100 + 25, 100));
+});
+
+test("every side of an island meets the water at one height, and its shore has a skirt", () => {
+  const g = new Ground({
+    base: (e) => 10 + 0.02 * e,
+    waters: [
+      {
+        polygon: [
+          [0, 0],
+          [100, 0],
+          [100, 100],
+          [0, 100],
+        ],
+        level: 10,
+        holes: [
+          [
+            [40, 40],
+            [60, 40],
+            [60, 60],
+            [40, 60],
+          ],
+        ],
+      },
+    ],
+  });
+  for (const [e, n] of [
+    [40, 50],
+    [50, 40],
+    [60, 50],
+    [50, 60],
+  ] as const)
+    expect(g.height(e, n)).toBeCloseTo(9.95, 5);
+  // Inland it blends back up to the scan.
+  expect(g.height(50, 50)).toBeCloseTo(11, 5);
+  const ring = [
+    [0, 0],
+    [100, 0],
+    [100, 100],
+    [0, 100],
+  ] as [number, number][];
+  const hole = [
+    [40, 40],
+    [60, 40],
+    [60, 60],
+    [40, 60],
+  ] as [number, number][];
+  const skirt = (h: [number, number][][]) =>
+    surfaceTriangles(
+      ring,
+      (e) => 10 + 0.02 * e,
+      true,
+      (e) => 10 + 0.02 * e,
+      h,
+    ).length;
+  // Four island edges, six vertices of three numbers each, beyond what the island's cut-out triangles add.
+  expect(skirt([hole])).toBeGreaterThan(skirt([]) + 4 * 18);
 });

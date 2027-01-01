@@ -3,7 +3,7 @@
 // all flat paving too, split along the outline (`pavingsOf`); this recipe then draws water only. Same ring, same triangles.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
-import { planDriveway, triangulate, triangulateWithHoles } from "../driveway";
+import { planDriveway, ringCcw, triangulate, triangulateWithHoles } from "../driveway";
 import { polygonArea } from "../ground";
 import { featurePaint, lieOnRoad, PAINT_FIT_M, PAINT_HEX, PAINT_LIFT_M, roadHeight } from "./line";
 import { type Built, defineSteppedRecipe, polygonsOf, type RecipeContext, ringsOf } from "./types";
@@ -131,22 +131,25 @@ export function surfaceTriangles(
       for (const d of WATER_LOOK_M) low = Math.min(low, land(v[0] + out[0] * d, v[1] + out[1] * d));
       return Math.min(top - WATER_SKIRT_M, low - 0.1);
     };
-    for (let i = 0; i < q.length; i++) {
-      const [a, b] = [q[i]!, q[(i + 1) % q.length]!];
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (len < 1e-9) continue;
-      const out: P = [(b[1] - a[1]) / len, -(b[0] - a[0]) / len];
-      const [la, lb] = [hang(a, out), hang(b, out)];
-      for (const [v, y] of [
-        [a, la],
-        [b, lb],
-        [b, top],
-        [a, la],
-        [b, top],
-        [a, top],
-      ] as const)
-        pos.push(v[0], y, -v[1]);
-    }
+    // Each island ring is walked the other way round, so `out` points into the island.
+    const rings = [q, ...holes.map((h) => ringCcw(h).reverse() as P[])];
+    for (const ring of rings)
+      for (let i = 0; i < ring.length; i++) {
+        const [a, b] = [ring[i]!, ring[(i + 1) % ring.length]!];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len < 1e-9) continue;
+        const out: P = [(b[1] - a[1]) / len, -(b[0] - a[0]) / len];
+        const [la, lb] = [hang(a, out), hang(b, out)];
+        for (const [v, y] of [
+          [a, la],
+          [b, lb],
+          [b, top],
+          [a, la],
+          [b, top],
+          [a, top],
+        ] as const)
+          pos.push(v[0], y, -v[1]);
+      }
   }
   return pos;
 }
