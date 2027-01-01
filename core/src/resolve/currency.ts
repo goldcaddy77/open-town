@@ -1,7 +1,7 @@
 // The pure rules that keep an older fact from hiding a newer one: what counts as made before a house
 // stood, which newer weaker facts put a current one in doubt, and which facts come from one source
 // together. No database here; resolve and publish feed these and write what they answer.
-import { methodStrength, type TrueDatePrecision } from "@opentown/contracts";
+import { type Method, methodStrength, type TrueDatePrecision } from "@opentown/contracts";
 import { sameValue } from "./corrections";
 import { type Candidate, compare, pick, type Winner } from "./pick";
 
@@ -113,6 +113,9 @@ export function doubtOn(winner: Candidate, others: Candidate[]): Doubt | null {
 export interface PartClaim extends Candidate {
   /** The part of a whole this claim says (`base`, `eave`, `top`; `street`, `number`). */
   part: string;
+  /** The kind of the pack the claim came in, and the method it was stated with before any correction was weighed as `seen`. */
+  pack_kind?: string;
+  stated_method?: Method;
 }
 
 /**
@@ -120,17 +123,25 @@ export interface PartClaim extends Candidate {
  * source has (else the one with most parts). A source is as strong as its weakest part. Estimates are
  * never a source: the source is chosen among the other claims, and a part it lacks is filled from the
  * estimates (the strongest of them). Returns the winning claim per part; a part set by hand (pinned)
- * overrides only that part.
+ * overrides only that part. A standing correction (a claim from a corrections pack) is not a source: it replaces
+ * only its own part of the chosen set, when its stated method is at least as strong as the claim it replaces.
  */
 export function pickTogether(claims: PartClaim[], scope?: { incarnation: string }): Map<string, Winner> {
   if (scope) claims = claims.filter((c) => c.incarnation == null || c.incarnation === scope.incarnation);
   else if (new Set(claims.map((c) => c.incarnation).filter((i) => i != null)).size > 1)
     throw new Error("pickTogether: claims from more than one incarnation; pass the incarnation");
   const parts = [...new Set(claims.map((c) => c.part))].sort();
+  // The source is chosen without the standing corrections; they are applied to the chosen set afterwards.
+  const chosenFrom = claims.some((c) => !isCorrection(c) && !c.pinned)
+    ? claims.filter((c) => !isCorrection(c))
+    : claims;
   const bySource = new Map<string, Map<string, PartClaim[]>>();
   const estimates = claims.filter((c) => !c.pinned && c.method === "estimated");
-  for (const c of claims) {
-    if (c.pinned || (c.method === "estimated" && claims.some((o) => !o.pinned && o.method !== "estimated")))
+  for (const c of chosenFrom) {
+    if (
+      c.pinned ||
+      (c.method === "estimated" && chosenFrom.some((o) => !o.pinned && o.method !== "estimated"))
+    )
       continue;
     // A claim naming no source rests on its pack; with no pack either it stands alone.
     const s = sourceOf(c) ?? `claim:${c.id}`;
@@ -165,8 +176,26 @@ export function pickTogether(claims: PartClaim[], scope?: { incarnation: string 
     );
     if (hand) out.set(part, hand);
   }
+  // A standing correction replaces only its own part, when its stated method is at least as strong as the claim it
+  // replaces (between equals, not older than it), or when no source gave that part.
+  for (const part of parts) {
+    const w = out.get(part);
+    if (w?.pinned) continue;
+    const fixes = claims.filter((c) => {
+      if (c.part !== part || !isCorrection(c)) return false;
+      const stated = c.stated_method ?? c.method;
+      if (!w) return true;
+      const diff = methodStrength(stated) - methodStrength(w.method);
+      // Between equals a dated claim is not replaced by an undated or an older one.
+      return diff < 0 || (diff === 0 && (!w.as_of || (!!c.as_of && c.as_of >= w.as_of)));
+    });
+    const fix = pick(fixes);
+    if (fix && fix.id !== w?.id) out.set(part, fix);
+  }
   return out;
 }
+
+export const isCorrection = (c: PartClaim) => c.pack_kind === "corrections" && !c.pinned;
 
 /** A roof below its eave is never published: the eave is the lowest the top can be. */
 export const roofAboveEave = (eaveM: number | null, topM: number | null): boolean =>
@@ -178,12 +207,30 @@ export const SOURCE_GROUPS: Record<string, string[]> = {
   address: ["address.street", "address.number", "address.number_label", "address.label"],
 };
 
-/** A word or direction that only means something beside the value it follows: shown only from that value's own source. */
+/** A word or direction that only means something beside the value it follows: kept unless its own source says another value for it. */
 export const FOLLOWS: Record<string, string> = {
   "wall.color_word": "wall.color",
   "wall.siding_word": "wall.material",
   "roof.ridge_bearing_deg": "roof.form",
 };
+
+/**
+ * True when a follower's own source (with no source, its own pack) gives a standing value for the followed key
+ * that says something else than the winner. A source that gives none contradicts nothing.
+ */
+export function contradicted(
+  follower: Candidate,
+  primaryWinner: Candidate,
+  primaryClaims: Candidate[],
+): boolean {
+  const src = sourceOf(follower);
+  if (!src) return false;
+  const own = pick(
+    primaryClaims.filter((c) => sourceOf(c) === src && c.incarnation === follower.incarnation),
+  );
+  if (!own || own.asserted_absent) return false;
+  return !sameValue(own.value, primaryWinner.value);
+}
 
 /** The source a claim rests on, or null when it names none. */
 export const sourceOf = (c: Candidate): string | null =>

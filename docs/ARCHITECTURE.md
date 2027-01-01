@@ -187,9 +187,12 @@ The rules beside it are pure (`core/src/resolve/currency.ts`) and resolve applie
   has every part any source has, chosen among claims that are not estimates (an estimate fills only a part no
   source gives). Once a house is reviewed, a source made before it was built gives way only whole: to one later,
   dated, non-estimated source that covers every part it gives; otherwise its set stays together, flagged. A part
-  set by hand overrides only that part. A colour's word, a siding word and a roof's ridge direction follow their
-  value (`wall.color`, `wall.material`, `roof.form`): when the winner's own source gives none, a weaker
-  source's is not shown. A roof below its eave is never published.
+  set by hand overrides only that part. A standing correction replaces only its own part, when its stated
+  method is at least as strong as the claim it replaces (between equal strengths an undated or older one does not
+  replace a dated claim; on a reviewed house one made before the build goes with the old house, unless no other
+  claim gives its part). A colour's word, a siding word and a roof's ridge
+  direction follow their value (`wall.color`, `wall.material`, `roof.form`): one from another source stays
+  unless its own source gives a different value for it. A roof below its eave is never published.
 - **Hand and voice.** A pin sets a fact by hand. A source named in `corrections.spoken_sources` is the owner's
   own word: its claims are set by hand and stay until the owner changes them. Any other correction or
   contribution is weighed as `seen`. A pack claim with `unchecked: true` and method `observed_photo` is a photo
