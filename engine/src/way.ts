@@ -2,6 +2,8 @@
 // centreline, smoothed), a tilt across it, and a slight crown. The ground gives way to it: under the strip and
 // 1.5 m beside it the ground is set a few centimetres lower and blended back to the scan. See docs/ground.md.
 // Pure geometry, no three.js.
+
+import type { Corner } from "./corner";
 import { MIN_SEGMENT_M, vertexNormals } from "./driveway";
 import { type Pt, segDistance } from "./ground";
 import { Buckets } from "./spatial";
@@ -16,8 +18,12 @@ export const WAY_NODE_M = 2;
 const SMOOTH_M = 8;
 /** How high a sidewalk stands above the road, metres: six inches (the 2021 scan read 13 to 15 cm). */
 export const CURB_HEIGHT_M = 0.15;
+/** The curb's width, metres. */
+export const CURB_W_M = 0.15;
+/** The land under a sidewalk lies this far below the sidewalk's lowest top (the curb and the strips' lift, 1 cm), metres, so the lawn beside it meets its top. */
+export const WALK_SINK_M = 0.005;
 /** The strips ride this far above the way's surface (their own lift, about), so what stands on them does not sink, metres. */
-const DECK_LIFT_M = 0.01;
+export const DECK_LIFT_M = 0.01;
 /** Past the road a way lies on, its crown comes back over this distance, metres. */
 const FOLLOW_FADE_M = WAY_NODE_M;
 /** Past a road that crosses it, a way comes back to its own height over this distance, metres. */
@@ -85,8 +91,8 @@ export class Way {
   readonly cum: number[] = [0];
   readonly total: number;
   /** The box the way and its blend lie in. */
-  readonly lo: Pt;
-  readonly hi: Pt;
+  lo: Pt;
+  hi: Pt;
   /** Whether the surface is level everywhere (a town with no heights): strips need no steps. */
   readonly level: boolean;
   private readonly nodes: { s: number; c: number; tilt: number }[] = [];
@@ -99,6 +105,13 @@ export class Way {
   private readonly followReach = { start: -1, end: -1 };
   /** The stretches (arclength from, to) where the way lies on a road that crosses it, and takes that road's height (no crown there). */
   private readonly lies: [number, number][] = [];
+  /**
+   * The corners this way takes part in (set by `roadWays` once every way is made): each rounds the curb where this way's
+   * sidewalk meets another street's. The ground is open under, and gives way to, every one of them.
+   */
+  corners: readonly Corner[] = [];
+  /** The corners among them whose hole in the ground this way holds (each corner's is held once). */
+  holds: readonly Corner[] = [];
   /** Whether the line's first and last vertex meet another piece of the same street: no face closes the end. */
   readonly joinedStart: boolean;
   readonly joinedEnd: boolean;
@@ -180,6 +193,8 @@ export class Way {
         });
       }
       // A side street takes the height of the road it runs onto, at each node the road is under.
+      const own = smooth.map((x) => x.c);
+      const followed = smooth.map(() => false);
       const follow = (
         order: number[],
         at: ((e: number, n: number) => Under | null) | undefined,
@@ -191,6 +206,7 @@ export class Way {
           const h = at(p[0], p[1]);
           if (h === null) return;
           this.followReach[end] = end === "start" ? smooth[k]!.s : this.total - smooth[k]!.s;
+          followed[k] = true;
           smooth[k]!.c = h.h;
           // Across the way, the other road's own slope there, read at the way's edges and, failing that, a metre out.
           for (const d of [this.half, 1]) {
@@ -206,7 +222,8 @@ export class Way {
       const idx = smooth.map((_, k) => k);
       follow(idx, input.follow?.start, "start");
       follow([...idx].reverse(), input.follow?.end, "end");
-      if (input.over) this.cross(smooth, input.over);
+      this.easeFollow(smooth, own, followed);
+      if (input.over) this.cross(smooth, input.over, followed);
       this.nodes.push(...this.keep(smooth));
     }
     this.level =
@@ -215,13 +232,46 @@ export class Way {
   }
 
   /**
+   * Past the road a way runs onto, it comes back to its own height over `CROSS_EASE_M`, as it does past a road that
+   * crosses it: a side street that drops down a bank just outside the main street's sidewalk does not step at the first node beyond.
+   */
+  private easeFollow(
+    nodes: { s: number; c: number; tilt: number }[],
+    own: readonly number[],
+    followed: readonly boolean[],
+  ): void {
+    for (const dir of [1, -1]) {
+      // The last node held from the end the walk starts at: the edge the ease leaves from.
+      const order = dir > 0 ? nodes.map((_, k) => k) : nodes.map((_, k) => nodes.length - 1 - k);
+      let edge = -1;
+      for (const k of order) {
+        if (!followed[k]) break;
+        edge = k;
+      }
+      if (edge < 0) continue;
+      const lift = nodes[edge]!.c - own[edge]!;
+      for (let k = edge + dir; k >= 0 && k < nodes.length && !followed[k]; k += dir) {
+        const d = Math.abs(nodes[k]!.s - nodes[edge]!.s);
+        if (d >= CROSS_EASE_M) break;
+        const t = 1 - d / CROSS_EASE_M;
+        nodes[k]!.c = own[k]! + lift * t * t * (3 - 2 * t);
+      }
+    }
+  }
+
+  /**
    * Lays the way on the roads that cross it. A crossing is judged once, at its middle: judged node by node, a bank
    * beside the crossed road let the way drop under that road's own edge and left a wall across the mouth. Past each side
    * the way runs on from the crossed road's height and eases back to its own.
    */
-  private cross(nodes: { s: number; c: number; tilt: number }[], over: NonNullable<WayInput["over"]>): void {
+  private cross(
+    nodes: { s: number; c: number; tilt: number }[],
+    over: NonNullable<WayInput["over"]>,
+    followed: readonly boolean[],
+  ): void {
     const own = nodes.map((x) => x.c);
-    const held = nodes.map(() => false);
+    // The nodes a road it ends on holds keep its height: a crossing does not move them.
+    const held = [...followed];
     const runs: [number, number][] = [];
     for (const at of over.roads) {
       const under = nodes.map(({ s }) => {
@@ -269,6 +319,22 @@ export class Way {
           nodes[k]!.c = own[k]! + lift * t * t * (3 - 2 * t);
         }
       }
+  }
+
+  /** Takes in the corners this way is part of, and widens its box to hold them (the ground looks a way up by its box). */
+  setCorners(all: readonly Corner[], holds: readonly Corner[]): void {
+    this.corners = all;
+    this.holds = holds;
+    for (const c of all) {
+      this.lo = [Math.min(this.lo[0], c.lo[0] - WAY_BLEND_M), Math.min(this.lo[1], c.lo[1] - WAY_BLEND_M)];
+      this.hi = [Math.max(this.hi[0], c.hi[0] + WAY_BLEND_M), Math.max(this.hi[1], c.hi[1] + WAY_BLEND_M)];
+    }
+  }
+
+  /** The surface height at a point read across segment `i` (its nearest place on the strip), sidewalk and all, as the corner's edges meet it. */
+  surfaceNear(i: number, e: number, n: number): number {
+    const { t, off } = this.inQuad(i, e, n);
+    return this.surface(this.along(i, t), off);
   }
 
   /** The point at arclength s and the left normal there. */
@@ -524,7 +590,7 @@ export class Way {
       if (inn) {
         const { t, off } = this.inQuad(i, e, n);
         const face = this.surface(this.along(i, t), off);
-        const h = face - WAY_SINK_M;
+        const h = this.landAt(face, off);
         inside = inside === null ? h : Math.min(inside, h);
         // What stands on the strip stands on its top: the curb and the sidewalk are `curb_m` above the road.
         const top = face + (Math.abs(off) > this.half ? this.curb_m : 0) + DECK_LIFT_M;
@@ -534,9 +600,26 @@ export class Way {
       if (d >= WAY_BLEND_M || d >= (near?.d ?? Number.POSITIVE_INFINITY)) continue;
       near = { d, s: this.along(i, edge.t), off: edge.off };
     }
-    if (inside !== null) return { w: 1, target: inside, ...(deck !== null ? { top: deck } : {}) };
-    if (!near) return null;
-    return { w: 1 - near.d / WAY_BLEND_M, target: this.surface(near.s, near.off) - WAY_SINK_M };
+    let own: { w: number; target: number; top?: number } | null = null;
+    if (inside !== null) own = { w: 1, target: inside, ...(deck !== null ? { top: deck } : {}) };
+    else if (near)
+      own = { w: 1 - near.d / WAY_BLEND_M, target: this.landAt(this.surface(near.s, near.off), near.off) };
+    // A corner's own surface replaces the strips' where they overlap, and its edge blends like theirs.
+    for (const c of this.corners) {
+      const s = c.sample(e, n);
+      if (s && (!own || s.w >= 1 || s.w > own.w)) own = s;
+    }
+    return own;
+  }
+
+  /**
+   * Where the land lies under a strip at offset `off` whose surface is `face`: a little under the road, and a little
+   * under the sidewalk's top, so the lawn beside a sidewalk is level with it and blends back to the scan from there.
+   * The curb stands on the side that has a sidewalk only: a side with none is road height to its edge.
+   */
+  private landAt(face: number, off: number): number {
+    const up = Math.min(1, Math.max(0, (Math.abs(off) - this.half) / CURB_W_M));
+    return face - WAY_SINK_M + up * (this.curb_m + DECK_LIFT_M + WAY_SINK_M - WALK_SINK_M);
   }
 
   /**
@@ -546,33 +629,58 @@ export class Way {
    */
   touches(min: Pt, max: Pt): boolean {
     if (this.straight || this.line.length < 2) return false;
-    return this.quads().some(
-      ({ lo, hi }) => !(max[0] < lo[0] || min[0] > hi[0] || max[1] < lo[1] || min[1] > hi[1]),
-    );
+    const hit = ({ lo, hi }: { lo: Pt; hi: Pt }) =>
+      !(max[0] < lo[0] || min[0] > hi[0] || max[1] < lo[1] || min[1] > hi[1]);
+    return this.quads().some(hit) || this.corners.some((c) => c.touches(min, max));
   }
 
   /** Convex pieces of the strip's outline, from the same mitered quads the strips are drawn in. */
   footprint(roadOnly = false): Pt[][] {
     if (this.straight || this.line.length < 2) return [];
-    const normals = this.normals;
+    const out: Pt[][] = [];
+    for (let i = 0; i + 1 < this.line.length; i++) out.push(...this.footprintOf(i, roadOnly));
+    // The corners this way holds: their round sidewalk reaches past the strips' own corner.
+    if (!roadOnly) for (const c of this.holds) out.push(...c.holes);
+    return out;
+  }
+
+  /** The convex pieces of segment `i`'s outline (none where the segment is too short to draw). */
+  footprintOf(i: number, roadOnly = false): Pt[][] {
+    if (this.straight || this.line.length < 2 || this.seg[i]!.len < MIN_SEGMENT_M) return [];
     const [right, left] = roadOnly
       ? [this.half - ROAD_INSET_M, this.half - ROAD_INSET_M]
       : [this.right, this.left];
-    const out: Pt[][] = [];
-    for (let i = 0; i + 1 < this.line.length; i++) {
-      const [p, q] = [this.line[i]!, this.line[i + 1]!];
-      if (this.seg[i]!.len < MIN_SEGMENT_M) continue;
-      const [np, nq] = [normals[i]!, normals[i + 1]!];
-      const at = (v: Pt, nv: Pt, off: number): Pt => [v[0] + nv[0] * off, v[1] + nv[1] * off];
-      const quad = [at(p, np, -right), at(q, nq, -right), at(q, nq, left), at(p, np, left)];
-      const turns = quad.map((a, k) => {
-        const [b, c] = [quad[(k + 1) % 4]!, quad[(k + 2) % 4]!];
-        return Math.sign((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]));
-      });
-      const convex = turns.every((t) => t >= 0) || turns.every((t) => t <= 0);
-      if (convex) out.push(quad);
-      else out.push([quad[0]!, quad[1]!, quad[2]!], [quad[0]!, quad[2]!, quad[3]!]);
-    }
-    return out;
+    const [p, q] = [this.line[i]!, this.line[i + 1]!];
+    const [np, nq] = [this.normals[i]!, this.normals[i + 1]!];
+    const at = (v: Pt, nv: Pt, off: number): Pt => [v[0] + nv[0] * off, v[1] + nv[1] * off];
+    // Across the strip's cut ends, where the land rises over the curb to the sidewalk, the outline has a vertex at each end of
+    // the rise (on the same straight edge), so the ground beside the end holds the bend and meets the strip's end there.
+    const rise = roadOnly
+      ? []
+      : [
+          ...(right > this.half ? [-this.half - CURB_W_M, -this.half] : []),
+          ...(left > this.half ? [this.half, this.half + CURB_W_M] : []),
+        ];
+    const quad = [at(p, np, -right), at(q, nq, -right), at(q, nq, left), at(p, np, left)];
+    const atQ = rise.map((off) => at(q, nq, off));
+    const atP = rise.map((off) => at(p, np, off)).reverse();
+    // Along each outer edge, a vertex at every height node: the land there follows the strip's edge, which bends at them.
+    const nodes = roadOnly ? [] : this.bends(i, 0, 1);
+    const along = (t: number, off: number): Pt => [
+      p[0] + (q[0] - p[0]) * t + (np[0] + (nq[0] - np[0]) * t) * off,
+      p[1] + (q[1] - p[1]) * t + (np[1] + (nq[1] - np[1]) * t) * off,
+    ];
+    const onRight = nodes.map((t) => along(t, -right));
+    const onLeft = nodes.map((t) => along(t, left)).reverse();
+    const turns = quad.map((a, k) => {
+      const [b, c] = [quad[(k + 1) % 4]!, quad[(k + 2) % 4]!];
+      return Math.sign((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]));
+    });
+    const convex = turns.every((t) => t >= 0) || turns.every((t) => t <= 0);
+    if (convex) return [[quad[0]!, ...onRight, quad[1]!, ...atQ, quad[2]!, ...onLeft, quad[3]!, ...atP]];
+    return [
+      [quad[0]!, ...onRight, quad[1]!, ...atQ, quad[2]!],
+      [quad[0]!, quad[2]!, ...onLeft, quad[3]!, ...atP],
+    ];
   }
 }
