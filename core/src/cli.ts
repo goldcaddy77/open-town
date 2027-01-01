@@ -39,11 +39,13 @@
 //                  --reason R [--out FILE]   delete a fact and all derived from it for good; keeps only a keyed
 //                                            hash; writes {"hashes": [...]}, the blobs to purge, to FILE or stdout
 //   opentown card-accounts --town ID --out FILE   the property-card accounts of the published areas
-//   opentown build-site --out DIR             all of the above into DIR, plus the site shell
+//   opentown build-site --out DIR [--data-url ADDRESS]   all of the above into DIR, plus the site shell; with an
+//                  address, only the page, which reads its data from there (publish to that store with `publish`)
 //
 // Environment: DATABASE_URL (required), OPENTOWN_PACK_DIRS (extra pack directories, separated by
 // ":"), ARTIFACT_STORE_URL (file:///path or s3://bucket/prefix), OPENTOWN_CACHE_DIR (optional cache
 // of raw source responses), OPENTOWN_NOINDEX=1 (ask search engines not to index the site),
+// OPENTOWN_SITE_URL (the live site, whose page version a publish checks before going live),
 // OPENTOWN_REDACTION_KEY (the HMAC secret for erasures; needed once a town has any),
 // OPENTOWN_HIGH_WATER_SEQ (a floor for new world event numbers, for a database restored from a backup).
 import { writeFileSync } from "node:fs";
@@ -53,14 +55,16 @@ import { assertOutsideCheckout, cardAccounts } from "./card-accounts";
 import { checkPack, formatCheckPack } from "./check-pack";
 import { connect, provision } from "./db";
 import { cleanEstimates } from "./estimate-cleanup";
+import { withTownLocks } from "./lock";
 import { discoverPacks } from "./packs";
 import { type EraseTarget, eraseTarget, purgeManifest, retractClaims } from "./privacy";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { listThings } from "./publish/corrections";
+import { livePageFromSite, writeTownList } from "./publish/live";
 import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
 import { restoreDates } from "./restore-dates";
-import { storeFromUrl } from "./store";
+import { noindexFromEnv, storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
 import { formatTerms, publishedFilesOf, termsReport } from "./terms";
 import { formatTrace, linkTrace, traceReport } from "./trace";
@@ -100,6 +104,32 @@ async function towns(sql: ReturnType<typeof connect>, only?: string): Promise<st
   return rows.map((r) => r.id);
 }
 
+/** The live page's version from the site the data is for (`OPENTOWN_SITE_URL`); none when the site ships with the data. */
+const livePageOfEnv = () =>
+  process.env.OPENTOWN_SITE_URL ? livePageFromSite(process.env.OPENTOWN_SITE_URL) : undefined;
+
+/**
+ * What a run locks: the slug of each town it touches (the named one, or every town there is), and `*` when it is
+ * not limited to one town. A town not made yet is locked under the name given, which is its slug, so a run on a
+ * fresh database and a run on a later one take the same lock. Never an empty set.
+ */
+export async function lockNames(sql: ReturnType<typeof connect>, only?: string): Promise<string[]> {
+  const rows = await sql<
+    { slug: string }[]
+  >`SELECT slug FROM towns WHERE ${only ?? null}::text IS NULL OR id::text = ${only ?? null}
+    OR slug = ${only ?? null} ORDER BY slug`;
+  const slugs = rows.map((r) => r.slug);
+  if (only) return slugs.length ? slugs : [only];
+  return [...slugs, "*"];
+}
+
+/** Load, resolve and publish share one lock per town: the second run waits here until the first is done. */
+export const lockedRun = <T>(
+  sql: ReturnType<typeof connect>,
+  only: string | undefined,
+  fn: () => Promise<T>,
+) => lockNames(sql, only).then((names) => withTownLocks(sql, names, fn));
+
 export async function runPipeline(opts: { packs: string[]; store: string; town?: string }) {
   const url = databaseUrl();
   const p = await provision(url);
@@ -107,30 +137,39 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
   if (p.applied.length) log(`migrations: ${p.applied.join(", ")}`);
   const sql = connect(url);
   try {
-    const s = await syncPacks(sql, opts.packs, log);
-    log(
-      `sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.held.length} held, ${s.links} links`,
-    );
-    const out = [];
-    for (const t of await towns(sql, opts.town)) {
-      const r = await resolveTown(sql, t, log);
+    // One run at a time per town: the second waits here until the first has published.
+    return await lockedRun(sql, opts.town, async () => {
+      const s = await syncPacks(sql, opts.packs, log);
       log(
-        `resolve ${t}: ${r.entities} entities, ${r.values} values, ${r.flagged} flagged, ${r.retired} corrections retired, ${r.conflicts} in conflict`,
+        `sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.held.length} held, ${s.links} links`,
       );
-      if (!(await publishedAreaCount(sql, t))) {
-        const [row] = await sql`SELECT live_release_id IS NOT NULL AS live FROM towns WHERE id = ${t}`;
-        // An area taken down must come off the web, not linger at its last release.
-        if (row?.live) {
-          await withdrawTown(sql, t, storeFromUrl(opts.store));
-          log(`publish ${t}: no published area, withdrawn`);
-        } else log(`publish ${t}: skipped, no published area`);
-        continue;
+      const out = [];
+      for (const t of await towns(sql, opts.town)) {
+        const r = await resolveTown(sql, t, log);
+        log(
+          `resolve ${t}: ${r.entities} entities, ${r.values} values, ${r.flagged} flagged, ${r.retired} corrections retired, ${r.conflicts} in conflict`,
+        );
+        if (!(await publishedAreaCount(sql, t))) {
+          const [row] = await sql`SELECT live_release_id IS NOT NULL AS live FROM towns WHERE id = ${t}`;
+          // An area taken down must come off the web, not linger at its last release.
+          if (row?.live) {
+            await withdrawTown(sql, t, storeFromUrl(opts.store));
+            log(`publish ${t}: no published area, withdrawn`);
+          } else log(`publish ${t}: skipped, no published area`);
+          continue;
+        }
+        const pub = await publishTown(sql, t, storeFromUrl(opts.store), log, {
+          packDirs: opts.packs,
+          livePage: livePageOfEnv(),
+        });
+        log(`publish ${t}: release ${pub.seq}, ${(pub.bytes / 1024).toFixed(0)} KB`);
+        out.push({ town: t, ...pub });
       }
-      const pub = await publishTown(sql, t, storeFromUrl(opts.store), log, { packDirs: opts.packs });
-      log(`publish ${t}: release ${pub.seq}, ${(pub.bytes / 1024).toFixed(0)} KB`);
-      out.push({ town: t, ...pub });
-    }
-    return out;
+      const store = storeFromUrl(opts.store);
+      await writeTownList(sql, store);
+      if (noindexFromEnv()) await store.put("robots.txt", "User-agent: *\nDisallow: /\n", "text/plain");
+      return out;
+    });
   } finally {
     await sql.end();
   }
@@ -181,9 +220,9 @@ async function main(argv: string[]) {
     case "sync": {
       const sql = connect(databaseUrl());
       try {
-        const r = await syncPacks(sql, packDirs(args_(all, "--packs")), log, {
-          reviewed: args_(all, "--reviewed"),
-        });
+        const r = await lockedRun(sql, undefined, () =>
+          syncPacks(sql, packDirs(args_(all, "--packs")), log, { reviewed: args_(all, "--reviewed") }),
+        );
         console.log(JSON.stringify(r, null, 2));
       } finally {
         await sql.end();
@@ -221,8 +260,10 @@ async function main(argv: string[]) {
     case "resolve": {
       const sql = connect(databaseUrl());
       try {
-        for (const t of await towns(sql, arg(all, "--town")))
-          console.log(JSON.stringify(await resolveTown(sql, t, log)));
+        await lockedRun(sql, arg(all, "--town"), async () => {
+          for (const t of await towns(sql, arg(all, "--town")))
+            console.log(JSON.stringify(await resolveTown(sql, t, log)));
+        });
       } finally {
         await sql.end();
       }
@@ -244,14 +285,17 @@ async function main(argv: string[]) {
       if (!store) throw new Error("set ARTIFACT_STORE_URL");
       const sql = connect(databaseUrl());
       try {
-        for (const t of await towns(sql, arg(all, "--town"))) {
-          const { files, ...result } = await publishTown(sql, t, storeFromUrl(store), log, {
-            packDirs: packDirs(args_(all, "--packs")),
-            copy: all.includes("--private-copy") ? "private" : "public",
-            partial: all.includes("--partial"),
-          });
-          console.log(JSON.stringify({ ...result, fileCount: files.length }));
-        }
+        await lockedRun(sql, arg(all, "--town"), async () => {
+          for (const t of await towns(sql, arg(all, "--town"))) {
+            const { files, ...result } = await publishTown(sql, t, storeFromUrl(store), log, {
+              packDirs: packDirs(args_(all, "--packs")),
+              copy: all.includes("--private-copy") ? "private" : "public",
+              partial: all.includes("--partial"),
+              livePage: livePageOfEnv(),
+            });
+            console.log(JSON.stringify({ ...result, fileCount: files.length }));
+          }
+        });
       } finally {
         await sql.end();
       }
@@ -459,12 +503,13 @@ async function main(argv: string[]) {
     }
     case "build-site": {
       const out = arg(all, "--out");
-      if (!out) throw new Error("usage: opentown build-site --out DIR [--packs DIR]...");
+      if (!out) throw new Error("usage: opentown build-site --out DIR [--packs DIR]... [--data-url ADDRESS]");
       const { buildSite } = await import("../../site/build");
       await buildSite({
         out: resolvePath(out),
         packs: packDirs(args_(all, "--packs")),
         town: arg(all, "--town"),
+        dataUrl: arg(all, "--data-url"),
       });
       return;
     }

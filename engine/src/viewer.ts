@@ -43,7 +43,15 @@ import {
   shadowBoxCentre,
   shadowMapSize,
 } from "./lighting";
-import { indexLinks, type LoadedArea, loadAreaIndex, loadPyramid, loadTown, pickArea } from "./loader";
+import {
+  indexLinks,
+  type LoadedArea,
+  loadAreaIndex,
+  loadPyramid,
+  loadTown,
+  PageOutOfDate,
+  pickArea,
+} from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
@@ -140,6 +148,8 @@ export interface ViewerOptions {
   /** The year a year slider shows, when one is set; only reported. */
   year?: number | null;
   onStats?: (s: ViewerStats) => void;
+  /** A newer release than the one shown needs a newer page: the viewer has stopped drawing and the page should ask for a reload. */
+  onOutOfDate?: (e: PageOutOfDate) => void;
   /** Daylight (the default) or a dim night, for the same scene. */
   lighting?: "light" | "dark";
   /** Compiled houses to stand on the town, at local metres (east, north). A null tier follows the walker's distance. */
@@ -337,12 +347,17 @@ export async function createViewer(opts: ViewerOptions) {
   const early = new EarlyFiles();
   const pyramidAsked = loaded.streamed
     ? loadPyramid(opts.dataBase, opts.town).catch((e) => {
+        // A page that cannot read the town says so, and asks for a reload; it never shows a blank sky.
+        if (e instanceof PageOutOfDate) throw e;
         console.warn("the town's tile pyramid could not be read, so the town does not show", e);
         return null;
       })
     : Promise.resolve(null);
   if (loaded.streamed)
-    void pyramidAsked.then((p) => p && early.start(roughFiles(p), (url, init) => fetch(url, init)));
+    pyramidAsked.then(
+      (p) => p && early.start(roughFiles(p), (url, init) => fetch(url, init)),
+      () => {}, // an out-of-date page is raised below, where the pyramid is awaited
+    );
   const models = new Map<string, LoadedModel>();
   await Promise.all(
     [...loaded.models].map(async ([id, { spec, glb }]) => {
@@ -353,6 +368,7 @@ export async function createViewer(opts: ViewerOptions) {
       }
     }),
   );
+  if (loaded.streamed) await pyramidAsked;
   forgetUndrawn([...loaded.layers.values()].flat(), models);
   // Building time counts from when the data has arrived, not from the request.
   const t0 = performance.now();
@@ -1697,7 +1713,16 @@ export async function createViewer(opts: ViewerOptions) {
     // A newer release is only offered; it replaces this one at a safe point, never while two would draw together.
     const lookForNewer = async () => {
       if (document.visibilityState !== "visible" || disposed) return;
-      const next = await loadPyramid(opts.dataBase, opts.town).catch(() => null);
+      const seen: { outOfDate?: PageOutOfDate } = {};
+      const next = await loadPyramid(opts.dataBase, opts.town).catch((e) => {
+        if (e instanceof PageOutOfDate) seen.outOfDate = e;
+        return null;
+      });
+      // The release shown may hold a home hidden since: stop drawing it, never stay on it or go back to an older one.
+      if (seen.outOfDate && !disposed) {
+        opts.onOutOfDate?.(seen.outOfDate);
+        return;
+      }
       if (next && next.release !== pyramidRelease && !disposed) {
         pyramidRelease = next.release;
         // A walker at the latest moment follows the new release's; one who stepped back in time stays there.

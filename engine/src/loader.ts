@@ -9,8 +9,9 @@ import {
   type GroundNodes,
   HouseModel,
   type InspectSidecar,
-  type LivePointer,
+  LivePointer,
   nodesOf,
+  PAGE_VERSION,
   PyramidManifest,
   parseInspect,
   type ReleaseArea,
@@ -46,6 +47,39 @@ const MODEL_LIMIT_MS = 20_000;
 
 /** Thrown for a withdrawn town: an answer, not a failure, so it is never retried. */
 class Withdrawn extends Error {}
+
+/**
+ * Thrown when the page cannot read what the town serves: the pointer names a newer page, or a file has a shape
+ * this page does not know. It never falls back to an older release, which may hold a home since hidden. Not retried.
+ */
+export class PageOutOfDate extends Error {
+  constructor() {
+    super(
+      "This page is out of date and cannot read this town's data. Reload the page to get the current one.",
+    );
+    this.name = "PageOutOfDate";
+  }
+}
+
+/** Parses a file with its schema; a file of a shape the page does not know is a `PageOutOfDate`, not a crash. */
+function readAs<T>(schema: { parse(x: unknown): T }, data: unknown): T {
+  try {
+    return schema.parse(data);
+  } catch (e) {
+    if (e instanceof Error && e.name === "ZodError") throw new PageOutOfDate();
+    throw e;
+  }
+}
+
+/**
+ * The pointer as the page understands it. One that asks for a newer page is refused before its shape is looked at
+ * (a newer pointer may be shaped differently); one of a shape this page does not know is refused the same way.
+ */
+function readPointer(data: unknown, page = PAGE_VERSION): LivePointer {
+  const min = (data as { min_page?: unknown } | null)?.min_page;
+  if (typeof min === "number" && min > page) throw new PageOutOfDate();
+  return readAs(LivePointer, data);
+}
 
 async function getJson<T>(
   url: string,
@@ -85,7 +119,7 @@ export async function loadTown(
         streamOver,
       );
     } catch (e) {
-      if (e instanceof Withdrawn || attempt >= waits.length) throw e;
+      if (e instanceof Withdrawn || e instanceof PageOutOfDate || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
     }
   }
@@ -103,10 +137,11 @@ async function loadOnce(
   streamOver: number,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
-  const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
-  if ("withdrawn" in live.data) throw new Withdrawn("This town is not published right now.");
-  const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher, reload);
-  const manifest = Schema.parse(m.data);
+  const live = await getJson<unknown>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
+  const pointer = readPointer(live.data);
+  if ("withdrawn" in pointer) throw new Withdrawn("This town is not published right now.");
+  const m = await getJson<unknown>(new URL(pointer.manifest.url, base).href, fetcher, reload);
+  const manifest = readAs(Schema, m.data);
   const area = pickArea(manifest, areaSlug);
   if (!area) throw new Error(`town ${townSlug} has no published area`);
   let bytes = live.bytes + m.bytes;
@@ -119,12 +154,7 @@ async function loadOnce(
     const own = await getJson<unknown>(new URL(area.index.url, base).href, fetcher, reload);
     bytes += own.bytes;
     const have = new Set(chunkIndex.map((c) => c.id));
-    chunkIndex = [
-      ...chunkIndex,
-      ...ChunkIndex.array()
-        .parse(own.data)
-        .filter((c) => !have.has(c.id)),
-    ];
+    chunkIndex = [...chunkIndex, ...readAs(ChunkIndex.array(), own.data).filter((c) => !have.has(c.id))];
   }
   const wanted = new Set(area.chunks);
   const layers = new Map<string, Chunk["features"]>();
@@ -150,7 +180,7 @@ async function loadOnce(
     jobs.push(
       getJson<unknown>(new URL(ref.url, base).href, fetcher, reload).then(({ data, bytes: b }) => {
         bytes += b;
-        ground.push(nodesOf(ChunkGround.parse(data)));
+        ground.push(nodesOf(readAs(ChunkGround, data)));
       }),
     );
   }
@@ -217,12 +247,7 @@ export async function loadAreaIndex(
   if (area.index) {
     const own = await getJson<unknown>(new URL(area.index.url, root).href, fetcher, false);
     const have = new Set(list.map((c) => c.id));
-    list = [
-      ...list,
-      ...ChunkIndex.array()
-        .parse(own.data)
-        .filter((c) => !have.has(c.id)),
-    ];
+    list = [...list, ...readAs(ChunkIndex.array(), own.data).filter((c) => !have.has(c.id))];
   }
   const out = new Map<string, ChunkIndex[]>();
   for (const c of list) {
@@ -316,12 +341,14 @@ export async function loadPyramid(
   fetcher: typeof fetch = fetch,
 ): Promise<LoadedPyramid | null> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
-  const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, false);
-  if ("withdrawn" in live.data) throw new Withdrawn("This town is not published right now.");
-  const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher, false);
-  const manifest = Schema.parse(m.data);
+  const live = await getJson<unknown>(new URL(`${townSlug}/live.json`, base).href, fetcher, false);
+  const pointer = readPointer(live.data);
+  if ("withdrawn" in pointer) throw new Withdrawn("This town is not published right now.");
+  const m = await getJson<unknown>(new URL(pointer.manifest.url, base).href, fetcher, false);
+  const manifest = readAs(Schema, m.data);
   if (!manifest.pyramid) return null;
-  const pm = PyramidManifest.parse(
+  const pm = readAs(
+    PyramidManifest,
     (await getJson<unknown>(new URL(manifest.pyramid.url, base).href, fetcher, false)).data,
   );
   const at = (url: string) => new URL(url, base).href;

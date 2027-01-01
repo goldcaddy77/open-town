@@ -82,6 +82,21 @@ import { roughHeights } from "./grounding";
 import { epochStartsOf } from "./history";
 import { compactHomes } from "./homes";
 import {
+  assertNewerThanLive,
+  assertPageCanRead,
+  assertReadBack,
+  finishPendingLive,
+  type LivePage,
+  liveKey,
+  liveText,
+  PublishRefused,
+  packsProblems,
+  purgeHiddenFiles,
+  readLive,
+  withdrawnText,
+  writeTownList,
+} from "./live";
+import {
   CANOPY_SIDES,
   compilePyramid,
   numericIds,
@@ -121,6 +136,8 @@ export interface PublishResult {
   files: string[];
   /** How many of those files this run sent to the store; a partial publish sends only the ones it did not hold. */
   written: number;
+  /** The release number of an earlier run whose live file this run finished, when that run had not written it. */
+  finishedSeq?: number;
 }
 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -297,12 +314,19 @@ export async function publishTown(
     /** The release's own id and time, for a run that must repeat byte for byte; each is made fresh when not given. */
     releaseId?: string;
     releasedAt?: Date;
+    /** Which page version is live on the site; when given, a release that needs a newer page is refused. */
+    livePage?: LivePage;
   } = {},
 ): Promise<PublishResult> {
   const [town] = await sql`SELECT * FROM towns WHERE id = ${townId}`;
   if (!town) throw new Error(`no town ${townId}`);
   if (town.origin_lon === null)
     throw new Error(`town ${townId} has no boundary yet: ingest its town pack first`);
+  // A run that died after the database committed but before the live file was written is finished first.
+  const finishedSeq =
+    opts.copy === "private"
+      ? null
+      : await finishPendingLive(sql, townId, town.slug, store, { livePage: opts.livePage, log });
   const [run] = await sql`SELECT id FROM resolve_runs WHERE town_id = ${townId} AND finished_at IS NOT NULL
     ORDER BY finished_at DESC LIMIT 1`;
   if (!run) throw new Error(`town ${townId} has not been resolved`);
@@ -1384,6 +1408,10 @@ export async function publishTown(
   // Last gate before anything is written or flipped: no hidden entity and no erased value in any file.
   const blobs = [...emitted.values()];
   runCanaryScan(blobs, { hiddenIds: policy.hidden, hiddenKeys: policy.hiddenKeys, redactor });
+  // Refused before a file is sent when the live release is not older or the live page cannot read this one;
+  // both are checked again right before the flip.
+  if (!privateCopy) assertNewerThanLive(await readLive(store, town.slug), seq);
+  await assertPageCanRead(opts.livePage);
   const keyOfBlob = (b: EmittedBlob) => `data/blobs/${b.hash}.${b.bytes ? "bin" : "json"}`;
   // A binary file already stored is never sent again; a partial publish holds every file to that.
   const skippable = (b: EmittedBlob) => Boolean(b.bytes) || opts.partial === true;
@@ -1408,6 +1436,20 @@ export async function publishTown(
   }
   const skipped = blobs.length - written;
   if (skipped) log?.(`${skipped} files already stored, not sent again`);
+  // Every check a site deploy runs, before anything is flipped: the files read back, the packs still stand,
+  // the release is newer than the live one, and the live page can read it.
+  await assertReadBack(
+    store,
+    blobs.filter((b) => !held.has(b.hash)).map((b) => ({ key: keyOfBlob(b), hash: b.hash })),
+  );
+  const problems = await packsProblems(sql, townId, versions);
+  if (problems.length)
+    throw new PublishRefused(
+      "packs",
+      `the packs are not sound, nothing was made live: ${problems.join("; ")}`,
+    );
+  if (!privateCopy) assertNewerThanLive(await readLive(store, town.slug), seq);
+  await assertPageCanRead(opts.livePage);
   // A private copy only writes its files and pointer to its own store: the public releases, the live pointer,
   // the town's story and the index of which file holds which entity stay exactly as they were.
   if (!privateCopy)
@@ -1423,11 +1465,13 @@ export async function publishTown(
         await tx`INSERT INTO release_packs (release_id, pack_version_id, precedence) VALUES (${releaseId}, ${v.id}, ${v.precedence})`;
       await tx`UPDATE towns SET live_release_id = ${releaseId}, status = 'published' WHERE id = ${townId}`;
     });
-  await store.put(
-    `data/${town.slug}/live.json`,
-    JSON.stringify({ town: town.slug, seq, manifest: ref, high_water_seq: Number(hw) }),
-    "application/json",
-  );
+  // If this write fails the database already holds the release: the next run finishes it.
+  await store.put(liveKey(town.slug), liveText(town.slug, seq, ref, Number(hw)), "application/json");
+  // A home hidden since an older release was published has no file left on the public site.
+  if (!privateCopy) {
+    await writeTownList(sql, store);
+    await purgeHiddenFiles(sql, store, policy.hidden, new Set(blobs.map((b) => b.hash)), log);
+  }
   return {
     seq,
     releaseId,
@@ -1437,6 +1481,7 @@ export async function publishTown(
     countCheck,
     files: blobs.map(keyOfBlob).sort(),
     written,
+    ...(finishedSeq !== null ? { finishedSeq } : {}),
   };
 }
 
@@ -1444,15 +1489,12 @@ export async function publishTown(
 export async function withdrawTown(sql: Sql, townId: string, store: Store): Promise<void> {
   const [town] = await sql`SELECT slug FROM towns WHERE id = ${townId}`;
   if (!town) throw new Error(`no town ${townId}`);
-  await store.put(
-    `data/${town.slug}/live.json`,
-    JSON.stringify({ town: town.slug, withdrawn: true }),
-    "application/json",
-  );
+  await store.put(liveKey(town.slug), withdrawnText(town.slug), "application/json");
   await sql.begin(async (tx) => {
     await tx`UPDATE releases SET status = 'superseded' WHERE town_id = ${townId} AND status = 'live'`;
     await tx`UPDATE towns SET live_release_id = NULL, status = 'withdrawn' WHERE id = ${townId}`;
   });
+  await writeTownList(sql, store);
 }
 
 /** Published areas from the town's active pack versions only: the same set publish uses. */

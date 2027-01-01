@@ -8,12 +8,17 @@ import {
   type FeatureDefinition,
   type Inspection,
   loadHouse,
+  PageOutOfDate,
   perfText,
   type ViewerStats,
 } from "@opentown/engine";
 import { openScene } from "./scenes";
 
-const DATA = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
+// The town's data: beside the page, or at the address the page was built with (always read as a folder).
+const DATA = (() => {
+  const base = (import.meta.env.VITE_DATA_BASE as string | undefined) ?? `${location.origin}/data/`;
+  return base.endsWith("/") ? base : `${base}/`;
+})();
 const found = import.meta.glob<{ default: FeatureDefinition }>("../../features/*/src/feature.ts");
 const features: Record<string, () => Promise<FeatureDefinition>> = {};
 for (const [path, load] of Object.entries(found)) {
@@ -248,6 +253,10 @@ async function openTown(slug: string) {
     dataBase: DATA,
     town: slug,
     area: areaSlug ?? null,
+    onOutOfDate: (e) => {
+      viewer.dispose();
+      showFailure(e);
+    },
     // A browser test sets the size at which an area streams, so a small invented town can take that path.
     streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
     features,
@@ -403,10 +412,20 @@ async function openIndex() {
   : townSlug
     ? openTown(townSlug)
     : openIndex()
-).catch((e: unknown) => {
+).catch(showFailure);
+
+function showFailure(e: unknown) {
   const msg = e instanceof Error ? e.message : String(e);
   window.__opentown = { ready: false, error: msg };
+  $("cover").hidden = false;
   const cover = document.getElementById("cover-text");
   if (cover) cover.textContent = `This town could not be loaded. ${msg}`;
+  // A page too old for the data asks for a reload; it never falls back to an older release by itself.
+  if (cover && e instanceof PageOutOfDate) {
+    const reload = document.createElement("button");
+    reload.textContent = "Reload";
+    reload.addEventListener("click", () => location.reload());
+    cover.append(" ", reload);
+  }
   console.error(e);
-});
+}

@@ -1,8 +1,10 @@
 // One test per defect found by the first adversarial review, each failing before its fix.
+
 import { afterEach, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MIN_PAGE_FOR_DATA } from "@opentown/contracts";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { runPipeline } from "../src/cli";
 import { connectors } from "../src/connectors";
@@ -216,6 +218,7 @@ test("unpublishing a town's last area withdraws it instead of failing", async ()
   expect(JSON.parse(readFileSync(join(out, "data/testville/live.json"), "utf8"))).toEqual({
     town: "testville",
     withdrawn: true,
+    min_page: MIN_PAGE_FOR_DATA,
   });
 });
 

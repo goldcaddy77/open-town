@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { packNodes } from "@opentown/contracts";
+import { PAGE_VERSION, packNodes } from "@opentown/contracts";
 import { indexLinks, loadAreaIndex, loadTown } from "../src/loader";
 
 const BASE = "https://x.test/data/";
@@ -36,7 +36,11 @@ const manifest = {
   packs: [],
 };
 const chunk = { features: [] };
-const pointer = { manifest: { url: "blobs/m.json" } };
+const pointer = {
+  town: "t",
+  seq: 1,
+  manifest: { url: "blobs/m.json", sha256: "0".repeat(64), bytes: 1 },
+};
 const html = () => new Response("<!doctype html><html></html>", { headers: { "content-type": "text/html" } });
 const json = (o: unknown) => new Response(JSON.stringify(o));
 const nap = async () => {};
@@ -69,7 +73,7 @@ describe("loadTown retries", () => {
   });
 
   test("a withdrawn town is asked for once", async () => {
-    const { f, calls } = fake([], { withdrawn: true });
+    const { f, calls } = fake([], { town: "t", withdrawn: true });
     await expect(loadTown(BASE, "t", null, f, [1, 1], nap)).rejects.toThrow("not published");
     expect(calls.length).toBe(1);
   });
@@ -314,6 +318,11 @@ describe("a wider area", () => {
     expect(asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
   });
 
+  test("an area index of a shape the page does not know asks for a reload, without retrying", async () => {
+    const { f } = serve({ ...withWide, pyramid: undefined }, { "wide.json": { cells: [] } });
+    await expect(loadTown(BASE, "t", "whole", f, [1], nap)).rejects.toMatchObject({ name: "PageOutOfDate" });
+  });
+
   test("the area's own index is read by grid cell, with the release's entries first, and names every file a street may ask for", async () => {
     const { f } = serve(withWide, { "wide.json": [...wideIndex, bareChunk("10_0@later")] });
     const loadedWide = await loadTown(BASE, "t", "whole", f, [1], nap);
@@ -345,5 +354,52 @@ describe("a wider area", () => {
     // An area with no index of its own reads the release's alone.
     const small = await loadAreaIndex(BASE, withWide as never, withWide.areas[0] as never, f);
     expect([...small.keys()]).toEqual(["c1"]);
+  });
+});
+
+describe("loadTown page gate", () => {
+  const load = (live: unknown, answers: { manifest?: unknown } = {}) => {
+    const asked: string[] = [];
+    const f = (async (url: string) => {
+      asked.push(url);
+      if (url.endsWith("live.json")) return json(live);
+      if (url.endsWith("m.json")) return json(answers.manifest ?? manifest);
+      return json(chunk);
+    }) as unknown as typeof fetch;
+    return { run: () => loadTown(BASE, "t", null, f, [1, 1], nap), asked };
+  };
+
+  test("a pointer that needs a newer page asks for a reload and fetches nothing else", async () => {
+    const t = load({ ...pointer, min_page: PAGE_VERSION + 1 });
+    await expect(t.run()).rejects.toMatchObject({
+      name: "PageOutOfDate",
+      message: expect.stringContaining("Reload"),
+    });
+    expect(t.asked.map((u) => u.split("/").pop())).toEqual(["live.json"]);
+  });
+
+  test("a manifest of a shape the page does not know asks for a reload, without retrying or using an older release", async () => {
+    const t = load(pointer, { manifest: { schema: 99 } });
+    await expect(t.run()).rejects.toMatchObject({ name: "PageOutOfDate" });
+    expect(t.asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
+  });
+
+  test("a pointer of a shape the page does not know asks for a reload, without retrying", async () => {
+    for (const odd of [{ town: "t", v: 2 }, null, "x"]) {
+      const t = load(odd);
+      await expect(t.run()).rejects.toMatchObject({ name: "PageOutOfDate" });
+      expect(t.asked.map((u) => u.split("/").pop())).toEqual(["live.json"]);
+    }
+  });
+
+  test("a pointer that needs a newer page is refused before its shape is looked at", async () => {
+    await expect(load({ v: 2, min_page: PAGE_VERSION + 1 }).run()).rejects.toMatchObject({
+      name: "PageOutOfDate",
+    });
+  });
+
+  test("a pointer for this page or an older one loads", async () => {
+    await expect(load({ ...pointer, min_page: PAGE_VERSION }).run()).resolves.toBeDefined();
+    await expect(load(pointer).run()).resolves.toBeDefined();
   });
 });
