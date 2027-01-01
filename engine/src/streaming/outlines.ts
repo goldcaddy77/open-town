@@ -77,11 +77,7 @@ export class TownOutlines {
       for (const [key, cell] of this.cells) {
         if (n === "whole" || this.within(cell, n, 0)) {
           if (!this.tried.has(key)) this.waiting.set(key, "whole");
-        } else if (
-          this.within(cell, n, this.o.size) &&
-          !this.tried.has(key) &&
-          !this.tried.has(`${key}~r`)
-        ) {
+        } else if (this.within(cell, n, this.o.size) && !this.tried.has(key) && !this.tried.has(`${key}~r`)) {
           // A road or pond is stored whole in the one square that owns it and reaches into its neighbours, as the
           // street's own reader knows: read the ring of squares beside the disc for those layers.
           this.waiting.set(key, "reach");
@@ -114,15 +110,8 @@ export class TownOutlines {
         this.cells = new Map();
         for (const [key, chunks] of files.index) {
           const [i, j] = key.split("_").map(Number);
-          if (
-            i === undefined ||
-            j === undefined ||
-            !Number.isFinite(i) ||
-            !Number.isFinite(j)
-          )
-            continue;
-          if (chunks.some((c) => Object.keys(c.layers).length))
-            this.cells.set(key, [i, j]);
+          if (i === undefined || j === undefined || !Number.isFinite(i) || !Number.isFinite(j)) continue;
+          if (chunks.some((c) => Object.keys(c.layers).length)) this.cells.set(key, [i, j]);
         }
       })
       .catch((e) => {
