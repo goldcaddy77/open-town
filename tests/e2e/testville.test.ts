@@ -907,7 +907,7 @@ test("on a phone the map mode switch keeps each mode's place and never lets the 
 // and the page is held busy for a quarter second halfway through. Without the stall the same walk stays far under it.
 test("a quarter-second stall while walking comes out as a longest frame of at least 250 ms", async () => {
   const town = `${base()}/testville?time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`;
-  const result = await walk(town, 4, { stallMs: 250 });
+  const result = await walk(town, 8, { stallMs: 250 });
   expect(result.longestFrameMs).toBeGreaterThanOrEqual(250);
   expect(result.longestFrameMs).toBeLessThan(5000);
 }, 180_000);

@@ -80,7 +80,7 @@ type Perf = Record<string, number | string | null>;
  * Walks `url` for `seconds` and reads the speed page's numbers. The url gets `perf=1` so the page measures. The page
  * keeps only the last ten seconds of frames and publishes about once a second, so the numbers are read every half
  * second and the worst kept, and one more publish is waited for after the key is let go. `stallMs` holds the page
- * busy for that long once, halfway through the walk: the proof that a freeze comes out as a number.
+ * busy for that long twice, once frames are being timed: the proof that a freeze comes out as a number.
  */
 export async function walk(
   url: string,
@@ -109,18 +109,21 @@ export async function walk(
     };
     await page.keyboard.down("w");
     const end = Date.now() + seconds * 1000;
-    let stalled = options.stallMs === undefined;
+    // The stall waits until the speed page has timed walking frames, so it cannot land before the walk has begun,
+    // and it is held twice: a gap is only a frame time when the walk is moving on both sides of it.
+    let stalls = options.stallMs === undefined ? 0 : 2;
+    let nextStallAt = 0;
     while (Date.now() < end) {
       await page.waitForTimeout(500);
-      if (!stalled && Date.now() > end - (seconds * 1000) / 2) {
-        stalled = true;
-        // Not awaited: the page is busy, and the walk goes on after it.
-        void page.evaluate((ms: number) => {
+      const perf = await keepWorst();
+      if (stalls > 0 && perf?.fpsMiddle != null && Date.now() >= nextStallAt && end - Date.now() > 1000) {
+        stalls--;
+        nextStallAt = Date.now() + 1000;
+        await page.evaluate((ms: number) => {
           const from = performance.now();
           while (performance.now() - from < ms);
         }, options.stallMs ?? 0);
       }
-      await keepWorst();
     }
     await page.keyboard.up("w");
     // The last frames of the walk are published within about a second of the key going up.
