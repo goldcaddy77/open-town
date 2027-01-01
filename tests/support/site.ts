@@ -19,25 +19,31 @@ export interface TestTown {
   close(): Promise<void>;
 }
 
-/** Builds the invented town into a new database and folder. `label` names the database. */
-export async function startTown(label: string): Promise<TestTown> {
-  const db: TestDb = await freshDatabase(label);
-  await steadyIds(db.sql);
-  const out = mkdtempSync(join(tmpdir(), "opentown-site-"));
-  process.env.DATABASE_URL = db.url;
-  await buildSite({ out, packs: PACKS });
-  const server = serve(out, 0);
-  const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
-  return {
-    url: `http://localhost:${server.port}`,
-    browser,
-    async close() {
-      await browser.close();
-      server.stop(true);
-      await db.drop();
-      rmSync(out, { recursive: true, force: true });
-    },
+/** Builds the invented town into a new database and folder. `label` names the database. A failed start leaves nothing. */
+export async function startTown(label: string, packs = PACKS): Promise<TestTown> {
+  const undo: (() => unknown)[] = [];
+  const close = async () => {
+    for (let f = undo.pop(); f; f = undo.pop()) await f();
   };
+  try {
+    const db: TestDb = await freshDatabase(label);
+    undo.push(() => db.drop());
+    await steadyIds(db.sql);
+    const out = mkdtempSync(join(tmpdir(), "opentown-site-"));
+    undo.push(() => rmSync(out, { recursive: true, force: true }));
+    process.env.DATABASE_URL = db.url;
+    await buildSite({ out, packs });
+    const server = serve(out, 0);
+    undo.push(() => server.stop(true));
+    const browser = await chromium.launch({
+      args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
+    });
+    undo.push(() => browser.close());
+    return { url: `http://localhost:${server.port}`, browser, close };
+  } catch (e) {
+    await close();
+    throw e;
+  }
 }
 
 export const PHONE = { viewport: { width: 390, height: 780 }, deviceScaleFactor: 1, hasTouch: true };

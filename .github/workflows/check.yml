@@ -59,8 +59,11 @@ jobs:
       - *install
       - run: bun run lint
       - run: bun run typecheck
-      - run: bun run packs:versions
-      - run: bun scripts/ci-tests.ts quick
+      # The pack check is a minute of waiting for git, so it runs beside the tests. `wait` gives its answer.
+      - run: |
+          bun run packs:versions & packs=$!
+          bun scripts/ci-tests.ts quick
+          wait "$packs"
 
   browser:
     runs-on: ubuntu-latest

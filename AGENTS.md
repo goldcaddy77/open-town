@@ -8,7 +8,7 @@
 
 `bun run smoke` needs the same two and answers only whether a visitor gets a usable town: the site builds with the invented town, the page says it is ready, a frame is drawn, a tap opens a house, walking moves and nothing is thrown. Run it before you ship a code change. The check is `tests/smoke/check.ts`.
 
-On GitHub the same tests run side by side as `smoke`, `quick`, `browser` and `pictures`; `check` passes only when all of them do. A new file in `tests/e2e` goes into one browser part and one picture part in `tests/ci-parts.ts`.
+On GitHub the same tests run side by side as `smoke`, `quick`, `browser` and `pictures`; `check` passes only when all of them do. A new file in `tests/e2e` joins a part by itself; `tests/ci-parts.ts` keeps the parts even.
 
 # Working in Open Cambridge
 

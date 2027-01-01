@@ -5,8 +5,8 @@ import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 
-// Every file of tests/e2e is in one of these parts and in one of PICTURE_PARTS: put a new one in the
-// shortest of each. They are balanced by the time each file took on GitHub.
+// The parts are balanced by the time each file of tests/e2e took on GitHub. A new file needs no line here: its
+// name puts it in a part. List it in the shortest part when the parts drift apart.
 export const BROWSER_PARTS: string[][] = [
   ["testville", "first-frame", "hill", "year-filter"],
   ["uneven-block", "speed", "paint", "view-report", "yard-house"],
@@ -60,13 +60,27 @@ export function testFiles(): string[] {
 export const quickFiles = () =>
   testFiles().filter((f) => !f.startsWith("tests/e2e/") && !f.startsWith("tests/smoke/"));
 
+const e2eNames = () =>
+  testFiles()
+    .filter((f) => f.startsWith("tests/e2e/"))
+    .map((f) => f.slice("tests/e2e/".length, -".test.ts".length));
+
+/** The parts with every file of tests/e2e in exactly one: where it is listed, else where its name falls. */
+export function fillParts(listed: string[][], names = e2eNames()): string[][] {
+  const parts = listed.map((part) => part.filter((n) => names.includes(n)));
+  const known = new Set(listed.flat());
+  for (const n of names) if (!known.has(n)) parts[Bun.hash.crc32(n) % parts.length]!.push(n);
+  return parts;
+}
+
 /** What `bun test` is given for one job. A picture test is one whose name holds "picture: ". */
 export function jobArgs(job: string, part?: number): string[] {
   const paths = (files: string[]) => files.map((f) => `./${f}`);
   if (job === "quick") return paths(quickFiles());
   const parts = job === "browser" ? BROWSER_PARTS : job === "pictures" ? PICTURE_PARTS : undefined;
-  const names = parts?.[(part ?? 0) - 1];
-  if (!names) throw new Error(`no tests for job "${job}" part ${part}`);
+  const names = parts && fillParts(parts)[(part ?? 0) - 1];
+  // `bun test` with no file would run them all.
+  if (!names?.length) throw new Error(`no tests for job "${job}" part ${part}`);
   const filter = job === "pictures" ? "picture: " : "^(?!.*picture: )";
   return [...paths(names.map(e2eFile)), "-t", filter];
 }

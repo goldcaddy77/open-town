@@ -3,21 +3,33 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { BROWSER_PARTS, e2eFile, jobArgs, PICTURE_PARTS, quickFiles, testFiles } from "../ci-parts";
+import {
+  BROWSER_PARTS,
+  e2eFile,
+  fillParts,
+  jobArgs,
+  PICTURE_PARTS,
+  quickFiles,
+  testFiles,
+} from "../ci-parts";
 
 const ROOT = join(import.meta.dir, "../..");
 
 interface Job {
   needs?: string | string[];
   if?: string;
+  "continue-on-error"?: unknown;
   strategy?: { matrix: { part: number[] } };
-  steps: { run?: string; env?: Record<string, string> }[];
+  steps: { run?: string; env?: Record<string, string>; "continue-on-error"?: unknown }[];
 }
 const workflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/check.yml"), "utf8")) as {
   jobs: Record<string, Job>;
 };
 const { jobs } = workflow;
 const needs = (id: string) => [jobs[id]!.needs ?? []].flat();
+
+/** The commands of a step, one a line; one that runs beside the next ends in `&` and a note of its process. */
+const commands = (run = "") => run.split("\n").map((l) => l.replace(/ & \w+=\$!$/, "").trim());
 
 const e2e = () => testFiles().filter((f) => f.startsWith("tests/e2e/"));
 
@@ -26,8 +38,17 @@ for (const [name, parts] of [
   ["picture", PICTURE_PARTS],
 ] as const)
   test(`every tests/e2e file is in exactly one ${name} part`, () => {
-    expect(parts.flat().map(e2eFile).sort()).toEqual(e2e());
+    expect(fillParts(parts).flat().map(e2eFile).sort()).toEqual(e2e());
   });
+
+test("a new browser test file gets a part by itself, and a removed one leaves its part", () => {
+  const listed = [["a", "gone"], ["b"]];
+  const parts = fillParts(listed, ["a", "b", "new-one", "another"]);
+  expect(parts.flat().sort()).toEqual(["a", "another", "b", "new-one"]);
+  expect(parts[0]).toContain("a");
+  expect(parts[1]).toContain("b");
+  expect(fillParts(listed, ["a", "b", "new-one", "another"])).toEqual(parts);
+});
 
 test("the smoke, quick and browser test files are all the test files, none twice", () => {
   const all = testFiles();
@@ -47,7 +68,7 @@ test("GitHub runs every part", () => {
   expect(jobs.browser!.strategy!.matrix.part).toEqual(numbers(BROWSER_PARTS));
   expect(jobs["picture-parts"]!.strategy!.matrix.part).toEqual(numbers(PICTURE_PARTS));
   const part = ["$", "{{ matrix.part }}"].join("");
-  const runs = Object.values(jobs).flatMap((j) => j.steps.map((s) => s.run ?? ""));
+  const runs = Object.values(jobs).flatMap((j) => j.steps.flatMap((s) => commands(s.run)));
   for (const command of [
     "bun run smoke",
     "bun scripts/ci-tests.ts quick",
@@ -57,10 +78,25 @@ test("GitHub runs every part", () => {
     expect(runs).toContain(command);
 });
 
-test("check needs every job, and runs even when one of them failed", () => {
-  expect(needs("check").sort()).toEqual(["browser", "pictures", "quick", "smoke"]);
-  expect(needs("pictures")).toEqual(["picture-parts"]);
-  for (const id of ["check", "pictures"]) expect(jobs[id]!.if).toBe("always()");
+test("quick runs everything `bun run check` does besides the tests", () => {
+  const scripts = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts;
+  const rest = (scripts.check as string).split(" && ").filter((c) => c !== "bun run test");
+  expect(rest.length).toBeGreaterThan(0);
+  const quick = jobs.quick!.steps.flatMap((s) => commands(s.run));
+  for (const command of rest) expect(quick).toContain(command);
+});
+
+test("check waits for every job, runs even when one of them failed, and no failure is let pass", () => {
+  const waited = new Set<string>();
+  const follow = (id: string): void => {
+    for (const n of needs(id)) if (!waited.has(n)) follow((waited.add(n), n));
+  };
+  follow("check");
+  expect([...waited, "check"].sort()).toEqual(Object.keys(jobs).sort());
+  for (const [id, job] of Object.entries(jobs)) {
+    if (job.needs) expect(job.if, id).toBe("always()");
+    for (const part of [job, ...job.steps]) expect(part["continue-on-error"], id).toBeUndefined();
+  }
 });
 
 for (const id of ["check", "pictures"])
