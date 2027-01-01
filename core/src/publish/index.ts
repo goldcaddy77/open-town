@@ -53,6 +53,7 @@ import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 import { effectiveTerms, standingSources, storedLicense, strictest, withheldOf } from "../terms";
 import { assertTraceable } from "../trace";
+import { splitChunkIndex } from "./area-index";
 import { backdropInput, buildBackdrop } from "./backdrop";
 import {
   type AddedRow,
@@ -77,6 +78,7 @@ import { addsUp, describeCount, type KindCount, reconcileKind, sourceEntities } 
 import { endDropsOnModels, housesWithoutDrop } from "./drops";
 import { roadsNearWalkEnds } from "./front-walk";
 import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
+import { roughHeights } from "./grounding";
 import { epochStartsOf } from "./history";
 import { compactHomes } from "./homes";
 import {
@@ -1222,7 +1224,7 @@ export async function publishTown(
       log?.(`area ${a.slug}: no background (${e instanceof Error ? e.message : e})`);
     }
   }
-  const index: ChunkIndex[] = [];
+  const allIndex: ChunkIndex[] = [];
   for (const cid of [...new Set([...chunks.keys(), ...(ground?.chunks.keys() ?? [])])].sort((a, b) =>
     a.localeCompare(b),
   )) {
@@ -1234,7 +1236,14 @@ export async function publishTown(
     // A cell's ground rides with its first chunk only, so it is never loaded twice.
     const g = cid === baseCell(cid) ? ground?.chunks.get(cid) : undefined;
     if (g) entry.ground = await put(g);
-    index.push(entry);
+    allIndex.push(entry);
+  }
+
+  // A wide area's own chunks are listed in a file of its own: a small area never downloads them.
+  const index = splitChunkIndex(allIndex, areas);
+  for (const a of areas) {
+    const own = index.wide.get(a.slug);
+    if (own) a.index = await put(own);
   }
 
   const usedKeys = new Set<string>();
@@ -1346,7 +1355,7 @@ export async function publishTown(
         .map((a) => [a.key, { label: a.label, type: a.value_type, unit: a.unit }]),
     ),
     areas,
-    chunks: index,
+    chunks: index.main,
     ground: ground?.summary,
     ...(pyramid ? { pyramid } : {}),
     features: features.map((f) => ({ id: f.feature_id, settings: f.settings })),
@@ -1534,18 +1543,53 @@ async function startCamera(
   return { position: { e, n, u: eye }, yaw_deg: yaw, pitch_deg: 0, roll_deg: 0, vfov_deg: 60 };
 }
 
-/** Ground height, metres above sea level, at a point: the release's ground files, or the town's origin height where there are none. */
-function groundSampler(ground: GroundOut | null, chunkSize: number, originH: number): GroundAt {
+/** A road's surface width as the pyramid stores it, centimetres: the record's own width, else the layer's default, else 7 m. */
+export function roadWidthCm(
+  props: Record<string, unknown>,
+  spec: Record<string, unknown> | null | undefined,
+): number {
+  const key = typeof spec?.width === "string" ? spec.width : "road.surface_width_m";
+  const own = props[key];
+  const m =
+    typeof own === "number" && Number.isFinite(own) && own > 0 ? own : Number(spec?.default_width_m ?? 7);
+  return Math.max(1, Math.min(65535, Math.round((Number.isFinite(m) && m > 0 ? m : 7) * 100)));
+}
+
+/**
+ * Ground height, metres above sea level, at a point: the release's ground files, or the town's origin height where there
+ * are none. Past the edge of the ground, and over a chunk with no file, it carries the nearest chunk's edge height, as
+ * the viewer's own ground does, so a coarse land never falls off a cliff to the datum at the town's border.
+ */
+export function groundSampler(ground: GroundOut | null, chunkSize: number, originH: number): GroundAt {
   if (!ground) return () => originH;
   const cache = new Map<string, GroundNodes>();
-  return (e, n) => {
-    const id = `${Math.floor(e / chunkSize)}_${Math.floor(n / chunkSize)}`;
-    let g = cache.get(id);
-    if (!g) {
-      const file = ground.chunks.get(id);
-      if (!file) return originH;
-      cache.set(id, (g = nodesOf(file)));
+  const cells = [...ground.chunks.keys()].map((id) => {
+    const [i, j] = id.split("_").map(Number) as [number, number];
+    return { id, i, j };
+  });
+  // The chunk whose file answers for a cell that has none: the nearest by grid distance, found once per cell.
+  const nearest = new Map<string, string | null>();
+  const answering = (i: number, j: number): string | null => {
+    const id = `${i}_${j}`;
+    if (ground.chunks.has(id)) return id;
+    const known = nearest.get(id);
+    if (known !== undefined) return known;
+    let best: string | null = null;
+    let bestD = Number.POSITIVE_INFINITY;
+    for (const c of cells) {
+      const d = Math.hypot(c.i - i, c.j - j);
+      if (d < bestD || (d === bestD && best !== null && c.id < best)) [best, bestD] = [c.id, d];
     }
+    nearest.set(id, best);
+    return best;
+  };
+  return (e, n) => {
+    const [i, j] = [Math.floor(e / chunkSize), Math.floor(n / chunkSize)];
+    const id = answering(i, j);
+    if (id === null) return originH;
+    let g = cache.get(id);
+    if (!g) cache.set(id, (g = nodesOf(ground.chunks.get(id)!)));
+    // A point past the answering chunk's edge takes the height at that edge.
     return originH + sampleNodes(g, e, n);
   };
 }
@@ -1562,6 +1606,8 @@ function outerRings(
 }
 
 const KIND_OF_ROLE = { lod0: "live", lod1: "live", lod2: "overview", past: "past" } as const;
+/** Roles whose bytes are a JSON file, written like any other and read as text. */
+const JSON_ROLES = { inspect: "inspect", land: "overview" } as const;
 
 /**
  * The town LOD pyramid, compiled whole from everything the release draws: one street-detail file per 200 m
@@ -1663,9 +1709,18 @@ async function compileTown(a: {
           continue;
         }
         const [fe, fn] = parts[0]![0]!;
-        const base = num(props["height.base_elevation_m"]) ?? groundAt(fe, fn);
-        const eave = num(props["height.eave_elevation_m"]);
-        const top = num(props["height.top_elevation_m"]);
+        // A building stands on the release ground when there is one, with its recorded eave and top moved by the
+        // same amount; a tree or water level keeps its recorded base.
+        const heights = roughHeights(
+          {
+            base: num(props["height.base_elevation_m"]),
+            eave: num(props["height.eave_elevation_m"]),
+            top: num(props["height.top_elevation_m"]),
+          },
+          groundAt(fe, fn),
+          cls === "building" && a.ground !== null,
+        );
+        const { base, eave, top } = heights;
         const roof =
           cls === "building"
             ? eave !== undefined && top !== undefined
@@ -1698,6 +1753,7 @@ async function compileTown(a: {
                 },
               }
             : {}),
+          ...(cls === "road" ? { facade: { uv_cm: roadWidthCm(props, layerOf.get(lk)?.render) } } : {}),
           ...(cls === "road" &&
           (props["road.bridge"] === true ||
             props["road.tunnel"] === true ||
@@ -1825,6 +1881,7 @@ async function compileTown(a: {
   const blobs = compilePyramid({
     features: features.sort((x, y) => x.id.localeCompare(y.id)),
     groundAt,
+    ...(a.ground ? { land: { originH: a.originH } } : {}),
     ids,
     epochStarts: epochStartsOf(events),
     past: [...past.values()],
@@ -1834,8 +1891,8 @@ async function compileTown(a: {
   for (const b of blobs)
     refs.set(
       b,
-      b.role === "inspect"
-        ? await a.put(JSON.parse(new TextDecoder().decode(b.bytes)), "inspect", b.entities)
+      b.role === "inspect" || b.role === "land"
+        ? await a.put(JSON.parse(new TextDecoder().decode(b.bytes)), JSON_ROLES[b.role], b.entities)
         : await a.putBinary(b.bytes, KIND_OF_ROLE[b.role], b.entities),
     );
   const plan = planPyramid(blobs, refs);

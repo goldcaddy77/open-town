@@ -18,6 +18,10 @@ export const CHUNKS_PER_SUPERCHUNK_SIDE = SUPERCHUNK_M / CHUNK_M;
 export const CHUNKS_PER_SUPERCHUNK = CHUNKS_PER_SUPERCHUNK_SIDE ** 2;
 export const CHUNK_CM = CHUNK_M * 100;
 export const SUPERCHUNK_CM = SUPERCHUNK_M * 100;
+/** The middle level: one neighbourhood file per 400 m square, four squares to a superchunk. */
+export const SQUARE_M = 400;
+export const CHUNKS_PER_SQUARE_SIDE = SQUARE_M / CHUNK_M;
+export const SQUARE_CM = SQUARE_M * 100;
 
 /** Stored grid step per LOD, in centimetres (int16 at 1 cm, 5 cm, 5 cm). */
 export const LOD_QUANTUM_CM: Record<Lod, number> = { 0: 1, 1: 5, 2: 5 };
@@ -28,6 +32,8 @@ export const DEFAULT_SKIRT_CM = 300;
 /** Spare `facade.flags` bits the town pyramid sets: a road on a bridge or in a tunnel, and a tree canopy. */
 export const FLAG_GRADE_SEPARATED = 0x80;
 export const FLAG_CANOPY = 0x40;
+/** A road line: its surface width, centimetres, is in `facade.uv_cm`. Other lines (fences, walls) are not drawn by the town's coarser levels. */
+export const FLAG_ROAD = 0x01;
 
 export const LIVE_SEQ = 0xffffffff;
 export const INT16_MAX = 32767;
@@ -245,4 +251,19 @@ export function chunkCenterCm(chunkId: number): Cm {
 export function superchunkCenterCm(superchunkId: number): Cm {
   const [sx, sy] = unpackCellId(superchunkId);
   return [sx * SUPERCHUNK_CM + SUPERCHUNK_CM / 2, sy * SUPERCHUNK_CM + SUPERCHUNK_CM / 2];
+}
+
+/** The 400 m square a chunk is in, named by the id of its south-west chunk (so it is a valid chunk id). */
+export function squareIdOfChunkId(chunkId: number): number {
+  const [cx, cy] = unpackCellId(chunkId);
+  return packCellId(
+    Math.floor(cx / CHUNKS_PER_SQUARE_SIDE) * CHUNKS_PER_SQUARE_SIDE,
+    Math.floor(cy / CHUNKS_PER_SQUARE_SIDE) * CHUNKS_PER_SQUARE_SIDE,
+  );
+}
+
+/** Centre of a 400 m square, in global centimetres. */
+export function squareCenterCm(squareId: number): Cm {
+  const [cx, cy] = unpackCellId(squareId);
+  return [cx * CHUNK_CM + SQUARE_CM / 2, cy * CHUNK_CM + SQUARE_CM / 2];
 }

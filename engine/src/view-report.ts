@@ -178,7 +178,8 @@ export interface ReporterDeps {
   groundMeshes(): THREE.Mesh[];
   /** What bare ground a ground mesh is. */
   groundKind(mesh: THREE.Mesh): string;
-  pickables: ReportPickable[];
+  /** The things that can be picked: a list, or a function when they come and go (a streamed town's near squares). */
+  pickables: ReportPickable[] | (() => ReportPickable[]);
   mode(): "street" | "map";
   /** The sun now lighting the scene. */
   sun(): { azimuth_deg: number; elevation_deg: number };
@@ -199,10 +200,14 @@ const toPart = (p: PickedPart | null | undefined): ViewPart | null =>
 
 export function createReporter(d: ReporterDeps) {
   const ray = new THREE.Raycaster();
+  const picks = (): ReportPickable[] => (typeof d.pickables === "function" ? d.pickables() : d.pickables);
   // The list grows after the viewer opens (cells built later), so the lookup follows it.
-  let byMesh = new Map(d.pickables.map((p) => [p.mesh, p]));
+  let byMesh = new Map<THREE.Mesh, ReportPickable>();
   const pickOf = (mesh: THREE.Mesh) => {
-    if (byMesh.size !== d.pickables.length) byMesh = new Map(d.pickables.map((p) => [p.mesh, p]));
+    // A streamed list changes as streets come and go, with no telling by length alone: look it up directly.
+    if (typeof d.pickables === "function") return d.pickables().find((x) => x.mesh === mesh);
+    const list = d.pickables;
+    if (byMesh.size !== list.length) byMesh = new Map(list.map((p) => [p.mesh, p]));
     return byMesh.get(mesh);
   };
   const sources = new Map(d.manifest.attribution.map((a) => [a.key, a.title]));
@@ -231,7 +236,7 @@ export function createReporter(d: ReporterDeps) {
       if (had) had.box.union(box);
       else out.set(id, { id, box: box.clone(), pk, feature });
     };
-    for (const pk of d.pickables) {
+    for (const pk of picks()) {
       const mesh = pk.mesh;
       if (!shown(mesh)) continue;
       mesh.updateWorldMatrix(true, false);
@@ -274,7 +279,12 @@ export function createReporter(d: ReporterDeps) {
     return out;
   };
 
-  const targets = () => [...d.pickables.map((p) => p.mesh).filter(shown), ...d.groundMeshes().filter(shown)];
+  const targets = () => [
+    ...picks()
+      .map((p) => p.mesh)
+      .filter(shown),
+    ...d.groundMeshes().filter(shown),
+  ];
   const prepare = () => {
     d.camera.updateMatrixWorld(true);
     d.camera.updateProjectionMatrix();

@@ -248,6 +248,8 @@ async function openTown(slug: string) {
     dataBase: DATA,
     town: slug,
     area: areaSlug ?? null,
+    // A browser test sets the size at which an area streams, so a small invented town can take that path.
+    streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
     features,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
@@ -340,6 +342,8 @@ async function openTown(slug: string) {
     // The town past the area is in the scene but not yet in a drawn frame: count it too.
     if (!det) viewer.render();
   }
+  // A streamed town is shown when everything it was asked for is in.
+  if (det) await viewer.atRest;
   window.__opentown = {
     ...window.__opentown,
     ready: true,

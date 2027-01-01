@@ -7,22 +7,28 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CHUNK_CM,
+  ChunkGround,
   type Cm,
   FLAG_CANOPY,
   FLAG_GRADE_SEPARATED,
+  FLAG_ROAD,
   FLAG_WATER,
   LIVE_SEQ,
+  nodesOf,
   PyramidManifest,
   packLook,
+  packNodes,
   ReleaseManifest,
+  sampleNodes,
   snapCm,
+  squareIdOfChunkId,
   superchunkIdOfChunkId,
   unpackCellId,
   unpackLook,
 } from "@opentown/contracts";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { decodeBinary, encodeBinary, equalAreaObb, parseInspect, ringAreaCm2 } from "../src/binary";
-import { publishTown } from "../src/publish";
+import { groundSampler, publishTown, roadWidthCm } from "../src/publish";
 import { capStates, epochSegments, epochStartsOf, statesForLod } from "../src/publish/history";
 import {
   compilePyramid,
@@ -508,7 +514,11 @@ test("the compile is deterministic and emits LOD 0 per chunk, LOD 1 and LOD 2 pe
       .filter((x) => x.entities.some((e) => e.startsWith("h-")))
       .map((x) => x.superchunk_id),
   )) {
-    expect(of(a, "lod1").filter((x) => x.superchunk_id === sc)).toHaveLength(1);
+    const squares = of(a, "lod1").filter((x) => x.superchunk_id === sc);
+    // One neighbourhood file per 400 m square, at most four to a superchunk, each named by its south-west chunk.
+    expect(squares.length).toBeGreaterThanOrEqual(1);
+    expect(squares.length).toBeLessThanOrEqual(4);
+    for (const q of squares) expect(squareIdOfChunkId(q.chunk_id)).toBe(q.chunk_id);
     expect(of(a, "lod2").filter((x) => x.superchunk_id === sc)).toHaveLength(1);
   }
   expect(of(a, "lod0").every((x) => dec(x).header.lod === 0)).toBe(true);
@@ -718,6 +728,14 @@ test("the tile index links every file, its errors shrink from parent to child, a
       for (const leaf of mid.children ?? []) expect(leaf.geometricError).toBeLessThan(mid.geometricError);
     }
   }
+  // The levels step 800 m, 400 m, 200 m: each chunk hangs under the 400 m square that holds it.
+  const squareTiles = plan.tileset.root.children!.flatMap((sc) =>
+    (sc.children ?? []).filter((t) => t.extras?.lod === 1),
+  );
+  expect(squareTiles.length).toBe(of(blobs, "lod1").length);
+  for (const q of squareTiles)
+    for (const leaf of q.children ?? [])
+      expect(squareIdOfChunkId(leaf.extras!.chunk_id as number)).toBe(q.extras!.square_id as number);
   // Heights are real: a tile over buildings reaches their roofs.
   expect(
     Math.max(...plan.tileset.root.children!.map((t) => t.boundingVolume.box[2]! + t.boundingVolume.box[11]!)),
@@ -728,7 +746,7 @@ test("the tile index links every file, its errors shrink from parent to child, a
   broken.root.children![0]!.content = { uri: "missing.bin" };
   expect(validateTileset(broken, (u) => known.has(u)).length).toBeGreaterThanOrEqual(2);
   expect(validateTileset(buildTileset([]), () => true)).toEqual([]);
-  // The first street view: the index, the start superchunk's two coarser files, and the chunks near the camera.
+  // The first street view: the index, the start superchunk's overview, the squares and chunks near the camera.
   const files = firstViewFiles({ uri: "tileset.json" }, plan.tiles, [40, 40]);
   expect(files[0]).toBe("tileset.json");
   expect(files.length).toBeGreaterThanOrEqual(4);
@@ -843,6 +861,121 @@ test("the rough file holds roofs, colors, land and water, marks a guessed color,
   expect(size.gzipBytes).toBeLessThan(size.bytes);
 });
 
+test("on a slope a wall reaches the lowest ground under its outline at every level, a road keeps its width and a tree its height, and each superchunk has its land", () => {
+  const ground = (e: number, n: number) => 40 - 0.2 * e + 0.1 * n;
+  const ring = (e: number, n: number): [number, number][] => [
+    [e, n],
+    [e + 12, n],
+    [e + 12, n + 10],
+    [e, n + 10],
+  ];
+  const features: PyramidFeature[] = [
+    {
+      id: "b-slope",
+      cls: "building",
+      states: [{ born_seq: 0, parts: [ring(10, 10)], z: ground(10, 10), top: ground(10, 10) + 6 }],
+      facade: { floors: 2 },
+    },
+    {
+      id: "road",
+      cls: "road",
+      facade: { uv_cm: 700 },
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            [
+              [0, 40],
+              [300, 40],
+            ],
+          ],
+          z: 20,
+        },
+      ],
+    },
+    {
+      id: "tree",
+      cls: "canopy",
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            Array.from({ length: 8 }, (_, k): [number, number] => [
+              86 + 3 * Math.cos((k * Math.PI) / 4),
+              16 + 3 * Math.sin((k * Math.PI) / 4),
+            ]),
+          ],
+          z: ground(86, 16),
+          top: ground(86, 16) + 11,
+        },
+      ],
+    },
+  ];
+  const blobs = compilePyramid({
+    features,
+    groundAt: ground,
+    land: { originH: 20 },
+    ids: numericIds(features.map((f) => f.id)),
+    epochStarts: [],
+  });
+  const ids = numericIds(features.map((f) => f.id));
+  for (const role of ["lod0", "lod1", "lod2"] as const) {
+    const recs = of(blobs, role).flatMap((b) => {
+      const d = dec(b);
+      return d.features.map((f) => ({ f, z: d.header.origin_enu_f64[2] + f.base_z_offset_cm / 100 }));
+    });
+    // The wall reaches the lowest ground under the outline (and a little past it): never stops above it.
+    const house = recs.find((r) => r.f.entity_id === ids.get("b-slope"))!;
+    const lowest = Math.min(...house.f.points_cm.map(([x, y]) => ground(x / 100, y / 100)));
+    const bottom = house.z - house.f.skirt_cm / 100;
+    expect(bottom).toBeLessThanOrEqual(lowest + 1e-6);
+    expect(bottom).toBeGreaterThan(lowest - 0.6);
+    // A road is a road with its width; a tree carries its height at every level that draws it.
+    {
+      const road = recs.find((r) => r.f.entity_id === ids.get("road"))!;
+      expect(road.f.facade.flags & FLAG_ROAD).toBe(FLAG_ROAD);
+      expect(road.f.facade.uv_cm).toBe(700);
+    }
+    const tree = recs.find((r) => r.f.entity_id === ids.get("tree"))!;
+    expect(tree.f.facade.flags & FLAG_CANOPY).toBe(FLAG_CANOPY);
+    expect(tree.f.facade.floors).toBe(11);
+    // The rough town's tree is a simple crown: four corners, not eight.
+    expect(tree.f.points_cm).toHaveLength(role === "lod2" ? 4 : 8);
+  }
+  // One land file per superchunk, in the ground file's own format, on a coarse grid that follows the slope.
+  const lands = of(blobs, "land");
+  expect(lands.map((l) => l.superchunk_id).sort()).toEqual(
+    [...new Set(of(blobs, "lod0").map((b) => b.superchunk_id))].sort(),
+  );
+  for (const l of lands) {
+    const g = nodesOf(ChunkGround.parse(JSON.parse(new TextDecoder().decode(l.bytes))));
+    for (const [e, n] of [
+      [g.e0 + 40, g.n0 + 60],
+      [g.e0 + 400, g.n0 + 700],
+    ] as const)
+      expect(Math.abs(sampleNodes(g, e, n) - (ground(e, n) - 20))).toBeLessThan(0.06);
+  }
+  // A release with no ground has no land files.
+  expect(
+    of(
+      compilePyramid({
+        features,
+        groundAt: () => 20,
+        ids: numericIds(features.map((f) => f.id)),
+        epochStarts: [],
+      }),
+      "land",
+    ),
+  ).toHaveLength(0);
+});
+
+test("a road's width is the record's own, else the layer's default, else 7 m", () => {
+  expect(roadWidthCm({ "road.surface_width_m": 9.5 }, null)).toBe(950);
+  expect(roadWidthCm({}, { default_width_m: 6 })).toBe(600);
+  expect(roadWidthCm({ "road.surface_width_m": 0 }, null)).toBe(700);
+  expect(roadWidthCm({ w: 5 }, { width: "w" })).toBe(500);
+});
+
 test("numeric ids are stable when others are added, never 0, and never collide", () => {
   const a = ids("a", "b", "c");
   const b = ids("a", "b", "c", "d", "e");
@@ -891,16 +1024,16 @@ test.skipIf(!hasDb)(
     const dir = (u: string) => join(out, "data", pm.tileset.url.replace(/[^/]+$/, ""), u);
     expect(validateTileset(tileset, (u) => existsSync(dir(u)))).toEqual([]);
     expect(tileLinks(tileset).length).toBeGreaterThan(0);
-    // One LOD 0 file per chunk, and a LOD 1 and LOD 2 file per superchunk that has buildings.
+    // One LOD 0 file per chunk, and a LOD 1 file per 400 m square and a LOD 2 file per superchunk that has buildings.
     const lod0 = pm.superchunks.flatMap((s) => s.chunks);
     expect(new Set(lod0.map((c) => c.id)).size).toBe(lod0.length);
     for (const c of lod0) expect(decodeBinary(read(c.lod0.url)).header.lod).toBe(0);
     for (const s of pm.superchunks) {
-      if (s.lod1) expect(decodeBinary(read(s.lod1.url)).header.lod).toBe(1);
+      for (const q of s.lod1) expect(decodeBinary(read(q.lod1.url)).header.lod).toBe(1);
       if (s.lod2) expect(decodeBinary(read(s.lod2.url)).header.lod).toBe(2);
       if (s.inspect) parseInspect(read(s.inspect.url).toString());
     }
-    expect(pm.superchunks.some((s) => s.lod1) && pm.superchunks.some((s) => s.lod2)).toBe(true);
+    expect(pm.superchunks.some((s) => s.lod1.length) && pm.superchunks.some((s) => s.lod2)).toBe(true);
     expect(pm.first_view.files).toBeGreaterThanOrEqual(2);
     expect(log.some((l) => l.includes("the first street view fetches"))).toBe(true);
     // Every blob the pyramid names is indexed by the entities it holds, for all three LODs.
@@ -913,7 +1046,8 @@ test.skipIf(!hasDb)(
     // Each file the pyramid manifest names, at every LOD and the inspect file, is indexed by its hash.
     const named = pm.superchunks.flatMap((s) => [
       ...s.chunks.map((c) => c.lod0.sha256),
-      ...[s.lod1, s.lod2, s.inspect].flatMap((r) => (r ? [r.sha256] : [])),
+      ...s.lod1.map((q) => q.lod1.sha256),
+      ...[s.lod2, s.inspect].flatMap((r) => (r ? [r.sha256] : [])),
     ]);
     const indexed = new Set(
       (await db.sql<{ blob_hash: string }[]>`SELECT DISTINCT blob_hash FROM artifact_entities`).map(
@@ -925,3 +1059,26 @@ test.skipIf(!hasDb)(
     for (const c of lod0) expect(read(c.lod0.url).includes("_geometry")).toBe(false);
   },
 );
+
+test("the ground a coarse land is sampled from carries the nearest chunk's edge past the town, never a cliff to the datum", () => {
+  // One 200 m chunk, flat at 30 m over a datum of 100 m, on a 10 m grid.
+  const flat = ChunkGround.parse({
+    v: 1,
+    id: "0_0",
+    e0: 0,
+    n0: 0,
+    cell_m: 10,
+    cols: 21,
+    rows: 21,
+    unit_m: 0.01,
+    data: packNodes(new Int16Array(21 * 21).fill(3000), 21, 21),
+  });
+  const at = groundSampler({ chunks: new Map([["0_0", flat]]) } as never, 200, 100);
+  expect(at(100, 100)).toBeCloseTo(130, 3);
+  // The next chunk east has no file, and neither has the one far south-west: both carry the edge, not 100.
+  expect(at(200, 100)).toBeCloseTo(130, 3);
+  expect(at(350, 100)).toBeCloseTo(130, 3);
+  expect(at(-500, -500)).toBeCloseTo(130, 3);
+  // No ground at all: the datum.
+  expect(groundSampler(null, 200, 100)(5, 5)).toBe(100);
+});

@@ -295,6 +295,59 @@ to a far spot. The town's `walk.speed_mps` and `walk.run_mps` settings override 
 carried collision steps a foot at a time, so the top speed on a slow frame cannot pass a wall.
 Tapping a house that holds several homes lists them, the home on the tapped side first. The panel says when the door and the walk are estimated.
 
+### Streaming the whole town
+
+An area of more than 64 chunks in a release with a tile pyramid is the whole town: `loadTown` returns it
+as `streamed` and fetches none of its chunks, and the viewer draws it from the pyramid alone (nothing is
+drawn twice). A smaller area opens as before. Tiles hold heights above sea level, and the tile group is
+lowered by the town's datum so they stand on the scene's ground. A wide area's chunk index is a file of
+its own (`area.index`), so a small area's first download does not grow when a wider area is published. A
+building in the rough files stands on the release ground when there is one, with its recorded eave and top
+moved by the same amount. The tile index is a standard 3D Tiles `tileset.json` in three levels: an 800 m overview
+(LOD 2), 400 m squares with true outlines and roofs (LOD 1), and the 200 m street files (LOD 0). The
+engine adopts the `3d-tiles-renderer` library (pinned at 0.5.5) for the loading queue, cancelling, the
+byte-counting cache and the detail picking; `engine/src/streaming/tiles.ts` is the adapter and holds
+no scheduler, cache or picker of its own.
+
+- **Order.** The rough town first, then what is in view, then the nearest squares. The library's queue
+  carries one comparator of ours (coarser level first, then its own nearest-in-view order), and the
+  tiles' own `loadSiblings` is off so a square shows when its own files are ready; the coarser tile
+  stays up until then, so there is never a hole.
+- **Tiles.** `parseToMesh` decodes a tile's records (the decoder lives in `contracts`, shared with the
+  publisher) and builds one mesh with the chunk builder. Each mesh sits at its tile's origin with its
+  vertices near zero; each vertex carries an index into one shared table of version rows; the mesh
+  keeps its part ids (`userData.town`). The index's east-north-up frame becomes the engine's with one
+  rotation of the tile group.
+- **What a tile draws.** A building is its true outline with the roof form and the colours its look
+  names (`unpackLook`), standing from a foundation down to the lowest ground under its outline (the file's
+  per-feature skirt); a tree is a trunk and a crown, its height carried in `facade.floors`; a road is a
+  strip of its recorded width (`facade.uv_cm`, flag `FLAG_ROAD`) laid on the land; water is a level sheet.
+  A colour is a row of the shared table, so two buildings of different recorded colours differ at every level.
+- **The land.** Each superchunk has a small land file (a `ChunkGround` on a 20 m grid, `land` in the
+  pyramid manifest), made from the release ground. The page draws it under everything (`land.ts`), so
+  buildings and roads stand on hills, not on a flat sheet; roads are laid on it. Without ground there is no
+  land file and the flat sheet stays. The rough town's files (tile index, land, overviews) start downloading
+  as soon as the pyramid is known, before the scene is made, and the library takes them from there.
+- **The nearest squares are the real street.** The tile library still picks, queues and drops every
+  square's tile; each street-level tile shows its simple form. For the nearest squares (within about 170 m,
+  never more than nine, one built at a time) `street.ts` reads the square's own layer files and the ground
+  of the eight squares round it from the area's index and builds it with the recipes, `Ground`, `heightfield`
+  and `roadWays` a small area uses, a layer at a time with a turn of the page between. Roads are cut at the
+  square's edge so two squares never draw one twice. The street is put in the tile's own group and the
+  simple form leaves in the same step, so a square is never empty; when the walker moves on it is freed and
+  the simple form is drawn again (`near.ts`). Walking uses the near squares' own ground, walls and picking.
+- **Memory.** The cache cap is set from `STREAM_DEFAULTS` (300 MB by bytes) on the library's own cache,
+  one per page. Each tile owns its material, so the library freeing a dropped tile frees nothing shared.
+- **One release.** A session pins the release it opened. A newer one is offered, made at a safe point
+  (the shown one at rest) and loaded out of sight, and replaces the shown one in one step once it is at
+  rest. A pinned release's fetch refuses any file its own index does not list.
+- **History and provenance.** A walk fetches neither: the past sidecars are not in the tile index, and a
+  superchunk's provenance file is read the first time something there is tapped (`loadPyramid().inspect`).
+- **Recovery.** The canvas holds a lost WebGL context back from the browser so it can restore, stops
+  drawing, and starts again on the restore. The pixel ratio is capped at 2. A browser with no WebGL2
+  calls `onNoWebGL2` and the open fails with `WebGL2Unavailable`, for the page to show its 2D map. The
+  camera and the moment of the town are kept per tab and a reload resumes there.
+
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
 
