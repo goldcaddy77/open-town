@@ -89,7 +89,10 @@ test("quick runs everything `bun run check` does besides the tests", () => {
 test("check waits for every job, runs even when one of them failed, and no failure is let pass", () => {
   const waited = new Set<string>();
   const follow = (id: string): void => {
-    for (const n of needs(id)) if (!waited.has(n)) follow((waited.add(n), n));
+    for (const n of needs(id)) {
+      waited.add(n);
+      follow(n);
+    }
   };
   follow("check");
   expect([...waited, "check"].sort()).toEqual(Object.keys(jobs).sort());
