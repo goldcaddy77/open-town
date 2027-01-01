@@ -40,6 +40,173 @@ export interface Soup {
   colors: number[];
 }
 
+type P2 = [number, number];
+
+/** A far road's strip as a convex outline, metres east and north from the file's own origin. */
+function roadOutline(r: readonly number[], i: number): P2[] {
+  const [x1, y1, x2, y2] = [r[i]! / 10, r[i + 1]! / 10, r[i + 2]! / 10, r[i + 3]! / 10];
+  const half = r[i + 4]! / 20;
+  const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const [nx, ny] = [(-(y2 - y1) / len) * half, ((x2 - x1) / len) * half];
+  return [
+    [x1 - nx, y1 - ny],
+    [x2 - nx, y2 - ny],
+    [x2 + nx, y2 + ny],
+    [x1 + nx, y1 + ny],
+  ];
+}
+
+/** The part of a convex polygon on one side of the line `a x + b y = c`: `in` keeps `a x + b y <= c`, `out` the rest. */
+function clipSide(poly: readonly P2[], a: number, b: number, c: number, keep: "in" | "out"): P2[] {
+  const sign = keep === "in" ? 1 : -1;
+  const f = (p: P2) => sign * (a * p[0] + b * p[1] - c);
+  const out: P2[] = [];
+  for (let k = 0; k < poly.length; k++) {
+    const [p, q] = [poly[k]!, poly[(k + 1) % poly.length]!];
+    const [fp, fq] = [f(p), f(q)];
+    if (fp <= 0) out.push(p);
+    if (fp < 0 !== fq < 0 && fp !== 0 && fq !== 0) {
+      const t = fp / (fp - fq);
+      out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]);
+    }
+  }
+  return out;
+}
+
+const areaOf = (poly: readonly P2[]) => {
+  let s = 0;
+  for (let k = 0; k < poly.length; k++) {
+    const [p, q] = [poly[k]!, poly[(k + 1) % poly.length]!];
+    s += p[0] * q[1] - q[0] * p[1];
+  }
+  return Math.abs(s) / 2;
+};
+
+/** Parts smaller than this are left out (square metres): a sliver the cut leaves at a corner. */
+const SLIVER_M2 = 1e-4;
+
+/**
+ * A far road's strip cut at the square the area's own ground covers (`half` metres each way from the file's origin): the
+ * part inside, and the parts outside as convex outlines. The inside is part of the ground, as paving is; the rest stays a strip.
+ */
+export function splitRoadAtSquare(
+  strip: readonly P2[],
+  half: number,
+): { inside: P2[] | null; outside: P2[][] } {
+  const outside: P2[][] = [];
+  let rest: P2[] = [...strip];
+  for (const [a, b] of [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ] as const) {
+    const out = clipSide(rest, a, b, half, "out");
+    if (out.length >= 3 && areaOf(out) > SLIVER_M2) outside.push(out);
+    rest = clipSide(rest, a, b, half, "in");
+    if (rest.length < 3) return { inside: null, outside };
+  }
+  return { inside: areaOf(rest) > SLIVER_M2 ? rest : null, outside };
+}
+
+/** Two strips whose directions agree to within about a degree are one straight stretch. */
+const COLLINEAR_COS = Math.cos((1 * Math.PI) / 180);
+/** A chain of strips turns no more than this at a joint, or it is two roads, radians. */
+const CHAIN_TURN_RAD = Math.PI / 4;
+
+/**
+ * The far roads' strips inside the square the area's own ground covers, as outlines in the area's local metres: what the
+ * ground draws as road, so no grass lies over them. A run of strips that meet end to end (a road is cut into strips of 6 m
+ * on hills) is one outline, so the ground is cut along a road once, not once for each strip. A strip that crosses the
+ * square's edge gives its part inside, alone. Empty for a file with no such square.
+ */
+export function farRoadOutlines(file: Pick<Backdrop, "sectors" | "flat_half_m" | "at">): P2[][] {
+  const half = file.flat_half_m;
+  if (!(half > 0)) return [];
+  const found: P2[][] = [];
+  const whole: { a: P2; b: P2; width: number; from: string; to: string }[] = [];
+  const dm = (x: number, y: number) => `${x},${y}`;
+  const local = (p: P2): P2 => [file.at[0] + p[0], file.at[1] + p[1]];
+  for (const wedge of file.sectors)
+    for (let i = 0; i < wedge.roads.length; i += 5) {
+      const r = wedge.roads;
+      const strip = roadOutline(r, i);
+      const { inside } = splitRoadAtSquare(strip, half);
+      if (!inside) continue;
+      if (strip.every((p) => Math.abs(p[0]) <= half && Math.abs(p[1]) <= half))
+        whole.push({
+          a: [r[i]! / 10, r[i + 1]! / 10],
+          b: [r[i + 2]! / 10, r[i + 3]! / 10],
+          width: r[i + 4]!,
+          from: dm(r[i]!, r[i + 1]!),
+          to: dm(r[i + 2]!, r[i + 3]!),
+        });
+      else found.push(inside.map(local));
+    }
+  const unit = (s: { a: P2; b: P2 }): P2 => {
+    const len = Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) || 1;
+    return [(s.b[0] - s.a[0]) / len, (s.b[1] - s.a[1]) / len];
+  };
+  const starts = new Map<string, number[]>();
+  const ends = new Set<string>();
+  whole.forEach((s, k) => {
+    starts.set(s.from, [...(starts.get(s.from) ?? []), k]);
+    ends.add(s.to);
+  });
+  const used = new Set<number>();
+  // Runs begin where no strip ends, then wherever a strip is left (a ring of strips).
+  const order = [...whole.keys()].sort(
+    (x, y) => Number(ends.has(whole[x]!.from)) - Number(ends.has(whole[y]!.from)),
+  );
+  for (const first of order) {
+    if (used.has(first)) continue;
+    const run = [first];
+    // Every vertex the run has touched: a strip that returns to one (a ring, or a lasso) would make a self-touching outline.
+    const seen = new Set<string>([whole[first]!.from, whole[first]!.to]);
+    used.add(first);
+    for (;;) {
+      const last = whole[run.at(-1)!]!;
+      const [d0] = [unit(last)];
+      const next = (starts.get(last.to) ?? []).find((k) => {
+        // A strip that would end on any point the run has touched is left its own outline, so every outline is simple.
+        if (used.has(k) || whole[k]!.width !== last.width || seen.has(whole[k]!.to)) return false;
+        const d1 = unit(whole[k]!);
+        return Math.acos(Math.max(-1, Math.min(1, d0[0] * d1[0] + d0[1] * d1[1]))) <= CHAIN_TURN_RAD;
+      });
+      if (next === undefined) break;
+      used.add(next);
+      seen.add(whole[next]!.to);
+      run.push(next);
+    }
+    // A point where the road does not turn is no corner: strips cut along one straight stretch are one long strip.
+    const all: P2[] = [whole[run[0]!]!.a, ...run.map((k) => whole[k]!.b)];
+    const dirsAll = run.map((k) => unit(whole[k]!));
+    const points: P2[] = [all[0]!];
+    const dirs: P2[] = [];
+    run.forEach((_, k) => {
+      const d = dirsAll[k]!;
+      const last = dirs.at(-1);
+      if (last && last[0] * d[0] + last[1] * d[1] > COLLINEAR_COS) points[points.length - 1] = all[k + 1]!;
+      else {
+        dirs.push(d);
+        points.push(all[k + 1]!);
+      }
+    });
+    const reach = whole[first]!.width / 20;
+    const sides: [P2[], P2[]] = [[], []];
+    points.forEach((p, k) => {
+      const [u, v] = [dirs[Math.max(0, k - 1)]!, dirs[Math.min(dirs.length - 1, k)]!];
+      const m: P2 = [u[0] + v[0], u[1] + v[1]];
+      const len = Math.hypot(m[0], m[1]) || 1;
+      const n: P2 = [(-m[1] / len) * reach, (m[0] / len) * reach];
+      sides[0].push([p[0] + n[0], p[1] + n[1]]);
+      sides[1].push([p[0] - n[0], p[1] - n[1]]);
+    });
+    found.push([...sides[0], ...sides[1].reverse()].map(local));
+  }
+  return found;
+}
+
 const smooth = (a: number, b: number, x: number) => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -319,19 +486,16 @@ export function sectorSoup(
   }
 
   for (let i = 0; i < w.roads.length; i += 5) {
-    const [x1, y1, x2, y2] = [w.roads[i]!, w.roads[i + 1]!, w.roads[i + 2]!, w.roads[i + 3]!];
-    const half2 = w.roads[i + 4]! / 20;
-    const len = Math.hypot(x2 - x1, y2 - y1) || 1;
-    const nx = (-(y2 - y1) / len) * half2;
-    const ny = ((x2 - x1) / len) * half2;
     // Just under the area's own street (0.010 m at the lowest): each corner stands on the ground at its own place.
-    const col = tone(ROAD, away(x1, y1));
-    const c = (x: number, y: number, sx: number, sy: number): P3 => [
-      x / 10 + sx,
-      y / 10 + sy,
-      ground(x + sx * 10, y + sy * 10) + 0.005,
-    ];
-    quad(c(x1, y1, -nx, -ny), c(x2, y2, -nx, -ny), c(x2, y2, nx, ny), c(x1, y1, nx, ny), col);
+    const col = tone(ROAD, away(w.roads[i]!, w.roads[i + 1]!));
+    const c = (p: P2): P3 => [p[0], p[1], ground(p[0] * 10, p[1] * 10) + 0.005];
+    // Where the area's real ground lies (the square it covers) a road is part of that ground (`farRoadOutlines`): only
+    // what is past the square stays a strip. With no ground heights the flat sheet is true and the whole strip is drawn.
+    const strip = roadOutline(w.roads, i);
+    const parts =
+      groundHeight && file.flat_half_m > 0 ? splitRoadAtSquare(strip, file.flat_half_m).outside : [strip];
+    for (const part of parts)
+      for (let k = 1; k + 1 < part.length; k++) tri(c(part[0]!), c(part[k]!), c(part[k + 1]!), col);
   }
   return out;
 }
@@ -400,6 +564,8 @@ export interface BackdropHost {
   fetcher?: typeof fetch;
   /** The area's own ground height at a local position, when the town has ground heights. */
   groundHeight?: (e: number, n: number) => number;
+  /** Called with the file once it is read and before it is drawn: the area adds the far roads that lie on its ground. */
+  onFile?: (file: Backdrop) => void;
   /** Called once the background is in the scene, so a frame is drawn. */
   onLoaded?: () => void;
   /** True once the viewer is gone: a file that arrives after that is dropped. */
@@ -420,6 +586,7 @@ export async function attachBackdrop(host: BackdropHost): Promise<THREE.Group | 
     if (!res.ok) throw new Error(`${res.status} loading the background`);
     const file = Backdrop.parse(JSON.parse(await res.text()));
     if (host.disposed?.()) return null;
+    host.onFile?.(file);
     const fog = host.scene.fog as THREE.Fog | null;
     const group = backdropGroup(
       file,

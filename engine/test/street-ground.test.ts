@@ -183,6 +183,8 @@ function groundFrom(g: Ground, min: Pt, max: Pt, walker: Pt): { leaves: Leaf[]; 
     walker,
     (m, s, d) =>
       !g.touches(m, [m[0] + s, m[1] + s]) && isFlat((a, b) => g.landHeight(a, b), m, s, flatWithin(d)),
+    undefined,
+    (m, s) => g.touches(m, [m[0] + s, m[1] + s]),
   );
   const shared = sharedNodes(leaves);
   const joined: number[] = [];
@@ -489,7 +491,10 @@ test("the ground is under 25,000 triangles from several views of the noisy block
     [700, 500],
     [-900, 300],
   ] as Pt[])
-    worst = Math.max(worst, count(selectLeaves(min, max, walker, flat)));
+    worst = Math.max(
+      worst,
+      count(selectLeaves(min, max, walker, flat, undefined, (m, s) => g.touches(m, [m[0] + s, m[1] + s]))),
+    );
   expect(worst).toBeLessThan(25_000);
   // Near the walker the ground stays true to 5 cm: the mesh and the land agree on open lawn.
   const walker: Pt = [-30, 24];

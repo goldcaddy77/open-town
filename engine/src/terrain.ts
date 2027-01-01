@@ -13,6 +13,7 @@ import {
   type SideNodes,
   selectLeaves,
   sharedNodes,
+  strays,
 } from "./terrain-lod";
 
 /** One piece's vertices: ground (with texture coordinates when the ground is textured) and cut floors and walls. */
@@ -111,6 +112,9 @@ export class Terrain {
     private readonly pickable: THREE.Mesh[],
   ) {
     // Coarse pieces cut the corner of a hill by a few centimetres: a road's strip a few centimetres above the land wins anyway.
+    // Every triangle faces up: a back face on a steep bank is never drawn, so it cannot show through a grazing crest
+    // that the slope term pushes back in depth.
+    grass.side = THREE.FrontSide;
     grass.polygonOffset = true;
     grass.polygonOffsetFactor = 1;
     grass.polygonOffsetUnits = 1;
@@ -125,6 +129,17 @@ export class Terrain {
     // The whole town is one mesh, so its box is the town's: culling it by the walker's view would gain nothing.
     m.frustumCulled = false;
     this.scene.add(m);
+  }
+
+  /** Forgets every piece made, so the next `update` makes them again: the ground gained paving after they were made. */
+  reset(): void {
+    this.pieces.clear();
+    this.shown = new Set();
+    this.at = null;
+    // Healed geometry, waiting pieces and the wanted set all came from the pieces just dropped.
+    this.healed.clear();
+    this.waiting = [];
+    this.wanted = new Set();
   }
 
   /** Whether a mesh is one of the paving's. */
@@ -376,6 +391,8 @@ export class Terrain {
         !this.ground.touches(m, [m[0] + s, m[1] + s]) &&
         isFlat((a, b) => this.ground.landHeight(a, b), m, s, flatWithin(d)),
       (m, s, tol) => this.ground.simplifiable(m, [m[0] + s, m[1] + s], tol),
+      (m, s) => this.ground.touches(m, [m[0] + s, m[1] + s]),
+      (m, s, cells) => strays((a, b) => this.ground.landHeight(a, b), m, s, cells),
     );
     yield;
     const next = new Set<string>();

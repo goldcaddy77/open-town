@@ -299,50 +299,30 @@ test("on a sloped town the background stands on the area's ground and meets it a
   expect(near).toBeGreaterThan(0);
 });
 
-test("on curved, cross-sloped ground every road corner stands 5 mm above the ground at its own place", () => {
+test("on curved, cross-sloped ground a far road strip cut at the ground's square stands 5 mm above the ground along the cut", () => {
   const ground = (e: number, n: number) =>
     20 + 0.03 * e - 0.02 * n + 3 * Math.sin(e / 40) + 2 * Math.cos(n / 25);
-  const bumpy = buildBackdrop({ ...inventedTown(), originH: 0 }).file;
+  // The ground's square cut in to 400 m, so the invented roads, which reach farther, cross its edge. What lies inside the
+  // square is part of the ground (far-road-ground.test.ts); what is past it stays a strip that meets the ground's edge.
+  const bumpy = { ...buildBackdrop({ ...inventedTown(), originH: 0 }).file, flat_half_m: 400 };
   const [ax, ay] = bumpy.at;
-  const key = (x: number, z: number) => `${Math.round(x * 100)},${Math.round(z * 100)}`;
-  const seen = new Map<string, number[]>();
+  let onEdge = 0;
   for (let s = 0; s < BACKDROP_SECTORS; s++) {
-    const { positions } = sectorSoup(bumpy, s, haze, ground);
-    for (let i = 0; i < positions.length; i += 3) {
-      const k = key(positions[i]!, positions[i + 2]!);
-      seen.set(k, [...(seen.get(k) ?? []), positions[i + 1]!]);
+    const { positions } = sectorSoup(only(bumpy, "roads"), s, haze, ground);
+    for (let i = 0; i < positions.length; i += 9) {
+      for (const o of [0, 3, 6]) {
+        const [e, n, y] = [positions[i + o]!, -positions[i + o + 2]!, positions[i + o + 1]!];
+        const reach = Math.max(Math.abs(e - ax), Math.abs(n - ay));
+        // No corner of a strip lies inside the square, and one on its edge stands on the ground there.
+        expect(reach).toBeGreaterThan(400 - 1e-6);
+        if (reach < 400 + 1e-6) {
+          expect(Math.abs(y - (ground(e, n) + 0.005))).toBeLessThan(0.001);
+          onEdge++;
+        }
+      }
     }
   }
-  let strips = 0;
-  for (const s of bumpy.sectors)
-    for (let i = 0; i < s.roads.length; i += 5) {
-      const [x1, y1, x2, y2] = [s.roads[i]!, s.roads[i + 1]!, s.roads[i + 2]!, s.roads[i + 3]!].map(
-        (v) => v / 10,
-      ) as [number, number, number, number];
-      const len = Math.hypot(x2 - x1, y2 - y1) || 1;
-      const nx = (-(y2 - y1) / len) * (s.roads[i + 4]! / 20);
-      const ny = ((x2 - x1) / len) * (s.roads[i + 4]! / 20);
-      const corners: [number, number][] = [
-        [x1 - nx, y1 - ny],
-        [x2 - nx, y2 - ny],
-        [x2 + nx, y2 + ny],
-        [x1 + nx, y1 + ny],
-      ];
-      let sum = 0;
-      for (const [cx, cy] of corners) {
-        const e = ax + cx;
-        const n = ay + cy;
-        const ys = seen.get(key(e, -n)) ?? [];
-        const want = ground(e, n) + 0.005;
-        expect(ys.some((y) => Math.abs(y - want) < 0.001)).toBe(true);
-        sum += want;
-      }
-      // The strip's middle is within 5 cm of the ground there.
-      const mid = sum / 4 - 0.005;
-      expect(Math.abs(mid - ground(ax + (x1 + x2) / 2, ay + (y1 + y2) / 2))).toBeLessThan(0.05);
-      strips++;
-    }
-  expect(strips).toBeGreaterThan(50);
+  expect(onEdge).toBeGreaterThan(8);
 });
 
 test("a far tree's colour does not change when the area's centre is rounded a decimetre differently", () => {

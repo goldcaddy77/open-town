@@ -52,7 +52,7 @@ import { CROWN_M, roadWays } from "./recipes/ribbon";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
-import { attachBackdrop } from "./render/backdrop";
+import { attachBackdrop, farRoadOutlines } from "./render/backdrop";
 import { chunkMaterial } from "./render/chunk-mesh";
 import { ERA_MAX, precompile } from "./render/eras";
 import { facadeTextures } from "./render/facade-atlas";
@@ -106,7 +106,7 @@ const SHADOW_RADIUS = 1;
 /**
  * Flat ground is one sheet, pushed back by a constant only: 0 for the slope term, a few steps of the depth buffer for
  * the rest. Measured with one sheet: 8, 12 and 16 keep the far road over the lawn, 4 is too small, and 20 and up
- * lifts the lawn above the land 0.5 m under it (the guard in flat-ground.test.ts). 12 is the middle.
+ * pushes the lawn behind the land 0.5 m under it, which breaks the guard in flat-ground.test.ts. 12 is the middle.
  */
 export const FLAT_GROUND_OFFSET_FACTOR = 0;
 export const FLAT_GROUND_OFFSET_UNITS = 12;
@@ -1751,6 +1751,21 @@ export async function createViewer(opts: ViewerOptions) {
     dataBase: opts.dataBase,
     // A streamed town's pyramid already draws all of it: nothing is drawn twice.
     ref: loaded.streamed ? undefined : area.backdrop,
+    // The far roads that lie on the area's own ground are part of that ground, as paving is: no grass can lie over them.
+    onFile: (file) => {
+      if (!terrain) return;
+      const outlines = farRoadOutlines(file);
+      if (!outlines.length) return;
+      const group =
+        pavingMats.push(new THREE.MeshLambertMaterial({ color: "#85827c", side: THREE.DoubleSide })) - 1;
+      groundModel.addPavings(
+        outlines.map((polygon) => ({ polygon, rank: PAVING_RANK_OTHER + 1, group, tag: -1, keep: true })),
+      );
+      // A walking step still running would resume against the pieces dropped here.
+      terrainRun++;
+      terrain.reset();
+      terrain.update(camera.position.x, -camera.position.z, true);
+    },
     // Standing on the town's own ground heights when it has them.
     ...(field ? { groundHeight: (e: number, n: number) => groundModel.baseHeight(e, n) } : {}),
     // After the sky settles too: the background bakes the fog color in, and the sky sets it.

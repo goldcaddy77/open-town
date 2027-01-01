@@ -18,8 +18,14 @@ const SMOOTH_M = 8;
 export const CURB_HEIGHT_M = 0.15;
 /** The strips ride this far above the way's surface (their own lift, about), so what stands on them does not sink, metres. */
 const DECK_LIFT_M = 0.01;
+/** Past the road a way lies on, its crown comes back over this distance, metres. */
+const FOLLOW_FADE_M = WAY_NODE_M;
+/** Past a road that crosses it, a way comes back to its own height over this distance, metres. */
+const CROSS_EASE_M = 12;
 /** Steepest cross slope a way takes from the ground, metres per metre. */
 const MAX_TILT = 0.1;
+/** A road's footprint for cutting what crosses it is this much narrower than its surface, so a cut end lies under the road and shows no edge, metres. */
+export const ROAD_INSET_M = 0.02;
 /** The surface is cut only where it bends by more than this from a straight run between two cuts, metres. */
 export const BEND_M = 0.02;
 
@@ -37,6 +43,34 @@ export interface WayInput {
   curb_m?: number;
   /** A bridge or a road over another: a straight line between its ends, and the ground below is left alone. */
   straight?: boolean;
+  /**
+   * The unit left normal at the line's first and last vertex, where it meets the next piece of the same street: both
+   * pieces take the same one, so their strips share one mitered edge and no wedge opens between them.
+   */
+  endNormals?: { start?: Pt; end?: Pt };
+  /**
+   * Where a side street runs onto another road: the other road's surface height at a point, or null off it. From each end
+   * the way's centreline takes that height at every node it reaches while the road is under it, so the two surfaces are one there.
+   */
+  follow?: { start?: (e: number, n: number) => Under | null; end?: (e: number, n: number) => Under | null };
+  /**
+   * Roads that cross this one along its length: each gives its surface height at a point, or null where it does not lie
+   * under it. The way takes that height across the whole crossing, so both roads share one surface there, or leaves the
+   * crossing alone where the two lie more than `overpass_m` apart at its middle (an overpass).
+   */
+  over?: { overpass_m: number; roads: readonly ((e: number, n: number) => Under | null)[] };
+}
+
+/** Another road's surface height at a point, and how much of it is that road's crown (the rest is its uncrowned height). */
+export interface Under {
+  h: number;
+  crown: number;
+}
+
+/** Where the way lies on a crowned road its curb meets the road's edge: the crest sag is halved, the crown drop is whole. */
+function meetHeight(m: Under, l: Under, r: Under): number {
+  const [u, ul, ur] = [m.h - m.crown, l.h - l.crown, r.h - r.crown];
+  return (u + Math.min(u, (ul + ur) / 2)) / 2 + Math.min(m.crown, (l.crown + r.crown) / 2);
 }
 
 export class Way {
@@ -59,7 +93,15 @@ export class Way {
   private readonly seg: { len: number; ux: number; uy: number }[] = [];
   private quadList: { i: number; q: Pt[]; lo: Pt; hi: Pt }[] | null = null;
   private quadBuckets: Buckets<{ i: number; q: Pt[]; lo: Pt; hi: Pt }> | null = null;
-  private normalList: Pt[] | null = null;
+  /** Unit left normal at each vertex: the mean direction of its two segments, but for an end that meets another piece. */
+  readonly normals: Pt[];
+  /** How far along the way, from each end, it lies on the road it runs onto and takes that road's height (no crown there). */
+  private readonly followReach = { start: -1, end: -1 };
+  /** The stretches (arclength from, to) where the way lies on a road that crosses it, and takes that road's height (no crown there). */
+  private readonly lies: [number, number][] = [];
+  /** Whether the line's first and last vertex meet another piece of the same street: no face closes the end. */
+  readonly joinedStart: boolean;
+  readonly joinedEnd: boolean;
 
   constructor(input: WayInput, base: (e: number, n: number) => number) {
     this.line = input.line;
@@ -69,6 +111,12 @@ export class Way {
     this.crown_m = input.crown_m;
     this.curb_m = input.curb_m ?? CURB_HEIGHT_M;
     this.straight = !!input.straight;
+    this.normals = vertexNormals(this.line);
+    this.joinedStart = !!input.endNormals?.start;
+    this.joinedEnd = !!input.endNormals?.end;
+    if (input.endNormals?.start && this.normals.length) this.normals[0] = input.endNormals.start;
+    if (input.endNormals?.end && this.normals.length)
+      this.normals[this.normals.length - 1] = input.endNormals.end;
     for (let i = 0; i + 1 < this.line.length; i++) {
       const [p, q] = [this.line[i]!, this.line[i + 1]!];
       const len = Math.hypot(q[0] - p[0], q[1] - p[1]);
@@ -98,7 +146,14 @@ export class Way {
       const raw: { c: number; tilt: number; s: number }[] = [];
       for (let k = 0; k <= count; k++) {
         const s = (this.total * k) / count;
-        const { p, n } = this.frameAt(s);
+        const { p, n: along } = this.frameAt(s);
+        // The ends that meet another piece of the street are measured across its one shared normal, so both read one tilt.
+        const n =
+          k === 0 && this.joinedStart
+            ? this.normals[0]!
+            : k === count && this.joinedEnd
+              ? this.normals.at(-1)!
+              : along;
         const c = base(p[0], p[1]);
         const l = base(p[0] + n[0] * this.left, p[1] + n[1] * this.left);
         const r = base(p[0] - n[0] * this.right, p[1] - n[1] * this.right);
@@ -124,11 +179,96 @@ export class Way {
           ),
         });
       }
+      // A side street takes the height of the road it runs onto, at each node the road is under.
+      const follow = (
+        order: number[],
+        at: ((e: number, n: number) => Under | null) | undefined,
+        end: "start" | "end",
+      ) => {
+        if (!at) return;
+        for (const k of order) {
+          const { p, n } = this.frameAt(smooth[k]!.s);
+          const h = at(p[0], p[1]);
+          if (h === null) return;
+          this.followReach[end] = end === "start" ? smooth[k]!.s : this.total - smooth[k]!.s;
+          smooth[k]!.c = h.h;
+          // Across the way, the other road's own slope there, read at the way's edges and, failing that, a metre out.
+          for (const d of [this.half, 1]) {
+            const [l, r] = [at(p[0] + n[0] * d, p[1] + n[1] * d), at(p[0] - n[0] * d, p[1] - n[1] * d)];
+            if (l === null || r === null) continue;
+            smooth[k]!.tilt = Math.max(-MAX_TILT, Math.min(MAX_TILT, (l.h - r.h) / (2 * d)));
+            // Where the other road is crowned the way is level with its edges there, not its crest: its curb meets the road.
+            smooth[k]!.c = meetHeight(h, l, r);
+            break;
+          }
+        }
+      };
+      const idx = smooth.map((_, k) => k);
+      follow(idx, input.follow?.start, "start");
+      follow([...idx].reverse(), input.follow?.end, "end");
+      if (input.over) this.cross(smooth, input.over);
       this.nodes.push(...this.keep(smooth));
     }
     this.level =
       this.crown_m === 0 &&
       this.nodes.every((n) => Math.abs(n.c - this.nodes[0]!.c) < 0.001 && Math.abs(n.tilt) < 1e-4);
+  }
+
+  /**
+   * Lays the way on the roads that cross it. A crossing is judged once, at its middle: judged node by node, a bank
+   * beside the crossed road let the way drop under that road's own edge and left a wall across the mouth. Past each side
+   * the way runs on from the crossed road's height and eases back to its own.
+   */
+  private cross(nodes: { s: number; c: number; tilt: number }[], over: NonNullable<WayInput["over"]>): void {
+    const own = nodes.map((x) => x.c);
+    const held = nodes.map(() => false);
+    const runs: [number, number][] = [];
+    for (const at of over.roads) {
+      const under = nodes.map(({ s }) => {
+        const { p } = this.frameAt(s);
+        return at(p[0], p[1]);
+      });
+      for (let a = 0; a < nodes.length; a++) {
+        if (!under[a]) continue;
+        let b = a;
+        while (b + 1 < nodes.length && under[b + 1]) b++;
+        const mid = (a + b) >> 1;
+        if (Math.abs(under[mid]!.h - own[mid]!) <= over.overpass_m) {
+          for (let k = a; k <= b; k++) {
+            if (held[k]) continue;
+            held[k] = true;
+            const { p, n } = this.frameAt(nodes[k]!.s);
+            nodes[k]!.c = under[k]!.h;
+            for (const d of [this.half, 1]) {
+              const [l, r] = [at(p[0] + n[0] * d, p[1] + n[1] * d), at(p[0] - n[0] * d, p[1] - n[1] * d)];
+              if (!l || !r) continue;
+              nodes[k]!.tilt = Math.max(-MAX_TILT, Math.min(MAX_TILT, (l.h - r.h) / (2 * d)));
+              nodes[k]!.c = meetHeight(under[k]!, l, r);
+              break;
+            }
+          }
+          runs.push([a, b]);
+          this.lies.push([nodes[a]!.s, nodes[b]!.s]);
+        }
+        a = b;
+      }
+    }
+    // How far the crossed road lifts or lowers the way at each side, faded out along it. Of two crossings in reach the nearer counts.
+    const reach = nodes.map(() => CROSS_EASE_M);
+    for (const [a, b] of runs)
+      for (const [edge, dir] of [
+        [a, -1],
+        [b, 1],
+      ] as const) {
+        const lift = nodes[edge]!.c - own[edge]!;
+        for (let k = edge + dir; k >= 0 && k < nodes.length && !held[k]; k += dir) {
+          const d = Math.abs(nodes[k]!.s - nodes[edge]!.s);
+          if (d >= reach[k]!) break;
+          reach[k] = d;
+          const t = 1 - d / CROSS_EASE_M;
+          nodes[k]!.c = own[k]! + lift * t * t * (3 - 2 * t);
+        }
+      }
   }
 
   /** The point at arclength s and the left normal there. */
@@ -152,7 +292,10 @@ export class Way {
       const f = y.s === x.s ? 0 : (m.s - x.s) / (y.s - x.s);
       const dc = m.c - (x.c + (y.c - x.c) * f);
       const dt = m.tilt - (x.tilt + (y.tilt - x.tilt) * f);
-      return Math.max(Math.abs(dc - dt * this.right), Math.abs(dc + dt * this.left));
+      // The crown, which fades where the way lies on another road, is a height too.
+      const crown = (n: { s: number }) => this.crown_m * this.crownScale(n.s);
+      const dk = crown(m) - (crown(x) + (crown(y) - crown(x)) * f);
+      return Math.max(Math.abs(dc - dt * this.right), Math.abs(dc + dt * this.left), Math.abs(dc + dk));
     };
     const work: [number, number][] = [[0, all.length - 1]];
     while (work.length) {
@@ -190,8 +333,49 @@ export class Way {
   surface(s: number, off: number): number {
     const { c, tilt } = this.profile(s);
     const o = Math.min(this.left, Math.max(-this.right, off));
-    const crown = Math.abs(off) < this.half ? this.crown_m * (1 - (off / this.half) ** 2) : 0;
+    const crown =
+      Math.abs(off) < this.half ? this.crown_m * this.crownScale(s) * (1 - (off / this.half) ** 2) : 0;
     return c + tilt * o + crown;
+  }
+
+  /**
+   * The strip's height at a point under it (the lowest where pieces overlap, as `sample` has it) and the crown part of it,
+   * or null off the strip. Not on the ground's path: only the roads that lie on one another ask.
+   */
+  under(e: number, n: number): Under | null {
+    if (this.straight || this.line.length < 2) return null;
+    if (e < this.lo[0] || e > this.hi[0] || n < this.lo[1] || n > this.hi[1]) return null;
+    this.quads();
+    let best: Under | null = null;
+    for (const { i, q, lo, hi } of this.quadBuckets!.at(e, n)) {
+      if (e < lo[0] || e > hi[0] || n < lo[1] || n > hi[1]) continue;
+      let inn = false;
+      for (let k = 0; k < 4; k++) {
+        const [a, b] = [q[k]!, q[(k + 1) % 4]!];
+        if (a[1] > n !== b[1] > n && e < a[0] + ((n - a[1]) / (b[1] - a[1])) * (b[0] - a[0])) inn = !inn;
+      }
+      if (!inn) continue;
+      const { t, off } = this.inQuad(i, e, n);
+      const s = this.along(i, t);
+      const h = this.surface(s, off) - WAY_SINK_M;
+      if (best && best.h <= h) continue;
+      const crown =
+        Math.abs(off) < this.half ? this.crown_m * this.crownScale(s) * (1 - (off / this.half) ** 2) : 0;
+      best = { h, crown };
+    }
+    return best;
+  }
+
+  /** The crown's share at arclength `s`: none where the way lies on the road it runs onto, full `FOLLOW_FADE_M` beyond. */
+  private crownScale(s: number): number {
+    let k = 1;
+    for (const [reach, d] of [
+      [this.followReach.start, s],
+      [this.followReach.end, this.total - s],
+    ] as const)
+      if (reach >= 0) k = Math.min(k, Math.max(0, Math.min(1, (d - reach) / FOLLOW_FADE_M)));
+    for (const [a, b] of this.lies) k = Math.min(k, Math.min(1, Math.max(0, a - s, s - b) / FOLLOW_FADE_M));
+    return k;
   }
 
   /**
@@ -218,7 +402,7 @@ export class Way {
   /** Each segment's mitered quad, the same one the strip is drawn in (corners: right at start, right at end, left at end, left at start). */
   private quads(): { i: number; q: Pt[]; lo: Pt; hi: Pt }[] {
     if (this.quadList) return this.quadList;
-    const normals = vertexNormals(this.line);
+    const normals = this.normals;
     const out: { i: number; q: Pt[]; lo: Pt; hi: Pt }[] = [];
     for (let i = 0; i + 1 < this.line.length; i++) {
       if (this.seg[i]!.len < MIN_SEGMENT_M) continue;
@@ -248,7 +432,7 @@ export class Way {
 
   /** The (t, off) of a point inside segment i's quad: fraction along the segment and offset from the line. */
   private inQuad(i: number, e: number, n: number): { t: number; off: number } {
-    const normals = (this.normalList ??= vertexNormals(this.line));
+    const normals = this.normals;
     const [p, q] = [this.line[i]!, this.line[i + 1]!];
     const [a, nq] = [normals[i]!, normals[i + 1]!];
     const v = [q[0] - p[0], q[1] - p[1]];
@@ -368,21 +552,19 @@ export class Way {
   }
 
   /** Convex pieces of the strip's outline, from the same mitered quads the strips are drawn in. */
-  footprint(): Pt[][] {
+  footprint(roadOnly = false): Pt[][] {
     if (this.straight || this.line.length < 2) return [];
-    const normals = vertexNormals(this.line);
+    const normals = this.normals;
+    const [right, left] = roadOnly
+      ? [this.half - ROAD_INSET_M, this.half - ROAD_INSET_M]
+      : [this.right, this.left];
     const out: Pt[][] = [];
     for (let i = 0; i + 1 < this.line.length; i++) {
       const [p, q] = [this.line[i]!, this.line[i + 1]!];
       if (this.seg[i]!.len < MIN_SEGMENT_M) continue;
       const [np, nq] = [normals[i]!, normals[i + 1]!];
       const at = (v: Pt, nv: Pt, off: number): Pt => [v[0] + nv[0] * off, v[1] + nv[1] * off];
-      const quad = [
-        at(p, np, -this.right),
-        at(q, nq, -this.right),
-        at(q, nq, this.left),
-        at(p, np, this.left),
-      ];
+      const quad = [at(p, np, -right), at(q, nq, -right), at(q, nq, left), at(p, np, left)];
       const turns = quad.map((a, k) => {
         const [b, c] = [quad[(k + 1) % 4]!, quad[(k + 2) % 4]!];
         return Math.sign((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]));

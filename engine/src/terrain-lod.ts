@@ -78,6 +78,32 @@ export function isFlat(base: Base, min: Pt, size: number, tol = FLAT_M): boolean
   return true;
 }
 
+/** The smallest cell a far piece is given for a bank beside a road, metres. */
+const FINEST_FAR_M = 8;
+/** Only a piece this wide or less (drawn up to about 170 m off) gets finer cells for a bank: a wider one is too far to show it, and would cost a cell every 8 m over hundreds. */
+const BANK_LEAF_M = 64;
+/** The most a far piece with a road in it may stray from the land, metres: more, and its grass stands in front of the road. */
+const FAR_STRAY_M = 0.4;
+
+/** Whether cells of `size / cells` miss the land by more than `tol` at the middle of a cell or of its sides. */
+export function strays(base: Base, min: Pt, size: number, cells: number, tol = FAR_STRAY_M): boolean {
+  const step = size / cells;
+  const h: number[][] = [];
+  for (let a = 0; a <= 2 * cells; a++) {
+    h.push([]);
+    for (let b = 0; b <= 2 * cells; b++) h[a]!.push(base(min[0] + (step * a) / 2, min[1] + (step * b) / 2));
+  }
+  for (let a = 0; a <= 2 * cells; a++)
+    for (let b = 0; b <= 2 * cells; b++) {
+      if (a % 2 === 0 && b % 2 === 0) continue;
+      const [a0, b0] = [a - (a % 2), b - (b % 2)];
+      // A cell is split from its south-west to its north-east corner, so its middle lies between those two.
+      const drawn = (h[a0]![b0]! + h[a0 + (a % 2) * 2]![b0 + (b % 2) * 2]!) / 2;
+      if (Math.abs(h[a]![b]! - drawn) > tol) return true;
+    }
+  return false;
+}
+
 /**
  * The pieces covering `[min, max]` as seen from `at`. `flat` says whether a piece needs no cells (it is a
  * plane and nothing is cut into it), so flat land costs two triangles a piece.
@@ -89,6 +115,10 @@ export function selectLeaves(
   flat: (min: Pt, size: number, dist: number) => boolean = () => false,
   /** Whether simplifying an outline can change a piece at that level (it holds a curved or small paving). Default: always. */
   changes: (min: Pt, size: number, simplify: number) => boolean = () => true,
+  /** Whether a road, cut or lot is cut into a piece: such a piece is never drawn in the coarse 2 cells, so a road down a bank is not sliced by a far cell's chord. */
+  shaped: (min: Pt, size: number) => boolean = () => false,
+  /** Whether that many cells miss the land under such a piece by too much (a bank): it then gets more. */
+  rough: (min: Pt, size: number, cells: number) => boolean = () => false,
 ): Leaf[] {
   let root = LEAF_MIN_M;
   while (root < Math.max(max[0] - min[0], max[1] - min[1])) root *= 2;
@@ -108,13 +138,16 @@ export function selectLeaves(
     }
     const dist = near(at, m, size);
     // Near the walker a piece that is not flat has a cell every 2 m (the scan's own lattice), so what stands on it is true to its noise.
-    const cells = flat(m, size, dist)
+    const cut = dist > NEAR_M && shaped(m, size);
+    let cells = flat(m, size, dist)
       ? 1
       : dist <= NEAR_M
         ? Math.max(CELLS, size / LEAF_CELL_M)
-        : dist > COARSE_M
+        : dist > COARSE_M && !cut
           ? 2
           : CELLS;
+    while (cut && size <= BANK_LEAF_M && cells > 1 && size / cells > FINEST_FAR_M && rough(m, size, cells))
+      cells *= 2;
     // Only a piece with an outline that simplifying changes carries a level: any other is the same mesh at every
     // distance, so walking does not rebuild it for the outline alone.
     const tol = dist <= NEAR_M ? 0 : simplifyWithin(size);

@@ -177,7 +177,8 @@ test("a point worked out once is not worked out again, and the index changes no 
   let checked = 0;
   for (let x = 2.1; x < BLOCK_M - 8; x += 1.9)
     for (let y = 2.3; y < BLOCK_M - 8; y += 2.1) {
-      expect(Math.abs(alone.g.landHeight(x, y) - town(6, 5).g.landHeight(x, y))).toBeLessThan(1e-3);
+      // A road that meets another takes the other's height where they meet, so a straight road's end, and the run to it, moves a few mm.
+      expect(Math.abs(alone.g.landHeight(x, y) - town(6, 5).g.landHeight(x, y))).toBeLessThan(8e-3);
       checked++;
       if (checked > 40) return;
     }

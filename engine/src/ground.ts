@@ -51,6 +51,8 @@ export interface Paving {
   group: number;
   /** What the caller calls it: `pavingAt` gives it back, so a tap names the paving. */
   tag: number;
+  /** Drawn whole at every distance, never simplified or left to the grass (a far road, narrow and long). */
+  keep?: boolean;
 }
 
 /**
@@ -461,10 +463,12 @@ export class Ground {
       return { ...l, ring, ...boxOf(ring, l.blend_m ?? LOT_BLEND_M) };
     });
     for (const l of this.lots) this.lotIndex.add(l, l.lo, l.hi);
-    // Lowest rank first (the sort is stable, so the earlier of two equals), the order they take ground from the grass.
-    const ranked = (opts.pavings ?? [])
-      .map((p, i) => ({ p, i }))
-      .sort((a, b) => a.p.rank - b.p.rank || a.i - b.i);
+    this.layOut(opts.pavings ?? []);
+  }
+
+  /** Takes in paving, lowest rank first (the sort is stable, so the earlier of two equals): the order they take ground from the grass. */
+  private layOut(pavings: readonly Paving[]): void {
+    const ranked = pavings.map((p, i) => ({ p, i })).sort((a, b) => a.p.rank - b.p.rank || a.i - b.i);
     for (const { p } of ranked) {
       const ring = ringCcw(p.polygon);
       if (ring.length < 3 || polygonArea(ring) < 1e-6) continue;
@@ -472,6 +476,14 @@ export class Ground {
       this.pavings.push(item);
       this.pavingIndex.add(item, item.lo, item.hi);
     }
+  }
+
+  /**
+   * Adds paving after the ground was built (the town past the area, which arrives later): it ranks after all there is, and
+   * the pieces already made must be made again (`Terrain.reset`).
+   */
+  addPavings(pavings: readonly Paving[]): void {
+    this.layOut(pavings);
   }
 
   /** The paving over a point, the winning one where outlines overlap, or null. */
@@ -494,7 +506,8 @@ export class Ground {
     const seen = p.levels.get(simplify);
     if (seen !== undefined) return seen;
     let parts: Pt[][] | null;
-    if (simplify > 0 && Math.max(p.hi[0] - p.lo[0], p.hi[1] - p.lo[1]) < DROP_BOX_FACTOR * simplify)
+    if (p.keep) parts = convexParts(p.ring);
+    else if (simplify > 0 && Math.max(p.hi[0] - p.lo[0], p.hi[1] - p.lo[1]) < DROP_BOX_FACTOR * simplify)
       parts = null;
     else {
       const ring = simplify > 0 ? simplifyRing(p.ring, simplify) : p.ring;
@@ -609,6 +622,7 @@ export class Ground {
   simplifiable(min: Pt, max: Pt, tol: number): boolean {
     return this.pavingIndex.within(min, max).some((p) => {
       if (p.hi[0] < min[0] || p.lo[0] > max[0] || p.hi[1] < min[1] || p.lo[1] > max[1]) return false;
+      if (p.keep) return false;
       return p.ring.length > 4 || Math.max(p.hi[0] - p.lo[0], p.hi[1] - p.lo[1]) < DROP_BOX_FACTOR * tol;
     });
   }

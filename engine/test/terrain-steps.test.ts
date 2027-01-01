@@ -273,3 +273,28 @@ test("far ground still waited for stays waited for until a step has joined it, a
   while (!d.done) d = second.next();
   expect(terrain.pending()).toBe(0);
 });
+
+test("a paving added after the first draw is drawn once the terrain is reset, never the stale uncut grass", () => {
+  const drawn: THREE.Mesh[] = [];
+  const ground = new Ground({ base: (e, n) => 0.05 * e + 0.03 * n });
+  const terrain = new Terrain(
+    new THREE.Scene(),
+    ground,
+    [-64, -64],
+    [64, 64],
+    mat(),
+    mat(),
+    [mat()],
+    null,
+    drawn,
+  );
+  terrain.update(0, 0, true);
+  const grassBefore = triangleSet(positions(drawn[0]!)).length;
+  ground.addPavings([{ polygon: rect(-10, -4, 20, 8), rank: 4, group: 0, tag: -1, keep: true }]);
+  terrain.reset();
+  terrain.update(0, 0, true);
+  const paving = drawn.find((m) => terrain.isPaving(m));
+  expect(paving).toBeDefined();
+  expect(positions(paving!).length).toBeGreaterThan(0);
+  expect(triangleSet(positions(drawn[0]!)).length).not.toBe(grassBefore);
+});

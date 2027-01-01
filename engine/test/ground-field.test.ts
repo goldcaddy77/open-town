@@ -9,7 +9,7 @@ import { crsOf, nodesOf } from "@opentown/contracts";
 import * as THREE from "three";
 import { cutGround, readPackGrids } from "../../core/src/publish/ground";
 import { hillAt, hillFrame, writeHillPack } from "../../tests/support/hill";
-import { Ground } from "../src/ground";
+import { Ground, type Pt } from "../src/ground";
 import { heightfield } from "../src/heightfield";
 import { footing } from "../src/recipes/footing";
 import { Terrain } from "../src/terrain";
@@ -716,4 +716,32 @@ test("a sunken drive on level land and on a cross-slope gives the yard's height 
     expect(y).toBeLessThan(want + 0.15);
     expect(y).toBeGreaterThan(want - 0.4);
   }
+});
+
+test("far ground with a road cut into it keeps 4 cells, so a far cell's chord does not slice a street on a bank", () => {
+  const at: [number, number] = [0, 0];
+  const min: [number, number] = [-200, -200];
+  const max: [number, number] = [200, 200];
+  const farCells = (shaped?: (m: Pt, s: number) => boolean) =>
+    selectLeaves(min, max, at, () => false, undefined, shaped).filter(
+      (l) => Math.hypot(l.min[0] + l.size / 2, l.min[1] + l.size / 2) > 130 && l.size >= 32,
+    );
+  const plain = farCells();
+  expect(plain.length).toBeGreaterThan(0);
+  expect(plain.every((l) => l.cells === 2)).toBe(true);
+  const shaped = farCells(() => true);
+  expect(shaped.length).toBe(plain.length);
+  expect(shaped.every((l) => l.cells === 4)).toBe(true);
+  // However rough the land, a piece never gets more than 8 cells a side for a bank, and one wider than 64 m never more than 4.
+  const rough = selectLeaves(
+    [-2000, -2000],
+    [2000, 2000],
+    [0, 0],
+    () => false,
+    undefined,
+    () => true,
+    () => true,
+  );
+  expect(Math.max(...rough.map((l) => l.cells))).toBeLessThanOrEqual(16);
+  expect(rough.filter((l) => l.size > 64).every((l) => l.cells <= 4)).toBe(true);
 });
