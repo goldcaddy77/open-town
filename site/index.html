@@ -11,7 +11,11 @@
     <main id="town" hidden>
       <canvas id="scene" aria-label="A walkable 3D model of the street"></canvas>
       <header class="bar">
-        <p class="place"><strong id="town-name"></strong><span id="area-title"></span></p>
+        <button id="place-open" class="place" type="button" aria-expanded="false" aria-controls="places-list">
+          <span class="names"><strong id="town-name"></strong><span id="area-title"></span></span>
+          <svg class="arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+        </button>
+        <div id="places-list" class="places" hidden role="dialog" aria-label="Saved places"></div>
         <button id="credits-open" class="icon" type="button" aria-label="About this model and its sources">i</button>
       </header>
       <p id="hint" class="hint" hidden></p>

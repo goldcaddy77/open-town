@@ -14,7 +14,9 @@ import {
   perfText,
   type ViewerStats,
 } from "@opentown/engine";
-import { readAddress, type Where, writeAddress } from "./places";
+import { forgetSavedPlacesInAddress, readAddress, savedPlacesLink, type Where, writeAddress } from "./places";
+import { decodeList, loadList, openingPlace, type Store } from "./saved-places";
+import { mountSavedPlaces } from "./saved-places-panel";
 import { openScene } from "./scenes";
 
 // The town's data: beside the page, or at the address the page was built with (always read as a folder).
@@ -68,6 +70,15 @@ declare global {
     __opentownLook?: (u: number, pitchDeg: number) => void;
     __opentownSettle?: () => void;
     __opentownShowcase?: () => number[];
+  }
+}
+
+/** The browser's storage, or null where the browser blocks it (reading the name can throw). */
+function browserStore(): Store | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
   }
 }
 
@@ -223,6 +234,11 @@ async function openTown(slug: string) {
   $("town").hidden = false;
   const det = params.get("render") === "1";
   const camera = address.camera;
+  // The town opens on the saved place marked "Open here", unless the link has its own camera, house or map view.
+  const opening =
+    det || address.camera || address.thing || address.view === "map"
+      ? null
+      : openingPlace(loadList(browserStore(), slug).list);
   const hint = $("hint");
   const perfOn = params.get("perf") === "1";
   const perf = $("perf");
@@ -278,6 +294,7 @@ async function openTown(slug: string) {
   // the step's state, so closing it goes back rather than adding another); walking only replaces the step.
   let viewerNow: Awaited<ReturnType<typeof createViewer>> | null = null;
   let shownThing: string | null = null;
+  let shownTitle = "";
   let fixAddressAfterBack = false;
   const nowView = () => viewerNow?.view ?? address.view;
   const addressNow = () => readAddress();
@@ -313,6 +330,7 @@ async function openTown(slug: string) {
   const cardShown = (i: Inspection | null) => {
     if (!i) return closeCard();
     showInspection(i);
+    shownTitle = i.title;
     const already = shownThing;
     shownThing = i.entityId;
     if (addressNow().thing === i.entityId) return;
@@ -360,9 +378,9 @@ async function openTown(slug: string) {
     onMode: (_id, base) => {
       $("view-switch").hidden = det || !base;
     },
-    start: det ? null : parseCamera(camera),
-    startExact: !det && address.exact,
-    startView: address.view,
+    start: det ? null : (opening?.camera ?? parseCamera(camera)),
+    startExact: !det && (!!opening || address.exact),
+    startView: opening?.view ?? address.view,
     time: address.time,
     deterministic: det
       ? {
@@ -502,23 +520,75 @@ async function openTown(slug: string) {
   // A link to a card or panel opens it. A thing the page did not load gets one sentence, the same whether it never
   // existed or is held back. With a camera in the link the camera wins; without one the walker stands where it is seen.
   // A streamed town loads its squares after the first frame, so the thing is looked for until they are in, up to a limit.
+  // Asking for another place cancels the wait for the one before.
+  let thingAsk = 0;
   const openLinkedThing = async (id: string, stand: boolean) => {
+    const mine = ++thingAsk;
     const until = performance.now() + STREAM_WAIT_MS;
     let settled = false;
-    void viewer.atRest.then(() => {
+    // The next rest, not the first: a far square is asked for when the walker jumps, and only then is it in.
+    void viewer.nextRest().then(() => {
       settled = true;
     });
     for (;;) {
+      if (mine !== thingAsk) return;
       if (viewer.openThing(id, stand)) return;
       if (settled || performance.now() >= until) break;
       await new Promise((r) => setTimeout(r, 200));
     }
+    if (mine !== thingAsk) return;
     if (viewer.openThing(id, stand)) return;
     shownThing = null;
     hint.hidden = false;
     hint.textContent = MISSING_THING;
   };
   if (address.thing && !det) void openLinkedThing(address.thing, !address.camera);
+  else if (opening?.thing) void openLinkedThing(opening.thing, false);
+  // The address names the place the town opened on, so the first step back stays where it is.
+  if (opening) writeStep("replace", null, { view: viewer.view, camera: opening.camera });
+  if (det) {
+    $("place-open").hidden = true;
+    $("places-list").hidden = true;
+  } else {
+    const carried = address.savedPlaces ? decodeList(address.savedPlaces) : null;
+    mountSavedPlaces({
+      town: slug,
+      store: browserStore(),
+      button: $("place-open"),
+      root: $("places-list"),
+      here: {
+        get house() {
+          return shownThing ? { id: shownThing, title: shownTitle } : null;
+        },
+        standingSpot: (id) => viewer.standingSpot(id),
+        camera: () => cameraSpecOf(viewer.ctx.camera),
+        roadName: () => {
+          const { x, z } = viewer.ctx.camera.position;
+          return viewer.ctx.query.nearestRoadPoint(x, -z)?.name || null;
+        },
+        view: () => viewer.view,
+      },
+      async goTo(place) {
+        // Another pick, or this one, ends any wait for a house a moment ago.
+        thingAsk++;
+        const now = await viewer.goTo(place.camera, place.view);
+        if (!now) {
+          hint.hidden = false;
+          hint.textContent = "Leave the boat first, then pick a place.";
+          return;
+        }
+        showView(now);
+        // The step is added without a card; a house's own card adds its step when it opens.
+        shownThing = null;
+        showInspection(null);
+        writeStep("push", null, { view: now, thing: null, camera: now === place.view ? place.camera : null });
+        if (place.thing && now === "street") await openLinkedThing(place.thing, false);
+      },
+      linkFor: (encoded) => savedPlacesLink(encoded),
+      carried: address.savedPlaces ? { list: carried, unreadable: !carried } : null,
+      onCarriedOffered: forgetSavedPlacesInAddress,
+    });
+  }
   if (address.panel && !det) dialog.showModal();
   // Back and forward: the page follows the address.
   window.addEventListener("popstate", async () => {
