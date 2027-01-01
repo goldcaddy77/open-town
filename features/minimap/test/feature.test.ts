@@ -112,7 +112,9 @@ test("it draws once where you stand, and not again until you move or turn a pixe
   expect(calls.fills).toBeGreaterThan(drawn.fills);
   const moved = calls.fills;
   state.focus = { e: 5, n: 0, headingRad: 0.2 };
-  instance.update(0.016);
+  instance.update(0.016); // too soon after the last drawing
+  expect(calls.fills).toBe(moved);
+  instance.update(0.05);
   expect(calls.fills).toBeGreaterThan(moved);
 });
 
@@ -139,7 +141,7 @@ test("overhead it shows the whole town and follows the middle of the screen", ()
   instance.update(0.016);
   expect(calls.fills).toBe(first);
   state.focus = { e: 300, n: 100, headingRad: 1 };
-  instance.update(0.016);
+  instance.update(0.05);
   expect(calls.fills).toBeGreaterThan(first);
 });
 
@@ -148,7 +150,7 @@ test("new outlines from a far square are drawn in when they arrive", () => {
   instance.update(0.016);
   const before = calls.fills;
   state.revision = 2;
-  instance.update(0.016);
+  instance.update(0.05);
   expect(calls.fills).toBeGreaterThan(before);
 });
 
@@ -168,7 +170,7 @@ test("walking and turning through a town of 2,000 buildings costs under 1 ms a f
   for (let i = 0; i < frames; i++) {
     // Every frame moves and turns past a pixel, so every frame is drawn: the worst case of a walk.
     state.focus = { e: i * 3, n: Math.sin(i / 20) * 200, headingRad: i * 0.05 };
-    instance.update(0.016);
+    instance.update(0.05);
   }
   const perFrameMs = (performance.now() - t0) / frames;
   expect(perFrameMs).toBeLessThan(1);

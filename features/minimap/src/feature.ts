@@ -7,7 +7,7 @@
 // Colours: the disc's ground, streets, buildings and water follow how the scene is lit (`ctx.map.dark`), so the disc
 // and the scene read as one picture; the ring round it follows the page's light or dark scheme through the stylesheet.
 import { defineFeature } from "@opentown/engine";
-import { ROUND_SIZE_PX, radiusFrom } from "./config";
+import { ROUND_REDRAW_MIN_SEC, ROUND_SIZE_PX, radiusFrom } from "./config";
 import { DARK, drawRound, LIGHT, type Prepared, prepare, type Surface } from "./draw";
 import { lensFor, needsDraw, project, type Shown, wholeTown } from "./view";
 
@@ -23,6 +23,7 @@ export default defineFeature({
     let data: Prepared | null = null;
     let dataRevision = -1;
     let labelledWhole: boolean | null = null;
+    let sinceDrawSec = 0;
     return {
       enter() {
         if (!surface) return;
@@ -33,8 +34,9 @@ export default defineFeature({
         g = surface.getContext("2d");
         g?.setTransform(ratio, 0, 0, ratio, 0, 0);
       },
-      update() {
+      update(dt: number) {
         if (!g) return false;
+        sinceDrawSec += dt;
         // A tap while walking opens the overhead view above where the walker stands; overhead it does nothing.
         const taps = ctx.map.tapped();
         if (taps > 0 && ctx.map.view() === "street") ctx.map.openOverhead();
@@ -65,6 +67,16 @@ export default defineFeature({
           dark: ctx.map.dark,
         };
         if (!needsDraw(shown, next, ROUND_SIZE_PX)) return false;
+        // Walking redraws at most ROUND_REDRAW_MIN_SEC apart, so a fast walk costs a fraction of a frame on average;
+        // switching between the disc and the whole town, or light and dark, is drawn at once.
+        if (
+          shown &&
+          shown.whole === next.whole &&
+          shown.dark === next.dark &&
+          sinceDrawSec < ROUND_REDRAW_MIN_SEC
+        )
+          return false;
+        sinceDrawSec = 0;
         if (!data || dataRevision !== next.revision) {
           data = prepare(ctx.map.shapes());
           dataRevision = next.revision;

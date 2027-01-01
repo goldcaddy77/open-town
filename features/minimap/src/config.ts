@@ -15,3 +15,6 @@ export function radiusFrom(settings: Record<string, unknown>): number {
   if (typeof v !== "number" || !Number.isFinite(v)) return ROUND_RADIUS_M;
   return Math.min(ROUND_RADIUS_MAX_M, Math.max(ROUND_RADIUS_MIN_M, v));
 }
+
+/** The least time between two drawings of a moving map, seconds: twenty a second still turns without a stutter. */
+export const ROUND_REDRAW_MIN_SEC = 0.05;
