@@ -31,12 +31,15 @@ export const door: Builder<"door"> = (part, ctx) => {
     const c: [number, number] = [at[0] + tangent[0] * ((a + b) / 2), at[1] + tangent[1] * ((a + b) / 2)];
     ctx.mesh.rect(c, tangent, normal, o, (b - a) / 2, ya, yb, color);
   };
-  // Glass is opaque sky, lighter toward the head of the door.
+  // Sky glass, lighter toward the head of the door; up close a room shows behind it.
   const glass = (a: number, b: number, ya: number, yb: number, o = off) => {
     if (b - a < 1e-6 || yb - ya < 1e-6) return;
     const c: [number, number] = [at[0] + tangent[0] * ((a + b) / 2), at[1] + tangent[1] * ((a + b) / 2)];
     const t = (y: number) => glassAt((y - y0) / (y1 - y0));
+    // Its own pane: the room behind it has its floor at the door's threshold.
+    ctx.mesh.beginPane([c[0], (ya + yb) / 2, c[1]], (b - a) / 2, (yb - ya) / 2, ya - y0 + 0.05);
     ctx.mesh.rectGradient(c, tangent, normal, o, (b - a) / 2, ya, yb, t(ya), t(yb));
+    ctx.mesh.endPane();
   };
   const inset = Math.min(FRAME_M, half / 3, part.h / 3);
   // The frame: head, two jambs (a door has no sill).

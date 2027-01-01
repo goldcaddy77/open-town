@@ -23,6 +23,7 @@ import { facadeTextures } from "../render/facade-atlas";
 import { sharedUniforms } from "../render/shared";
 import { eraTile } from "../render/tile-era";
 import { ALIVE, createTimeTextures, eraFlags, packVersions, type Version } from "../render/time-texture";
+import { windowGlassMaterial } from "../render/window-glass";
 import { CELL_M, cellKey } from "../scene/detail";
 import type { Level } from "../scene/level";
 import {
@@ -649,11 +650,16 @@ export const building = defineSteppedRecipe({
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
     }
-    // One material for each pattern, shared by every cell's parts.
-    const partMaterials = new Map<TilePattern, THREE.Material>();
-    const partMaterial = (pattern: TilePattern) => {
-      let m = partMaterials.get(pattern);
-      if (!m) partMaterials.set(pattern, (m = surfaceMaterial(ctx.lowPower, pattern)));
+    // One material for each pattern, shared by every cell's parts; where the pattern holds glass, a second one shows rooms in it.
+    const partMaterials = new Map<string, THREE.Material>();
+    const partMaterial = (pattern: TilePattern, glass: boolean) => {
+      const key = `${pattern}|${glass}`;
+      let m = partMaterials.get(key);
+      if (!m) {
+        const plain = surfaceMaterial(ctx.lowPower, pattern);
+        m = glass ? windowGlassMaterial(plain, ctx.lowPower) : plain;
+        partMaterials.set(key, m);
+      }
       return m;
     };
     // The parts of a described house are built after the first frame, each 50 m cell's houses into one `HouseLevels`
