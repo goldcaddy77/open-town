@@ -87,9 +87,13 @@ export function writePastLinePack(dir: string, withWeave = false): void {
 
 /**
  * A pack holding one area that ends at the invented town's line, listed by link only, starting on the crossing road.
- * `townId` is the town it belongs to.
+ * `townId` is the town it belongs to. `extra` carries settings and the precedence that makes them win over the town's own.
  */
-export function writeTownLineAreaPack(dir: string, townId: string): void {
+export function writeTownLineAreaPack(
+  dir: string,
+  townId: string,
+  extra?: { settings: Record<string, unknown>; precedence: number },
+): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(
     join(dir, "pack.json"),
@@ -100,6 +104,7 @@ export function writeTownLineAreaPack(dir: string, townId: string): void {
       title: "The whole invented town (invented)",
       town_id: townId,
       precedence: 20,
+      ...(extra ?? {}),
       areas: [
         {
           slug: "whole",

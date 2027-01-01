@@ -31,7 +31,11 @@ beforeAll(async () => {
   out = mkdtempSync(join(tmpdir(), "opentown-past-line-site-"));
   work = mkdtempSync(join(tmpdir(), "opentown-past-line-pack-"));
   writePastLinePack(join(work, "zz-past"));
-  writeTownLineAreaPack(join(work, "zz-whole"), "zz-qq-testville");
+  // Near streets are built only for squares of the standard 200 m, so the area asks for that size and outweighs the town's.
+  writeTownLineAreaPack(join(work, "zz-whole"), "zz-qq-testville", {
+    settings: { "publish.chunk_size_m": 200 },
+    precedence: 200,
+  });
   process.env.DATABASE_URL = db.url;
   await buildSite({ out, packs: [...PACKS, join(work, "zz-past"), join(work, "zz-whole")] });
   // Standing on the road 10 m before the town line, a person's height above it, looking east along it and over the line.
