@@ -1,0 +1,864 @@
+// The tiles adapter, driven by the real 3d-tiles-renderer library over an invented town held in memory.
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { LIVE_SEQ, packNodes, superchunkIdOfChunkId } from "@opentown/contracts";
+import * as THREE from "three";
+import {
+  compilePyramid,
+  numericIds,
+  type PyramidBlob,
+  type PyramidFeature,
+} from "../../core/src/publish/lod";
+import { buildPyramidManifest, planPyramid } from "../../core/src/publish/manifest";
+import { Ground } from "../src/ground";
+import { loadPyramid } from "../src/loader";
+import { EarlyFiles, roughFiles } from "../src/streaming/early";
+import { landIsWhole, TownLand } from "../src/streaming/land";
+import { NearStreets } from "../src/streaming/near";
+import { quickShell } from "../src/streaming/tile-triangles";
+import {
+  createStreamCache,
+  createStreamQueues,
+  createTownTiles,
+  followSeq,
+  hasWebGL2,
+  isSettled,
+  pixelRatioFor,
+  readResume,
+  STREAM_DEFAULTS,
+  saveResume,
+  startSeq,
+  TileSession,
+  type TownTiles,
+  tileMeshOf,
+  VersionTable,
+  watchContext,
+} from "../src/streaming/tiles";
+
+const BASE = "https://town.test/data/";
+
+// Tiles are paced by the browser's frame callback; here a frame is a macrotask.
+const saved = {
+  requestAnimationFrame: (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame,
+  cancelAnimationFrame: (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame,
+};
+beforeAll(() => {
+  // The library resolves tile links against the page's address.
+  (globalThis as { window?: unknown }).window = { location: { href: BASE } };
+  (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = (cb: () => void) =>
+    setTimeout(cb, 0) as unknown as number;
+  (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame = (h: number) =>
+    clearTimeout(h as unknown as ReturnType<typeof setTimeout>);
+});
+
+afterAll(() => {
+  delete (globalThis as { window?: unknown }).window;
+  Object.assign(globalThis, saved);
+  if (saved.requestAnimationFrame === undefined)
+    delete (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame;
+  if (saved.cancelAnimationFrame === undefined)
+    delete (globalThis as { cancelAnimationFrame?: unknown }).cancelAnimationFrame;
+});
+
+const house = (id: string, e: number, n: number, floors = 2): PyramidFeature => ({
+  id,
+  cls: "building",
+  p: JSON.stringify({ _geometry: ["invented survey"] }),
+  facade: { floors },
+  states: [
+    {
+      born_seq: 0,
+      parts: [
+        [
+          [e, n],
+          [e + 12, n],
+          [e + 12, n + 10],
+          [e, n + 10],
+        ],
+      ],
+      z: 20,
+      top: 20 + floors * 3,
+    },
+  ],
+});
+
+/** An invented town: a grid of houses 100 m apart over 1600 m by 1600 m, four superchunks, and one lost house. */
+function inventedTown(): PyramidFeature[] {
+  const out: PyramidFeature[] = [];
+  for (let i = 0; i < 16; i++)
+    for (let j = 0; j < 16; j++) out.push(house(`h-${i}-${j}`, i * 100 + 20, j * 100 + 20));
+  return out;
+}
+
+interface Published {
+  files: Map<string, Uint8Array | string>;
+  manifestUrl: string;
+  blobs: PyramidBlob[];
+  pastUrls: string[];
+  inspectUrls: string[];
+  byUrl: Map<string, PyramidBlob>;
+}
+
+/** Compiles the town and lays out its files the way a release does, under BASE. */
+function publish(release: string, features?: PyramidFeature[]): Published {
+  // The plain invented town is compiled once per release and shared: tests only read it.
+  if (!features) {
+    const kept = plainTowns.get(release) ?? compileTown(release, inventedTown());
+    plainTowns.set(release, kept);
+    return kept;
+  }
+  return compileTown(release, features);
+}
+const plainTowns = new Map<string, Published>();
+
+function compileTown(release: string, features: PyramidFeature[]): Published {
+  const ids = numericIds([...features.map((f) => f.id), "gone"]);
+  const blobs = compilePyramid({
+    features,
+    groundAt: () => 20,
+    ids,
+    epochStarts: [],
+    past: [
+      {
+        id: "gone",
+        superchunk_id: superchunkIdOfChunkId(0x7fff7fff),
+        valid_from: [0, LIVE_SEQ],
+        valid_to: [5, 5],
+      },
+    ],
+    lineage: [],
+  });
+  const files = new Map<string, Uint8Array | string>();
+  const refs = new Map(
+    blobs.map((b, i) => {
+      const sha = `${release}${String(i).padStart(8, "0")}`.padEnd(64, "0");
+      return [b, { url: `blobs/${sha}.bin`, sha256: sha, bytes: b.bytes.length }] as const;
+    }),
+  );
+  const pastUrls: string[] = [];
+  const inspectUrls: string[] = [];
+  const byUrl = new Map<string, PyramidBlob>();
+  for (const [b, r] of refs) {
+    byUrl.set(`${BASE}${r.url}`, b);
+    files.set(`${BASE}${r.url}`, b.bytes);
+    if (b.role === "past") pastUrls.push(`${BASE}${r.url}`);
+    if (b.role === "inspect") inspectUrls.push(`${BASE}${r.url}`);
+  }
+  const plan = planPyramid(blobs, refs);
+  const tilesetRef = { url: `blobs/${release}tileset.json`, sha256: `${release}t`.padEnd(64, "0"), bytes: 1 };
+  files.set(`${BASE}${tilesetRef.url}`, JSON.stringify(plan.tileset));
+  const pm = buildPyramidManifest({
+    plan,
+    tilesetRef,
+    highWaterSeq: 1,
+    originH: 0,
+    worldEvents: [],
+    startAt: [40, 40],
+  });
+  const pyramidRef = { url: `blobs/${release}pyramid.json`, sha256: `${release}p`.padEnd(64, "0"), bytes: 1 };
+  files.set(`${BASE}${pyramidRef.url}`, JSON.stringify(pm));
+  files.set(
+    `${BASE}town/live.json`,
+    JSON.stringify({ manifest: { url: `blobs/${release}release.json`, sha256: "0".repeat(64), bytes: 1 } }),
+  );
+  files.set(
+    `${BASE}blobs/${release}release.json`,
+    JSON.stringify({
+      schema: 1,
+      town: { id: "t", slug: "town", name: "T" },
+      release: { id: release, seq: 1, created_at: "2026-01-01" },
+      frame: { origin: { lon: 0, lat: 0, h_m: 0 }, working_srid: 3857, vertical_datum: "x" },
+      chunk_size_m: 200,
+      layers: [],
+      attributes: {},
+      areas: [],
+      chunks: [],
+      features: [],
+      settings: {},
+      attribution: [],
+      packs: [],
+      pyramid: pyramidRef,
+    }),
+  );
+  return { files, manifestUrl: `${BASE}${pyramidRef.url}`, blobs, pastUrls, inspectUrls, byUrl };
+}
+
+/** A fetch over the in-memory files that remembers what was asked for, in order. */
+function memoryFetch(...pubs: Published[]) {
+  const asked: string[] = [];
+  const all = new Map(pubs.flatMap((p) => [...p.files]));
+  const fetcher = async (url: string | URL | Request) => {
+    const u = String(url);
+    asked.push(u);
+    const body = all.get(u);
+    if (body === undefined) return new Response("missing", { status: 404 });
+    return new Response(body as BodyInit, {
+      status: 200,
+      headers: { "content-length": String(typeof body === "string" ? body.length : body.length) },
+    });
+  };
+  return { fetcher: fetcher as typeof fetch, asked };
+}
+
+const settle = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+
+/** The one camera: the library counts every camera it is given, so a pose moves this one and never makes another. */
+const cam = new THREE.PerspectiveCamera(60, 16 / 9, 1, 200000);
+function camera(at: [number, number, number], look: [number, number, number]) {
+  cam.position.set(...at);
+  cam.lookAt(...look);
+  cam.updateMatrixWorld(true);
+  return cam;
+}
+
+const material = () => new THREE.MeshBasicMaterial();
+
+async function open(
+  pub: Published,
+  release: string,
+  extra: Partial<Parameters<typeof createTownTiles>[0]> = {},
+) {
+  const mem = memoryFetch(pub);
+  const pyramid = await loadPyramid(BASE, "town", mem.fetcher);
+  if (!pyramid) throw new Error("the invented town has no pyramid");
+  const tiles = createTownTiles({
+    tilesetUrl: pyramid.tilesetUrl,
+    links: pyramid.links,
+    release,
+    fetcher: mem.fetcher as never,
+    material,
+    ...extra,
+  });
+  return { tiles, pyramid, mem };
+}
+
+/** The tile meshes now drawn, as the library shows them. */
+const drawn = (t: TownTiles) =>
+  [
+    ...(t.renderer as unknown as { visibleTiles: Set<{ engineData: { scene?: THREE.Object3D } }> })
+      .visibleTiles,
+  ]
+    .map((tile) => tile.engineData.scene?.children[0] ?? tile.engineData.scene)
+    .filter((o): o is THREE.Mesh => !!o && (o as THREE.Mesh).isMesh);
+
+/**
+ * Runs up to `n` frames. With `quiet`, it stops early once the town has been settled (nothing queued, loading or
+ * parsing, and something shown) for that many frames in a row.
+ */
+async function frames(
+  t: TownTiles,
+  cam: THREE.PerspectiveCamera,
+  n: number,
+  each?: () => void,
+  quiet?: number,
+) {
+  t.renderer.setCamera(cam);
+  t.renderer.setResolution(cam, 1280, 720);
+  let still = 0;
+  for (let i = 0; i < n; i++) {
+    cam.updateMatrixWorld(true);
+    t.renderer.update();
+    each?.();
+    if (quiet !== undefined) {
+      still = isSettled(t) ? still + 1 : 0;
+      if (still >= quiet) return;
+    }
+    await settle();
+  }
+}
+
+describe("the adapter turns a tile into a mesh", () => {
+  test("it has the right position, version index and part ids, and frees its geometry when the library drops the tile", async () => {
+    const pub = publish("a");
+    const street = pub.blobs.find((b) => b.role === "lod0" && b.entities.includes("h-0-0"))!;
+    const versions = new VersionTable();
+    const mesh = tileMeshOf(street.bytes, { material, versions, release: "a" });
+    // Each tile owns its material, so the library freeing one never frees another tile's.
+    expect(tileMeshOf(street.bytes, { material, versions }).material).not.toBe(mesh.material);
+    const data = mesh.userData.town;
+    // The mesh sits at the tile's origin, east-north-up, and its vertices stay near zero.
+    expect(mesh.position.x).toBeCloseTo(data.origin[0]);
+    expect(Math.abs(mesh.position.x - 100)).toBeLessThan(100.01);
+    const pos = mesh.geometry.getAttribute("position");
+    let far = 0;
+    for (let i = 0; i < pos.count; i++) far = Math.max(far, Math.abs(pos.getX(i)), Math.abs(pos.getY(i)));
+    expect(far).toBeLessThan(110);
+    // Every triangle names a row of the shared version table; the table holds what the tile's feature was born with.
+    const idx = mesh.geometry.getAttribute("aVersionIdx");
+    for (let i = 0; i < idx.count; i++) expect(idx.getX(i)).toBeLessThan(versions.rows.length);
+    expect(versions.rows[idx.getX(0)]).toMatchObject({ born: 0, died: LIVE_SEQ });
+    // Part ids: each feature's entity and part, and the triangles that are its own, together covering the mesh.
+    const parts = data.parts as { entity_id: number; part_idx: number; first: number; count: number }[];
+    expect(parts.length).toBeGreaterThanOrEqual(1);
+    expect(parts.every((p) => Number.isInteger(p.entity_id) && p.part_idx === 0)).toBe(true);
+    expect(parts.reduce((n, p) => n + p.count, 0) * 3).toBe(pos.count);
+
+    // The library drops the tile: the plugin frees the geometry and the mesh leaves the scene.
+    const cache = createStreamCache();
+    const { tiles } = await open(pub, "a", { cache });
+    await frames(tiles, camera([800, 2400, -800], [800, 0, -800]), 60);
+    expect(tiles.plugin.made).toBeGreaterThan(0);
+    const held = drawn(tiles);
+    expect(held.length).toBeGreaterThan(0);
+    let freed = 0;
+    for (const m of held) m.geometry.addEventListener("dispose", () => freed++);
+    // Squeeze the cap to nothing and look away from the town: nothing is in use, so everything is dropped.
+    cache.maxBytesSize = 1;
+    cache.minBytesSize = 0;
+    await frames(tiles, camera([90000, 10, 90000], [120000, 10, 90000]), 120);
+    expect(tiles.plugin.dropped).toBeGreaterThanOrEqual(held.length);
+    expect(freed).toBe(held.length);
+    expect(held.every((m) => m.parent === null)).toBe(true);
+    tiles.renderer.dispose();
+  });
+});
+
+/** The most geometry bytes any one tile of the published town holds. */
+function biggestTile(pub: Published): number {
+  const versions = new VersionTable();
+  return Math.max(
+    ...pub.blobs
+      .filter((b) => b.role === "lod0" || b.role === "lod1" || b.role === "lod2")
+      .map((b) => {
+        const g = tileMeshOf(b.bytes, { material, versions }).geometry;
+        return Object.values(g.attributes).reduce((n, a) => n + a.array.byteLength, 0);
+      }),
+  );
+}
+
+describe("a town above sea level", () => {
+  test("tiles hold heights above sea level and sit on the scene's ground, which starts at the town's datum", async () => {
+    const pub = publish("a");
+    const { tiles } = await open(pub, "a", { originH: 30 });
+    expect(tiles.renderer.group.position.y).toBe(-30);
+    // A building base at 35 m above sea level stands 5 m above the scene's ground.
+    const street = pub.blobs.find((b) => b.role === "lod0" && b.entities.includes("h-0-0"))!;
+    const mesh = tileMeshOf(street.bytes, { material, versions: new VersionTable() });
+    tiles.renderer.group.add(mesh);
+    mesh.position.set(0, 0, 35);
+    mesh.updateMatrix();
+    tiles.renderer.group.updateMatrixWorld(true);
+    expect(
+      new THREE.Vector3().setFromMatrixPosition(mesh.matrix).applyMatrix4(tiles.renderer.group.matrixWorld).y,
+    ).toBeCloseTo(5);
+    tiles.renderer.dispose();
+  });
+
+  test("a session starts at the release's latest moment, so buildings born at it are drawn, and keeps a kept one", () => {
+    const kept = { camera: {} as never, seq: 4 };
+    expect(startSeq(null, 10)).toBe(10);
+    expect(startSeq(kept, 10)).toBe(4);
+    // A kept moment of 0 is one nothing is born by, so the release's latest stands.
+    expect(startSeq({ ...kept, seq: 0 }, 10)).toBe(10);
+    expect(startSeq({ ...kept, seq: -1 }, 10)).toBe(10);
+    // The exact threshold: a kept moment of 1 is real and is kept.
+    expect(startSeq({ ...kept, seq: 1 }, 10)).toBe(1);
+    // A newer release moves a walker at the latest moment, and leaves one who stepped back.
+    expect(followSeq(10, 10, 12)).toBe(12);
+    expect(followSeq(4, 10, 12)).toBe(4);
+  });
+});
+
+describe("the byte cap", () => {
+  test("is set from our config, and a walk and a zoom sweep stay under it", async () => {
+    const pub = publish("a");
+    const small = { maxBytes: 200_000, minBytes: 120_000 };
+    const cache = createStreamCache({ ...STREAM_DEFAULTS, ...small });
+    expect(cache.maxBytesSize).toBe(200_000);
+    expect(createStreamCache().maxBytesSize).toBe(300 * 2 ** 20);
+    const { tiles } = await open(pub, "a", { config: small, cache });
+    expect(tiles.renderer.lruCache).toBe(cache);
+    expect(tiles.renderer.errorTarget).toBe(STREAM_DEFAULTS.errorTargetPx);
+    let peak = 0;
+    const track = () => {
+      peak = Math.max(peak, cache.cachedBytes);
+    };
+    // A walk across the town at eye height, then a dive from high above to the street and back up.
+    for (let e = 50; e <= 1550; e += 100)
+      await frames(tiles, camera([e, 2, -(e % 800) - 30], [e + 80, 2, -(e % 800) - 30]), 3, track);
+    for (const h of [3000, 1200, 400, 120, 30, 120, 600, 3000])
+      await frames(tiles, camera([700, h, -700], [700, 0, -690]), 4, track);
+    expect(peak).toBeGreaterThan(0);
+    // The library's own check is "used tiles may pass it"; settled, it holds at or under the cap plus what is in use.
+    await frames(tiles, camera([700, 3000, -700], [700, 0, -690]), 20, track);
+    // The cap holds but for the one tile that was being parsed when the library last checked.
+    expect(peak).toBeLessThanOrEqual(small.maxBytes + biggestTile(pub));
+    expect(tiles.plugin.dropped).toBeGreaterThan(0);
+    tiles.renderer.dispose();
+  });
+
+  test("a screen's pixel ratio is its own, never above the cap", () => {
+    expect(pixelRatioFor(3)).toBe(2);
+    expect(pixelRatioFor(1.5)).toBe(1.5);
+    expect(pixelRatioFor(0)).toBe(1);
+  });
+});
+
+/** One frame's account of what is drawn: how many tiles at each level, and whether every house in view has a tile under it. */
+function accountFor(t: TownTiles, houses: [number, number][], view: THREE.Camera) {
+  const visible = [
+    ...(
+      t.renderer as unknown as {
+        visibleTiles: Set<{
+          engineData: { scene?: unknown };
+          boundingVolume: { box: number[] };
+          extras: { lod: number };
+        }>;
+      }
+    ).visibleTiles,
+  ].filter((tile) => tile.engineData.scene);
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(
+    new THREE.Matrix4().multiplyMatrices(view.projectionMatrix, view.matrixWorldInverse),
+  );
+  const holes = houses.filter(([e, n]) => {
+    if (!frustum.containsPoint(new THREE.Vector3(e, 20, -n))) return false;
+    return !visible.some(
+      ({ boundingVolume: { box: b } }) => Math.abs(e - b[0]!) <= b[3]! && Math.abs(n - b[1]!) <= b[7]!,
+    );
+  });
+  const levels = [0, 1, 2].map((l) => visible.filter((v) => v.extras.lod === l).length);
+  return { levels, holes: holes.length, any: visible.length > 0 };
+}
+
+const houseSpots = (): [number, number][] =>
+  inventedTown().map((f) => {
+    const ring = f.states[0]!.parts[0]!;
+    return [ring[0]![0] + 6, ring[0]![1] + 5];
+  });
+
+describe("the order tiles load and show in", () => {
+  test("the rough town, then what is in view, then the nearest squares first, and never a hole", async () => {
+    const pub = publish("a");
+    // One fetch at a time makes the order the library chose plain to read.
+    const queues = createStreamQueues(1);
+    const { tiles, mem } = await open(pub, "a", { queues });
+    const here: [number, number, number] = [350, 30, -350];
+    const view = camera(here, [450, 5, -450]);
+    const spots = houseSpots();
+    const firstShown: number[] = [-1, -1, -1];
+    let holes = 0;
+    let started = false;
+    await frames(
+      tiles,
+      view,
+      400,
+      () => {
+        const f = accountFor(tiles, spots, view);
+        if (f.any) started = true;
+        // Once anything shows, every house in view always has a tile drawn under it.
+        if (started) holes += f.holes;
+        f.levels.forEach((n, l) => {
+          if (n > 0 && firstShown[l] === -1)
+            firstShown[l] = (tiles.renderer as unknown as { frameCount: number }).frameCount;
+        });
+      },
+      10,
+    );
+    expect(started).toBe(true);
+    expect(holes).toBe(0);
+    // Rough first, in view second, nearest last.
+    expect(firstShown.every((f) => f > 0)).toBe(true);
+    expect(firstShown[2]!).toBeLessThan(firstShown[1]!);
+    expect(firstShown[1]!).toBeLessThan(firstShown[0]!);
+    // The files came in that order: every overview before every neighbourhood file before every street file.
+    const levelOf = (u: string) =>
+      pub.byUrl.get(u)?.role === "lod2"
+        ? 2
+        : pub.byUrl.get(u)?.role === "lod1"
+          ? 1
+          : pub.byUrl.get(u)?.role === "lod0"
+            ? 0
+            : -1;
+    const tileAsked = mem.asked.filter((u) => levelOf(u) >= 0).map(levelOf);
+    expect(tileAsked).toEqual([...tileAsked].sort((a, b) => b - a));
+    // Among street files the nearest to the camera came first.
+    const street = mem.asked
+      .filter((u) => levelOf(u) === 0)
+      .map((u) => {
+        const [w, s, e, n] = pub.byUrl.get(u)!.bounds;
+        return Math.hypot((w + e) / 2 - here[0], (s + n) / 2 + here[2]);
+      });
+    expect(street.length).toBeGreaterThan(1);
+    // Nearest first, to the metre the library measures to a box rather than a centre.
+    for (let i = 0; i < street.length; i++)
+      for (let j = i + 1; j < street.length; j++) expect(street[i]!).toBeLessThanOrEqual(street[j]! + 10);
+    tiles.renderer.dispose();
+  });
+
+  test("a dive from above sharpens in steps without a hole, down to the street", async () => {
+    const pub = publish("a");
+    const { tiles } = await open(pub, "a");
+    const spots = houseSpots();
+    let holes = 0;
+    let started = false;
+    let finest = 0;
+    for (const h of [4000, 1500, 600, 200, 60]) {
+      const view = camera([700, h, -700 + h / 10], [700, 0, -700]);
+      await frames(tiles, view, 40, () => {
+        const f = accountFor(tiles, spots, view);
+        started ||= f.any;
+        if (started) holes += f.holes;
+        finest = Math.max(finest, f.levels[0]!);
+      });
+    }
+    expect(holes).toBe(0);
+    expect(finest).toBeGreaterThan(0);
+    tiles.renderer.dispose();
+  });
+});
+
+describe("one release for a session", () => {
+  test("a newer release waits for a safe point and two releases never draw together", async () => {
+    const a = publish("a");
+    const b = publish("b", [...inventedTown(), house("h-new", 640, 640)]);
+    // Each release is read through its own live pointer; the tile files of both are served.
+    const mem = memoryFetch(a, b);
+    const pa = (await loadPyramid(BASE, "town", memoryFetch(a).fetcher))!;
+    const pb = (await loadPyramid(BASE, "town", memoryFetch(b).fetcher))!;
+    expect(pa.release).not.toBe(pb.release);
+    const mount = new Set<TownTiles>();
+    const queues = createStreamQueues();
+    const cache = createStreamCache();
+    const make = (p: typeof pa, release: string) => () =>
+      createTownTiles({
+        tilesetUrl: p.tilesetUrl,
+        links: p.links,
+        release,
+        fetcher: mem.fetcher as never,
+        material,
+        cache,
+        queues,
+      });
+    const first = make(pa, "a")();
+    const session = new TileSession(
+      first,
+      (t) => mount.add(t),
+      (t) => {
+        mount.delete(t);
+        t.renderer.dispose();
+      },
+    );
+    const view = camera([700, 900, -700], [700, 0, -690]);
+    const spots = houseSpots();
+    let draw = 0;
+    let holes = 0;
+    const releasesDrawn = new Set<string>();
+    const tick = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        view.updateMatrixWorld(true);
+        for (const t of [session.current, session.next]) {
+          if (!t) continue;
+          t.renderer.setCamera(view);
+          t.renderer.setResolution(view, 1280, 720);
+          t.renderer.update();
+        }
+        session.step();
+        // What the page draws now: only the mounted releases' tiles.
+        const releases = new Set(
+          [...mount].flatMap((t) => drawn(t).map((m) => m.userData.town.release as string)),
+        );
+        for (const r of releases) releasesDrawn.add(r);
+        expect(releases.size).toBeLessThanOrEqual(1);
+        const f = accountFor(session.current, spots, view);
+        if (f.any) draw++;
+        if (draw > 0) holes += f.holes;
+        await settle();
+      }
+    };
+    await tick(60);
+    expect(session.shown).toEqual(["a"]);
+    // The newer release is out mid-walk: nothing changes until the shown one is at rest.
+    session.offer(make(pb, "b"));
+    expect(session.current.release).toBe("a");
+    expect(mem.asked.some((u) => b.byUrl.has(u))).toBe(false);
+    await tick(120);
+    // It took over once, whole, and every frame drew one release and had no hole.
+    expect(session.shown).toEqual(["a", "b"]);
+    expect([...releasesDrawn].sort()).toEqual(["a", "b"]);
+    expect(holes).toBe(0);
+    expect(mem.asked.some((u) => b.byUrl.has(u))).toBe(true);
+    // A release refuses every file but its own index lists.
+    const stranger = [...b.byUrl.keys()].find((u) => b.byUrl.get(u)!.role === "lod2")!;
+    await expect(first.fetcher.fetch(stranger)).rejects.toThrow("is not a tile of release a");
+    session.current.renderer.dispose();
+  });
+});
+
+describe("a walk fetches no history and no provenance", () => {
+  test("past and provenance files are never asked for, and provenance comes only when something is tapped", async () => {
+    const pub = publish("a");
+    expect(pub.pastUrls.length).toBeGreaterThan(0);
+    expect(pub.inspectUrls.length).toBeGreaterThan(0);
+    const { tiles, pyramid, mem } = await open(pub, "a");
+    for (const u of [...pub.pastUrls, ...pub.inspectUrls]) expect(pyramid.links).not.toContain(u);
+    for (let e = 50; e <= 1550; e += 150) await frames(tiles, camera([e, 3, -300], [e + 80, 3, -300]), 6);
+    for (const h of [3000, 300, 40]) await frames(tiles, camera([700, h, -700], [700, 0, -690]), 8);
+    expect(mem.asked.some((u) => pub.byUrl.get(u)?.role === "lod0")).toBe(true);
+    expect(mem.asked.filter((u) => pub.pastUrls.includes(u) || pub.inspectUrls.includes(u))).toEqual([]);
+    await expect(tiles.fetcher.fetch(pub.pastUrls[0]!)).rejects.toThrow("is not a tile");
+    // A tap reads one superchunk's provenance, once.
+    const sc = pyramid.manifest.superchunks.find((s) => s.inspect)!;
+    const first = await pyramid.inspect(sc.id);
+    await pyramid.inspect(sc.id);
+    expect(first?.schema).toBe("inspect.v1");
+    expect(mem.asked.filter((u) => pub.inspectUrls.includes(u))).toHaveLength(1);
+    expect(await pyramid.inspect(123456789)).toBeNull();
+    tiles.renderer.dispose();
+  });
+});
+
+describe("a town with no pyramid", () => {
+  test("opens as an area: no rough file, no streaming", async () => {
+    const pub = publish("a");
+    const rel = JSON.parse(String(pub.files.get(`${BASE}blobs/arelease.json`)));
+    delete rel.pyramid;
+    // A copy: the published town is shared by the tests in this file.
+    const files = new Map(pub.files).set(`${BASE}blobs/arelease.json`, JSON.stringify(rel));
+    expect(await loadPyramid(BASE, "town", memoryFetch({ ...pub, files }).fetcher)).toBeNull();
+  });
+});
+
+describe("a reloaded tab and a lost context", () => {
+  test("the camera and moment are kept and read back, and a bad record is ignored", () => {
+    const at = {
+      camera: { position: { e: 1, n: 2, u: 3 }, yaw_deg: 4, pitch_deg: -5, roll_deg: 0, vfov_deg: 60 },
+      seq: 7,
+    };
+    const store = new Map<string, string>();
+    const api = {
+      setItem: (k: string, v: string) => void store.set(k, v),
+      getItem: (k: string) => store.get(k) ?? null,
+    };
+    expect(readResume(api, "town")).toBeNull();
+    saveResume(api, "town", at);
+    expect(readResume(api, "town")).toEqual(at);
+    expect(readResume(api, "other")).toBeNull();
+    store.set("opentown:resume:town", '{"camera":{"e":"x"},"seq":1}');
+    expect(readResume(api, "town")).toBeNull();
+    store.set("opentown:resume:town", "not json");
+    expect(readResume(api, "town")).toBeNull();
+    // A store that refuses a write costs only the resume.
+    expect(() =>
+      saveResume(
+        {
+          setItem: () => {
+            throw new Error("full");
+          },
+        },
+        "town",
+        at,
+      ),
+    ).not.toThrow();
+  });
+
+  test("the loss is held back from the browser so it can restore, drawing stops, and the restore rebuilds", () => {
+    const canvas = new EventTarget();
+    const log: string[] = [];
+    const stop = watchContext(canvas, { lost: () => log.push("lost"), restored: () => log.push("restored") });
+    const lost = new Event("webglcontextlost", { cancelable: true });
+    canvas.dispatchEvent(lost);
+    expect(lost.defaultPrevented).toBe(true);
+    canvas.dispatchEvent(new Event("webglcontextrestored"));
+    expect(log).toEqual(["lost", "restored"]);
+    stop();
+    canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    expect(log).toHaveLength(2);
+  });
+
+  test("a canvas without WebGL2 is told so", () => {
+    expect(hasWebGL2({ getContext: () => null })).toBe(false);
+    expect(
+      hasWebGL2({
+        getContext: () => {
+          throw new Error("blocked");
+        },
+      }),
+    ).toBe(false);
+    expect(hasWebGL2({ getContext: () => ({}) as never })).toBe(true);
+    expect(isSettled).toBeFunction();
+  });
+});
+
+describe("a near square's street rides in its tile", () => {
+  test("the street is put in the tile the library holds, the simple form leaves with it, and dropping the tile takes the street with it", async () => {
+    const pub = publish("a");
+    const cache = createStreamCache();
+    const { tiles } = await open(pub, "a", { cache });
+    const here: [number, number, number] = [350, 30, -350];
+    const view = camera(here, [450, 5, -450]);
+    await frames(tiles, view, 400, undefined, 10);
+    expect(tiles.plugin.sites.size).toBeGreaterThan(0);
+    let disposed = 0;
+    const near = new NearStreets({
+      sites: () => tiles.plugin.sites.values(),
+      build: async (cell) => {
+        const group = new THREE.Group();
+        return {
+          cell: [cell[0], cell[1]] as [number, number],
+          group,
+          ground: new Ground({}),
+          solids: [],
+          walkways: [],
+          pickables: [],
+          groundMeshes: [],
+          built: [],
+          byId: new Map(),
+          dispose: () => {
+            disposed++;
+            group.removeFromParent();
+          },
+        };
+      },
+      size: 200,
+      originH: 0,
+    });
+    for (let i = 0; i < 30; i++) {
+      near.update(350, 350);
+      await settle();
+    }
+    const got = near.streets();
+    expect(got.length).toBeGreaterThan(0);
+    expect(got.length).toBeLessThanOrEqual(9);
+    for (const site of tiles.plugin.sites.values()) {
+      if (!site.street) continue;
+      // The tile's own group holds both, and the library showing the tile shows the street.
+      expect(site.root.children).toEqual([site.box, site.street.group]);
+      expect(site.box.geometry.drawRange.count).toBe(0);
+    }
+    // The library drops the tiles: each street is freed with its tile, and none is left in the scene.
+    cache.maxBytesSize = 1;
+    cache.minBytesSize = 0;
+    await frames(tiles, camera([90000, 10, 90000], [120000, 10, 90000]), 120);
+    expect(tiles.plugin.sites.size).toBe(0);
+    expect(disposed).toBe(got.length);
+    tiles.renderer.dispose();
+  });
+});
+
+describe("the rough town's files are asked for before the page is ready, and the land is under it", () => {
+  test("a file started early is handed to the library once, and a failed early try is the library's own to ask again", async () => {
+    const pub = publish("a");
+    const mem = memoryFetch(pub);
+    const pyramid = (await loadPyramid(BASE, "town", mem.fetcher))!;
+    const before = mem.asked.length;
+    const early = new EarlyFiles();
+    early.start(roughFiles(pyramid), mem.fetcher);
+    const asked = mem.asked.length;
+    expect(asked - before).toBe(early.started);
+    // The tile index and every overview, in that order, and nothing finer.
+    expect(mem.asked[before]).toBe(pyramid.tilesetUrl);
+    expect(mem.asked.slice(before + 1).every((u) => pub.byUrl.get(u)?.role === "lod2")).toBe(true);
+    // Starting them again asks for nothing more.
+    early.start(roughFiles(pyramid), mem.fetcher);
+    expect(mem.asked.length).toBe(asked);
+    const through = early.through(mem.fetcher);
+    const res = await through(pyramid.tilesetUrl);
+    expect(res.ok).toBe(true);
+    expect(mem.asked.length).toBe(asked);
+    // A second ask is a fresh one.
+    await through(pyramid.tilesetUrl);
+    expect(mem.asked.length).toBe(asked + 1);
+    // A try that failed leaves no memory of itself.
+    const failing = new EarlyFiles();
+    failing.start(["https://town.test/x"], (() => Promise.reject(new Error("offline"))) as never);
+    await settle();
+    expect(failing.take("https://town.test/x")).toBeUndefined();
+  });
+
+  test("the land of each superchunk is read from its file, answers its height, and leaves the squares whose street is drawn", () => {
+    const land = new TownLand(new THREE.MeshBasicMaterial(), 200);
+    expect(land.height(10, 10)).toBeNull();
+    const cols = 41;
+    const v = new Int16Array(cols * cols).map((_, k) => (k % cols) * 20);
+    const file = {
+      v: 1,
+      id: "land_0",
+      e0: 0,
+      n0: 0,
+      cell_m: 20,
+      cols,
+      rows: cols,
+      unit_m: 0.05,
+      data: packNodes(v, cols, cols),
+    };
+    land.add(7, file);
+    expect(land.count).toBe(1);
+    // Heights fall as the file says: one metre for each 20 m east.
+    expect(land.height(200, 300)).toBeCloseTo(10, 5);
+    expect(land.height(900, 10)).toBeNull();
+    const mesh = land.group.children[0] as THREE.Mesh;
+    const all = mesh.geometry.index!.count;
+    expect(all).toBe(40 * 40 * 6);
+    // A 200 m square is 10 by 10 cells of the land; with its street drawn they have no triangles.
+    land.cover(["0_0"]);
+    expect(mesh.geometry.index!.count).toBe(all - 100 * 6);
+    land.cover([]);
+    expect(mesh.geometry.index!.count).toBe(all);
+    // A file that arrives after a street is drawn leaves it too.
+    land.cover(["1_1"]);
+    land.add(7, file);
+    // The replaced mesh is gone, not left in the scene with its geometry freed.
+    expect(land.group.children.length).toBe(1);
+    expect(land.group.children[0]).not.toBe(mesh);
+    expect((land.group.children[0] as THREE.Mesh).geometry.index!.count).toBe(all - 100 * 6);
+  });
+
+  test("the flat sheet gives way only when land was expected and all of it is in: a town with no ground keeps its sheet", () => {
+    expect(landIsWhole(0, 0)).toBe(false);
+    expect(landIsWhole(0, 3)).toBe(false);
+    expect(landIsWhole(2, 3)).toBe(false);
+    expect(landIsWhole(3, 3)).toBe(true);
+  });
+
+  test("a square's street covers the land only while its tile is shown", () => {
+    let shown = true;
+    const site = { chunkId: 1, cell: [0, 0], street: { cell: [0, 0] }, box: {}, root: {} } as never;
+    const near = new NearStreets({
+      sites: () => [site],
+      build: async () => ({}) as never,
+      size: 200,
+      originH: 0,
+      shown: () => shown,
+    });
+    expect(near.covered()).toEqual(["0_0"]);
+    shown = false;
+    expect(near.covered()).toEqual([]);
+    expect(near.streets()).toEqual([]);
+  });
+
+  describe("the rough shell of a convex outline", () => {
+    const ring: [number, number][] = [
+      [0, 0],
+      [10, 0],
+      [10, 6],
+      [0, 6],
+    ];
+    const zs = (list: ReturnType<typeof quickShell>) => list.flatMap((p) => [p.a[2]!, p.b[2]!, p.c[2]!]);
+    const roofZs = (list: ReturnType<typeof quickShell>) => zs(list.filter((p) => !p.wall));
+    test("a flat roof is one level at the top, with a wall all round", () => {
+      const out = quickShell(ring, 0, 3, 3, "flat", 0);
+      expect(new Set(roofZs(out))).toEqual(new Set([3]));
+      expect(out.filter((p) => p.wall).length).toBe(8);
+    });
+    test("a gable rises from the eave to a ridge at the top, and a hip is drawn as one", () => {
+      for (const form of ["gable", "hip"] as const) {
+        const out = quickShell(ring, 0, 3, 5, form, 90);
+        expect(Math.min(...roofZs(out))).toBeCloseTo(3, 6);
+        expect(Math.max(...roofZs(out))).toBeCloseTo(5, 6);
+      }
+    });
+    test("a shed slopes from the eave on one side to the top on the other", () => {
+      const out = quickShell(ring, 0, 3, 5, "shed", 90);
+      expect(Math.min(...roofZs(out))).toBeCloseTo(3, 6);
+      expect(Math.max(...roofZs(out))).toBeCloseTo(5, 6);
+    });
+    test("an eave under the foot of the walls is lifted, so no wall is turned inside out", () => {
+      const out = quickShell(ring, 0, -1.2, 0.2, "gable", 90);
+      expect(Math.min(...zs(out))).toBeGreaterThanOrEqual(0);
+      expect(Math.min(...roofZs(out))).toBeCloseTo(0.5, 6);
+    });
+    test("no triangle ever goes under the foot of its walls", () => {
+      for (const form of ["flat", "gable", "hip", "shed"] as const)
+        expect(Math.min(...zs(quickShell(ring, 0, 3, 5, form, 0)))).toBeGreaterThanOrEqual(0);
+    });
+  });
+});

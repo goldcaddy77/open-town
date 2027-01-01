@@ -228,6 +228,9 @@ export function nearModel(habit: TreeHabit, variant: number): NearModel {
   const boleTris = BOLE_SIDES * BOLE_RINGS * 2;
   const cards = Math.floor((NEAR_TRIANGLES - boleTris - bones.pos.length / 9) / 2);
   const model = { branches: bones.geometry(), leaves: leafCards(habit, rand, cards).geometry(true) };
+  // Every street draws the same two shapes, so none frees them when it leaves.
+  model.branches.userData.shared = true;
+  model.leaves.userData.shared = true;
   made.set(key, model);
   return model;
 }

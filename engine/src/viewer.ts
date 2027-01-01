@@ -1,7 +1,14 @@
 // The viewer: loads a town's live release, builds every published layer with its recipe, lights it
 // with the sun for the town's place and time, and runs the enabled mode feature (walk, for now).
 // Nothing here knows about any particular town; everything comes from the release manifest.
-import { type CameraSpec, projector, readSkySetting, type ViewPick, type ViewTap } from "@opentown/contracts";
+import {
+  type CameraSpec,
+  CHUNK_M,
+  projector,
+  readSkySetting,
+  type ViewPick,
+  type ViewTap,
+} from "@opentown/contracts";
 import * as THREE from "three";
 import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes.js";
 import { createNavigator } from "../oc/navigation.mjs";
@@ -36,21 +43,25 @@ import {
   shadowBoxCentre,
   shadowMapSize,
 } from "./lighting";
-import { type LoadedArea, loadTown } from "./loader";
+import { indexLinks, type LoadedArea, loadAreaIndex, loadPyramid, loadTown, pickArea } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { type Built, recipes } from "./recipes";
+import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
 import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
 import { attachBackdrop } from "./render/backdrop";
+import { chunkMaterial } from "./render/chunk-mesh";
 import { ERA_MAX, precompile } from "./render/eras";
+import { facadeTextures } from "./render/facade-atlas";
 import { renderFrame } from "./render/frame";
 import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { installNearShadow } from "./render/near-shadow";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
+import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH } from "./render/time-texture";
 import { setWireView } from "./render/wire";
 import {
   type BufferDesc,
@@ -62,9 +73,31 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
+import { EarlyFiles, roughFiles } from "./streaming/early";
+import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
+import { NearStreets, nextTurn } from "./streaming/near";
+import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
+import {
+  createStreamCache,
+  createStreamQueues,
+  createTownTiles,
+  followSeq,
+  hasWebGL2,
+  isSettled,
+  PinnedFetch,
+  pixelRatioFor,
+  readResume,
+  STREAM_TIME_ROWS,
+  saveResume,
+  startSeq,
+  TileSession,
+  type TownTiles,
+  VersionTable,
+  watchContext,
+} from "./streaming/tiles";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
-import { applyPose, createReporter, lazy } from "./view-report";
+import { applyPose, cameraSpecOf, createReporter, lazy } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
 import { startChunkWorker } from "./worker/chunk-client";
 
@@ -116,6 +149,18 @@ export interface ViewerOptions {
   skyLoader?: ImageLoader;
   /** Measure memory, compile time and frame rate for the speed page. Off, nothing is counted. */
   perf?: boolean;
+  /** An area of more chunks than this streams from the town's tile pyramid; unset, the release's own limit. A test sets it low. */
+  streamOver?: number;
+  /** Called, and then the open fails with `WebGL2Unavailable`, when the browser cannot draw: the page shows its 2D map. */
+  onNoWebGL2?: () => void;
+}
+
+/** The browser has no WebGL2: the page shows a 2D map instead. */
+export class WebGL2Unavailable extends Error {
+  constructor() {
+    super("This browser cannot draw the 3D town.");
+    this.name = "WebGL2Unavailable";
+  }
 }
 
 export interface ViewerStats {
@@ -140,15 +185,6 @@ export interface ViewerPerf {
   textureNote: string | null;
   geometryMb: number | null;
   homeTriangles: [number, number, number] | null;
-}
-
-function fnv(s: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
 }
 
 /** Bytes a pixel of a texture as three.js uploads it, from its format and type. */
@@ -264,6 +300,10 @@ function bufferDescs(scene: THREE.Scene): BufferDesc[] {
 
 /** How far the map camera keeps from a house wall, metres. */
 const WALL_CLEARANCE_M = 0.6;
+/** How long a tile waits for the land before it is made without it, milliseconds. */
+const LAND_WAIT_MS = 8000;
+/** Frames in a row a streamed town must be complete for before it counts as at rest. */
+const REST_FRAMES = 12;
 
 /** Cells built before the first frame, and per slice after it, milliseconds. A slice stays well under a 50 ms task. */
 const FIRST_FRAME_CELLS_MS = 30;
@@ -276,7 +316,32 @@ const CELL_SLICE_MS = 8;
 const TERRAIN_SLICE_MS = 5;
 
 export async function createViewer(opts: ViewerOptions) {
-  const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area);
+  // Asked of a canvas of its own: a context made here on the page's canvas would ignore the attributes below.
+  if (!hasWebGL2(document.createElement("canvas"))) {
+    opts.onNoWebGL2?.();
+    throw new WebGL2Unavailable();
+  }
+  const loaded: LoadedArea = await loadTown(
+    opts.dataBase,
+    opts.town,
+    opts.area,
+    fetch,
+    undefined,
+    undefined,
+    undefined,
+    opts.streamOver,
+  );
+  // The whole town's rough files start downloading now, before the scene and its finishes are made: they are the
+  // first thing shown, and the tile library takes them from here when it asks.
+  const early = new EarlyFiles();
+  const pyramidAsked = loaded.streamed
+    ? loadPyramid(opts.dataBase, opts.town).catch((e) => {
+        console.warn("the town's tile pyramid could not be read, so the town does not show", e);
+        return null;
+      })
+    : Promise.resolve(null);
+  if (loaded.streamed)
+    void pyramidAsked.then((p) => p && early.start(roughFiles(p), (url, init) => fetch(url, init)));
   const models = new Map<string, LoadedModel>();
   await Promise.all(
     [...loaded.models].map(async ([id, { spec, glb }]) => {
@@ -304,7 +369,7 @@ export async function createViewer(opts: ViewerOptions) {
     preserveDrawingBuffer: !!det || stable,
     powerPreference: "high-performance",
   });
-  renderer.setPixelRatio(det || stable ? 1 : Math.min(devicePixelRatio, lowPower ? 1.5 : 2));
+  renderer.setPixelRatio(det || stable ? 1 : Math.min(pixelRatioFor(devicePixelRatio), lowPower ? 1.5 : 2));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1;
@@ -315,7 +380,7 @@ export async function createViewer(opts: ViewerOptions) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color("#a9cdea");
   scene.fog = makeHaze(false);
-  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
+  const camera = new THREE.PerspectiveCamera(60, 1, 0.1, loaded.streamed ? 20_000 : 2000);
   camera.rotation.order = "YXZ";
 
   // The area's extent in local metres.
@@ -613,16 +678,53 @@ export async function createViewer(opts: ViewerOptions) {
   });
 
   // Collision and the street graph, through the carried modules in engine units.
-  const walls = createWalls(
-    solids.map((s) => {
-      const ring = ringToTenths(s.ring);
-      const xs = s.ring.map((p) => toEngine(p[0]));
-      const ys = s.ring.map((p) => toEngine(p[1]));
-      const rec = [s.id, 0, "BLDG", [[ring]]] as unknown[] & { box?: number[] };
-      rec.box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
-      return rec;
-    }),
-  );
+  const wallsOf = (list: readonly Solid[]) =>
+    createWalls(
+      list.map((s) => {
+        const ring = ringToTenths(s.ring);
+        const xs = s.ring.map((p) => toEngine(p[0]));
+        const ys = s.ring.map((p) => toEngine(p[1]));
+        const rec = [s.id, 0, "BLDG", [[ring]]] as unknown[] & { box?: number[] };
+        rec.box = [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+        return rec;
+      }),
+    );
+  // The coarse land of a streamed town, once its files are in.
+  let land: TownLand | null = null;
+  // A streamed town's walls, ground and pickable things are those of the squares drawn as a full street now.
+  let walls = wallsOf(solids);
+  let streets: Street[] = [];
+  const streetAt = (e: number, n: number): Street | undefined => {
+    const size = manifest.chunk_size_m;
+    const [i, j] = cellOf(e, n, size);
+    return streets.find((s) => s.cell[0] === i && s.cell[1] === j);
+  };
+  const streetOwner = new Map<THREE.Object3D, Street["pickables"][number]>();
+  const streetGround = new Set<THREE.Object3D>();
+  let streetTrees: TreeLevels[] = [];
+  const useStreets = (list: Street[]) => {
+    streets = list;
+    streetTrees = [];
+    for (const s of list)
+      s.group.traverse((o) => {
+        if (o instanceof TreeLevels) streetTrees.push(o);
+      });
+    walls = wallsOf(list.flatMap((s) => s.solids));
+    streetOwner.clear();
+    streetGround.clear();
+    for (const s of list) {
+      for (const p of s.pickables) streetOwner.set(p.mesh, p);
+      for (const g of s.groundMeshes) streetGround.add(g);
+    }
+  };
+  /** Where a walker stands in a streamed town: the street's own ground, else the coarse land, else the datum. */
+  const streamedStand = (e: number, n: number): number =>
+    streetAt(e, n)?.ground.standHeight(e, n) ?? land?.height(e, n) ?? 0;
+  /** The ground's height at a point, metres above the datum: the street's own, else the land's, in a streamed town. */
+  const groundAt = (e: number, n: number): number =>
+    loaded.streamed
+      ? (streetAt(e, n)?.ground.height(e, n) ?? land?.height(e, n) ?? 0)
+      : groundModel.height(e, n);
   const nodes = new Map<string, number>();
   const node = (p: [number, number]) => {
     const k = `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
@@ -661,20 +763,22 @@ export async function createViewer(opts: ViewerOptions) {
   const areaRings = area.outline.map((r) =>
     r.map(([lon, lat]) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number]),
   );
+  const blocked = (from: [number, number], to: [number, number]): boolean =>
+    loaded.streamed ? streets.some((s) => s.ground.blocks(from, to)) : groundModel.blocks(from, to);
   const moveFree = (e: number, n: number, de: number, dn: number): [number, number] => {
     const [x, y] = walls.move(toEngine(e), toEngine(n), toEngine(de), toEngine(dn));
     const to: [number, number] = [toMetres(x), toMetres(y)];
     // Deep retaining walls stop the walker like a building does; slide along an axis if one is free.
-    if (!groundModel.blocks([e, n], to)) return to;
+    if (!blocked([e, n], to)) return to;
     // Each slide goes through the building walls too, so it never ends inside a building.
     const slide = (sde: number, sdn: number): [number, number] => {
       const [sx, sy] = walls.move(toEngine(e), toEngine(n), toEngine(sde), toEngine(sdn));
       return [toMetres(sx), toMetres(sy)];
     };
     const alongE = slide(de, 0);
-    if (!groundModel.blocks([e, n], alongE)) return alongE;
+    if (!blocked([e, n], alongE)) return alongE;
     const alongN = slide(0, dn);
-    if (!groundModel.blocks([e, n], alongN)) return alongN;
+    if (!blocked([e, n], alongN)) return alongN;
     return [e, n];
   };
 
@@ -686,7 +790,7 @@ export async function createViewer(opts: ViewerOptions) {
     input,
     query: {
       // The walker's eye stands on the sidewalk's top where it walks one.
-      groundHeight: (e, n) => groundModel.standHeight(e, n),
+      groundHeight: (e, n) => (loaded.streamed ? streamedStand(e, n) : groundModel.standHeight(e, n)),
       waterHeightAt(e, n) {
         for (const { result } of built) {
           const h = result.waterHeightAt?.(e, n);
@@ -714,7 +818,10 @@ export async function createViewer(opts: ViewerOptions) {
       pick(x, y): Hit | null {
         const r = opts.canvas.getBoundingClientRect();
         ray.setFromCamera(new THREE.Vector2((x / r.width) * 2 - 1, -(y / r.height) * 2 + 1), camera);
-        const hits = ray.intersectObjects([...meshes, ...groundMeshes], false);
+        const hits = ray.intersectObjects(
+          [...meshes, ...groundMeshes, ...streetOwner.keys(), ...streetGround],
+          false,
+        );
         const h = hits[0];
         if (!h) return null;
         const p: [number, number, number] = [h.point.x, -h.point.z, h.point.y];
@@ -725,8 +832,9 @@ export async function createViewer(opts: ViewerOptions) {
           const f = named ? loaded.layers.get(named.layer.key)?.[named.index] : undefined;
           return { entityId: f?.properties._id ?? "", layer: f ? named!.layer.key : "", point: p };
         }
-        if (groundMeshes.includes(h.object as THREE.Mesh)) return { entityId: "", layer: "", point: p };
-        const pk = pickables.find((q) => q.mesh === h.object);
+        if (groundMeshes.includes(h.object as THREE.Mesh) || streetGround.has(h.object))
+          return { entityId: "", layer: "", point: p };
+        const pk = streetOwner.get(h.object) ?? pickables.find((q) => q.mesh === h.object);
         // An instanced mesh owns by instance; every other mesh by triangle.
         const at = h.instanceId ?? h.faceIndex;
         const idx = pk && at != null ? pk.owner(at) : -1;
@@ -740,7 +848,7 @@ export async function createViewer(opts: ViewerOptions) {
         };
       },
       inspect(id, point, part): Inspection | null {
-        const e = byId.get(id);
+        const e = byId.get(id) ?? streets.map((s) => s.byId.get(id)).find((x) => x);
         const i = e ? inspectFeature(manifest, e.layer, e.feature, point) : null;
         return i && part ? { ...i, part } : i;
       },
@@ -757,7 +865,44 @@ export async function createViewer(opts: ViewerOptions) {
     ? def.settings.parse(manifest.features.find((f) => f.id === def.id)?.settings ?? {})
     : {};
   const mode: FeatureInstance = def.setup(ctx, settings);
-  mode.enter(det?.camera ?? opts.start ?? area.start_camera);
+  // A reloaded tab picks up where it was: the camera and the moment of the town, kept per tab and per area. Read
+  // before the mode starts, so the mode begins at the kept place and the first frame is drawn there.
+  const resumable = !det && !stable;
+  const resumeId = `${opts.town}/${area.slug}`;
+  const resume = (() => {
+    if (!resumable || opts.start) return null;
+    try {
+      return readResume(sessionStorage, resumeId);
+    } catch {
+      // A page that may not use its own storage only loses the resume.
+      return null;
+    }
+  })();
+  if (resume) sharedUniforms.seq.value = resume.seq;
+  const startCamera = det?.camera ?? opts.start ?? resume?.camera ?? area.start_camera;
+  mode.enter(startCamera);
+  // A streamed town's land and squares arrive after the camera is placed: until the walker moves, the camera is
+  // seated again on the ground as it comes in, at the same height above it (or the height a proof render asks for).
+  let seat: { x: number; z: number; stand: number; above: number } | null = loaded.streamed
+    ? (() => {
+        const stand = streamedStand(camera.position.x, -camera.position.z);
+        const above = Math.max(camera.position.y - stand, det?.camera ? startCamera.position.u : 0);
+        camera.position.y = stand + above;
+        return { x: camera.position.x, z: camera.position.z, stand, above };
+      })()
+    : null;
+  const reseat = () => {
+    if (!seat || view !== "street") return;
+    if (camera.position.x !== seat.x || camera.position.z !== seat.z) {
+      seat = null;
+      return;
+    }
+    const stand = streamedStand(seat.x, -seat.z);
+    if (stand === seat.stand) return;
+    seat.stand = stand;
+    camera.position.y = stand + seat.above;
+    invalidate();
+  };
 
   const resize = () => {
     const w = opts.canvas.clientWidth || opts.canvas.width;
@@ -878,7 +1023,7 @@ export async function createViewer(opts: ViewerOptions) {
         )
       : c;
     // The light's centre rides the ground under the walker, so a hill never carries the frustum off them.
-    const ty = Math.round(groundModel.height(camera.position.x, -camera.position.z));
+    const ty = Math.round(groundAt(camera.position.x, -camera.position.z));
     if (
       followed &&
       c.x === light.target.position.x &&
@@ -920,7 +1065,7 @@ export async function createViewer(opts: ViewerOptions) {
     draws++;
     skyDome.position.copy(camera.position);
     const redrewShadow = renderer.shadowMap.needsUpdate;
-    renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
+    renderFrame(renderer, scene, camera, groundAt(camera.position.x, -camera.position.z));
     afterFirstRender?.();
     stats.drawCalls = renderer.info.render.calls;
     stats.triangles = renderer.info.render.triangles;
@@ -936,7 +1081,7 @@ export async function createViewer(opts: ViewerOptions) {
       // The renderer counts the shadow pass in; a second draw with the shadow map left alone is the picture
       // alone, taken fresh each time so a changed view or scene never leaves an old picture count behind.
       drewTwice = true;
-      renderFrame(renderer, scene, camera, groundModel.height(camera.position.x, -camera.position.z));
+      renderFrame(renderer, scene, camera, groundAt(camera.position.x, -camera.position.z));
       const split = splitTriangles(stats.triangles, true, renderer.info.render.triangles);
       pictureTriangles = split.picture;
       shadowTriangles = split.shadow;
@@ -978,7 +1123,7 @@ export async function createViewer(opts: ViewerOptions) {
     n += spot[1];
     down.set(new THREE.Vector3(e, 1000, -n), new THREE.Vector3(0, -1, 0));
     const hit = down.intersectObjects(buildingMeshes, false)[0];
-    return hit ? hit.point.y : groundModel.height(e, n) + 12;
+    return hit ? hit.point.y : groundAt(e, n) + 12;
   };
   const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
   const setView = async (to: "street" | "map") => {
@@ -991,7 +1136,7 @@ export async function createViewer(opts: ViewerOptions) {
           scene,
           camera,
           canvas: opts.canvas,
-          groundHeight: (e, n) => groundModel.height(e, n),
+          groundHeight: groundAt,
           extent: { minE, maxE, minN, maxN },
           eyeHeightM: 1.6,
           coverHeight,
@@ -1059,6 +1204,7 @@ export async function createViewer(opts: ViewerOptions) {
     last = now;
     const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
     movingNow = moving;
+    streamStep?.();
     if (pickTiers()) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
@@ -1080,6 +1226,14 @@ export async function createViewer(opts: ViewerOptions) {
       terrain.buildWaiting(4, [camera.position.x, -camera.position.z])
     )
       dirty = true;
+    for (const street of streets)
+      for (const result of street.built) if (result.animate?.(now / 1000, camera)) dirty = true;
+    for (const lv of streetTrees) {
+      if (lv.refresh(camera)) {
+        dirty = true;
+        renderer.shadowMap.needsUpdate = true;
+      }
+    }
     if (eraMoving(now)) {
       stepEra(now);
       dirty = true;
@@ -1300,13 +1454,303 @@ export async function createViewer(opts: ViewerOptions) {
       )
     : Promise.resolve(null);
   if (det) await sky;
+  // A streamed town's moment is set once its release is read; until then there is no moment to keep.
+  let seqReady = !loaded.streamed || det || resume !== null;
+  const keepPlace = () => {
+    if (disposed || !seqReady) return;
+    try {
+      saveResume(sessionStorage, resumeId, { camera: cameraSpecOf(camera), seq: sharedUniforms.seq.value });
+    } catch {
+      // Storage the page may not use only costs the resume.
+    }
+  };
+  const keepPlaceHidden = () => {
+    if (document.visibilityState === "hidden") keepPlace();
+  };
+  if (resumable) {
+    addEventListener("pagehide", keepPlace);
+    document.addEventListener("visibilitychange", keepPlaceHidden);
+  }
+  // A lost context stops the drawing; three rebuilds its GPU objects on the restore, and the frame loop starts again.
+  const stopWatchingContext = watchContext(opts.canvas, {
+    lost: () => {
+      renderer.setAnimationLoop(null);
+    },
+    restored: () => {
+      renderer.shadowMap.needsUpdate = true;
+      invalidate();
+      if (!det && !disposed) renderer.setAnimationLoop(frameOnce);
+      else if (det) drawFrame();
+    },
+  });
+  // The whole-town area is drawn from its tile pyramid: the land and the rough town first, then what is in view, then
+  // the squares nearest the walker as the full street, built by the same recipes a small area is.
+  let session: TileSession | null = null;
+  let pyramidRelease = "";
+  /** The streets of each release's tiles: each renderer's own, so two releases never mix. */
+  const nearOf = new Map<TownTiles, NearStreets>();
+  /** Whether a tile's group is in the scene and visible: the library takes a hidden tile out and keeps it. */
+  const shownIn = (o: THREE.Object3D): boolean => {
+    let top = o;
+    for (let n: THREE.Object3D | null = o; n; n = n.parent) {
+      if (!n.visible) return false;
+      top = n;
+    }
+    return top === scene;
+  };
+  let usedStreets = "";
+  const chunkM = manifest.chunk_size_m;
+  const streamCache = createStreamCache();
+  const streamQueues = createStreamQueues();
+  const startStreaming = async () => {
+    const p = await pyramidAsked;
+    if (!p || disposed) return;
+    // Without a kept place the moment is the release's latest: a building born at or before it is live.
+    let highWater = p.manifest.high_water_seq;
+    sharedUniforms.seq.value = startSeq(resume, highWater);
+    seqReady = true;
+    // One row for each colour a tile draws: a town of eighteen thousand buildings uses many thousands.
+    const versions = new VersionTable(TIME_TEXTURE_WIDTH * STREAM_TIME_ROWS);
+    const [width, height] = [TIME_TEXTURE_WIDTH, STREAM_TIME_ROWS];
+    const data = {
+      width,
+      height,
+      time: new Uint32Array(width * height * 4),
+      color: new Uint8Array(width * height * 4),
+    };
+    const { time, color } = createTimeTextures(data);
+    const uniforms = {
+      time,
+      color,
+      facades: facadeTextures(undefined, lowPower).facades,
+      shared: sharedUniforms,
+    };
+    let packedRevision = -1;
+    const repack = () => {
+      if (packedRevision === versions.revision) return;
+      packedRevision = versions.revision;
+      const packed = packVersions(versions.rows.slice(0, width * height), width);
+      data.time.set(packed.time);
+      data.color.set(packed.color);
+      time.needsUpdate = color.needsUpdate = true;
+    };
+    const material = () => chunkMaterial(uniforms);
+    // The land: the whole town's hills before any square of it has loaded. The flat sheet gives way to it.
+    const townLand = new TownLand(landMaterial(), chunkM);
+    land = townLand;
+    scene.add(townLand.group);
+    const flatSheets = [...groundMeshes];
+    const landIn = loadLand(
+      townLand,
+      p.land,
+      (url) => early.take(url) ?? fetch(url),
+      () => invalidate(),
+    ).then(() => {
+      // Once all the land is in the flat sheet goes; a stretch whose file failed keeps it under the rest.
+      // Without ground there is no land file and the flat sheet stays.
+      if (!landIsWhole(townLand.count, p.land.size)) return;
+      for (const m of flatSheets) {
+        m.removeFromParent();
+        const at = groundMeshes.indexOf(m);
+        if (at >= 0) groundMeshes.splice(at, 1);
+      }
+      invalidate();
+    });
+    const originH = p.manifest.origin_enu_f64[2];
+    const landAt = (e: number, n: number) => {
+      const h = townLand.height(e, n);
+      return h === null ? null : h + originH;
+    };
+    // The squares' street files and ground come from the area's own index, read when the first street is wanted.
+    const releaseOf = (t: TownTiles) => t.release;
+    // Each release's own index, read the first time one of its squares wants its street: never with the town.
+    const filesOfRelease = new Map<string, Promise<StreetFiles>>();
+    const filesOf = (q: NonNullable<Awaited<typeof pyramidAsked>>): Promise<StreetFiles> => {
+      let made = filesOfRelease.get(q.release);
+      if (!made) {
+        made = (async (): Promise<StreetFiles> => {
+          const index = await loadAreaIndex(
+            q.base,
+            q.release_manifest,
+            pickArea(q.release_manifest, opts.area) ?? loaded.area,
+            fetch,
+          );
+          const pinned = new PinnedFetch(q.release, new Set(indexLinks(q.base, index)), (url, init) =>
+            fetch(url, init),
+          );
+          return {
+            manifest: q.release_manifest,
+            frame: projector(q.release_manifest.frame.origin),
+            base: q.base,
+            index,
+            json: async (url) => {
+              const res = await pinned.fetch(url);
+              if (!res.ok) throw new Error(`${res.status} loading ${url}`);
+              return res.json();
+            },
+          };
+        })();
+        // A failed read is asked for again by the next square.
+        made.catch(() => filesOfRelease.delete(q.release));
+        filesOfRelease.set(q.release, made);
+      }
+      return made;
+    };
+    // The land is waited for, but never for long: a stalled file must not keep the whole town from showing.
+    const landReady = Promise.race([landIn, new Promise((resolve) => setTimeout(resolve, LAND_WAIT_MS))]);
+    const streetLook: StreetLook = {
+      materials: mats,
+      grass: groundMat,
+      concrete,
+      lowPower,
+      dark,
+      daylight: ctxR.daylight,
+      yieldTurn: nextTurn,
+    };
+    const makeTiles = (q: NonNullable<Awaited<typeof pyramidAsked>>): TownTiles => {
+      const t = createTownTiles({
+        tilesetUrl: q.tilesetUrl,
+        links: q.links,
+        release: q.release,
+        fetcher: early.through((url, init) => fetch(url, init)),
+        material,
+        versions,
+        cache: streamCache,
+        queues: streamQueues,
+        originH: q.manifest.origin_enu_f64[2],
+        landAt,
+        landReady,
+      });
+      if (manifest.chunk_size_m === CHUNK_M)
+        nearOf.set(
+          t,
+          new NearStreets({
+            sites: () => t.plugin.sites.values(),
+            build: async (cell) => buildStreet(await filesOf(q), streetLook, cell),
+            size: chunkM,
+            originH: q.manifest.origin_enu_f64[2],
+            shown: (site) => shownIn(site.root),
+            changed: () => {
+              // The shadow map is drawn only when asked: a street that arrives or leaves casts a new shadow.
+              renderer.shadowMap.needsUpdate = true;
+              invalidate();
+            },
+            onError: (e, cell) =>
+              console.warn(`the street of square ${cell.join("_")} could not be built`, e),
+          }),
+        );
+      return t;
+    };
+    pyramidRelease = p.release;
+    const first = makeTiles(p);
+    session = new TileSession(
+      first,
+      (t) => {
+        t.renderer.group.name = "town-tiles";
+        scene.add(t.renderer.group);
+        t.renderer.addEventListener("load-model", invalidate);
+        t.renderer.addEventListener("tile-visibility-change", invalidate);
+        invalidate();
+      },
+      (t) => {
+        nearOf.get(t)?.dispose();
+        nearOf.delete(t);
+        scene.remove(t.renderer.group);
+        t.renderer.dispose();
+        invalidate();
+      },
+    );
+    /** The release is ready to replace the shown one: its tiles are at rest and the squares near the walker have their street. */
+    const ready = (t: TownTiles) => {
+      const near = nearOf.get(t);
+      return isSettled(t) && (!near || near.ready(camera.position.x, -camera.position.z));
+    };
+    let quietFrames = 0;
+    streamStep = () => {
+      const s = session;
+      if (!s) return;
+      reseat();
+      for (const t of [s.current, s.next]) {
+        if (!t) continue;
+        t.renderer.setCamera(camera);
+        t.renderer.setResolutionFromRenderer(camera, renderer);
+        t.renderer.update();
+        nearOf.get(t)?.update(camera.position.x, -camera.position.z);
+      }
+      repack();
+      if (s.step(ready)) invalidate();
+      // At rest: the shown release has everything and no newer one waits, for a few frames in a row.
+      quietFrames = !s.next && !s.pending && ready(s.current) ? quietFrames + 1 : 0;
+      if (quietFrames >= REST_FRAMES) restResolve();
+      // What walking uses follows the squares drawn as a full street now, and the land leaves them.
+      const near = nearOf.get(s.current);
+      const now = near ? `${releaseOf(s.current)}:${near.covered().sort().join(",")}` : "";
+      if (now !== usedStreets) {
+        usedStreets = now;
+        useStreets(near?.streets() ?? []);
+        townLand.cover(near?.covered() ?? []);
+        renderer.shadowMap.needsUpdate = true;
+        invalidate();
+      }
+    };
+    // A newer release is only offered; it replaces this one at a safe point, never while two would draw together.
+    const lookForNewer = async () => {
+      if (document.visibilityState !== "visible" || disposed) return;
+      const next = await loadPyramid(opts.dataBase, opts.town).catch(() => null);
+      if (next && next.release !== pyramidRelease && !disposed) {
+        pyramidRelease = next.release;
+        // A walker at the latest moment follows the new release's; one who stepped back in time stays there.
+        sharedUniforms.seq.value = followSeq(
+          sharedUniforms.seq.value,
+          highWater,
+          next.manifest.high_water_seq,
+        );
+        highWater = next.manifest.high_water_seq;
+        invalidate();
+        session?.offer(() => makeTiles(next));
+      }
+    };
+    document.addEventListener("visibilitychange", lookForNewer);
+    // A proof render has no frame loop: the town is stepped on a timer until it is at rest, drawing as it changes.
+    const timer = det
+      ? setInterval(() => {
+          streamStep?.();
+          if (dirty) {
+            dirty = false;
+            drawFrame();
+          }
+        }, 16)
+      : null;
+    void atRest.then(() => timer && clearInterval(timer));
+    stopStreaming = () => {
+      if (timer) clearInterval(timer);
+      document.removeEventListener("visibilitychange", lookForNewer);
+      for (const t of [session?.current, session?.next]) if (t) t.renderer.dispose();
+      for (const near of nearOf.values()) near.dispose();
+      nearOf.clear();
+      townLand.dispose();
+      session = null;
+      time.dispose();
+      color.dispose();
+    };
+  };
+  let streamStep: (() => void) | null = null;
+  let stopStreaming: (() => void) | null = null;
+  // Resolves once the town has drawn everything it was asked for and nothing more is coming: a proof render waits on it.
+  let restResolve: () => void = () => {};
+  const atRest = new Promise<void>((resolve) => {
+    restResolve = resolve;
+  });
+  if (!loaded.streamed) restResolve();
+  if (loaded.streamed) void startStreaming();
   if (!det) renderer.setAnimationLoop(frameOnce);
   // The town past the area, after the page has had its turn to say the street is ready; it changes nothing else.
   const backdrop = attachBackdrop({
     scene,
     camera,
     dataBase: opts.dataBase,
-    ref: area.backdrop,
+    // A streamed town's pyramid already draws all of it: nothing is drawn twice.
+    ref: loaded.streamed ? undefined : area.backdrop,
     // Standing on the town's own ground heights when it has them.
     ...(field ? { groundHeight: (e: number, n: number) => groundModel.baseHeight(e, n) } : {}),
     // After the sky settles too: the background bakes the fog color in, and the sky sets it.
@@ -1328,11 +1772,12 @@ export async function createViewer(opts: ViewerOptions) {
       frame,
       manifest,
       areaTitle: area.title,
-      groundHeight: (e, n) => groundModel.height(e, n),
-      groundMeshes: () => groundMeshes,
+      groundHeight: groundAt,
+      groundMeshes: () =>
+        loaded.streamed ? ([...groundMeshes, ...streetGround] as THREE.Mesh[]) : groundMeshes,
       groundKind: (m) =>
         m.material === concrete || pavingMats.includes(m.material as THREE.Material) ? "paving" : "lawn",
-      pickables,
+      pickables: () => (loaded.streamed ? streets.flatMap((s) => s.pickables) : pickables),
       mode: () => view,
       sun: () => {
         const v = light.position.clone().sub(light.target.position);
@@ -1413,6 +1858,8 @@ export async function createViewer(opts: ViewerOptions) {
     detailReady: cellsBuilt,
     /** Far detail not yet built, in jobs; zero once `detailReady` has resolved. */
     detailLeft: () => deferredLeft() + inFlight,
+    /** Resolves when a streamed town is at rest; at once for an area opened whole. */
+    atRest,
     ctx,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,
@@ -1499,6 +1946,10 @@ export async function createViewer(opts: ViewerOptions) {
       stopTaps?.();
       clearOutline();
       renderer.setAnimationLoop(null);
+      stopWatchingContext();
+      stopStreaming?.();
+      removeEventListener("pagehide", keepPlace);
+      document.removeEventListener("visibilitychange", keepPlaceHidden);
       input.dispose();
       map?.dispose();
       mode.exit();

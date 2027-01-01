@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { packNodes } from "@opentown/contracts";
-import { loadTown } from "../src/loader";
+import { indexLinks, loadAreaIndex, loadTown } from "../src/loader";
 
 const BASE = "https://x.test/data/";
 const manifest = {
@@ -229,5 +229,121 @@ describe("one feature per id", () => {
     const list = r.layers.get("poles")!;
     expect(list.length).toBe(1);
     expect(Object.keys(list[0]!.properties["wire.spans"] as object)).toEqual(["h1", "h2"]);
+  });
+});
+
+describe("a wider area", () => {
+  const bareChunk = (id: string) => ({
+    id,
+    bounds: [0, 0, 1, 1],
+    layers: { buildings: { url: `blobs/${id}.json`, sha256: "0".repeat(64), bytes: 1, count: 0 } },
+  });
+  const wideIds = Array.from({ length: 70 }, (_, i) => `${i + 10}_0`);
+  const wideArea = {
+    ...manifest.areas[0]!,
+    slug: "whole",
+    default: false,
+    chunks: ["c1", ...wideIds],
+  };
+  const pyramid = { url: "blobs/p.json", sha256: "0".repeat(64), bytes: 1 };
+  /** Serves a release; every file asked for is recorded. */
+  const serve = (release: unknown, files: Record<string, unknown> = {}) => {
+    const asked: string[] = [];
+    const f = (async (url: string) => {
+      asked.push(url);
+      if (url.endsWith("live.json")) return json(pointer);
+      if (url.endsWith("m.json")) return json(release);
+      for (const [name, body] of Object.entries(files)) if (url.endsWith(name)) return json(body);
+      return json(chunk);
+    }) as unknown as typeof fetch;
+    return { f, asked };
+  };
+  // What a publish makes of the same town with a wide area: the small area's chunk entries stay in the release's own
+  // index, and the wide area's own entries are in a file of its own.
+  const withWide = {
+    ...manifest,
+    pyramid,
+    areas: [
+      ...manifest.areas,
+      { ...wideArea, index: { url: "blobs/wide.json", sha256: "0".repeat(64), bytes: 1 } },
+    ],
+  };
+  const wideIndex = wideIds.map(bareChunk);
+
+  test("the whole town never fetches its chunks: it is drawn from its tile pyramid", async () => {
+    const { f, asked } = serve(withWide);
+    const r = await loadTown(BASE, "t", "whole", f, [1], nap);
+    expect(r.streamed).toBe(true);
+    expect(r.layers.size + r.models.size + r.ground.length).toBe(0);
+    // The pointer and the release manifest, and nothing else.
+    expect(asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
+  });
+
+  test("a small area's first download is the same with and without a wider area, but for the wider area's own entry", async () => {
+    const alone = serve({ ...manifest, pyramid });
+    const before = await loadTown(BASE, "t", "a", alone.f, [1], nap);
+    const wide = serve(withWide, { "wide.json": wideIndex });
+    const after = await loadTown(BASE, "t", "a", wide.f, [1], nap);
+    expect(after.streamed).toBe(false);
+    // The same files, in the same count, and the wide area's chunk index is never asked for.
+    expect(wide.asked).toEqual(alone.asked);
+    // The only growth is the wider area's entry in the area list (plus its comma), none of its 70 chunk entries.
+    const entry = JSON.stringify(withWide.areas[1]).length;
+    expect(after.bytes - before.bytes).toBe(entry + 1);
+    expect(entry).toBeLessThan(2000);
+    expect(JSON.stringify(wideIndex).length).toBeGreaterThan(entry);
+  });
+
+  test("a wide area with no tile pyramid reads its own chunk index and loads its chunks", async () => {
+    const noPyramid = { ...withWide, pyramid: undefined };
+    const { f, asked } = serve(noPyramid, { "wide.json": wideIndex });
+    const r = await loadTown(BASE, "t", "whole", f, [1], nap);
+    expect(r.streamed).toBe(false);
+    expect(asked.some((u) => u.endsWith("wide.json"))).toBe(true);
+    // The area's 70 chunks in its own index, and the small area's chunk from the release's index.
+    expect(
+      asked.filter((u) => u.includes("blobs/") && u.endsWith(".json") && /\/(c1|\d+_0)\.json$/.test(u))
+        .length,
+    ).toBe(71);
+  });
+
+  test("a test can set the size an area streams at, so a small area takes the same path", async () => {
+    const { f, asked } = serve({ ...manifest, pyramid });
+    const r = await loadTown(BASE, "t", "a", f, [1], nap, 1000, 0);
+    expect(r.streamed).toBe(true);
+    expect(asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
+  });
+
+  test("the area's own index is read by grid cell, with the release's entries first, and names every file a street may ask for", async () => {
+    const { f } = serve(withWide, { "wide.json": [...wideIndex, bareChunk("10_0@later")] });
+    const loadedWide = await loadTown(BASE, "t", "whole", f, [1], nap);
+    const index = await loadAreaIndex(BASE, withWide as never, loadedWide.area, f);
+    // c1 from the release's own index, the wide area's cells from its file; a later area's entry shares its cell.
+    expect(index.get("c1")?.map((c) => c.id)).toEqual(["c1"]);
+    expect(index.get("10_0")?.map((c) => c.id)).toEqual(["10_0", "10_0@later"]);
+    expect(index.size).toBe(71);
+    const links = indexLinks(BASE, index);
+    expect(links).toContain(`${BASE}blobs/10_0.json`);
+    expect(links).toContain(`${BASE}blobs/10_0@later.json`);
+    // The release's entry for a chunk another area owns keeps its ground but never its layer files.
+    const other = {
+      ...withWide,
+      chunks: [
+        { ...bareChunk("c1"), ground: { url: "blobs/g.json", sha256: "0".repeat(64), bytes: 1 } },
+        bareChunk("c2"),
+      ],
+    };
+    const shared = await loadAreaIndex(
+      BASE,
+      { ...other, areas: [{ ...withWide.areas[0]!, chunks: ["c1"] }] } as never,
+      { ...withWide.areas[0]!, chunks: ["c1"] } as never,
+      f,
+    );
+    expect(Object.keys(shared.get("c1")![0]!.layers)).toEqual(["buildings"]);
+    expect(Object.keys(shared.get("c2")![0]!.layers)).toEqual([]);
+    expect(shared.get("c1")![0]!.ground?.url).toBe("blobs/g.json");
+    // An area with no index of its own reads the release's alone.
+    const small = await loadAreaIndex(BASE, withWide as never, withWide.areas[0] as never, f);
+    expect([...small.keys()]).toEqual(["c1"]);
   });
 });

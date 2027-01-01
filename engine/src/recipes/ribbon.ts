@@ -568,6 +568,8 @@ export const ribbon = defineRecipe({
         mat.map = mat.map.clone();
         mat.map.repeat.set(tile / (base.w * FOOT_M), tile / (base.h * FOOT_M));
         mat.map.needsUpdate = true;
+        // This copy belongs to these roads alone, so a near street frees it when it leaves.
+        mat.map.userData.owned = true;
       }
       return mat;
     };

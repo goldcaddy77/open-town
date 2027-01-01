@@ -56,8 +56,11 @@ export function superchunkLayout(
       (sy + 1) * SUPERCHUNK_M,
     ];
     const lod2 = file(of("lod2"));
-    const lod1 = file(of("lod1"));
-    const drawn = [...chunks, ...(lod1 ? [lod1] : []), ...(lod2 ? [lod2] : [])];
+    const squares = mine
+      .filter((b) => b.role === "lod1")
+      .sort((a, b) => a.chunk_id - b.chunk_id)
+      .map((b) => ({ ...file(b)!, id: b.chunk_id }));
+    const drawn = [...chunks, ...squares, ...(lod2 ? [lod2] : [])];
     // The tile's box holds the whole cell and everything drawn in it, collision neighbours that cross an edge included.
     const bounds: [number, number, number, number] = [
       Math.min(cell[0], ...drawn.map((f) => f.bounds[0])),
@@ -68,7 +71,7 @@ export function superchunkLayout(
     const z: [number, number] = drawn.length
       ? [Math.min(...drawn.map((f) => f.z[0])), Math.max(...drawn.map((f) => f.z[1]))]
       : [0, 0];
-    tiles.push({ id, bounds, z, lod2, lod1, chunks });
+    tiles.push({ id, bounds, z, lod2, lod1: squares, chunks });
     const ref = (role: PyramidBlob["role"]) => {
       const b = of(role);
       return b ? refs.get(b)! : null;
@@ -78,7 +81,11 @@ export function superchunkLayout(
       bounds,
       z,
       lod2: ref("lod2"),
-      lod1: ref("lod1"),
+      lod1: mine
+        .filter((b) => b.role === "lod1")
+        .sort((a, b) => a.chunk_id - b.chunk_id)
+        .map((b) => ({ id: b.chunk_id, lod1: refs.get(b)! })),
+      land: ref("land"),
       inspect: ref("inspect"),
       past: ref("past"),
       chunks: mine

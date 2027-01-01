@@ -1,11 +1,12 @@
 // The town LOD pyramid, compiled whole from the published features: LOD 0 one file per 200 m chunk, LOD 1 one
-// file per 800 m superchunk, LOD 2 one overview per superchunk. Pure: features in, blobs out. The whole town is
+// file per 400 m square, LOD 2 one overview per 800 m superchunk. Pure: features in, blobs out. The whole town is
 // recompiled every time (no chunk halo to drift), and the blobs are named by content, so what did not change is
 // the same file as before.
 import { gzipSync } from "node:zlib";
 import {
   BinaryRangeError,
   CHUNK_CM,
+  type ChunkGround,
   type Cm,
   chunkCenterCm,
   chunkIdOfCm,
@@ -14,14 +15,20 @@ import {
   type FeatureInput,
   FLAG_CANOPY,
   FLAG_GRADE_SEPARATED,
+  FLAG_ROAD,
   FLAG_WATER,
   type LineageEdge,
   LOD1_SIMPLIFY_M,
   LOD2_SIMPLIFY_M,
   type Lod,
   type PastRow,
+  packNodes,
+  SUPERCHUNK_M,
+  squareCenterCm,
+  squareIdOfChunkId,
   superchunkCenterCm,
   superchunkIdOfChunkId,
+  unpackCellId,
   type VersionRow,
 } from "@opentown/contracts";
 import { clipLineToChunks, clipPolygonToChunks, ownerChunkOfPolygon, snapPoints } from "../binary/clip";
@@ -66,6 +73,11 @@ export interface PyramidInput {
   features: PyramidFeature[];
   /** The town origin's height; the blob origins sit at the finest ground under their features. */
   groundAt: GroundAt;
+  /**
+   * The release has ground heights: each superchunk then gets a coarse land file, and a building's foundation
+   * reaches the lowest ground under its outline. `originH` is the datum the land's heights are written from.
+   */
+  land?: { originH: number; cellM?: number };
   /** A uint32 per entity, see `numericIds`. */
   ids: ReadonlyMap<string, number>;
   /** Where the era level changes: the epoch starts that LOD 1 and LOD 2 keep one state each of. */
@@ -74,7 +86,7 @@ export interface PyramidInput {
   lineage?: { from: string; to: string; kind: number }[];
 }
 
-export type BlobRole = "lod0" | "lod1" | "lod2" | "inspect" | "past";
+export type BlobRole = "lod0" | "lod1" | "lod2" | "inspect" | "past" | "land";
 
 export interface PyramidBlob {
   role: BlobRole;
@@ -98,6 +110,12 @@ export const LOD0_DRAPE_TOL_M = 0.1;
 export const LOD2_DRAPE_TOL_M = 0.25;
 /** Tree crowns are drawn as this many sided polygons, with this radius when nothing says. */
 export const CANOPY_SIDES = 8;
+/** The land of a superchunk is a grid of this many metres a cell (the engine reads it at any step it likes). */
+export const LAND_CELL_M = 20;
+/** A land height is a whole number of these, metres. */
+export const LAND_UNIT_M = 0.05;
+/** A foundation reaches this far below the lowest ground under a building, metres, so it never hovers. */
+export const FOUNDATION_EMBED_M = 0.2;
 
 /** A uint32 per key, from the key alone, so adding an entity never renumbers the others. Never 0. */
 export function numericIds(keys: Iterable<string>): Map<string, number> {
@@ -358,6 +376,8 @@ interface Piece {
   p: string | undefined;
   /** Held in this chunk only to collide with: its owner chunk is another. */
   foreign?: boolean;
+  /** How far the walls reach below the feature's elevation, centimetres; unset takes the file's own skirt. */
+  skirt_cm?: number;
 }
 
 const mToCm = (cm: Cm[]): [number, number][] => cm.map(([x, y]) => [x / 100, y / 100]);
@@ -371,8 +391,23 @@ function openRing(pts: Cm[]): Cm[] {
   return out;
 }
 
-const canopyFlag = (f: PyramidFeature): Partial<Facade> =>
-  f.cls === "canopy" ? { flags: FLAG_CANOPY } : f.cls === "water" ? { flags: FLAG_WATER } : {};
+const canopyFlag = (f: PyramidFeature, s: PyramidState): Partial<Facade> =>
+  f.cls === "canopy"
+    ? // A tree's height rides in `floors`, whole metres, at every level: a crown is drawn down from its top by it.
+      { flags: FLAG_CANOPY, floors: Math.max(1, Math.min(255, Math.round((s.top ?? s.z) - s.z))) }
+    : f.cls === "water"
+      ? { flags: FLAG_WATER }
+      : {};
+
+/**
+ * How far a building's walls reach below its elevation `z`, centimetres: down to the lowest ground under its
+ * outline and a little past it, so on a slope a wall never stops above the ground it stands on.
+ */
+export function foundationSkirtCm(ring: readonly Cm[], z: number, groundAt: GroundAt): number {
+  let lowest = z;
+  for (const [x, y] of ring) lowest = Math.min(lowest, groundAt(x / 100, y / 100));
+  return Math.min(65535, Math.max(1, Math.round((z - lowest + FOUNDATION_EMBED_M) * 100)));
+}
 
 /** Pieces of one state at LOD 0 or in whole: polygons keep their rings; lines are clipped to 200 m chunks. */
 function piecesOf(
@@ -389,7 +424,7 @@ function piecesOf(
     entity_id: entityId,
     born_seq: s.born_seq,
     died_seq: s.died_seq,
-    facade: { ...f.facade, ...canopyFlag(f) },
+    facade: { ...f.facade, ...canopyFlag(f, s) },
     p: f.p,
   };
   const out: Piece[] = [];
@@ -414,6 +449,7 @@ function piecesOf(
         chunk: ownerChunkOfPolygon(cm),
         z: s.z,
         top: s.top,
+        ...(f.cls === "building" && zAt ? { skirt_cm: foundationSkirtCm(cm, s.z, zAt) } : {}),
       });
     });
     return out;
@@ -438,7 +474,10 @@ function piecesOf(
             ...base,
             facade: {
               ...base.facade,
-              ...(f.grade_separated ? { flags: (base.facade.flags ?? 0) | FLAG_GRADE_SEPARATED } : {}),
+              flags:
+                (base.facade.flags ?? 0) |
+                (f.cls === "road" ? FLAG_ROAD : 0) |
+                (f.grade_separated ? FLAG_GRADE_SEPARATED : 0),
             },
             part_idx: idx,
             kind: "line",
@@ -463,6 +502,7 @@ function inputOf(p: Piece, withP: boolean): FeatureInput & { born_seq: number; d
     z: p.z,
     chunk_id: p.chunk,
     facade: p.facade,
+    ...(p.skirt_cm !== undefined ? { skirt_cm: p.skirt_cm } : {}),
     ...(withP && p.p !== undefined ? { _p: p.p } : {}),
     born_seq: p.born_seq,
     ...(p.died_seq !== undefined ? { died_seq: p.died_seq } : {}),
@@ -530,6 +570,38 @@ const originFor = (center: Cm, z: number): [number, number, number] => [
   center[1] / 100,
   Math.fround(z),
 ];
+
+/**
+ * A superchunk's land: its ground on a coarse grid, in the ground file's own format, so the page can draw the
+ * whole town's hills before any chunk of it has loaded. Heights are above `originH`.
+ */
+export function landOf(
+  superchunkId: number,
+  groundAt: GroundAt,
+  land: { originH: number; cellM?: number },
+): ChunkGround {
+  const cell = land.cellM ?? LAND_CELL_M;
+  const [sx, sy] = unpackCellId(superchunkId);
+  const [e0, n0] = [sx * SUPERCHUNK_M, sy * SUPERCHUNK_M];
+  const side = Math.round(SUPERCHUNK_M / cell) + 1;
+  const v = new Int16Array(side * side);
+  for (let j = 0; j < side; j++)
+    for (let i = 0; i < side; i++) {
+      const h = Math.round((groundAt(e0 + i * cell, n0 + j * cell) - land.originH) / LAND_UNIT_M);
+      v[j * side + i] = Math.max(-32767, Math.min(32767, h));
+    }
+  return {
+    v: 1,
+    id: `land_${superchunkId}`,
+    e0,
+    n0,
+    cell_m: cell,
+    cols: side,
+    rows: side,
+    unit_m: LAND_UNIT_M,
+    data: packNodes(v, side, side),
+  };
+}
 
 /** Compile every blob of the town. Pure and deterministic: the same features give the same bytes. */
 export function compilePyramid(input: PyramidInput): PyramidBlob[] {
@@ -599,24 +671,22 @@ export function compilePyramid(input: PyramidInput): PyramidBlob[] {
     });
   }
 
-  // LOD 1 and LOD 2 are made per superchunk from the features whose owner chunk is in it.
+  // LOD 1 (per 400 m square) and LOD 2 (per superchunk) are made from the features whose owner chunk is in it.
   const supers = new Set<number>([...bySuper.keys()]);
   for (const s of input.past ?? []) supers.add(s.superchunk_id);
   const gather = (lod: 1 | 2, sc: number): Piece[] => {
     const out: Piece[] = [];
     input.features.forEach((f, fi) => {
-      if (f.cls === "line" || (lod === 1 && f.cls === "road") || (lod === 2 && f.cls === "canopy")) return;
+      if (f.cls === "line") return;
       for (const s of statesForLod(lod, f.states, input.epochStarts))
-        for (const p of piecesOf(
-          fi,
-          f,
-          s,
-          numeric(f.id),
-          lod === 2 ? input.groundAt : null,
-          true,
-          LOD2_DRAPE_TOL_M,
-        ))
-          if (superchunkIdOfChunkId(p.chunk) === sc) out.push(p);
+        for (const p of piecesOf(fi, f, s, numeric(f.id), input.groundAt, true, LOD2_DRAPE_TOL_M))
+          if (superchunkIdOfChunkId(p.chunk) === sc)
+            // The rough town's tree is a simple crown: every other corner of a many-cornered one, at least three left.
+            out.push(
+              lod === 2 && f.cls === "canopy" && p.cm.length >= 6
+                ? { ...p, cm: p.cm.filter((_, i) => i % 2 === 0) }
+                : p,
+            );
     });
     return out;
   };
@@ -642,29 +712,61 @@ export function compilePyramid(input: PyramidInput): PyramidBlob[] {
   for (const sc of [...supers].sort((a, b) => a - b)) {
     const centre = superchunkCenterCm(sc);
     for (const lod of [1, 2] as const) {
-      let pieces = gather(lod, sc);
-      if (!pieces.length) continue;
-      pieces = simplifyGroups(
-        pieces,
-        lod === 1 ? (r) => simplifySharedEdges(r, LOD1_SIMPLIFY_M) : lod2Footprints,
-      );
-      const z = zRange(pieces, true);
+      const all = gather(lod, sc);
+      // LOD 1 is one file per 400 m square (named by its south-west chunk), LOD 2 one for the whole superchunk.
+      const groups = new Map<number, Piece[]>();
+      for (const p of all) {
+        const key = lod === 1 ? squareIdOfChunkId(p.chunk) : sc;
+        const g = groups.get(key);
+        if (g) g.push(p);
+        else groups.set(key, [p]);
+      }
+      for (const key of [...groups.keys()].sort((a, b) => a - b)) {
+        const pieces = simplifyGroups(
+          groups.get(key)!,
+          lod === 1 ? (r) => simplifySharedEdges(r, LOD1_SIMPLIFY_M) : lod2Footprints,
+        );
+        const z = zRange(pieces, true);
+        blobs.push({
+          role: lod === 1 ? "lod1" : "lod2",
+          chunk_id: key,
+          superchunk_id: sc,
+          // The blob's ground is its lowest base; each feature's elevation is its roof, a foundation skirt below.
+          bytes: encodeLod(
+            lod,
+            key,
+            sc,
+            originFor(lod === 1 ? squareCenterCm(key) : centre, zRange(pieces, false)[0]),
+            pieces.map((p) => ({
+              ...p,
+              z: p.top ?? p.z,
+              // The walls reach from the roof down to the foundation: the skirt is measured from the elevation drawn.
+              ...(p.skirt_cm !== undefined
+                ? {
+                    skirt_cm: Math.min(
+                      65535,
+                      Math.max(1, p.skirt_cm + Math.round(((p.top ?? p.z) - p.z) * 100)),
+                    ),
+                  }
+                : {}),
+            })),
+            lod === 2 ? { obbs: true, presimplified: true } : {},
+          ),
+          entities: entitiesOf(pieces),
+          z,
+          bounds: boundsOf(pieces),
+        });
+      }
+    }
+    if (input.land) {
       blobs.push({
-        role: lod === 1 ? "lod1" : "lod2",
+        role: "land",
         chunk_id: sc,
         superchunk_id: sc,
-        // The blob's ground is its lowest base; each feature's elevation is its roof, a foundation skirt below.
-        bytes: encodeLod(
-          lod,
-          sc,
-          sc,
-          originFor(centre, zRange(pieces, false)[0]),
-          pieces.map((p) => ({ ...p, z: p.top ?? p.z })),
-          lod === 2 ? { obbs: true, presimplified: true } : {},
-        ),
-        entities: entitiesOf(pieces),
-        z,
-        bounds: boundsOf(pieces),
+        bytes: new TextEncoder().encode(JSON.stringify(landOf(sc, input.groundAt, input.land))),
+        entities: [],
+        z: [0, 0],
+        bounds: [0, 0, 0, 0],
       });
     }
     const ins = inspectOf.get(sc);

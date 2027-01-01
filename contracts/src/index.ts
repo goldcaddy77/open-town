@@ -1,5 +1,6 @@
 export * from "./backdrop";
 export * from "./binary";
+export * from "./binary-decode";
 export * from "./blocks";
 export * from "./frame";
 export * from "./ground";

@@ -222,6 +222,7 @@ export function paintMaterial(name: PaintColor): THREE.Material {
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
+    m.userData.shared = true;
     materials.set(name, m);
   }
   return m;

@@ -51,12 +51,34 @@ export const ReleaseArea = z.object({
   outline: z.array(z.array(z.tuple([z.number(), z.number()]))),
   start_camera: CameraSpec,
   chunks: z.array(z.string()),
+  /**
+   * The chunk index of a wide area's own chunks (a `ChunkIndex[]` file), kept out of the release's `chunks` so that
+   * a small area's first download does not grow when a wider area is published.
+   */
+  index: BlobRef.optional(),
   /** The town past this area's edge, one small file the page loads after the street is drawn. */
   backdrop: BlobRef.optional(),
   default: z.boolean(),
   listed: z.boolean(),
 });
 export type ReleaseArea = z.infer<typeof ReleaseArea>;
+
+/** An area of more chunks than this is wide: its chunk index is its own file, and with a tile pyramid it streams. */
+export const WIDE_AREA_CHUNKS = 64;
+
+/** Whether a chunk id lies in the box round the given ids (`i_j`, or `i_j@area`); null when an id is not of that form. */
+export function chunkBox(ids: readonly string[]): ((id: string) => boolean) | null {
+  const at = (id: string) =>
+    /^(-?\d+)_(-?\d+)(?:@.+)?$/.exec(id)?.slice(1).map(Number) as [number, number] | undefined;
+  const cells = ids.map(at);
+  if (!cells.length || cells.some((c) => !c)) return null;
+  const [is, js] = [cells.map((c) => c![0]), cells.map((c) => c![1])];
+  const [i0, i1, j0, j1] = [Math.min(...is), Math.max(...is), Math.min(...js), Math.max(...js)];
+  return (id) => {
+    const c = at(id);
+    return !!c && c[0] >= i0 && c[0] <= i1 && c[1] >= j0 && c[1] <= j1;
+  };
+}
 
 export const Attribution = z.object({
   /** The source key provenance tuples refer to. */
@@ -111,7 +133,7 @@ export type StreetQuality = z.infer<typeof StreetQuality>;
 
 /**
  * The town LOD pyramid a release carries: a tile index (`tileset`, a standard 3D Tiles file) and, per 800 m
- * superchunk, an overview (LOD 2), a neighbourhood (LOD 1) and one street-detail file per 200 m chunk (LOD 0),
+ * superchunk, an overview (LOD 2), a neighbourhood (LOD 1) per 400 m square and one street-detail file per 200 m chunk (LOD 0),
  * all in the locked binary format. Every file is named by its content hash, so an unchanged superchunk is
  * the same file in the next release.
  */
@@ -121,7 +143,10 @@ export const PyramidSuperchunk = z.object({
   bounds: z.tuple([z.number(), z.number(), z.number(), z.number()]),
   z: z.tuple([z.number(), z.number()]),
   lod2: BlobRef.nullable(),
-  lod1: BlobRef.nullable(),
+  /** The neighbourhood files, one per 400 m square that has buildings, named by the square's south-west chunk id. */
+  lod1: z.array(z.object({ id: z.number().int(), lod1: BlobRef })).default([]),
+  /** The superchunk's ground on a coarse grid (a `ChunkGround` file): the page draws the whole town's land from these before any chunk of it loads. */
+  land: BlobRef.nullable().default(null),
   /** Provenance of everything in the superchunk, fetched only when something is tapped. */
   inspect: BlobRef.nullable(),
   /** Clock 2 sidecar: demolished and replaced incarnations, and who replaced whom. */
@@ -149,7 +174,7 @@ export const PyramidManifest = z.object({
     }),
   ),
   tileset: BlobRef,
-  /** The files the first street view fetches: the tile index, the start superchunk's two coarser files, and the chunks near the camera. */
+  /** The files the first street view fetches: the tile index, the start superchunk's coarser files, and the chunks near the camera. */
   first_view: z.object({ radius_m: z.number(), files: z.number().int(), urls: z.array(z.string()) }),
   superchunks: z.array(PyramidSuperchunk),
 });

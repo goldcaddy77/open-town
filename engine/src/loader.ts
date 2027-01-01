@@ -1,15 +1,22 @@
-// Loads a town's live release: the pointer, the manifest, then the chunks of one area.
+// Loads a town's live release: the pointer, the manifest, then the chunks of one area. `loadPyramid` reads the
+// whole-town tile index of the same release, for streaming.
 import {
   bytesOfBase64,
   type Chunk,
   ChunkGround,
+  ChunkIndex,
+  chunkBox,
   type GroundNodes,
   HouseModel,
+  type InspectSidecar,
   type LivePointer,
   nodesOf,
+  PyramidManifest,
+  parseInspect,
   type ReleaseArea,
   type ReleaseManifest,
   ReleaseManifest as Schema,
+  WIDE_AREA_CHUNKS,
 } from "@opentown/contracts";
 
 export interface LoadedArea {
@@ -22,6 +29,11 @@ export interface LoadedArea {
   /** The ground's heights, one entry per chunk that has them; empty for a town with no heights. */
   ground: GroundNodes[];
   bytes: number;
+  /**
+   * The area is the whole town: none of its chunks were fetched, and it is drawn from the tile pyramid instead
+   * (`loadPyramid`). Its layers, models and ground are empty.
+   */
+  streamed: boolean;
 }
 
 /** Waits between tries, about 20 seconds in all: a deploy reaches the host's servers a few seconds apart. */
@@ -56,30 +68,27 @@ export async function loadTown(
   waits: number[] = RETRY_WAITS_MS,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   modelLimitMs = MODEL_LIMIT_MS,
+  streamOver = WIDE_AREA_CHUNKS,
 ): Promise<LoadedArea> {
   for (let attempt = 0; ; attempt++) {
     try {
       // Each retry starts again from live.json, so a pointer that moved in between is followed.
-      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, waits, sleep, modelLimitMs);
+      return await loadOnce(
+        dataBase,
+        townSlug,
+        areaSlug,
+        fetcher,
+        attempt > 0,
+        waits,
+        sleep,
+        modelLimitMs,
+        streamOver,
+      );
     } catch (e) {
       if (e instanceof Withdrawn || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
     }
   }
-}
-
-/** Whether a chunk id lies in the box round the given ids (`i_j`, or `i_j@area`); null when an id is not of that form. */
-function groundBox(ids: readonly string[]): ((id: string) => boolean) | null {
-  const at = (id: string) =>
-    /^(-?\d+)_(-?\d+)(?:@.+)?$/.exec(id)?.slice(1).map(Number) as [number, number] | undefined;
-  const cells = ids.map(at);
-  if (!cells.length || cells.some((c) => !c)) return null;
-  const [is, js] = [cells.map((c) => c![0]), cells.map((c) => c![1])];
-  const [i0, i1, j0, j1] = [Math.min(...is), Math.max(...is), Math.min(...js), Math.max(...js)];
-  return (id) => {
-    const c = at(id);
-    return !!c && c[0] >= i0 && c[0] <= i1 && c[1] >= j0 && c[1] <= j1;
-  };
 }
 
 async function loadOnce(
@@ -91,22 +100,36 @@ async function loadOnce(
   waits: number[],
   sleep: (ms: number) => Promise<void>,
   modelLimitMs: number,
+  streamOver: number,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
   if ("withdrawn" in live.data) throw new Withdrawn("This town is not published right now.");
   const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher, reload);
   const manifest = Schema.parse(m.data);
-  const area =
-    (areaSlug && manifest.areas.find((a) => a.slug === areaSlug)) ||
-    manifest.areas.find((a) => a.default) ||
-    manifest.areas[0];
+  const area = pickArea(manifest, areaSlug);
   if (!area) throw new Error(`town ${townSlug} has no published area`);
+  let bytes = live.bytes + m.bytes;
+  // The whole town never takes this path: fetching every one of its chunks at once crashes the tab.
+  if (manifest.pyramid && area.chunks.length > streamOver)
+    return { manifest, area, layers: new Map(), models: new Map(), ground: [], bytes, streamed: true };
+  // A wide area's chunks are listed in its own file; a small area's first download never includes it.
+  let chunkIndex = manifest.chunks;
+  if (area.index) {
+    const own = await getJson<unknown>(new URL(area.index.url, base).href, fetcher, reload);
+    bytes += own.bytes;
+    const have = new Set(chunkIndex.map((c) => c.id));
+    chunkIndex = [
+      ...chunkIndex,
+      ...ChunkIndex.array()
+        .parse(own.data)
+        .filter((c) => !have.has(c.id)),
+    ];
+  }
   const wanted = new Set(area.chunks);
   const layers = new Map<string, Chunk["features"]>();
-  let bytes = live.bytes + m.bytes;
   const jobs: Promise<void>[] = [];
-  for (const c of manifest.chunks) {
+  for (const c of chunkIndex) {
     if (!wanted.has(c.id)) continue;
     for (const [key, ref] of Object.entries(c.layers))
       jobs.push(
@@ -119,8 +142,8 @@ async function loadOnce(
       );
   }
   const ground: GroundNodes[] = [];
-  const inBox = groundBox(area.chunks);
-  for (const c of manifest.chunks) {
+  const inBox = chunkBox(area.chunks);
+  for (const c of chunkIndex) {
     // The area's ground is a full rectangle of chunks: the box round its chunks, whatever else stands in them.
     if (!c.ground || !(inBox ? inBox(c.id) : wanted.has(c.id))) continue;
     const ref = c.ground;
@@ -172,7 +195,55 @@ async function loadOnce(
   // Chunks arrive in any order; sort so the scene is built the same way every time.
   for (const [key, list] of layers) layers.set(key, oneFeaturePerId(list));
   for (const list of layers.values()) list.sort((a, b) => (a.properties._id < b.properties._id ? -1 : 1));
-  return { manifest, area, layers, models, ground, bytes };
+  return { manifest, area, layers, models, ground, bytes, streamed: false };
+}
+
+/**
+ * The chunk index of a wide area's own chunks, from its own file, by grid cell (`i_j`): each cell's entries in one
+ * list, so the nearest squares find their street files and ground without walking the whole list. Fetched when the
+ * first street square is wanted, never with the town.
+ */
+export async function loadAreaIndex(
+  base: string,
+  manifest: ReleaseManifest,
+  area: ReleaseArea,
+  fetcher: typeof fetch = fetch,
+): Promise<Map<string, ChunkIndex[]>> {
+  const root = base.endsWith("/") ? base : `${base}/`;
+  // The release's index lists every area's chunks: another area's layer files are not this area's, but the ground
+  // is shared, so the square's edges still meet.
+  const mine = new Set(area.chunks);
+  let list = manifest.chunks.map((c) => (mine.has(c.id) ? c : { ...c, layers: {} }));
+  if (area.index) {
+    const own = await getJson<unknown>(new URL(area.index.url, root).href, fetcher, false);
+    const have = new Set(list.map((c) => c.id));
+    list = [
+      ...list,
+      ...ChunkIndex.array()
+        .parse(own.data)
+        .filter((c) => !have.has(c.id)),
+    ];
+  }
+  const out = new Map<string, ChunkIndex[]>();
+  for (const c of list) {
+    const cell = c.id.split("@")[0]!;
+    const at = out.get(cell);
+    if (at) at.push(c);
+    else out.set(cell, [c]);
+  }
+  return out;
+}
+
+/** The urls of every file an area index names, resolved: what a pinned fetch may allow for the street. */
+export function indexLinks(base: string, index: ReadonlyMap<string, readonly ChunkIndex[]>): string[] {
+  const root = base.endsWith("/") ? base : `${base}/`;
+  const out: string[] = [];
+  for (const list of index.values())
+    for (const c of list) {
+      for (const ref of Object.values(c.layers)) out.push(new URL(ref.url, root).href);
+      if (c.ground) out.push(new URL(c.ground.url, root).href);
+    }
+  return out;
 }
 
 const lineLength = (g: Chunk["features"][number]["geometry"]): number => {
@@ -190,7 +261,7 @@ const spanCount = (f: Chunk["features"][number]): number =>
   Object.keys((f.properties["wire.spans"] as object | undefined) ?? {}).length;
 
 /** A road a wider area carries further is in two chunks under one id: the longer cut stands. */
-function oneFeaturePerId(list: Chunk["features"]): Chunk["features"] {
+export function oneFeaturePerId(list: Chunk["features"]): Chunk["features"] {
   const byId = new Map<string, Chunk["features"][number]>();
   const out: Chunk["features"] = [];
   for (const f of list) {
@@ -205,4 +276,85 @@ function oneFeaturePerId(list: Chunk["features"]): Chunk["features"] {
     }
   }
   return out;
+}
+
+/** The area a town opens: the one asked for, else the default, else the first. */
+export function pickArea(manifest: ReleaseManifest, areaSlug?: string | null): ReleaseArea | undefined {
+  return (
+    (areaSlug && manifest.areas.find((a) => a.slug === areaSlug)) ||
+    manifest.areas.find((a) => a.default) ||
+    manifest.areas[0]
+  );
+}
+
+/** A release's whole-town tile pyramid, pinned: every file in it comes from this one release. */
+export interface LoadedPyramid {
+  /** The release manifest the pyramid belongs to, the one the street files of the nearest squares are named in. */
+  release_manifest: ReleaseManifest;
+  /** The data root, with its closing slash: street files are named from it. */
+  base: string;
+  manifest: PyramidManifest;
+  /** Names the release this pyramid belongs to: the release and the pyramid manifest's own hash. */
+  release: string;
+  tilesetUrl: string;
+  /** The files a walk may fetch, resolved: the overviews, neighbourhoods, street files and land. Never history or provenance. */
+  links: string[];
+  /** The land file of each superchunk that has one, resolved, by superchunk id. */
+  land: Map<number, string>;
+  /** The provenance of what is in one superchunk, fetched the first time something there is tapped, then kept. */
+  inspect(superchunkId: number): Promise<InspectSidecar | null>;
+}
+
+/**
+ * Reads the town's tile pyramid: the pointer, the release manifest and the pyramid manifest, and nothing else.
+ * Returns null for a release with no pyramid, which then opens as an area. Tiles, provenance and history are
+ * fetched later and only when wanted.
+ */
+export async function loadPyramid(
+  dataBase: string,
+  townSlug: string,
+  fetcher: typeof fetch = fetch,
+): Promise<LoadedPyramid | null> {
+  const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
+  const live = await getJson<LivePointer>(new URL(`${townSlug}/live.json`, base).href, fetcher, false);
+  if ("withdrawn" in live.data) throw new Withdrawn("This town is not published right now.");
+  const m = await getJson<unknown>(new URL(live.data.manifest.url, base).href, fetcher, false);
+  const manifest = Schema.parse(m.data);
+  if (!manifest.pyramid) return null;
+  const pm = PyramidManifest.parse(
+    (await getJson<unknown>(new URL(manifest.pyramid.url, base).href, fetcher, false)).data,
+  );
+  const at = (url: string) => new URL(url, base).href;
+  const land = new Map(pm.superchunks.flatMap((s) => (s.land ? [[s.id, at(s.land.url)] as const] : [])));
+  const links = pm.superchunks.flatMap((s) => [
+    ...(s.land ? [at(s.land.url)] : []),
+    ...(s.lod2 ? [at(s.lod2.url)] : []),
+    ...s.lod1.map((q) => at(q.lod1.url)),
+    ...s.chunks.map((c) => at(c.lod0.url)),
+  ]);
+  const inspected = new Map<number, Promise<InspectSidecar | null>>();
+  return {
+    release_manifest: manifest,
+    base,
+    manifest: pm,
+    land,
+    release: `${manifest.release.id}:${manifest.pyramid.sha256}`,
+    tilesetUrl: at(pm.tileset.url),
+    links,
+    inspect(superchunkId) {
+      const ref = pm.superchunks.find((s) => s.id === superchunkId)?.inspect;
+      if (!ref) return Promise.resolve(null);
+      let p = inspected.get(superchunkId);
+      if (!p) {
+        p = fetcher(at(ref.url)).then(async (res) => {
+          if (!res.ok) throw new Error(`${res.status} loading provenance of superchunk ${superchunkId}`);
+          return parseInspect(await res.text());
+        });
+        // A failed read is tried again at the next tap.
+        p.catch(() => inspected.delete(superchunkId));
+        inspected.set(superchunkId, p);
+      }
+      return p;
+    },
+  };
 }

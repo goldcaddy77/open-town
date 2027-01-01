@@ -1,11 +1,11 @@
 // The tile index: a standard 3D Tiles 1.1 `tileset.json` over the town pyramid. Each superchunk is a tile
-// holding its LOD 2 overview; it refines to its LOD 1 neighbourhood file, which refines to the LOD 0 chunk
+// holding its LOD 2 overview; it refines to its LOD 1 neighbourhood files (one per 400 m square), which refine to the LOD 0 chunk
 // files. Boxes are in local ENU metres (east, north, up) with the real heights of what is inside, and each
 // tile's content is a content-hashed file in our own binary format. Pure.
-import { unpackCellId } from "@opentown/contracts";
+import { squareIdOfChunkId, unpackCellId } from "@opentown/contracts";
 
 /** Geometric error, metres, per tile level. It shrinks from the root down to the street-detail leaves. */
-export const TILE_ERROR_M = { root: 4096, lod2: 256, lod1: 32, lod0: 0 } as const;
+export const TILE_ERROR_M = { root: 4096, lod2: 256, lod1: 12, lod0: 0 } as const;
 
 /** How far around the start camera the first street view loads street detail, metres. */
 export const FIRST_VIEW_RADIUS_M = 200;
@@ -24,7 +24,8 @@ export interface TileSuperchunk {
   bounds: [number, number, number, number];
   z: [number, number];
   lod2: TileFile | null;
-  lod1: TileFile | null;
+  /** One file per 400 m square that has buildings; `id` is the square's south-west chunk id. */
+  lod1: (TileFile & { id: number })[];
   chunks: (TileFile & { id: number })[];
 }
 
@@ -89,21 +90,26 @@ export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
   const tiles = [...superchunks]
     .sort((a, b) => a.id - b.id)
     .map((sc): Tile => {
-      const kids = [...sc.chunks].sort((a, b) => a.id - b.id).map(chunkTile);
-      const own = sc.lod1 ? union([sc.lod1, ...sc.chunks]) : null;
-      const mid: Tile | null = sc.lod1
-        ? {
-            // The box holds the LOD 0 files below it too (roads and fences reach past the buildings).
-            boundingVolume: { box: boxOf(own!.bounds, own!.z) },
-            geometricError: TILE_ERROR_M.lod1,
-            refine: "REPLACE",
-            content: { uri: sc.lod1.uri },
-            ...(kids.length ? { children: kids } : {}),
-            extras: { lod: 1, superchunk_id: sc.id },
-          }
-        : null;
-      const children = mid ? [mid] : kids;
-      const whole = union([sc, ...(sc.lod1 ? [sc.lod1] : []), ...sc.chunks]);
+      const chunks = [...sc.chunks].sort((a, b) => a.id - b.id);
+      const squares = [...sc.lod1].sort((a, b) => a.id - b.id);
+      const squareIds = new Set(squares.map((q) => q.id));
+      const mids = squares.map((q): Tile => {
+        const kids = chunks.filter((c) => squareIdOfChunkId(c.id) === q.id).map(chunkTile);
+        // The box holds the LOD 0 files below it too (roads and fences reach past the buildings).
+        const own = union([q, ...chunks.filter((c) => squareIdOfChunkId(c.id) === q.id)]);
+        return {
+          boundingVolume: { box: boxOf(own.bounds, own.z) },
+          geometricError: TILE_ERROR_M.lod1,
+          refine: "REPLACE",
+          content: { uri: q.uri },
+          ...(kids.length ? { children: kids } : {}),
+          extras: { lod: 1, square_id: q.id, superchunk_id: sc.id },
+        };
+      });
+      // A square with only roads or fences has no neighbourhood file: its chunk files hang from the superchunk.
+      const loose = chunks.filter((c) => !squareIds.has(squareIdOfChunkId(c.id))).map(chunkTile);
+      const children = [...mids, ...loose];
+      const whole = union([sc, ...squares, ...chunks]);
       return {
         // The parent box holds every child: the superchunk's own bounds and heights cover its LOD 2 file and below.
         boundingVolume: { box: boxOf(whole.bounds, whole.z) },
@@ -115,7 +121,7 @@ export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
       };
     });
   const all = superchunks.length
-    ? union(superchunks.flatMap((sc) => [sc, ...(sc.lod1 ? [sc.lod1] : []), ...sc.chunks]))
+    ? union(superchunks.flatMap((sc) => [sc, ...sc.lod1, ...sc.chunks]))
     : { bounds: [0, 0, 0, 0] as [number, number, number, number], z: [0, 0] as [number, number] };
   return {
     asset: { version: "1.1", generator: "opentown publish" },
@@ -176,8 +182,9 @@ export function validateTileset(ts: Tileset, exists: (uri: string) => boolean): 
 }
 
 /**
- * The files the first street view fetches from a start point: the tile index itself, the LOD 2 and LOD 1 files of
- * the superchunk it stands in, and the LOD 0 chunk files whose boxes lie within `radius` of it.
+ * The files the first street view fetches from a start point: the tile index itself, the LOD 2 file of the
+ * superchunk it stands in, the LOD 1 files of the 400 m squares within `radius` of it, and the LOD 0 chunk files
+ * whose boxes lie within `radius` of it.
  */
 export function firstViewFiles(
   index: { uri: string },
@@ -191,10 +198,8 @@ export function firstViewFiles(
   // Every superchunk the view reaches counts, so a start near a border fetches the neighbour's files too.
   for (const sc of [...superchunks].sort((a, b) => a.id - b.id)) {
     if (!inside(sc.bounds, radius)) continue;
-    if (inside(sc.bounds)) {
-      if (sc.lod2) out.push(sc.lod2.uri);
-      if (sc.lod1) out.push(sc.lod1.uri);
-    }
+    if (inside(sc.bounds) && sc.lod2) out.push(sc.lod2.uri);
+    for (const q of [...sc.lod1].sort((a, b) => a.id - b.id)) if (inside(q.bounds, radius)) out.push(q.uri);
     for (const c of [...sc.chunks].sort((a, b) => a.id - b.id)) if (inside(c.bounds, radius)) out.push(c.uri);
   }
   return out;

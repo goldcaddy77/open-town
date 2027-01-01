@@ -67,7 +67,12 @@ export function hillMeta(): GroundMeta {
 }
 
 /** Writes a pack folder holding the hill, as a person would hand one in. */
-export function writeHillPack(dir: string, heightAt: (x: number, y: number) => number = hillAt): void {
+export function writeHillPack(
+  dir: string,
+  heightAt: (x: number, y: number) => number = hillAt,
+  /** Settings the pack carries, and the precedence that makes them win over the town's own. */
+  extra?: { settings: Record<string, unknown>; precedence: number },
+): void {
   const m = hillMeta();
   const folder = join(dir, "data", "ground");
   mkdirSync(folder, { recursive: true });
@@ -91,6 +96,7 @@ export function writeHillPack(dir: string, heightAt: (x: number, y: number) => n
       licenses: [],
       sources: [],
       layers: [],
+      ...(extra ?? {}),
     }),
   );
 }
