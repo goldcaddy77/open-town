@@ -1,0 +1,224 @@
+// Every address in docs/links.md that works opens its place in a fresh page at phone size, and the address follows
+// the page: back closes a card a tap opened, a walk adds no step, and a thing, area or town that is not there says so.
+// Runs on the invented town. Needs a database and a browser (the pull request's check has both).
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { CameraSpec, ViewReport } from "@opentown/contracts";
+import { type Browser, chromium, type Page } from "playwright-core";
+import { serve } from "../../scripts/serve";
+import { buildSite } from "../../site/build";
+import { freshDatabase, type TestDb } from "../support/db";
+import { steadyIds } from "../support/picture";
+
+const ROOT = join(import.meta.dir, "../..");
+const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
+const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
+const SPEC = CameraSpec.parse(JSON.parse(CAMERA));
+const SAID_NOTHING_HERE = "This place isn't available right now.";
+
+let db: TestDb;
+let out: string;
+let server: ReturnType<typeof serve>;
+let browser: Browser;
+let base: string;
+
+beforeAll(async () => {
+  db = await freshDatabase("links");
+  await steadyIds(db.sql);
+  out = mkdtempSync(join(tmpdir(), "opentown-links-"));
+  process.env.DATABASE_URL = db.url;
+  // Squares of 200 m, as a real town has: only those get their street when a town streams.
+  const squares = mkdtempSync(join(tmpdir(), "opentown-links-squares-"));
+  writeFileSync(
+    join(squares, "pack.json"),
+    JSON.stringify({
+      name: "zz-links-squares",
+      version: "1.0.0",
+      kind: "layer",
+      title: "Squares of 200 m (invented)",
+      applies_to: { towns: "*" },
+      precedence: 200,
+      settings: { "publish.chunk_size_m": 200 },
+    }),
+  );
+  await buildSite({ out, packs: [...PACKS, squares] });
+  server = serve(out, 0);
+  base = `http://localhost:${server.port}`;
+  browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+}, 180_000);
+
+afterAll(async () => {
+  await browser?.close();
+  server?.stop(true);
+  await db?.drop();
+  if (out) rmSync(out, { recursive: true, force: true });
+}, 60_000);
+
+/** A fresh page at phone size, opened at an address and waited until the page says it is ready. */
+async function open(path: string): Promise<Page> {
+  const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  await page.goto(`${base}${path}`);
+  await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
+    timeout: 60_000,
+  });
+  expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
+  return page;
+}
+
+const visible = (page: Page, id: string) => page.evaluate((i) => !document.getElementById(i)!.hidden, id);
+const report = async (page: Page) =>
+  ViewReport.parse(await page.evaluate(() => JSON.parse(JSON.stringify(window.__opentown!.report!()))));
+const search = async (page: Page) => new URLSearchParams(await page.evaluate(() => location.search));
+
+/** Taps the things in view, one by one, until a card opens; returns the page with it open. */
+async function tapOpensCard(page: Page): Promise<void> {
+  for (const t of (await report(page)).things) {
+    const x = t.box.x + t.box.w / 2;
+    const y = t.box.y + t.box.h / 2;
+    await page.mouse.click(x, y);
+    try {
+      await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 3000 });
+      // A plain single house only: a tapped window or side of a shared house titles the card by the tap, which a link lacks.
+      const plain = await page.evaluate(
+        () =>
+          document.getElementById("inspect-part")!.hidden &&
+          document.querySelectorAll("#inspect-homes li").length <= 1,
+      );
+      if (plain) return;
+    } catch {
+      // Not a building, or the tap landed mid-draw: the next thing.
+    }
+  }
+  throw new Error("no thing in view opened a card");
+}
+
+test("each address that works opens its place in a fresh page at phone size", async () => {
+  // A card's id and title come from a tap, so the link is proven against what a visitor sees.
+  const first = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  await tapOpensCard(first);
+  const id = (await search(first)).get("thing")!;
+  const title = await first.locator("#inspect-title").innerText();
+  expect(id).not.toBe("");
+  expect(title).not.toBe("");
+  await first.close();
+
+  const list = await open("/");
+  expect(await visible(list, "index")).toBe(true);
+  expect(await list.locator("#towns a").first().getAttribute("href")).toBe("/testville");
+
+  const town = await open("/testville");
+  expect(await visible(town, "town")).toBe(true);
+  expect(await town.locator("#town-name").innerText()).not.toBe("");
+
+  const area = await open("/testville/main");
+  expect(await area.locator("#area-title").innerText()).not.toBe("");
+
+  const spot = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  const r = await report(spot);
+  expect(Math.abs(r.place.east_m - SPEC.position.e)).toBeLessThan(0.01);
+  expect(Math.abs(r.place.heading_deg - SPEC.yaw_deg)).toBeLessThan(0.1);
+
+  const map = await open("/testville?view=map");
+  expect((await report(map)).lens.mode).toBe("map");
+
+  const card = await open(`/testville?thing=${encodeURIComponent(id)}`);
+  expect(await visible(card, "inspect")).toBe(true);
+  expect(await card.locator("#inspect-title").innerText()).toBe(title);
+
+  const withCamera = await open(
+    `/testville?camera=${encodeURIComponent(CAMERA)}&exact=1&thing=${encodeURIComponent(id)}`,
+  );
+  expect(await visible(withCamera, "inspect")).toBe(true);
+  expect(Math.abs((await report(withCamera)).place.east_m - SPEC.position.e)).toBeLessThan(0.01);
+
+  const panel = await open("/testville?panel=sources");
+  expect(await panel.evaluate(() => (document.getElementById("credits") as HTMLDialogElement).open)).toBe(
+    true,
+  );
+
+  const night = await open("/testville?light=dark&time=2026-01-15T22:00:00Z");
+  expect((await report(night)).loaded.light).toBe("dark");
+
+  const speed = await open("/testville?perf=1");
+  expect(await visible(speed, "perf-box")).toBe(true);
+}, 240_000);
+
+test("back closes a card a tap opened, and a walk adds no step to the back button", async () => {
+  const page = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  const before = await page.evaluate(() => history.length);
+  await tapOpensCard(page);
+  expect((await search(page)).get("thing")).not.toBeNull();
+  expect(await page.evaluate(() => history.length)).toBe(before + 1);
+  await page.goBack();
+  await page.waitForFunction(() => document.getElementById("inspect")!.hidden);
+  expect((await search(page)).get("thing")).toBeNull();
+
+  // Walk for a moment: the address is not written while walking, and settles on the spot a second after.
+  const steps = await page.evaluate(() => history.length);
+  const from = await page.evaluate(() => location.search);
+  // Read where the walker stands just before the key: an earlier tap may have sent it walking.
+  await page.waitForTimeout(500);
+  const [e0, n0] = await page.evaluate(() => window.__opentownWhere!());
+  await page.keyboard.down("w");
+  await page.waitForFunction(
+    ([e, n]) => {
+      const [e1, n1] = window.__opentownWhere!();
+      return e1 !== e || n1 !== n;
+    },
+    [e0, n0],
+  );
+  await page.keyboard.up("w");
+  expect(await page.evaluate(() => location.search)).toBe(from);
+  await page.waitForFunction((was) => location.search !== was, from, { timeout: 10_000 });
+  expect(await page.evaluate(() => history.length)).toBe(steps);
+  const now = await page.evaluate(() => window.__opentownWhere!());
+  const written = CameraSpec.parse(JSON.parse((await search(page)).get("camera")!));
+  expect(Math.abs(written.position.e - now[0])).toBeLessThan(0.5);
+}, 240_000);
+
+test("closing a card with the cross after a walk leaves the address at the walker, and a streamed town opens a linked thing", async () => {
+  const page = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  await tapOpensCard(page);
+  const id = (await search(page)).get("thing")!;
+  await page.keyboard.down("w");
+  await page.waitForTimeout(800);
+  await page.keyboard.up("w");
+  await page.waitForTimeout(2000);
+  await page.locator("#inspect .close").click();
+  await page.waitForFunction(() => document.getElementById("inspect")!.hidden);
+  await page.waitForFunction(() => !new URLSearchParams(location.search).has("thing"));
+  const [e] = await page.evaluate(() => window.__opentownWhere!());
+  const written = CameraSpec.parse(JSON.parse((await search(page)).get("camera")!));
+  expect(Math.abs(written.position.e - e)).toBeLessThan(0.5);
+
+  const streamed = await open(
+    `/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1&thing=${encodeURIComponent(id)}`,
+  );
+  // A streamed town brings its squares in after the first frame, which a box with no graphics card draws slowly.
+  await streamed.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, {
+    timeout: 90_000,
+  });
+  expect(await visible(streamed, "inspect")).toBe(true);
+}, 240_000);
+
+test("a thing, an area and a town that are not there say so, and the last two give the way home", async () => {
+  const thing = await open("/testville?thing=no-such-thing");
+  // Said once everything the page asked for is in, a moment after the town shows.
+  await thing.waitForFunction(
+    (said) => document.getElementById("hint")!.textContent === said,
+    SAID_NOTHING_HERE,
+  );
+  expect(await visible(thing, "inspect")).toBe(false);
+  // The town still opens.
+  expect(await visible(thing, "town")).toBe(true);
+
+  const area = await open("/testville/no-such-area");
+  expect(await area.locator("#missing-text").innerText()).toBe("This area isn't here.");
+  expect(await area.locator("#missing a").getAttribute("href")).toBe("/");
+
+  const town = await open("/no-such-town");
+  expect(await town.locator("#missing-text").innerText()).toBe("This town isn't here.");
+  expect(await town.locator("#missing a").getAttribute("href")).toBe("/");
+}, 240_000);

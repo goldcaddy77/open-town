@@ -80,6 +80,43 @@ export function viewLink(href: string, spec: CameraSpec, mode: "street" | "map")
   return u.toString();
 }
 
+/**
+ * Where a walker stands to see a box: on the nearest road point when it is a few metres off, else south of the
+ * box; eye at standing height, looking at the middle of the box. `road` is the nearest road point to the box.
+ */
+export function spotBefore(
+  box: THREE.Box3,
+  road: { e: number; n: number } | null,
+  groundAt: (e: number, n: number) => number,
+  vfovDeg: number,
+): CameraSpec {
+  const ce = (box.min.x + box.max.x) / 2;
+  const cn = -(box.min.z + box.max.z) / 2;
+  const back = 9;
+  let e = ce;
+  let n = cn - (box.max.z - box.min.z) / 2 - back;
+  if (road) {
+    const d = Math.hypot(road.e - ce, road.n - cn);
+    if (d > 1e-6) {
+      const far = Math.max(d, Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2 + back);
+      e = ce + ((road.e - ce) / d) * far;
+      n = cn + ((road.n - cn) / d) * far;
+    }
+  }
+  const u = groundAt(e, n) + 1.6;
+  const run = Math.hypot(ce - e, cn - n) || 1;
+  return {
+    position: { e: round(e, 4), n: round(n, 4), u: round(u, 4) },
+    yaw_deg: norm360(round((Math.atan2(ce - e, cn - n) * 180) / Math.PI, 4)),
+    pitch_deg: round(
+      Math.max(-30, Math.min(30, (Math.atan2((box.min.y + box.max.y) / 2 - u, run) * 180) / Math.PI)),
+      4,
+    ),
+    roll_deg: 0,
+    vfov_deg: vfovDeg,
+  };
+}
+
 /** A short stable fingerprint of the packs a release was built from (name, version, precedence). */
 export function packFingerprint(packs: ReleaseManifest["packs"]): string {
   const text = [...packs]

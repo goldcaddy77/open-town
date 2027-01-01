@@ -106,7 +106,7 @@ import {
 } from "./streaming/tiles";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
-import { applyPose, cameraSpecOf, createReporter, lazy } from "./view-report";
+import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
 import { type ChunkWorker, startChunkWorker } from "./worker/chunk-client";
 
@@ -1990,6 +1990,23 @@ export async function createViewer(opts: ViewerOptions) {
           "image/png",
         ),
       );
+    },
+    /**
+     * Opens the card of one building by its id, as a link does. With `stand`, the walker first goes where it can be
+     * seen (street level only). False, and nothing changes, for an id that is not loaded or is not a building.
+     */
+    openThing(id: string, stand: boolean): boolean {
+      const info = ctx.query.inspect(id);
+      if (!info?.layer || manifest.layers.find((l) => l.key === info.layer)?.render?.recipe !== "building")
+        return false;
+      const box = stand && view === "street" ? reporter().boxOf(id) : null;
+      if (box) {
+        const road = ctx.query.nearestRoadPoint((box.min.x + box.max.x) / 2, -(box.min.z + box.max.z) / 2);
+        mode.enter(spotBefore(box, road, groundAt, camera.fov));
+        invalidate();
+      }
+      opts.ui.showInspection(info);
+      return true;
     },
     /** Outlines one thing by its id, or clears the outline with null; false for an id not drawn now. */
     highlight(id: string | null): boolean {

@@ -346,7 +346,7 @@ no scheduler, cache or picker of its own.
 - **Recovery.** The canvas holds a lost WebGL context back from the browser so it can restore, stops
   drawing, and starts again on the restore. The pixel ratio is capped at 2. A browser with no WebGL2
   calls `onNoWebGL2` and the open fails with `WebGL2Unavailable`, for the page to show its 2D map. The
-  camera and the moment of the town are kept per tab and a reload resumes there.
+  camera and the moment of the town are kept per tab and a reload resumes there; a camera in the address wins over the kept camera and moment.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.

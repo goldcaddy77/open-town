@@ -19,6 +19,6 @@ export {
   surfaceTileSize,
   surfaceUVs,
 } from "./surface";
-export { applyPose, cameraSpecOf, poseOf, viewLink } from "./view-report";
+export { applyPose, cameraSpecOf, poseOf, spotBefore, viewLink } from "./view-report";
 export { createViewer, type ViewerOptions, type ViewerPerf, type ViewerStats } from "./viewer";
 export { installWorker } from "./worker/chunk-builder";
