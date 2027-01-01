@@ -71,7 +71,7 @@ import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { installNearShadow } from "./render/near-shadow";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
-import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH } from "./render/time-texture";
+import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH, WAVE_FULL } from "./render/time-texture";
 import { setWireView } from "./render/wire";
 import {
   type BufferDesc,
@@ -110,6 +110,7 @@ import {
 } from "./streaming/tiles";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
+import { beatsOf, TimeLapse } from "./ui/timeline";
 import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
 import { type ChunkWorker, startChunkWorker } from "./worker/chunk-client";
@@ -155,7 +156,7 @@ export interface ViewerOptions {
   startExact?: boolean;
   /** The mode a link opens in; street level when absent. */
   startView?: "street" | "map";
-  /** The year a year slider shows, when one is set; only reported. */
+  /** The calendar year the time-lapse opens on ("through the years"), as a link with `?year=` asks; also reported. */
   year?: number | null;
   onStats?: (s: ViewerStats) => void;
   /** A newer release than the one shown needs a newer page: the viewer has stopped drawing and the page should ask for a reload. */
@@ -1613,12 +1614,20 @@ export async function createViewer(opts: ViewerOptions) {
   if (det) await sky;
   // A streamed town's moment is set once its release is read; until then there is no moment to keep.
   let seqReady = !loaded.streamed || det || resume !== null;
+  let timeLapse: TimeLapse | null = null;
+  let timeLapseReady: (t: TimeLapse | null) => void = () => {};
+  const timeLapseWhenReady = new Promise<TimeLapse | null>((r) => {
+    timeLapseReady = r;
+  });
+  if (!loaded.streamed) timeLapseReady(null);
   const keepPlace = () => {
     if (disposed || !seqReady) return;
     try {
+      // A moment picked in the time-lapse is never kept: the place is, at today's moment, so a reload opens today's town.
+      const seq = timeLapse?.state.open ? timeLapse.today : sharedUniforms.seq.value;
       saveResume(sessionStorage, resumeId, {
         camera: modeId !== def.id && walkerSpec ? walkerSpec : cameraSpecOf(camera),
-        seq: sharedUniforms.seq.value,
+        seq,
       });
     } catch {
       // Storage the page may not use only costs the resume.
@@ -1665,6 +1674,7 @@ export async function createViewer(opts: ViewerOptions) {
   const startStreaming = async () => {
     const p = await pyramidAsked;
     if (!p || disposed) {
+      timeLapseReady(null);
       gate.open();
       return;
     }
@@ -1672,6 +1682,25 @@ export async function createViewer(opts: ViewerOptions) {
     let highWater = p.manifest.high_water_seq;
     sharedUniforms.seq.value = startSeq(resume, highWater);
     seqReady = true;
+    // The time-lapse is built closed: it asks for nothing and touches nothing until someone opens it.
+    const beats = beatsOf(p.manifest.world_events);
+    timeLapse = new TimeLapse({
+      beats,
+      today: () => highWater,
+      setSeq: (seq, wave = WAVE_FULL) => {
+        sharedUniforms.seq.value = seq;
+        sharedUniforms.wave.value = wave;
+        invalidate();
+      },
+      readPast: (id, signal) => p.past(id, signal),
+      pastSuperchunks: () => p.pastSuperchunks,
+      frame: (cb) => {
+        const h = requestAnimationFrame(cb);
+        return () => cancelAnimationFrame(h);
+      },
+    });
+    if (opts.year != null) timeLapse.open(opts.year);
+    timeLapseReady(timeLapse);
     // One row for each colour a tile draws: a town of eighteen thousand buildings uses many thousands.
     const versions = new VersionTable(TIME_TEXTURE_WIDTH * STREAM_TIME_ROWS);
     const [width, height] = [TIME_TEXTURE_WIDTH, STREAM_TIME_ROWS];
@@ -1801,6 +1830,10 @@ export async function createViewer(opts: ViewerOptions) {
             size: chunkM,
             originH: q.manifest.origin_enu_f64[2],
             shown: (site) => shownIn(site.root),
+            // The full streets know only today's town: at any other moment the squares show their simple, dated form.
+            past: () =>
+              !!timeLapse?.state.open &&
+              (sharedUniforms.seq.value !== highWater || sharedUniforms.wave.value !== WAVE_FULL),
             changed: () => {
               // The shadow map is drawn only when asked: a street that arrives or leaves casts a new shadow.
               renderer.shadowMap.needsUpdate = true;
@@ -1893,6 +1926,12 @@ export async function createViewer(opts: ViewerOptions) {
           next.manifest.high_water_seq,
         );
         highWater = next.manifest.high_water_seq;
+        // The beats and the past files are the new release's: the controls close first, so nothing old stays on show.
+        timeLapse?.replaceRelease({
+          beats: beatsOf(next.manifest.world_events),
+          readPast: (id, signal) => next.past(id, signal),
+          pastSuperchunks: () => next.pastSuperchunks,
+        });
         invalidate();
         session?.offer(() => makeTiles(next));
       }
@@ -1938,6 +1977,7 @@ export async function createViewer(opts: ViewerOptions) {
     startStreaming().catch((e) => {
       // A town that fails to start is shown as it is: the page never stays on its loading picture for it.
       console.warn("the town's streaming could not start", e);
+      timeLapseReady(null);
       gate.open();
     });
   if (!det) renderer.setAnimationLoop(frameOnce);
@@ -2000,7 +2040,7 @@ export async function createViewer(opts: ViewerOptions) {
         };
       },
       lighting: dark ? "dark" : "light",
-      year: opts.year ?? null,
+      year: timeLapse ? (timeLapse.state.open ? timeLapse.state.year : null) : (opts.year ?? null),
       href: () => location.href,
     }),
   );
@@ -2065,6 +2105,12 @@ export async function createViewer(opts: ViewerOptions) {
     manifest,
     area,
     stats,
+    /** The time-lapse controls' logic once a streamed town's release is read; null before that and for an area opened whole. */
+    get timeLapse() {
+      return timeLapse;
+    },
+    /** Resolves with the time-lapse once a streamed town's release is read, or null when there is none to play. */
+    timeLapseReady: timeLapseWhenReady,
     backdrop: backdrop.then(() => undefined),
     /** Resolves once all far detail is built, drawn and counted. */
     detailReady: cellsBuilt,
@@ -2178,6 +2224,7 @@ export async function createViewer(opts: ViewerOptions) {
     },
     dispose() {
       disposed = true;
+      timeLapse?.close();
       afterFrame?.();
       chunkWorker?.stop();
       stopTaps?.();

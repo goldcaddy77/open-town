@@ -62,9 +62,13 @@ test("only site/src/places.ts reads the address", () => {
 test("a written link keeps time and light and drops the test switches", () => {
   const search =
     "?time=2026-06-21T17:30:00Z&light=dark&render=1&perf=1&perfstable=1&phone=1&showcase=1&era_level=2&camera=x";
-  const url = writeAddress({ view: "map", thing: "b-1", panel: "sources" }, search, "/testville/main");
+  const url = writeAddress(
+    { view: "map", thing: "b-1", panel: "sources", year: 2005 },
+    search,
+    "/testville/main",
+  );
   expect(url).toBe(
-    "/testville/main?time=2026-06-21T17%3A30%3A00Z&light=dark&view=map&thing=b-1&panel=sources",
+    "/testville/main?time=2026-06-21T17%3A30%3A00Z&light=dark&view=map&thing=b-1&panel=sources&year=2005",
   );
   expect(readAddress(url.slice(url.indexOf("?")), "/testville/main")).toMatchObject({
     town: "testville",
@@ -72,7 +76,17 @@ test("a written link keeps time and light and drops the test switches", () => {
     view: "map",
     thing: "b-1",
     panel: "sources",
+    year: 2005,
     time: "2026-06-21T17:30:00Z",
     light: "dark",
   });
+});
+
+test("a year in the address opens that year, and a year that is not a year opens nothing", () => {
+  expect(readAddress("?year=1950", "/testville/main").year).toBe(1950);
+  for (const bad of ["?year=abc", "?year=19.5", "?year=12", "?year=99999", "?year=", ""])
+    expect(readAddress(bad, "/testville/main").year).toBeNull();
+  expect(writeAddress({ view: "street", year: null }, "?year=1950", "/testville/main")).toBe(
+    "/testville/main",
+  );
 });

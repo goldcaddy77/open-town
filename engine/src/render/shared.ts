@@ -2,11 +2,13 @@
 // are written once per frame and reach every draw (InstancedMesh recipes read the same seq and era).
 import * as THREE from "three";
 import { ERA_MAX, type EraExtra, EraRamp, eraUniform } from "./eras";
-import { ALIVE } from "./time-texture";
+import { ALIVE, WAVE_FULL } from "./time-texture";
 
 export interface SharedUniforms {
   /** The scene's sequence number: a version shows while born_seq <= seq < died_seq. */
   seq: { value: number };
+  /** How far across its moment a sweep is, 0 to WAVE_FULL: a version born at `seq` shows once this reaches its wave offset. */
+  wave: { value: number };
   era: { value: number };
   eraFrom: { value: number };
   eraBlend: { value: number };
@@ -14,6 +16,7 @@ export interface SharedUniforms {
 
 export const sharedUniforms: SharedUniforms = {
   seq: { value: 0 },
+  wave: { value: WAVE_FULL },
   era: { value: eraUniform(ERA_MAX) },
   eraFrom: { value: eraUniform(ERA_MAX) },
   eraBlend: { value: 1 },

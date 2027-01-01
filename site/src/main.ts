@@ -9,6 +9,7 @@ import {
   type FeatureDefinition,
   type Inspection,
   loadHouse,
+  mountTimelinePanel,
   PageOutOfDate,
   perfText,
   type ViewerStats,
@@ -35,6 +36,8 @@ const params = address.switches;
 const { town: townSlug, area: areaSlug } = address;
 /** How long the walker stands still before the address follows. */
 const STILL_MS = 1000;
+/** How long the year must stand still before the address is rewritten to it. */
+const YEAR_WRITE_MS = 300;
 /** How long a streamed town is given to bring in the squares round a linked thing. */
 const STREAM_WAIT_MS = 60000;
 const MISSING_THING = "This place isn't available right now.";
@@ -289,6 +292,7 @@ async function openTown(slug: string) {
       thing: shownThing,
       panel: a.panel,
       camera: a.camera ? parseCamera(a.camera) : null,
+      year: a.year,
       ...over,
     });
     if (mode === "push") history.pushState(state, "", url);
@@ -341,6 +345,7 @@ async function openTown(slug: string) {
     // A browser test sets the size at which an area streams, so a small invented town can take that path.
     streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
     features,
+    year: address.year,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     pads: det ? null : $("pads"),
@@ -402,6 +407,21 @@ async function openTown(slug: string) {
     longTasks = undefined;
   }
   viewerNow = viewer;
+  // The time-lapse controls: one button until opened. The address carries the year while they are open.
+  if (!det)
+    void viewer.timeLapseReady.then((lapse) => {
+      if (!lapse) return;
+      mountTimelinePanel(document.body, lapse);
+      // The address follows the year once a drag settles: a browser limits how often it may be rewritten.
+      let writeYearLater: ReturnType<typeof setTimeout> | undefined;
+      lapse.listen(() => {
+        clearTimeout(writeYearLater);
+        writeYearLater = setTimeout(() => {
+          const year = lapse.state.open && lapse.state.clock === "years" ? lapse.state.year : null;
+          if (addressNow().year !== year) writeStep("replace", null, { year });
+        }, YEAR_WRITE_MS);
+      });
+    });
   const { manifest, area } = viewer;
   if (areaSlug && !manifest.areas.some((a) => a.slug === areaSlug)) {
     viewer.dispose();
@@ -509,6 +529,7 @@ async function openTown(slug: string) {
       writeStep("replace", null, { thing: null, camera: cameraSpecOf(viewer.ctx.camera) });
     }
     const a = addressNow();
+    viewer.timeLapse?.applyYear(a.year);
     if (a.view !== viewer.view) {
       const now = await viewer.setView(a.view);
       // The switch is refused while a boat is out: keep the page as it is and put the address back.
