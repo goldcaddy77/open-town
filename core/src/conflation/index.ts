@@ -52,6 +52,7 @@ export function conflate(
     alias_upserts: [],
     alias_detaches: [],
     dropped: [],
+    ambiguous: [],
     field_drops: [],
     suppressed_overlap: [],
     part_groups: [],
@@ -71,6 +72,11 @@ export function conflate(
     claimed: new Map(),
     linearAuthority: new Map(),
     blocks: [],
+    handDetached: new Set(
+      aliases
+        .filter((a) => a.detached_by_hand)
+        .map((a) => `${aliasKey(a.source_namespace, a.external_id)}\u0000${a.entity_id}`),
+    ),
     bornSeq: opts.born_seq_floor ?? existing.reduce((m, e) => Math.max(m, e.born_seq ?? 0), 0),
     opts,
     res,
@@ -210,6 +216,7 @@ export function conflate(
   sortBy(res.alias_upserts, (x) => ck(x.source_namespace, x.external_id, x.entity_id));
   sortBy(res.alias_detaches, (x) => ck(x.source_namespace, x.external_id, x.entity_id, x.reason));
   sortBy(res.dropped, (x) => ck(x.source_namespace, x.external_id, x.reason));
+  sortBy(res.ambiguous, (x) => ck(x.source_namespace, x.external_id));
   sortBy(res.field_drops, (x) => ck(x.entity_id, x.key, x.source_namespace, x.external_id));
   sortBy(res.suppressed_overlap, (x) => ck(x.entity_id, x.by));
   sortBy(res.part_groups, (x) => x.whole);

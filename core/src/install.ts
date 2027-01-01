@@ -20,93 +20,95 @@ export interface Installed {
 }
 
 export async function installPack(sql: Sql, pack: LoadedPack): Promise<Installed> {
+  return sql.begin((tx) => installPackInTx(tx as unknown as Sql, pack)) as Promise<Installed>;
+}
+
+/** The install itself, for a caller that already holds a transaction (`check-pack` rolls its whole load back). */
+export async function installPackInTx(tx: Sql, pack: LoadedPack): Promise<Installed> {
   const m = pack.manifest;
-  return sql.begin(async (tx) => {
-    const [p] = await tx<{ id: string; kind: string }[]>`
+  const [p] = await tx<{ id: string; kind: string }[]>`
       INSERT INTO packs (name, kind, title) VALUES (${m.name}, ${m.kind}, ${m.title})
       ON CONFLICT (name) DO UPDATE SET title = EXCLUDED.title RETURNING id, kind`;
-    if (p!.kind !== m.kind) throw new Error(`pack ${m.name} was a ${p!.kind}, now claims to be a ${m.kind}`);
-    const find = (version: string) =>
-      tx<{ id: string; content_sha256: string; status: string }[]>`
+  if (p!.kind !== m.kind) throw new Error(`pack ${m.name} was a ${p!.kind}, now claims to be a ${m.kind}`);
+  const find = (version: string) =>
+    tx<{ id: string; content_sha256: string; status: string }[]>`
         SELECT id, content_sha256, status FROM pack_versions WHERE pack_id = ${p!.id} AND version = ${version}`;
-    let version = m.version;
-    let [existing] = await find(version);
-    if (existing && existing.content_sha256 !== pack.contentSha256) {
-      version = `${m.version}+${pack.contentSha256.slice(0, 8)}`;
-      [existing] = await find(version);
-    }
-    if (existing) {
-      if (existing.content_sha256 !== pack.contentSha256)
-        throw new Error(
-          `pack ${m.name}@${version} changed without a new version; bump "version" in ${pack.dir}/pack.json`,
-        );
-      return {
-        packId: p!.id,
-        versionId: existing.id,
-        name: m.name,
-        created: false,
-        version,
-        status: existing.status,
-      };
-    }
-    const { refused } = termsFindings(m);
-    if (refused.length)
+  let version = m.version;
+  let [existing] = await find(version);
+  if (existing && existing.content_sha256 !== pack.contentSha256) {
+    version = `${m.version}+${pack.contentSha256.slice(0, 8)}`;
+    [existing] = await find(version);
+  }
+  if (existing) {
+    if (existing.content_sha256 !== pack.contentSha256)
       throw new Error(
-        `pack ${m.name}: ${refused.map((r) => `source ${r.source} is refused: ${r.reason}`).join("; ")}`,
+        `pack ${m.name}@${version} changed without a new version; bump "version" in ${pack.dir}/pack.json`,
       );
-    // A license id's terms are shared by every pack that names it: a pack may not change them under the others.
-    for (const l of m.licenses) {
-      const [prior] = await tx<
-        { id: string; redistribution: string; attribution_required: boolean; share_alike: boolean }[]
-      >`SELECT id, redistribution, attribution_required, share_alike FROM licenses WHERE id = ${l.id}`;
-      const why = prior && licenseChange(prior as never, l);
-      if (why) throw new Error(`pack ${m.name}@${version}: ${why}`);
-    }
-    for (const l of m.licenses)
-      await tx`INSERT INTO licenses (id, name, url, attribution_required, share_alike, redistribution)
+    return {
+      packId: p!.id,
+      versionId: existing.id,
+      name: m.name,
+      created: false,
+      version,
+      status: existing.status,
+    };
+  }
+  const { refused } = termsFindings(m);
+  if (refused.length)
+    throw new Error(
+      `pack ${m.name}: ${refused.map((r) => `source ${r.source} is refused: ${r.reason}`).join("; ")}`,
+    );
+  // A license id's terms are shared by every pack that names it: a pack may not change them under the others.
+  for (const l of m.licenses) {
+    const [prior] = await tx<
+      { id: string; redistribution: string; attribution_required: boolean; share_alike: boolean }[]
+    >`SELECT id, redistribution, attribution_required, share_alike FROM licenses WHERE id = ${l.id}`;
+    const why = prior && licenseChange(prior as never, l);
+    if (why) throw new Error(`pack ${m.name}@${version}: ${why}`);
+  }
+  for (const l of m.licenses)
+    await tx`INSERT INTO licenses (id, name, url, attribution_required, share_alike, redistribution)
         VALUES (${l.id}, ${l.name}, ${l.url ?? null}, ${l.attribution_required}, ${l.share_alike}, ${l.redistribution})
         ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, url = COALESCE(EXCLUDED.url, licenses.url),
           attribution_required = EXCLUDED.attribution_required, share_alike = EXCLUDED.share_alike,
           redistribution = EXCLUDED.redistribution`;
-    for (const a of m.attributes) {
-      const [prior] = await tx<{ value_type: string; defined_by_pack_id: string }[]>`
+  for (const a of m.attributes) {
+    const [prior] = await tx<{ value_type: string; defined_by_pack_id: string }[]>`
         SELECT value_type, defined_by_pack_id FROM attribute_defs WHERE key = ${a.key}`;
-      if (prior && prior.defined_by_pack_id !== p!.id)
-        throw new Error(`attribute ${a.key} is already defined by another pack`);
-      if (prior && prior.value_type !== a.type) throw new Error(`attribute ${a.key} cannot change type`);
-      await tx`INSERT INTO attribute_defs (key, value_type, unit, label, description, contributable, public, merge, defined_by_pack_id)
+    if (prior && prior.defined_by_pack_id !== p!.id)
+      throw new Error(`attribute ${a.key} is already defined by another pack`);
+    if (prior && prior.value_type !== a.type) throw new Error(`attribute ${a.key} cannot change type`);
+    await tx`INSERT INTO attribute_defs (key, value_type, unit, label, description, contributable, public, merge, defined_by_pack_id)
         VALUES (${a.key}, ${a.type}, ${a.unit ?? null}, ${a.label}, ${a.description ?? null}, ${a.contributable},
           ${a.public}, ${a.merge}, ${p!.id})
         ON CONFLICT (key) DO UPDATE SET unit = EXCLUDED.unit, label = EXCLUDED.label, description = EXCLUDED.description,
           contributable = EXCLUDED.contributable, public = EXCLUDED.public, merge = EXCLUDED.merge`;
-    }
-    // Every mapped key must be registered: an unmapped field has nowhere to land.
-    const keys = new Set<string>();
-    for (const l of m.layers) for (const k of Object.keys(l.fields)) keys.add(k);
-    for (const l of m.layers) for (const link of l.links) if (link.match) keys.add(link.match);
-    for (const c of m.claims) keys.add(c.key);
-    if (keys.size) {
-      const known = new Set(
-        (await tx<{ key: string }[]>`SELECT key FROM attribute_defs WHERE key IN ${tx([...keys])}`).map(
-          (r) => r.key,
-        ),
-      );
-      const missing = [...keys].filter((k) => !known.has(k));
-      if (missing.length)
-        throw new Error(`pack ${m.name} maps unregistered attributes: ${missing.join(", ")}`);
-    }
-    const [v] = await tx<{ id: string }[]>`
+  }
+  // Every mapped key must be registered: an unmapped field has nowhere to land.
+  const keys = new Set<string>();
+  for (const l of m.layers) for (const k of Object.keys(l.fields)) keys.add(k);
+  for (const l of m.layers) for (const link of l.links) if (link.match) keys.add(link.match);
+  for (const c of m.claims) keys.add(c.key);
+  if (keys.size) {
+    const known = new Set(
+      (await tx<{ key: string }[]>`SELECT key FROM attribute_defs WHERE key IN ${tx([...keys])}`).map(
+        (r) => r.key,
+      ),
+    );
+    const missing = [...keys].filter((k) => !known.has(k));
+    if (missing.length) throw new Error(`pack ${m.name} maps unregistered attributes: ${missing.join(", ")}`);
+  }
+  const [v] = await tx<{ id: string }[]>`
       INSERT INTO pack_versions (pack_id, version, manifest, manifest_sha256, content_sha256, status)
       VALUES (${p!.id}, ${version}, ${tx.json(m as never)}, ${pack.manifestSha256}, ${pack.contentSha256}, 'active')
       RETURNING id`;
-    // A newer version supersedes the older active one; nothing is deleted.
-    await tx`UPDATE pack_versions SET status = 'installed' WHERE pack_id = ${p!.id} AND id <> ${v!.id} AND status = 'active'`;
-    await installSources(tx as unknown as Sql, m, v!.id);
-    if (m.town) await installTown(tx as unknown as Sql, m, p!.id, v!.id);
-    if (m.kind === "area") await installAreas(tx as unknown as Sql, m.town_id!, m, v!.id);
-    await tx`UPDATE town_packs SET active_version_id = ${v!.id}, enabled = true WHERE pack_id = ${p!.id}`;
-    return { packId: p!.id, versionId: v!.id, name: m.name, created: true, version, status: "active" };
-  });
+  // A newer version supersedes the older active one; nothing is deleted.
+  await tx`UPDATE pack_versions SET status = 'installed' WHERE pack_id = ${p!.id} AND id <> ${v!.id} AND status = 'active'`;
+  await installSources(tx, m, v!.id);
+  if (m.town) await installTown(tx, m, p!.id, v!.id);
+  if (m.kind === "area") await installAreas(tx, m.town_id!, m, v!.id);
+  await tx`UPDATE town_packs SET active_version_id = ${v!.id}, enabled = true WHERE pack_id = ${p!.id}`;
+  return { packId: p!.id, versionId: v!.id, name: m.name, created: true, version, status: "active" };
 }
 
 async function installSources(sql: Sql, m: PackManifest, versionId: string) {

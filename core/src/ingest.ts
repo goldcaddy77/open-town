@@ -15,6 +15,7 @@ import {
   toMetres,
   type Where,
 } from "@opentown/contracts";
+import type { MarkedItem } from "./conflation/review";
 import { clearStaleOverlaps, conflateStaged, markOverlaps, type StagedRecord } from "./conflation/store";
 import { connectors, type FetchResult, type SourceRecord } from "./connectors";
 import type { Sql } from "./db";
@@ -28,6 +29,7 @@ import {
   linkOpen,
   type Seq,
 } from "./db/intervals";
+import { type Drift, driftBreaches, readDrift } from "./drift";
 import {
   checkLayerFile,
   checkRenumbered,
@@ -52,6 +54,13 @@ export interface IngestContext {
   manifest: PackManifest;
   packDir: string;
   log?: (msg: string) => void;
+  /** Names of the lists a person has looked at: a load held for a look goes in when its list is one of these. */
+  reviewed?: ReadonlySet<string>;
+  /**
+   * Set by `check-pack`, which runs the whole load inside a transaction it rolls back: it is told, per layer, how
+   * the source differs from standing facts, and a source past its limit is reported there instead of held.
+   */
+  onDrift?: (layer: string, drift: Drift[], breaches: string[]) => void;
 }
 
 export function matches(value: unknown, cond: Condition): boolean {
@@ -136,7 +145,7 @@ export async function ingestPackForTown(ctx: IngestContext): Promise<Record<stri
   >;
 }
 
-async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, number>> {
+export async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, number>> {
   const { sql, townId, versionId, manifest } = ctx;
   await sql`SELECT pg_advisory_xact_lock(hashtext(${`ingest:${townId}:${versionId}`}))`;
   const [done] =
@@ -221,6 +230,7 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       ORDER BY ir.finished_at DESC LIMIT ${HISTORY_LOADS}`
   ).flatMap((r) => (r.counts ? [r.counts] : []));
   const bbox = await townBbox(sql, townId);
+  const record: LayerJob["record"] = [];
   // Close removed layers first, so a fact moved to a new layer opens a fresh row under its own id.
   changes.n += await retractRemovedLayers(sql, { townId, versionId, packId, seq, manifest });
   for (const layer of manifest.layers) {
@@ -261,6 +271,9 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
       changes,
       log: ctx.log,
       leftBehind: left,
+      reviewed: ctx.reviewed,
+      onDrift: ctx.onDrift,
+      record,
     };
     counts[layer.key] = await ingestLayer(sql, layerJob);
     // What the town holds of this layer must not shrink past the limit either, whatever the file says
@@ -292,6 +305,19 @@ async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, n
     changes,
   });
   if (manifestCount !== null) counts.claims = manifestCount;
+  // What the load closed, replaced or moved is kept: removing the pack later is refused
+  // when a load changed things the town already had, and the record says which load did it.
+  // It sits on an event of its own that the time slider never shows, so no published file carries it.
+  if (record.length) {
+    const noteSeq = await createWorldEvent(sql, {
+      townId,
+      kind: "pack_ingest",
+      title: `${manifest.name} ${manifest.version}: what the load changed`,
+      packVersionId: versionId,
+      visible: false,
+    });
+    await sql`UPDATE world_events SET era_extras = ${sql.json({ conflation: record } as never)} WHERE seq = ${noteSeq}::bigint`;
+  }
   // A new version of a pack that only stops claiming a day it never knew changes no fact: it is not shown on the time slider.
   if (
     history.length &&
@@ -328,6 +354,10 @@ interface LayerJob {
   log?: (msg: string) => void;
   /** Filled in for a layer that is the authority on whether its things exist: what it held and no longer lists. */
   leftBehind?: LeftBehind;
+  reviewed?: ReadonlySet<string>;
+  onDrift?: IngestContext["onDrift"];
+  /** What this load did to things the town already had, to be kept with the world event. */
+  record: { layer: string; changed: MarkedItem[]; ambiguous: number }[];
 }
 
 /** A thing a layer held an outline of, that none of its records points at now. */
@@ -342,6 +372,27 @@ interface LeftBehind {
   /** The day the layer's list was true, or null when the layer states no true date. */
   listDate: string | null;
   things: LeftThing[];
+}
+
+/** The kinds of thing the matcher knows how to match: a second source of one of them needs a matching rule. */
+const CONFLATABLE_KINDS = new Set(["building", "tree", "furniture", "linear"]);
+/** How many of the records that fit two things almost equally are named in the log; all are counted. */
+const AMBIGUOUS_LOGGED = 20;
+
+/**
+ * The source of a thing of this layer's kind that the town already draws and that is not this layer's own
+ * source, or null. One read, stopping at the first, through the town's entities of the kind.
+ */
+async function secondSourceOf(sql: Sql, job: LayerJob): Promise<string | null> {
+  const [r] = await sql<{ ns: string }[]>`
+    SELECT x.source_namespace AS ns FROM entities e
+    JOIN geometry_claims x ON x.entity_id = e.id AND x.source_namespace IS NOT NULL
+    JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
+    JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
+    WHERE e.town_id = ${job.townId} AND e.kind = ${job.layer.entity_kind}
+      AND x.source_namespace <> ${job.namespace} AND ${geometryCounts(sql, "x", "tp")}
+    LIMIT 1`;
+  return r?.ns ?? null;
 }
 
 /** What a stored fact that lost begins its note with; the reason follows. */
@@ -511,6 +562,7 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       method: layer.method,
       records,
       claims: claimRows,
+      reviewed: job.reviewed,
     });
     // The same record twice in one file: the canonical survivor has the lowest outline hash.
     await tx`DELETE FROM stage a USING stage b WHERE a.k = b.k AND a.h > b.h`;
@@ -530,11 +582,27 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
         FROM unnest(${drops.map((d) => d[0])}::text[], ${drops.map((d) => d[1])}::text[], ${drops.map((d) => d[2])}::text[]) AS d(k, key, why)
         WHERE c.k = d.k AND c.key = d.key`;
     Object.assign(job.counts, plan.counts);
+    if (plan.review.length || plan.ambiguous.length)
+      job.record.push({ layer: layer.key, changed: plan.review, ambiguous: plan.ambiguous.length });
+    for (const a of plan.ambiguous.slice(0, AMBIGUOUS_LOGGED))
+      job.log?.(
+        `layer ${layer.key}: ${a.external_id} fits ${a.candidates.length} things almost equally well, listed and not matched`,
+      );
     if (plan.counts[`${layer.key}_quarantined`])
       job.log?.(
         `layer ${layer.key}: quarantined, ${plan.counts[`${layer.key}_trample_attempts`]} records tried to overwrite stronger claims and were dropped`,
       );
   } else {
+    // A second source for a kind of thing the town already draws would draw each one twice: it must say how its
+    // records match the first one's.
+    // A backdrop layer (not clipped to the town) is the town's surroundings, never what the town draws itself.
+    if (CONFLATABLE_KINDS.has(layer.entity_kind) && layer.clip_to_town) {
+      const other = await secondSourceOf(tx, job);
+      if (other)
+        throw new RefusedFile(layer.key, [
+          `the town already has ${layer.entity_kind} things from ${other}; a second source needs a \`conflate\` entry on this layer that says how its records match`,
+        ]);
+    }
     await tx`INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
       SELECT DISTINCT ${job.townId}, ${layer.entity_kind}, k, ${job.versionId}::uuid FROM stage
       ON CONFLICT (town_id, kind, stable_key) DO NOTHING`;
@@ -542,6 +610,14 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       WHERE e.town_id = ${job.townId} AND e.kind = ${layer.entity_kind} AND e.stable_key = s.k`;
   }
   await tx`UPDATE stage_claims c SET eid = s.eid FROM stage s WHERE s.k = c.k`;
+  // How the source stands against what the town holds that is as strong or stronger: shown by check-pack,
+  // and a layer past the limit it declares is held before anything is written.
+  if (layer.drift_limit || job.onDrift) {
+    const drift = await readDrift(tx, job.townId, job.packId);
+    const breaches = driftBreaches(drift, layer.drift_limit);
+    job.onDrift?.(layer.key, drift, breaches);
+    if (breaches.length && !job.onDrift) throw new RefusedFile(layer.key, breaches);
+  }
   // Two records of one thing that say the same value say it as of the newest of their dates.
   if (perRecord) {
     await tx`UPDATE stage s SET d = top.d FROM (SELECT eid, h, max(d) AS d FROM stage GROUP BY eid, h) top

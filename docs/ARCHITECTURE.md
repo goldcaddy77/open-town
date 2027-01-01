@@ -305,6 +305,7 @@ export DATABASE_URL=postgres://...            # any Postgres with PostGIS availa
 export OPENTOWN_PACK_DIRS=/path/to/more/packs # optional, ":"-separated
 bun run opentown db provision                 # create if missing, enable PostGIS, migrate
 bun run opentown sync                         # install packs, ingest what is new, link
+bun run opentown check-pack DIR --town ID     # what a pack folder would do, nothing kept: drift from standing facts, holds
 bun run opentown resolve                      # resolved values, estimates, checks
 ARTIFACT_STORE_URL=file:///tmp/out bun run opentown publish
 bun run opentown build-site --out dist        # all of the above plus the static shell, in one folder
@@ -397,7 +398,13 @@ Rules that make this safe:
 1. Claims and outline claims are append-only, owned by a pack version, and carry a nullable
    evidence id; the evidence table exists, empty.
 2. Pack versions can be revoked, and resolve ignores revoked versions; a test proves revoking
-   restores the prior resolved state exactly.
+   restores the prior resolved state exactly. Revoking closes the version's facts and keeps them as history (a
+   home is never deleted) and is refused while a later version of the pack has loaded. `opentown remove-pack`
+   takes a whole pack out and refuses, with a list, when other data rests on it; `opentown detach` takes one
+   record off a thing it was wrongly matched to. A load that would close, replace or split a house, or move an
+   id between trees or street things, is held with a named list (`sync --reviewed ID` loads it once looked at); a
+   second source for a kind the town already draws needs a `conflate` entry; a record that fits two things almost
+   equally well is listed and not matched.
 3. Releases are immutable, numbered, content-addressed, and record the pack versions they used.
 4. Estimates are claims in a low-ranked seeder pack, and a home's windows and doors are parts of its `house` value (see `docs/house.md`).
 5. The camera contract lives in `contracts/` (position in the town frame in metres, orientation,

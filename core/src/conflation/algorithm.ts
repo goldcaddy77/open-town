@@ -41,8 +41,55 @@ export const AMBIGUOUS_IOU = 0.2;
 export const W_DIST = 1;
 export const W_S = 0.5;
 export const W_SIZE = 0.25;
+/**
+ * How much better the best thing must fit than the next one, by kind, for a record to be matched at all.
+ * A building: overlap share. A tree or a street thing: metres of weighted distance. A line is never matched.
+ */
+export const AMBIGUITY_MARGIN: Record<FeatureKind, number> = {
+  building: 0.05,
+  tree: 0.1,
+  furniture: 0.1,
+  linear: 0,
+};
 
 const cm = (m: number) => Math.round(m * 100);
+
+/**
+ * Rows whose best two candidates cost within `margin` of each other, and the things they fit, best first.
+ * `costs` is every allowed (row, column, cost) pair; the lower cost is the better fit.
+ */
+export function nearTies(
+  costs: { r: number; c: number; cost: number }[],
+  margin: number,
+): Map<number, number[]> {
+  const byRow = new Map<number, { c: number; cost: number }[]>();
+  for (const p of costs) byRow.set(p.r, [...(byRow.get(p.r) ?? []), p]);
+  const out = new Map<number, number[]>();
+  for (const [r, list] of byRow) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a.cost - b.cost || a.c - b.c);
+    const near = list.filter((p) => p.cost - list[0]!.cost <= margin);
+    if (near.length > 1)
+      out.set(
+        r,
+        near.map((p) => p.c),
+      );
+  }
+  return out;
+}
+
+function listAmbiguous(st: State, inc: CInc, candidates: string[]): void {
+  st.res.ambiguous.push({
+    source_namespace: inc.f.source_namespace,
+    external_id: inc.f.external_id,
+    candidates,
+  });
+  st.res.dropped.push({
+    source_namespace: inc.f.source_namespace,
+    external_id: inc.f.external_id,
+    reason: "ambiguous",
+  });
+}
 
 /** An incoming feature on the centimetre grid. */
 export interface CInc {
@@ -148,6 +195,8 @@ export interface State {
   linearAuthority: Map<string, string>;
   /** Matches the same-pack rule refused, held until the group is done. */
   blocks: { inc: CInc; ent: CEnt }[];
+  /** `aliasKey` and entity of every record a person took off a thing: it never goes back to it. */
+  handDetached: Set<string>;
   bornSeq: number;
   opts: ConflateOptions;
   res: ConflationResult;
@@ -166,7 +215,11 @@ const sortedEnts = (st: State, pred: (c: CEnt) => boolean): CEnt[] =>
   [...st.ents.values()].filter(pred).sort((a, b) => cmpStr(a.id, b.id));
 
 function blocked(st: State, ent: CEnt, inc: CInc): boolean {
-  return ent.origin === inc.origin || !!st.claimed.get(ent.id)?.has(inc.origin);
+  return (
+    ent.origin === inc.origin ||
+    !!st.claimed.get(ent.id)?.has(inc.origin) ||
+    st.handDetached.has(`${inc.key}\u0000${ent.id}`)
+  );
 }
 function claim(st: State, ent: CEnt, inc: CInc): void {
   const s = st.claimed.get(ent.id) ?? new Set();
@@ -435,14 +488,30 @@ function matchBuildings(st: State, feats: CInc[], out: Decision[]): void {
       pairs.push({ r, c });
     }
   });
+  // A record that overlaps two buildings almost equally is listed and left alone: either match could be wrong.
+  const margin = (st.opts.ambiguity_margin?.building ?? AMBIGUITY_MARGIN.building) * 1e6;
+  const ties = nearTies(
+    pairs.map((p) => ({ ...p, cost: cost[p.r]![p.c]! })),
+    margin,
+  );
+  const live = pairs.filter((p) => !ties.has(p.r));
   const assigned = new Map<number, number>();
-  for (const comp of components(pairs)) {
+  for (const comp of components(live)) {
     const sub = comp.rows.map((r) => comp.cols.map((c) => cost[r]![c]!));
     for (const a of minCostAssignment(sub)) assigned.set(comp.rows[a.row]!, comp.cols[a.col]!);
   }
   const mintedNow: CInc[] = [];
   rows.forEach((inc, r) => {
     const c = assigned.get(r);
+    if (ties.has(r)) {
+      listAmbiguous(
+        st,
+        inc,
+        ties.get(r)!.map((i) => cols[i]!.id),
+      );
+      out.push({ inc, entity_id: null, dropped: true });
+      return;
+    }
     if (c === undefined) {
       mintedNow.push(inc);
       return;
@@ -530,14 +599,36 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   const near = (inc: CInc, m: number) => index.query(boxOf([inc.pt!]), cm(m)).map((id) => st.ents.get(id)!);
   const matched = new Set<string>();
 
-  // Hard physical exclusion: within 1.0 m is the same thing, whatever else disagrees.
+  // A record that fits two things within the margin is listed and neither matched nor added.
+  const marginM = st.opts.ambiguity_margin?.[kind] ?? AMBIGUITY_MARGIN[kind];
+  const unsure = new Set<string>();
+  // Hard physical exclusion: within 1.0 m is the same thing, whatever else disagrees. Two things that are
+  // both nearly as close as the closest are a tie, and the record is listed rather than given to the lower id.
   const ex: { d: number; ent: CEnt; inc: CInc }[] = [];
+  const reach = rules.exclusion_m! + marginM;
+  const exByKey = new Map<string, { d: number; ent: CEnt; inc: CInc }[]>();
   for (const inc of feats)
-    for (const ent of near(inc, rules.exclusion_m!)) {
+    for (const ent of near(inc, reach)) {
       const d = distCm(inc.pt!, ent.pt!);
-      if (d <= cm(rules.exclusion_m!) && (!rules.sameClass || (ent.e.class ?? "") === (inc.f.class ?? "")))
-        ex.push({ d, ent, inc });
+      if (d > cm(reach) || (rules.sameClass && (ent.e.class ?? "") !== (inc.f.class ?? ""))) continue;
+      const entry = { d, ent, inc };
+      exByKey.set(inc.key, [...(exByKey.get(inc.key) ?? []), entry]);
+      if (d <= cm(rules.exclusion_m!)) ex.push(entry);
     }
+  for (const [key, list] of exByKey) {
+    list.sort((a, b) => a.d - b.d || cmpStr(a.ent.id, b.ent.id));
+    const open = list.filter((x) => !blocked(st, x.ent, x.inc));
+    const best = open[0];
+    if (!best || best.d > cm(rules.exclusion_m!)) continue;
+    const tied = open.filter((x) => x.d - best.d <= cm(marginM));
+    if (tied.length < 2) continue;
+    unsure.add(key);
+    listAmbiguous(
+      st,
+      best.inc,
+      tied.map((x) => x.ent.id),
+    );
+  }
   ex.sort(
     (a, b) =>
       a.d - b.d ||
@@ -547,7 +638,7 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   );
   const byKey = new Map<string, Decision>();
   for (const { ent, inc } of ex) {
-    if (byKey.has(inc.key)) continue;
+    if (byKey.has(inc.key) || unsure.has(inc.key)) continue;
     if (blocked(st, ent, inc)) {
       recordCannotLink(st, inc, ent);
       continue;
@@ -561,7 +652,7 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   // Curb-order 1:1 assignment within the accuracy gate, on the same road and side.
   // An explicit community add is only ever stopped by the 1.0 m exclusion, never swallowed by the wider gate.
   const rows = feats
-    .filter((i) => !matched.has(i.key) && !i.f.explicit_add)
+    .filter((i) => !matched.has(i.key) && !unsure.has(i.key) && !i.f.explicit_add)
     .sort(
       (a, b) =>
         cmpStr(a.f.external_id, b.f.external_id) || cmpStr(a.f.source_namespace, b.f.source_namespace),
@@ -591,8 +682,24 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
       pairs.push({ r, c });
     }
   });
+  const margin = marginM * 1000;
+  const ties = nearTies(
+    pairs.map((p) => ({ ...p, cost: cost[p.r]![p.c]! })),
+    margin,
+  );
+  rows.forEach((inc, r) => {
+    const t = ties.get(r);
+    if (!t) return;
+    unsure.add(inc.key);
+    listAmbiguous(
+      st,
+      inc,
+      t.map((i) => cols[i]!.id),
+    );
+  });
+  const live = pairs.filter((p) => !ties.has(p.r));
   const assigned = new Map<number, number>();
-  for (const comp of components(pairs)) {
+  for (const comp of components(live)) {
     const sub = comp.rows.map((r) => comp.cols.map((c) => cost[r]![c] ?? null));
     for (const a of minCostAssignment(sub)) assigned.set(comp.rows[a.row]!, comp.cols[a.col]!);
   }
@@ -611,6 +718,10 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
     const d = byKey.get(inc.key);
     if (d) {
       out.push(d);
+      continue;
+    }
+    if (unsure.has(inc.key)) {
+      out.push({ inc, entity_id: null, dropped: true });
       continue;
     }
     const refinerInRow =

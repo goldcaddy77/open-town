@@ -3,13 +3,16 @@
 // `conflate()`; nothing here decides anything, so the same town and the same pack give the same rows.
 import type { ConflateSpec } from "@opentown/contracts";
 import type { Sql } from "../db";
-import { claimCounts, claimOpen, geometryCounts, geometryOpen } from "../db/intervals";
+import { claimCounts, claimOpen, geometryCounts } from "../db/intervals";
 import { GONE_NOTE } from "../resolve/gone";
 import { pick } from "../resolve/pick";
 import { storedTrueDate } from "../true-date";
+import { DETACH_BY_HAND } from "../withdraw";
 import { conflate, type Geom, suppressPointOverlaps, totals } from "./index";
+import { type MarkedItem, reviewIdOf, reviewItems } from "./review";
 import type {
   Alias,
+  Ambiguous,
   ConflationResult,
   ExistingClaim,
   ExistingEntity,
@@ -42,6 +45,8 @@ export interface ConflateJob {
   records: StagedRecord[];
   /** Staged claims, as they will be written. */
   claims: { k: string; key: string; v: string; m: string; d: string | null }[];
+  /** Names of the lists a person has looked at: a load whose list is one of these goes in. */
+  reviewed?: ReadonlySet<string>;
 }
 
 /** What the ingest does with the staged rows once matching is done. */
@@ -54,6 +59,10 @@ export interface ConflatePlan {
   dropClaims: Set<string>;
   result: ConflationResult;
   counts: Record<string, number>;
+  /** What this load did to things the town already had, as the world event records it. */
+  review: MarkedItem[];
+  /** Records that fit two things nearly as well: listed, neither matched nor added. */
+  ambiguous: Ambiguous[];
 }
 
 /**
@@ -70,6 +79,24 @@ export class HeldSync extends Error {
       `layer ${layer}: held back, it would add ${minted} new entities and match only ${matched} of what the town already has from this source`,
     );
     this.name = "HeldSync";
+  }
+}
+
+/**
+ * A load that would close, replace or split a house, or move an id from one tree or street thing to another,
+ * is held before anything is written. The list says which things carry a fact set by hand; the load goes in
+ * only when the list is named as reviewed (`opentown sync --reviewed ID`).
+ */
+export class HeldForReview extends HeldSync {
+  constructor(
+    layer: string,
+    readonly reviewId: string,
+    readonly items: MarkedItem[],
+  ) {
+    super(layer, 0, 0);
+    this.name = "HeldForReview";
+    const hand = items.filter((i) => i.handSet).length;
+    this.message = `layer ${layer}: held for a look, it would change ${items.length} things the town already has${hand ? ` (${hand} carry a hand-set fact)` : ""}; name list ${reviewId} as reviewed to load it`;
   }
 }
 
@@ -413,9 +440,11 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       external_id: string;
       pv: string | null;
       detached: boolean;
+      by_hand: boolean;
     }[]
   >`
-    SELECT a.entity_id, a.source_namespace, a.external_id, a.pack_version_id::text AS pv, a.detached_at IS NOT NULL AS detached
+    SELECT a.entity_id, a.source_namespace, a.external_id, a.pack_version_id::text AS pv, a.detached_at IS NOT NULL AS detached,
+      starts_with(COALESCE(a.detach_reason, ''), ${DETACH_BY_HAND}) AS by_hand
     FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
     WHERE e.town_id = ${job.townId} AND e.kind = ${job.entityKind} AND a.source_namespace = ${job.namespace}
     ORDER BY a.id`;
@@ -425,6 +454,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     entity_id: a.entity_id,
     pack_version: a.pv ?? undefined,
     detached: a.detached,
+    detached_by_hand: a.by_hand,
   }));
   // An entity this source drew before aliases were kept is known by the id its first outline carries:
   // that stands in for the alias, so two records on one spot each find their own entity, and the
@@ -460,8 +490,22 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
   const mintedHere = result.minted.filter(
     (m) => m.source_namespace === job.namespace && !heirs.has(m.entity_id),
   ).length;
-  if (mintedHere > matchedHere && (aliasRows.length > 0 || rows.some((r) => r.ns === job.namespace)))
+  // Only what the source stands on now counts: a record taken off by hand, or a pack taken out, leaves nothing to double.
+  const standing =
+    aliasRows.some((a) => !a.detached) || rows.some((r) => r.drawn && (r.drawn_ns ?? r.ns) === job.namespace);
+  if (mintedHere > matchedHere && standing)
     throw new HeldSync(job.prefix.replace(/\/$/, ""), mintedHere, matchedHere);
+
+  // A load that would change things the town already has waits for a look, before anything is written.
+  const changes = reviewItems(result);
+  const marked: MarkedItem[] = [];
+  if (changes.length) {
+    const hand = await handSetEntities(sql, job.townId, [...new Set(changes.map((c) => c.entity))]);
+    for (const c of changes) marked.push({ ...c, handSet: hand.has(c.entity) });
+    const reviewId = reviewIdOf(job.prefix.replace(/\/$/, ""), changes);
+    if (!job.reviewed?.has(reviewId))
+      throw new HeldForReview(job.prefix.replace(/\/$/, ""), reviewId, marked);
+  }
 
   // New incarnations first, so everything after can name them.
   const real = new Map<string, string>();
@@ -536,6 +580,11 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
   for (const m of result.minted) note(m.source_namespace, m.external_id, m.entity_id);
   for (const m of result.matches) note(m.source_namespace, m.external_id, m.entity_id);
 
+  const review = marked.map((m) => ({
+    ...m,
+    entity: id(m.entity),
+    to: m.to === undefined ? undefined : id(m.to),
+  }));
   const dropClaims = new Set(
     result.field_drops.map((d) => `${kOf(d.external_id)}\u0000${d.key}\u0000${d.reason}`).sort(cmpStr),
   );
@@ -556,8 +605,34 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       [`${p}_suppressed_overlap`]: result.suppressed_overlap.length,
       [`${p}_part_groups`]: result.part_groups.length,
       [`${p}_quarantined`]: tot.quarantined_packs.length,
+      [`${p}_ambiguous`]: result.ambiguous.length,
     },
+    review,
+    ambiguous: result.ambiguous,
   };
+}
+
+/**
+ * Of these things, the ones that carry a fact somebody set by hand: a pinned value, or a claim from a
+ * corrections or contribution pack that still counts. One read for the whole list.
+ */
+export async function handSetEntities(sql: Sql, townId: string, ids: string[]): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (let i = 0; i < ids.length; i += 5000) {
+    const part = ids.slice(i, i + 5000);
+    const rows = await sql<{ id: string }[]>`
+      SELECT e.id FROM entities e
+      WHERE e.id = ANY(${part}::uuid[]) AND e.town_id = ${townId}
+        AND (EXISTS (SELECT 1 FROM resolution_pins p WHERE p.entity_id = e.id)
+          OR EXISTS (SELECT 1 FROM claims c
+            JOIN pack_versions cv ON cv.id = c.pack_version_id AND cv.status <> 'revoked'
+            JOIN packs cp ON cp.id = cv.pack_id AND cp.kind IN ('corrections', 'contribution')
+            JOIN town_packs ctp ON ctp.town_id = e.town_id AND ctp.pack_id = cp.id AND ctp.enabled
+              AND ${claimCounts(sql, "c", "ctp")}
+            WHERE c.entity_id = e.id AND NOT c.asserted_absent))`;
+    for (const r of rows) out.add(r.id);
+  }
+  return out;
 }
 
 /**
@@ -615,6 +690,6 @@ export async function clearStaleOverlaps(sql: Sql, townId: string, entityKind: s
         SELECT 1 FROM geometry_claims x
         JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
         JOIN town_packs tp ON tp.town_id = w.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
-        WHERE x.entity_id = w.id AND ${geometryOpen(sql, "x")}))`;
+        WHERE x.entity_id = w.id AND ${geometryCounts(sql, "x", "tp")}))`;
   return r.count;
 }

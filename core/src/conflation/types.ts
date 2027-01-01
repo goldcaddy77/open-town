@@ -98,6 +98,8 @@ export interface Alias {
   entity_id: string;
   pack_version?: string;
   detached?: boolean;
+  /** Detached by a person (`opentown detach`): the record is never matched to this thing again. */
+  detached_by_hand?: boolean;
 }
 
 export interface Lineage {
@@ -115,6 +117,11 @@ export interface ConflateOptions {
   quarantine_ratio?: number;
   /** The highest `born_seq` in use; new incarnations count up from it. */
   born_seq_floor?: number;
+  /**
+   * By kind, how much better the best thing must fit than the next one for a record to be matched to it:
+   * overlap share for a building, metres of weighted distance for a tree or a street thing.
+   */
+  ambiguity_margin?: Partial<Record<FeatureKind, number>>;
 }
 
 export type MatchStage = "alias" | "rematch" | "exclusion" | "bipartite" | "hungarian";
@@ -140,7 +147,15 @@ export interface Minted {
 export interface Dropped {
   source_namespace: string;
   external_id: string;
-  reason: "duplicate_key" | "row_no_mint" | "not_authoritative";
+  reason: "duplicate_key" | "row_no_mint" | "not_authoritative" | "ambiguous";
+}
+
+/** A record that fits two or more things nearly as well: listed, never matched and never added. */
+export interface Ambiguous {
+  source_namespace: string;
+  external_id: string;
+  /** The things it fits within the margin of the best one, best first. */
+  candidates: string[];
 }
 
 export interface FieldDrop {
@@ -200,6 +215,8 @@ export interface ConflationResult {
   }[];
   alias_detaches: { source_namespace: string; external_id: string; entity_id: string; reason: string }[];
   dropped: Dropped[];
+  /** Records that fit two things nearly as well; none of them was matched or added. */
+  ambiguous: Ambiguous[];
   field_drops: FieldDrop[];
   suppressed_overlap: { entity_id: string; by: string }[];
   part_groups: PartGroup[];

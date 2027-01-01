@@ -375,7 +375,9 @@ export async function publishTown(
   const attrs = await sql<
     { key: string; label: string; value_type: string; unit: string | null; public: boolean }[]
   >`
-    SELECT key, label, value_type, unit, public FROM attribute_defs`;
+    SELECT key, label, value_type, unit, public FROM attribute_defs ad
+    -- A pack taken out (every version withdrawn) leaves none of its attributes in the files.
+    WHERE EXISTS (SELECT 1 FROM pack_versions pv WHERE pv.pack_id = ad.defined_by_pack_id AND pv.status <> 'revoked')`;
   // The plan and description claims are read here too: makeHouse takes them out before anything is written.
   const publicKeys = new Set(attrs.filter((a) => a.public).map((a) => a.key));
   // What may not be published: read once, applied while choosing and again to every file before it is written.
