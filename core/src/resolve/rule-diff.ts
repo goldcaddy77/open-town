@@ -89,8 +89,21 @@ export function ruleDiff(
     const oldWinner = old.asserted_absent ? undefined : old;
     const won = now.get(entity)?.get(key);
     const newWinner = won && !won.asserted_absent ? won : undefined;
-    if (oldWinner?.id === newWinner?.id) continue;
-    note(out, key, label(oldWinner), label(newWinner), nameOf(entity));
+    // The same claim can come back changed (a top raised to its eave keeps the id): that switches too.
+    const changed =
+      !!oldWinner &&
+      !!newWinner &&
+      oldWinner.id === newWinner.id &&
+      (JSON.stringify(oldWinner.value) !== JSON.stringify(newWinner.value) ||
+        oldWinner.method !== newWinner.method);
+    if (oldWinner?.id === newWinner?.id && !changed) continue;
+    note(
+      out,
+      key,
+      label(oldWinner),
+      changed ? `${label(newWinner)} (${newWinner!.method})` : label(newWinner),
+      nameOf(entity),
+    );
   }
   return sorted(out);
 }

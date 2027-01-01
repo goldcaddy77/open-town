@@ -1115,3 +1115,23 @@ test("a date stored by a version that declares none reads as unknown, and nothin
   const [kept] = await db.sql`SELECT count(*)::int AS n FROM geometry_claims WHERE as_of IS NOT NULL`;
   expect(kept!.n).toBe(stored!.n);
 });
+
+test("a finished house whose outline is older than the house is flagged and keeps that outline", async () => {
+  const db = await fresh("iv_finished");
+  await syncPacks(db.sql, [CORE, TV]);
+  await resolveTown(db.sql, TOWN);
+  expect(await currencyCheck(db.sql, TOWN)).toBeGreaterThan(0);
+  const [one] = await db.sql`SELECT entity_id, role, geometry_claim_id FROM resolved_geometry
+    WHERE flags ->> 'why' = 'before_built' LIMIT 1`;
+  // The house now has an approved description, and its flag is cleared, so the check must write it again.
+  const [run] =
+    await db.sql`SELECT resolve_run_id, claim_id FROM resolved WHERE entity_id = ${one!.entity_id} LIMIT 1`;
+  await db.sql`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, resolve_run_id)
+    VALUES (${one!.entity_id}, 'house.description', ${run!.claim_id}, '{"approved": true}'::jsonb, 'recorded', 'high', ${run!.resolve_run_id})`;
+  await db.sql`UPDATE resolved_geometry SET flags = NULL WHERE entity_id = ${one!.entity_id} AND role = ${one!.role}`;
+  expect(await currencyCheck(db.sql, TOWN)).toBeGreaterThan(0);
+  const [after] = await db.sql`SELECT flags ->> 'why' AS why, geometry_claim_id FROM resolved_geometry
+    WHERE entity_id = ${one!.entity_id} AND role = ${one!.role}`;
+  expect(after!.why).toBe("before_built");
+  expect(after!.geometry_claim_id).toBe(one!.geometry_claim_id);
+});

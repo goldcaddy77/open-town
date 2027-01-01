@@ -93,7 +93,7 @@ export function weighAll(
       const claims: PartClaim[] = [];
       for (const key of parts) for (const c of keys.get(key) ?? []) claims.push({ ...c, part: key });
       if (!claims.length) continue;
-      const chosen = pickTogether(reviewed ? withoutSupersededSources(claims, built) : claims);
+      const chosen = pickTogether(reviewed ? afterBuilt(claims, built) : claims);
       for (const [key, w] of chosen) {
         const list = keys.get(key)!;
         const old = !w.pinned && madeBeforeBuilt(w, built);
@@ -146,35 +146,28 @@ function withDoubt(w: Winner | EntriesWinner, list: WeighRow[], olderThanBuilt: 
 }
 
 /**
- * Once the house is reviewed, a source whose claims were made before it was built gives way only whole:
- * when one later, dated, non-estimated source covers every part the old source gives. Otherwise the old
- * source's set stays together (and is flagged). An estimated or undated claim never pushes one out.
+ * The claims a reviewed house's whole is chosen from. When the source that would win was made before the house was
+ * built, a later source takes its place only if it alone gives every part the old one gives: a later source with some
+ * of the parts would mix two houses. An estimate or an undated claim is never that later source. Without one, every
+ * claim stays in, so the old source's parts stay together and are flagged.
  */
-function withoutSupersededSources(claims: PartClaim[], built: number | null): PartClaim[] {
-  const real = claims.filter((c) => !c.pinned && c.method !== "estimated");
-  const oldOf = (c: PartClaim) => madeBeforeBuilt(c, built);
-  const bySource = new Map<string, PartClaim[]>();
-  for (const c of real) {
-    const s = sourceOf(c) ?? `claim:${c.id}`;
-    bySource.set(s, [...(bySource.get(s) ?? []), c]);
-  }
-  const drop = new Set<string>();
-  const later = (list: PartClaim[]) => new Set(list.filter((c) => c.as_of && !oldOf(c)).map((c) => c.part));
-  for (const [s, list] of bySource) {
-    if (!list.some(oldOf)) continue;
-    const need = new Set(list.map((c) => c.part));
-    const covers = (ol: PartClaim[]) => {
-      const parts = later(ol);
-      return [...need].every((p) => parts.has(p));
-    };
-    const others = [...bySource].filter(([o]) => o !== s);
-    if (others.some(([, ol]) => covers(ol))) for (const c of list) drop.add(c.id);
-    // The old set stays together: a later source that covers only some of its parts cannot take over.
-    else
-      for (const [, ol] of others)
-        if (ol.some((c) => c.as_of && !oldOf(c))) for (const c of ol) drop.add(c.id);
-  }
-  return claims.filter((c) => !drop.has(c.id));
+function afterBuilt(claims: PartClaim[], built: number | null): PartClaim[] {
+  const old = [...pickTogether(claims.filter((c) => !c.pinned))].filter(([, w]) => madeBeforeBuilt(w, built));
+  if (!old.length) return claims;
+  const oldSource = sourceOf(old[0]![1]);
+  const needed = new Set(claims.filter((c) => !c.pinned && sourceOf(c) === oldSource).map((c) => c.part));
+  const later = claims.filter(
+    (c) => !c.pinned && c.method !== "estimated" && c.as_of && !madeBeforeBuilt(c, built) && sourceOf(c),
+  );
+  const whole = new Set(
+    [...new Set(later.map(sourceOf))].filter((s) =>
+      [...needed].every((part) => later.some((c) => c.part === part && sourceOf(c) === s)),
+    ),
+  );
+  if (!whole.size) return claims;
+  return claims.filter(
+    (c) => c.pinned || c.method === "estimated" || (later.includes(c) && whole.has(sourceOf(c))),
+  );
 }
 
 /** A top raised to the eave: an estimate standing on the eave, for a top that fell below it. */
@@ -185,5 +178,6 @@ export const atEave = (top: Winner | EntriesWinner, eaveM: number): Winner => ({
   confidence: "low",
   pinned: false,
   disputed: false,
-  flags: undefined,
+  // A top set by hand that was not used says so; any other top leaves no flag.
+  flags: top.pinned ? { why: "below_eave", set_value: (top as Winner).value } : undefined,
 });

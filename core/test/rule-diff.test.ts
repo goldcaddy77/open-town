@@ -72,6 +72,23 @@ test("a switch of heights as a set, and a dropped colour word all show", () => {
   expect(has("wall.color_word", "B", "(none)")).toBe(true);
 });
 
+test("a top raised to its eave keeps its claim but is listed once, from its source to an estimate", () => {
+  const k = (key: string, id: string, value: number) =>
+    row(id, "h1", { key, value, source_key: "A", method: "measured" });
+  const out = ruleDiff(
+    [
+      k("height.base_elevation_m", "b", 10),
+      k("height.eave_elevation_m", "e", 18),
+      k("height.top_elevation_m", "t", 17.5),
+    ],
+    new Map(),
+    (id) => id,
+  );
+  expect(out).toEqual([
+    { key: "height.top_elevation_m", from: "A", to: "A (estimated)", count: 1, examples: ["h1"] },
+  ]);
+});
+
 test("an outline that switches is listed under its role", () => {
   const o = (id: string, precedence: number, as_of: string, source_key: string) => ({
     ...row(id, "h1", { precedence, as_of, source_key }),

@@ -793,8 +793,10 @@ export async function publishTown(
         // A roof below its eave is never published: the top is raised to the eave, as an estimate.
         const eaveM = props["height.eave_elevation_m"];
         const topM = props["height.top_elevation_m"];
+        // A capped house skips its estimated top above, so a missing top beside an eave is raised the same way.
         if (
-          !roofAboveEave(typeof eaveM === "number" ? eaveM : null, typeof topM === "number" ? topM : null)
+          !roofAboveEave(typeof eaveM === "number" ? eaveM : null, typeof topM === "number" ? topM : null) ||
+          (capped.has(r.id) && typeof eaveM === "number" && topM === undefined)
         ) {
           props["height.top_elevation_m"] = eaveM;
           props._p["height.top_elevation_m"] = ["estimated", "low", null];

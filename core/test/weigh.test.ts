@@ -220,7 +220,22 @@ test("on a reviewed house the build year moves a source whole or not at all", ()
   ]);
   // a later source with every part wins whole
   expect(heights([N(H.base, 15), N(H.eave, 21), N(H.top, 24)])).toEqual([15, 21, 24]);
-  // address: a later number alone does not make "14 Elm"
+  // (c) address: a later number alone does not make "14 Elm"; and a later source with both parts wins whole
+  const wholeAddr = win(
+    [
+      row("built.year", 2005),
+      row("address.number", "12", { method: "recorded", as_of: "2000-01-01", source_key: "A" }),
+      row("address.street", "Elm", { method: "recorded", as_of: "2000-01-01", source_key: "A" }),
+      row("address.label", "12 Elm", { method: "recorded", as_of: "2000-01-01", source_key: "B" }),
+      row("address.number", "14", { method: "recorded", as_of: "2015-01-01", source_key: "N" }),
+      row("address.street", "Elm", { method: "recorded", as_of: "2015-01-01", source_key: "N" }),
+    ],
+    { reviewed: () => true },
+  );
+  expect([wholeAddr.get("address.number")?.value, wholeAddr.get("address.street")?.value]).toEqual([
+    "14",
+    "Elm",
+  ]);
   const addr = win(
     [
       row("built.year", 2005),
@@ -264,6 +279,13 @@ test("a top below the eave comes out as an estimate at or above the eave, never 
     row(H.top, 19, { method: "estimated", source_key: "est" }),
   ]);
   expect(top(c)).toMatchObject({ value: 19, method: "estimated" });
+  // a top set by hand below the eave is replaced, and says so
+  const e = win([row(H.eave, 26, { method: "measured", source_key: "A" }), row(H.top, 25, { spoken: true })]);
+  expect(top(e)).toMatchObject({
+    value: 26,
+    method: "estimated",
+    flags: { why: "below_eave", set_value: 25 },
+  });
   // a top already above the eave is left alone
   const d = win([row(H.eave, 8), row(H.top, 9)]);
   expect(top(d)).toMatchObject({ value: 9, method: "recorded" });
@@ -278,8 +300,39 @@ test("on a reviewed house an old source's set stays together against a later sou
     const w = win([row("built.year", 2005), ...rows], { reviewed: () => true });
     return [w.get(H.base)?.value, w.get(H.eave)?.value, w.get(H.top)?.value];
   };
-  // the same number of parts, but not the same parts
-  expect(heights([A(H.base, 20), A(H.eave, 26), N(H.base, 15), N(H.top, 25)])).toEqual([20, 26, undefined]);
+  // the same number of parts, but not the same parts: the newer source's own set wins, never a mix
+  expect(heights([A(H.base, 20), A(H.eave, 26), N(H.base, 15), N(H.top, 25)])).toEqual([15, undefined, 25]);
+  // (a) a weak old source (one part) never pushes a later two-part source out
+  expect(
+    heights([
+      N(H.base, 15),
+      N(H.eave, 21),
+      row(H.top, 29, { method: "recorded", as_of: "2000-01-01", source_key: "O" }),
+    ]),
+  ).toEqual([15, 21, undefined]);
+  // (b) two old sources, one later source covering the strongest old one: the later source's parts stay
+  expect(
+    heights([
+      A(H.base, 20),
+      A(H.eave, 26),
+      row(H.top, 29, { method: "measured", as_of: "2000-01-01", source_key: "B" }),
+      N(H.base, 15),
+      N(H.eave, 21),
+    ]),
+  ).toEqual([15, 21, undefined]);
+  // (d) two sources each half old, half later: one source's base and eave stay together
+  const half = (key: string, value: unknown, src: string, as_of: string) =>
+    row(key, value, { method: "measured", as_of, source_key: src });
+  const d = heights([
+    half(H.base, 20, "A", "2012-01-01"),
+    half(H.eave, 26, "A", "2000-01-01"),
+    half(H.base, 15, "B", "2000-01-01"),
+    half(H.eave, 21, "B", "2012-01-01"),
+  ]);
+  expect(d[0] !== undefined && d[1] !== undefined).toBe(true);
+  expect([d[0], d[1]]).toSatisfy(
+    (v: unknown) => JSON.stringify(v) === "[20,26]" || JSON.stringify(v) === "[15,21]",
+  );
   // one source with mixed dates moves whole or not at all
   expect(
     heights([A(H.base, 20, "2012-01-01"), A(H.eave, 26), A(H.top, 29), N(H.eave, 21), N(H.top, 24)]),

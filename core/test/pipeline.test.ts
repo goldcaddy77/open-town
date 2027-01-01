@@ -173,6 +173,11 @@ test("a detail cap clamps one building to its public-record massing", async () =
   expect(keys.length).toBeGreaterThan(0);
   for (const k of keys) expect(k.startsWith("height.")).toBe(true);
   expect(capped.properties._f.detail_cap).toBe(true);
+  // an eave without a top never reaches the chunk: the top stands on the eave
+  if (capped.properties["height.eave_elevation_m"] !== undefined)
+    expect(capped.properties["height.top_elevation_m"]).toBeGreaterThanOrEqual(
+      capped.properties["height.eave_elevation_m"],
+    );
   await db.sql`UPDATE entity_restrictions SET active = false WHERE entity_id = ${e!.id}`;
 });
 

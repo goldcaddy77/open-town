@@ -11,6 +11,7 @@ import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { checkPack } from "../src/check-pack";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
+import { ruleDiffReport } from "../src/resolve/rule-diff";
 import { localStore } from "../src/store";
 import { revokePackVersion, syncPacks } from "../src/sync";
 import { detachRecord, RemoveRefused, removePack } from "../src/withdraw";
@@ -57,6 +58,7 @@ interface PackDef {
   /** False when another pack already registers the attribute. */
   registers?: boolean;
   drift_limit?: Record<string, unknown>;
+  settings?: Record<string, unknown>;
 }
 
 function writePack(root: string, p: PackDef) {
@@ -83,6 +85,7 @@ function writePack(root: string, p: PackDef) {
       title: p.name,
       applies_to: { towns: [TOWN] },
       precedence: p.precedence ?? 50,
+      settings: p.settings,
       licenses: [
         {
           id: "testville-open",
@@ -417,4 +420,55 @@ test("remove-pack is not stopped by the facts the resolver wrote on the things t
   expect(est!.n).toBeGreaterThan(0);
   const removed = await removePack(db.sql, "zz-rs-poles", "loaded by mistake");
   expect(removed.closed.claims).toBeGreaterThan(0);
+});
+
+test("sync refuses the first release under the new order until a flag, a pack on disk or a stored pack names the list", async () => {
+  // A photo reading from a low-ranked pack and a sighting from a high-ranked one: the new order switches them.
+  const attribute = { key: "rr.height_m", type: "number" as const };
+  const pair = (more: PackDef[] = []): PackDef[] => [
+    {
+      name: "zz-rr-photo",
+      source: "rrphoto",
+      entity_kind: "rr_thing",
+      attribute,
+      method: "observed_photo",
+      precedence: 10,
+      features: [{ id: "1", x: 0, y: -120, v: 10 }],
+    },
+    {
+      name: "zz-rr-seen",
+      source: "rrseen",
+      entity_kind: "rr_thing",
+      attribute,
+      registers: false,
+      method: "seen",
+      precedence: 90,
+      features: [{ id: "1", x: 0, y: -120, v: 15 }],
+    },
+    ...more,
+  ];
+  await sync(pair());
+  await resolveTown(db.sql, TOWN);
+  expect((await ruleDiffReport(db.sql, TOWN)).length).toBeGreaterThan(0);
+  // Refused, and the message says the flag covers one run while the pack setting lasts.
+  await expect(sync(pair())).rejects.toThrow(
+    /standing facts would change.*covers this one run.*lasting one/s,
+  );
+  // A flag for this run.
+  await sync(pair(), ["rule-diff:evidence-order"]);
+  // Still refused without it.
+  await expect(sync(pair())).rejects.toThrow(/standing facts would change/);
+  // A pack on disk that names it (and is attached to the town) is enough.
+  const named: PackDef = {
+    name: "zz-rr-named",
+    source: "rrnamed",
+    entity_kind: "rr_other",
+    attribute: { key: "rr.note", type: "string" },
+    precedence: 5,
+    settings: { "rule_diff.reviewed": ["rule-diff:evidence-order"] },
+    features: [{ id: "9", x: 40, y: -120, v: "x" }],
+  };
+  await sync(pair([named]));
+  // Once stored, the pack's setting lasts without it on disk.
+  await sync(pair());
 });
