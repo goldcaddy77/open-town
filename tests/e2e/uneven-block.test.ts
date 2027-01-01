@@ -1,7 +1,9 @@
-// The four faults of the first real-block trial on one uneven block of the invented town: a pond of 150,000 square
-// metres, a crowned road across the slope, a finished house with a sunken drive, and a bridge. The ground gives way
-// to what is built on it, the water lies level, and drawing calls stay under 120 in every view. Needs a database and
-// a browser (the pull request's check has both).
+// The hard test town: the one block of the invented town that holds the cases that broke, and the place every change
+// to how the town is drawn is checked. A pond of 150,000 square metres, a crowned road across the slope, a finished
+// house with a sunken garage and drive, a bridge, trees on the slope and along the shore, and a bank and curb drops.
+// The ground gives way to what is built on it, the water lies level, and drawing calls stay under 120 in every view.
+// tests/guards/hard-test-town.test.ts holds the list of cases to this file. Needs a database and a browser (the pull
+// request's check has both).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,11 +20,27 @@ import { pictureTest, steadyIds } from "../support/picture";
 const ROOT = join(import.meta.dir, "../..");
 const HOUSES = join(ROOT, "tests/fixtures/houses");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
-/** A corner of an invented building's outline: the house with the sunken drive stands here, its front facing east. */
-const CORNER: [number, number] = [174.7795638, -41.2906608];
+/**
+ * Where the house with the sunken drive's front door stands, its front facing east. The invented building's outline
+ * (TV-115) is 8.8 m east to west and 12.9 m north to south; the house is 9 m deep and 15 m wide, so its door is put
+ * at the middle of the outline's east side, 1.5 m south of the middle because the house's middle is 1.5 m north of
+ * its door. The house then lies on its own outline, and the foundation drawn from that outline has no bare stretch.
+ */
+const HOUSE_AT: [number, number] = [174.7796166, -41.2907323];
 const EYE_M = 1.6;
 /** The pond's sides in metres from the town's centre: 560 by 270, 151,200 square metres. */
 const POND = { e: [-280, 280], n: [130, 400] } as const;
+/** Trees of the hard test town: [east, north] in metres from the town's centre, habit, height, crown spread. */
+const TREES: [number, number, string, number, number][] = [
+  [-262, 118, "round", 11, 8],
+  [-250, 120, "oval", 13, 7],
+  [-205, 60, "conifer", 15, 5],
+  [-180, 30, "round", 10, 8],
+  [-150, 75, "spreading", 9, 11],
+  [-120, 45, "vase", 12, 8],
+  [-110, 105, "conifer", 14, 5],
+  [-20, 70, "oval", 12, 7],
+];
 const frame = projector(HILL_ORIGIN);
 const lonLat = (e: number, n: number): [number, number] =>
   frame.toLonLat(e, n, 0).slice(0, 2) as [number, number];
@@ -38,6 +56,8 @@ const views: Record<string, string> = {};
 const lifts: Record<string, [number, number]> = {
   street: [5, -2],
   bank: [4, -8],
+  threeQuarter: [28, -22],
+  walkEye: [7, -2],
   drop: [3.2, -7],
   paving: [2.5, -14],
   above: [250, -30],
@@ -112,6 +132,23 @@ function writeBlockPack(dir: string) {
         },
       },
     ]),
+  );
+  writeFileSync(
+    join(dir, "data/trees.geojson"),
+    geojson(
+      TREES.map(([e, n, habit, height, spread], i) => ({
+        type: "Feature",
+        properties: {
+          tree_no: `T${i + 1}`,
+          species: habit === "conifer" ? "Invented spruce" : "Invented oak",
+          habit,
+          height,
+          spread,
+          dbh: Math.round(height * 2.5) / 100,
+        },
+        geometry: { type: "Point", coordinates: lonLat(e, n).map((v) => Math.round(v * 1e7) / 1e7) },
+      })),
+    ),
   );
   const [bw, bs, be, bn] = [-300, -100, 300, 420];
   writeFileSync(
@@ -197,6 +234,14 @@ function writeBlockPack(dir: string) {
           attribution: "Testville Parks",
         },
         {
+          key: "trees",
+          connector: "geojson-file",
+          path: "data/trees.geojson",
+          publisher: "Testville Parks",
+          license: "testville-open",
+          attribution: "Testville Parks",
+        },
+        {
           key: "block",
           connector: "geojson-file",
           path: "data/block.geojson",
@@ -229,7 +274,14 @@ function writeBlockPack(dir: string) {
           attribution: "Testville Council",
         },
       ],
-      attributes: [{ key: "pond.name", type: "string", label: "Pond" }],
+      attributes: [
+        { key: "pond.name", type: "string", label: "Pond" },
+        { key: "tree.species", type: "string", label: "Species" },
+        { key: "tree.habit", type: "string", label: "Habit" },
+        { key: "tree.height_m", type: "number", label: "Height" },
+        { key: "tree.crown_spread_m", type: "number", label: "Crown spread" },
+        { key: "tree.dbh_m", type: "number", label: "Trunk diameter" },
+      ],
       layers: [
         {
           key: "ponds",
@@ -281,6 +333,23 @@ function writeBlockPack(dir: string) {
           },
           method: "recorded",
           // No `render`: the town's own streets layer draws every `road` entity once.
+        },
+        {
+          key: "trees",
+          title: "Trees",
+          entity_kind: "tree",
+          geometry: "point",
+          from: "trees",
+          id: "tree_no",
+          fields: {
+            "tree.species": { from: "species" },
+            "tree.habit": { from: "habit" },
+            "tree.height_m": { from: "height" },
+            "tree.crown_spread_m": { from: "spread" },
+            "tree.dbh_m": { from: "dbh" },
+          },
+          method: "recorded",
+          render: { recipe: "tree" },
         },
         {
           key: "block",
@@ -347,7 +416,7 @@ beforeAll(async () => {
         claim("house.plan", load("plan-duplex.json")),
         claim("house.description", {
           v: 1,
-          at: CORNER,
+          at: HOUSE_AT,
           front_bearing_deg: 90,
           approved: true,
           // The sunken drive and the garage need no second siding, shutters, stone or paving: each finish pattern
@@ -365,7 +434,7 @@ beforeAll(async () => {
     out,
     packs: [...PACKS, join(work, "zz-hill"), join(work, "zz-block"), join(work, "zz-block-area"), houses],
   });
-  const [he, hn] = frame.toLocal(CORNER[0], CORNER[1], 0);
+  const [he, hn] = frame.toLocal(HOUSE_AT[0], HOUSE_AT[1], 0);
   // The street, looking east up the slope from beside the road, lifted 5 m after load, so the road covers a small
   // part of the frame and the lane, both rows of houses and the ground that meets them are in view; the house from
   // its street; the pond and bridge.
@@ -377,7 +446,8 @@ beforeAll(async () => {
   // its south edge) looking north across it, so the road is a narrow band and grass fills the near half of the frame.
   // The start point of the boat, on the grass 6 m south of the pond's near shore.
   views.dock = cameraAt(0, POND.n[0] - 6, 0, 0);
-  views.shore = cameraAt(-230, 126, 10, -6);
+  // The shore view stands 12 m back from the shore so the grass, the water and the far bank are all in view.
+  views.shore = cameraAt(-230, 118, 10, -8);
   views.bank = cameraAt(-40, -125, 73, -8);
   // The eye is lifted after load (see lifts): the bank there falls 1.4 m, so at walking height the south sidewalk and
   // the road crown would hide the far curb. About 1.2 m above the crown it sees over them.
@@ -395,6 +465,12 @@ beforeAll(async () => {
   // edge is seen with no grass on it.
   views.junction = cameraAt(112, -104, 312, -4);
   views.exit = cameraAt(126, -78, 220, -4);
+  // The whole hard town in one frame, the way the scene book's three-quarter camera sees a scene: from the south-east,
+  // 28 m up (lifted after load), looking north-west at the sunken garage's east-facing door and its drive, with the
+  // slope, the trees and the pond behind the house. Then at walking height on the drive's side, looking at the door
+  // with the pond's shore far up the slope. The pond in the second view is a best aim, not a checked sight line.
+  views.threeQuarter = cameraAt(he + 50, hn - 70, 325, -22);
+  views.walkEye = cameraAt(he + 30, hn - 22, 330, 0);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -421,7 +497,9 @@ async function open(
     timeout: 90_000,
   });
   const lift = lifts[view];
-  if (lift) await page.evaluate(([u, p]) => window.__opentownLook!(u!, p!), lift);
+  // A page that failed to load has no look function: the test reports its error, not a missing function.
+  if (lift && (await page.evaluate(() => window.__opentown?.ready === true)))
+    await page.evaluate(([u, p]) => window.__opentownLook!(u!, p!), lift);
   return { page, errors };
 }
 
@@ -445,14 +523,38 @@ test("the release carries the pond whole, the crowned lane, the bridge and the f
   expect(features.some((f) => f.properties["pond.name"] === "The big pond")).toBe(true);
   expect(features.some((f) => f.properties["road.crown_m"] === 0.15)).toBe(true);
   expect(features.some((f) => f.properties["road.bridge"] === true)).toBe(true);
-  expect(features.filter((f) => f.properties["house.model"])).toHaveLength(1);
+  const made = features.filter((f) => f.properties["house.model"]);
+  expect(made).toHaveLength(1);
+  // The sunken garage: the house's mesh carries a drive that runs down by a real drop.
+  const model = made[0]!.properties["house.model"] as { drive?: { drop_m: number } };
+  expect(model.drive?.drop_m).toBeGreaterThanOrEqual(0.15);
+  // Two drives across the curb, each with its own curb drop.
+  const driveFeatures = m.chunks
+    .flatMap((c) => Object.entries(c.layers))
+    .filter(([key]) => key.endsWith("drives"))
+    .flatMap(([, l]) => (read(l.url) as Chunk).features);
+  expect(driveFeatures).toHaveLength(2);
+  expect(features.filter((f) => f.properties["tree.habit"]).length).toBeGreaterThanOrEqual(8);
+  expect(features.filter((f) => f.properties["tree.habit"])).toHaveLength(TREES.length);
   const [[e0, e1], [n0, n1]] = [POND.e, POND.n];
   expect((e1 - e0) * (n1 - n0)).toBeGreaterThanOrEqual(150_000);
 }, 60_000);
 
-for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving", "junction", "exit"]) {
+for (const view of [
+  "street",
+  "house",
+  "pond",
+  "shore",
+  "bank",
+  "drop",
+  "paving",
+  "junction",
+  "exit",
+  "threeQuarter",
+  "walkEye",
+]) {
   // The new views' pictures are drawn in both lights below; their draw calls do not differ with the light.
-  for (const light of view === "junction" || view === "exit"
+  for (const light of view === "junction" || view === "exit" || view === "threeQuarter" || view === "walkEye"
     ? (["light"] as const)
     : (["light", "dark"] as const))
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
@@ -531,6 +633,9 @@ for (const [name, view] of [
   ["paving-on-slope", "paving"],
   ["street-junction", "junction"],
   ["street-leaves-area", "exit"],
+  // The hard test town: the pond, the sunken garage, the slope and the trees in one frame.
+  ["hard-test-town-three-quarter", "threeQuarter"],
+  ["hard-test-town-walk-eye", "walkEye"],
 ] as const)
   for (const light of ["light", "dark"] as const)
     pictureTest(`${name}-${light}.png`, () => render(light, view));
