@@ -66,8 +66,7 @@ test("an ingest that fails part way leaves nothing to duplicate on retry", async
     return real(s, o);
   };
   try {
-    expect(syncPacks(db.sql, [CORE, HOUSE_KEYS, TV])).rejects.toThrow(/injected outage/);
-    await Bun.sleep(50);
+    await expect(syncPacks(db.sql, [CORE, HOUSE_KEYS, TV])).rejects.toThrow(/injected outage/);
     await syncPacks(db.sql, [CORE, HOUSE_KEYS, TV]);
   } finally {
     connectors["geojson-file"].fetch = real;
@@ -118,8 +117,7 @@ test("a resolve that dies while writing estimates writes them on the next run", 
   await db.sql.unsafe(`CREATE FUNCTION boom() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.method = 'estimated' THEN RAISE EXCEPTION 'injected crash'; END IF; RETURN NEW; END $$`);
   await db.sql.unsafe("CREATE TRIGGER boom BEFORE INSERT ON claims FOR EACH ROW EXECUTE FUNCTION boom()");
-  expect(resolveTown(db.sql, TOWN)).rejects.toThrow(/injected crash/);
-  await Bun.sleep(50);
+  await expect(resolveTown(db.sql, TOWN)).rejects.toThrow(/injected crash/);
   await db.sql.unsafe("DROP TRIGGER boom ON claims");
   await resolveTown(db.sql, TOWN);
   const [r] =
@@ -236,6 +234,5 @@ test("equally strong claims resolve the same way whatever their ids", () => {
 
 test("append-only tables refuse TRUNCATE", async () => {
   const db = await fresh("truncate");
-  expect(db.sql`TRUNCATE claims CASCADE`).rejects.toThrow(/append-only/);
-  await Bun.sleep(20);
+  await expect(db.sql`TRUNCATE claims CASCADE`).rejects.toThrow(/append-only/);
 });

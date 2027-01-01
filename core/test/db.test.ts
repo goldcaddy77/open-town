@@ -44,8 +44,8 @@ test("claims refuse update and delete", async () => {
     VALUES ('name', 'string', 'Name', ${p!.id})`;
   const [c] = await sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence)
     VALUES (${e!.id}, 'name', '"x"', ${v!.id}, 'recorded', 'high') RETURNING id`;
-  expect(sql`UPDATE claims SET value = '"y"' WHERE id = ${c!.id}`).rejects.toThrow(/append-only/);
-  expect(sql`DELETE FROM claims WHERE id = ${c!.id}`).rejects.toThrow(/append-only/);
+  await expect(sql`UPDATE claims SET value = '"y"' WHERE id = ${c!.id}`).rejects.toThrow(/append-only/);
+  await expect(sql`DELETE FROM claims WHERE id = ${c!.id}`).rejects.toThrow(/append-only/);
 });
 
 test("destructive helpers refuse non-test databases", () => {
@@ -91,7 +91,7 @@ test("cleanup deletes only superseded estimate claims and keeps pinned ones", as
 
   // A claim of another pack is never deletable, even with the cleanup setting on.
   const [other] = await sql`SELECT id FROM claims WHERE pack_version_id = ${ov!.id}`;
-  expect(
+  await expect(
     sql.begin(async (tx) => {
       await tx`SELECT set_config('opentown.estimate_cleanup', 'on', true)`;
       await tx`DELETE FROM claims WHERE id = ${other!.id}`;
