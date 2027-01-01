@@ -184,8 +184,8 @@ The rules beside it are pure (`core/src/resolve/currency.ts`) and resolve applie
   the source since, flags it `possibly_outdated` with the newer value in `resolved.flags`; publish carries it as
   `_f.doubts` and the tap view says it.
 - **One source.** Base, eave and top height, and the parts of an address, come from the strongest source that has
-  every part any source has; a part set by hand overrides only that part. A colour's word, a siding word and a
-  roof's ridge direction follow their value (`wall.color`, `wall.material`, `roof.shape`): when the winner's
+  every part any source has, chosen among claims that are not estimates (an estimate fills only a part that source lacks); a part set by hand overrides only that part. A colour's word, a siding word and a
+  roof's ridge direction follow their value (`wall.color`, `wall.material`, `roof.form`): when the winner's
   own source gives none, a weaker source's is not shown. A roof below its eave is never published.
 - **Hand and voice.** A pin sets a fact by hand. A source named in `corrections.spoken_sources` is the owner's
   own word: its claims are set by hand and stay until the owner changes them. Any other correction or

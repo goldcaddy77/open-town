@@ -90,10 +90,19 @@ export function weighAll(
     }
     // The parts of one whole come from one source together.
     for (const parts of Object.values(SOURCE_GROUPS)) {
-      const claims: PartClaim[] = [];
+      let claims: PartClaim[] = [];
       for (const key of parts) for (const c of keys.get(key) ?? []) claims.push({ ...c, part: key });
       if (!claims.length) continue;
-      for (const [key, w] of pickTogether(claims)) {
+      // Once the house is reviewed, claims made before it was built rank below later ones of the group.
+      const later = claims.filter((c) => c.pinned || !madeBeforeBuilt(c, built));
+      if (reviewed && later.length) claims = later;
+      const chosen = pickTogether(claims);
+      // A part only pre-build claims gave stays, flagged, rather than vanishing.
+      for (const key of parts) {
+        const rest = (keys.get(key) ?? []).filter((c) => !claims.some((k) => k.id === c.id));
+        if (!chosen.has(key) && rest.length) chosen.set(key, pick(rest)!);
+      }
+      for (const [key, w] of chosen) {
         const list = keys.get(key)!;
         const old = !w.pinned && madeBeforeBuilt(w, built);
         won.set(key, withDoubt(w, list, old ? built : null));

@@ -68,7 +68,7 @@ import { resolveTown } from "./resolve";
 import { formatRuleDiff, ruleDiffReport } from "./resolve/rule-diff";
 import { restoreDates } from "./restore-dates";
 import { noindexFromEnv, storeFromUrl } from "./store";
-import { revokePackVersion, syncPacks } from "./sync";
+import { refuseUnreviewedRuleDiff, revokePackVersion, syncPacks } from "./sync";
 import { formatTerms, publishedFilesOf, termsReport } from "./terms";
 import { formatTrace, linkTrace, traceReport } from "./trace";
 import { detachRecord, RemoveRefused, removePack } from "./withdraw";
@@ -133,7 +133,12 @@ export const lockedRun = <T>(
   fn: () => Promise<T>,
 ) => lockNames(sql, only).then((names) => withTownLocks(sql, names, fn));
 
-export async function runPipeline(opts: { packs: string[]; store: string; town?: string }) {
+export async function runPipeline(opts: {
+  packs: string[];
+  store: string;
+  town?: string;
+  reviewed?: string[];
+}) {
   const url = databaseUrl();
   const p = await provision(url);
   if (p.created) log(`created database`);
@@ -142,7 +147,7 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
   try {
     // One run at a time per town: the second waits here until the first has published.
     return await lockedRun(sql, opts.town, async () => {
-      const s = await syncPacks(sql, opts.packs, log);
+      const s = await syncPacks(sql, opts.packs, log, { reviewed: opts.reviewed });
       log(
         `sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.held.length} held, ${s.links} links`,
       );
@@ -432,12 +437,19 @@ async function main(argv: string[]) {
       const sql = connect(databaseUrl());
       try {
         const [town] = await towns(sql, only);
+        // Refuse before anything is closed: the sync that follows would refuse the same list.
+        const reviewed = args_(all, "--reviewed");
+        await refuseUnreviewedRuleDiff(
+          sql,
+          discoverPacks(packDirs(args_(all, "--packs"))),
+          new Set(reviewed),
+        );
         const r = await detachRecord(sql, { townId: town!, source, record, reason });
         log(
           `detached ${source} ${record} from ${r.entityId}: closed ${r.closed.claims} claims and ${r.closed.outlines} outlines, kept as history`,
         );
         // The load is marked unfinished: this sync matches the record again, with that thing ruled out.
-        const s = await syncPacks(sql, packDirs(args_(all, "--packs")), log);
+        const s = await syncPacks(sql, packDirs(args_(all, "--packs")), log, { reviewed });
         console.log(JSON.stringify({ detached: r, sync: s }, null, 2));
       } finally {
         await sql.end();
@@ -527,6 +539,7 @@ async function main(argv: string[]) {
         packs: packDirs(args_(all, "--packs")),
         town: arg(all, "--town"),
         dataUrl: arg(all, "--data-url"),
+        reviewed: args_(all, "--reviewed"),
       });
       return;
     }

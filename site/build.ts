@@ -15,12 +15,23 @@ import { headersFile } from "./headers";
  * `dataUrl`: build the page alone. No database is touched and no `data/` folder is made; the page reads the town's
  * data from that address (which must allow cross-origin reads and end in `/data/`-style folder of `live.json` files).
  */
-export async function buildSite(opts: { out: string; packs: string[]; town?: string; dataUrl?: string }) {
+export async function buildSite(opts: {
+  out: string;
+  packs: string[];
+  town?: string;
+  dataUrl?: string;
+  reviewed?: string[];
+}) {
   const out = resolve(opts.out);
   mkdirSync(out, { recursive: true });
   if (!opts.dataUrl) {
     mkdirSync(join(out, "data"), { recursive: true });
-    await runPipeline({ packs: opts.packs, store: `file://${out}`, town: opts.town });
+    await runPipeline({
+      packs: opts.packs,
+      store: `file://${out}`,
+      town: opts.town,
+      reviewed: opts.reviewed,
+    });
 
     // The town list is written into <out>/data by the publish, like every other file of the data.
   }

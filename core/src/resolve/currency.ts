@@ -117,8 +117,10 @@ export interface PartClaim extends Candidate {
 
 /**
  * Parts of one whole come from one source together: the strongest source that has every part any
- * source has (else the one with most parts). A source is as strong as its weakest part. Returns the
- * winning claim per part; a part set by hand (pinned) overrides only that part.
+ * source has (else the one with most parts). A source is as strong as its weakest part. Estimates are
+ * never a source: the source is chosen among the other claims, and a part it lacks is filled from the
+ * estimates (the strongest of them). Returns the winning claim per part; a part set by hand (pinned)
+ * overrides only that part.
  */
 export function pickTogether(claims: PartClaim[], scope?: { incarnation: string }): Map<string, Winner> {
   if (scope) claims = claims.filter((c) => c.incarnation == null || c.incarnation === scope.incarnation);
@@ -126,8 +128,10 @@ export function pickTogether(claims: PartClaim[], scope?: { incarnation: string 
     throw new Error("pickTogether: claims from more than one incarnation; pass the incarnation");
   const parts = [...new Set(claims.map((c) => c.part))].sort();
   const bySource = new Map<string, Map<string, PartClaim[]>>();
+  const estimates = claims.filter((c) => !c.pinned && c.method === "estimated");
   for (const c of claims) {
-    if (c.pinned) continue;
+    if (c.pinned || (c.method === "estimated" && claims.some((o) => !o.pinned && o.method !== "estimated")))
+      continue;
     // A claim naming no source rests on its pack; with no pack either it stands alone.
     const s = sourceOf(c) ?? `claim:${c.id}`;
     let m = bySource.get(s);
@@ -151,6 +155,10 @@ export function pickTogether(claims: PartClaim[], scope?: { incarnation: string 
   const best = ranked[0];
   if (best) for (const [part, w] of best.lead) out.set(part, w);
   for (const part of parts) {
+    if (!out.has(part)) {
+      const est = pick(estimates.filter((c) => c.part === part));
+      if (est) out.set(part, est);
+    }
     const hand = pick(
       claims.filter((c) => c.part === part && c.pinned),
       scope,
@@ -174,7 +182,7 @@ export const SOURCE_GROUPS: Record<string, string[]> = {
 export const FOLLOWS: Record<string, string> = {
   "wall.color_word": "wall.color",
   "wall.siding_word": "wall.material",
-  "roof.ridge_bearing_deg": "roof.shape",
+  "roof.ridge_bearing_deg": "roof.form",
 };
 
 /** The source a claim rests on, or null when it names none. */

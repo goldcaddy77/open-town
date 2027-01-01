@@ -109,7 +109,7 @@ test("a colour word and a ridge direction follow their value's source; a roof be
     row("wall.color", "#ffffff", { source_key: "A", as_of: "2025-01-01" }),
     row("wall.color", "#00ff00", { source_key: "B", as_of: "2020-01-01" }),
     row("wall.color_word", "GREEN", { source_key: "B", as_of: "2020-01-01" }),
-    row("roof.shape", "gable", { source_key: "A" }),
+    row("roof.form", "gable", { source_key: "A" }),
     row("roof.ridge_bearing_deg", 90, { source_key: "B" }),
     row("height.eave_elevation_m", 8, { source_key: "A" }),
     row("height.top_elevation_m", 6, { source_key: "A" }),
@@ -159,4 +159,53 @@ test("a pack's heights that name no source are one source together, so three of 
   ];
   const w = win(rows);
   expect(["base", "eave", "top"].map((p) => w.get(`height.${p}_elevation_m`)!.value)).toEqual([10, 12.5, 14]);
+});
+
+const H = { base: "height.base_elevation_m", eave: "height.eave_elevation_m", top: "height.top_elevation_m" };
+const est = (key: string, value: number) =>
+  row(key, value, { method: "estimated", source_key: null, pack: "estimates" });
+
+test("estimated heights fill only the parts the measured source lacks, and never drop a measured one", () => {
+  // base only measured, eave and top estimated
+  const a = win([
+    row(H.base, 20, { method: "measured", source_key: "town" }),
+    est(H.eave, 25.04),
+    est(H.top, 27),
+  ]);
+  expect([a.get(H.base)?.value, a.get(H.eave)?.value, a.get(H.top)?.value]).toEqual([20, 25.04, 27]);
+  // base and top measured, eave estimated
+  const b = win([
+    row(H.base, 20, { method: "measured", source_key: "town" }),
+    row(H.top, 29, { method: "measured", source_key: "town" }),
+    est(H.eave, 26.48),
+  ]);
+  expect([b.get(H.base)?.value, b.get(H.eave)?.value, b.get(H.top)?.value]).toEqual([20, 26.48, 29]);
+  // only estimates: they still show
+  const c = win([est(H.eave, 8), est(H.top, 10)]);
+  expect([c.get(H.eave)?.value, c.get(H.top)?.value]).toEqual([8, 10]);
+});
+
+test("a reviewed house's heights from before it was built rank below later ones; alone they stay", () => {
+  const rows = [
+    row("built.year", 2005),
+    row(H.base, 1, { method: "measured", as_of: "2000-01-01", source_key: "old" }),
+    row(H.eave, 5, { method: "measured", as_of: "2000-01-01", source_key: "old" }),
+    row(H.top, 7, { method: "measured", as_of: "2000-01-01", source_key: "old" }),
+    row(H.base, 1, { as_of: "2015-01-01", source_key: "new" }),
+    row(H.eave, 8, { as_of: "2015-01-01", source_key: "new" }),
+    row(H.top, 11, { as_of: "2015-01-01", source_key: "new" }),
+  ];
+  expect(win(rows).get(H.top)!.value).toBe(7);
+  expect(win(rows, { reviewed: () => true }).get(H.top)!.value).toBe(11);
+  const alone = win(rows.slice(0, 4), { reviewed: () => true });
+  expect(alone.get(H.top)!.value).toBe(7);
+  expect(alone.get(H.top)!.flags).toMatchObject({ why: "before_built" });
+});
+
+test("a ridge direction follows the roof form: a weaker source's ridge is not shown beside another's form", () => {
+  const w = win([
+    row("roof.form", "gable", { source_key: "A", as_of: "2025-01-01" }),
+    row("roof.ridge_bearing_deg", 90, { source_key: "B", as_of: "2020-01-01" }),
+  ]);
+  expect(w.has("roof.ridge_bearing_deg")).toBe(false);
 });

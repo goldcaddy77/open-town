@@ -44,15 +44,18 @@ export interface SyncOptions {
   reviewed?: string[];
 }
 
-export async function syncPacks(
+/**
+ * The first release under the new evidence order: refused while any standing fact would switch, until a
+ * person has looked at `opentown rule-diff` and a flag, a stored pack or a pack on disk names the list as
+ * reviewed. The packs on disk count, so adding the setting to a pack and syncing is enough. Writes nothing.
+ */
+export async function refuseUnreviewedRuleDiff(
   sql: Sql,
-  roots: string[],
-  log: (m: string) => void = () => {},
-  opts: SyncOptions = {},
-): Promise<SyncResult> {
-  const reviewed = new Set(opts.reviewed ?? []);
-  // The first release under the new evidence order: refused while any standing fact would switch, until
-  // a person has looked at `opentown rule-diff` and a pack or a flag names the list as reviewed.
+  onDisk: LoadedPack[],
+  reviewed: ReadonlySet<string>,
+): Promise<void> {
+  const named = onDisk.some((p) => ruleDiffReviewed(p.manifest.settings ?? {}, reviewed));
+  if (named) return;
   for (const t of await sql<{ id: string }[]>`SELECT id FROM towns ORDER BY id`) {
     if (ruleDiffReviewed(await townSettings(sql, t.id), reviewed)) continue;
     const switches = await ruleDiffReport(sql, t.id);
@@ -62,6 +65,16 @@ export async function syncPacks(
           `read \`opentown rule-diff --town ${t.id}\`, then name "${RULE_DIFF_REVIEW_ID}" with --reviewed or in a pack's \`rule_diff.reviewed\` setting. Nothing was written.`,
       );
   }
+}
+
+export async function syncPacks(
+  sql: Sql,
+  roots: string[],
+  log: (m: string) => void = () => {},
+  opts: SyncOptions = {},
+): Promise<SyncResult> {
+  const reviewed = new Set(opts.reviewed ?? []);
+  await refuseUnreviewedRuleDiff(sql, discoverPacks(roots), reviewed);
   const gate = await gatePacks(sql, installOrder(discoverPacks(roots)));
   const packs = gate.packs;
   for (const h of gate.held) log(`held ${h.pack}: ${h.reason}`);

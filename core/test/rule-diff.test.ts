@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { Candidate } from "../src/resolve/pick";
-import { formatRuleDiff, ruleDiff } from "../src/resolve/rule-diff";
+import { formatRuleDiff, outlineSwitches, ruleDiff } from "../src/resolve/rule-diff";
 
-const row = (id: string, entity: string, over: Partial<Candidate> = {}) => ({
+const row = (id: string, entity: string, over: Partial<Candidate & { key: string }> = {}) => ({
   id,
   entity_id: entity,
   key: "wall.material",
@@ -46,4 +46,40 @@ test("a photo and a sighting no longer differ by method alone: the newer one now
     (id) => id,
   );
   expect(out).toMatchObject([{ from: "photo", to: "visit", count: 1 }]);
+});
+
+test("a switch of heights as a set, and a dropped colour word all show", () => {
+  const k = (key: string, id: string, source_key: string, as_of: string | null, over = {}) =>
+    row(id, "h1", { key, source_key, as_of, ...over });
+  const out = ruleDiff(
+    [
+      // A has a newer base and eave; B has all three: the set moves from A to B
+      k("height.base_elevation_m", "a-base", "A", "2025-01-01"),
+      k("height.eave_elevation_m", "a-eave", "A", "2025-01-01"),
+      k("height.base_elevation_m", "b-base", "B", "2020-01-01"),
+      k("height.eave_elevation_m", "b-eave", "B", "2020-01-01"),
+      k("height.top_elevation_m", "b-top", "B", "2020-01-01"),
+      k("wall.color", "c1", "A", "2025-01-01"),
+      k("wall.color_word", "w1", "B", "2020-01-01"),
+    ],
+    new Map(),
+    (id) => id,
+  );
+  const has = (key: string, from: string, to: string) =>
+    out.some((s) => s.key === key && s.from === from && s.to === to);
+  expect(has("height.base_elevation_m", "A", "B")).toBe(true);
+  expect(has("height.eave_elevation_m", "A", "B")).toBe(true);
+  expect(has("wall.color_word", "B", "(none)")).toBe(true);
+});
+
+test("an outline that switches is listed under its role", () => {
+  const o = (id: string, precedence: number, as_of: string, source_key: string) => ({
+    ...row(id, "h1", { precedence, as_of, source_key }),
+    role: "footprint",
+  });
+  const out = outlineSwitches(
+    [o("g1", 90, "2010-01-01", "old"), o("g2", 10, "2024-01-01", "new")],
+    (id) => id,
+  );
+  expect(out).toEqual([{ key: "outline.footprint", from: "old", to: "new", count: 1, examples: ["h1"] }]);
 });
