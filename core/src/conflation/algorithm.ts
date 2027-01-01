@@ -599,14 +599,35 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   const near = (inc: CInc, m: number) => index.query(boxOf([inc.pt!]), cm(m)).map((id) => st.ents.get(id)!);
   const matched = new Set<string>();
 
-  // Hard physical exclusion: within 1.0 m is the same thing, whatever else disagrees.
+  // A record that fits two things within the margin is listed and neither matched nor added.
+  const marginM = st.opts.ambiguity_margin?.[kind] ?? AMBIGUITY_MARGIN[kind];
+  const unsure = new Set<string>();
+  // Hard physical exclusion: within 1.0 m is the same thing, whatever else disagrees. Two things that are
+  // both nearly as close as the closest are a tie, and the record is listed rather than given to the lower id.
   const ex: { d: number; ent: CEnt; inc: CInc }[] = [];
+  const reach = rules.exclusion_m! + marginM;
+  const exByKey = new Map<string, { d: number; ent: CEnt; inc: CInc }[]>();
   for (const inc of feats)
-    for (const ent of near(inc, rules.exclusion_m!)) {
+    for (const ent of near(inc, reach)) {
       const d = distCm(inc.pt!, ent.pt!);
-      if (d <= cm(rules.exclusion_m!) && (!rules.sameClass || (ent.e.class ?? "") === (inc.f.class ?? "")))
-        ex.push({ d, ent, inc });
+      if (d > cm(reach) || (rules.sameClass && (ent.e.class ?? "") !== (inc.f.class ?? ""))) continue;
+      const entry = { d, ent, inc };
+      exByKey.set(inc.key, [...(exByKey.get(inc.key) ?? []), entry]);
+      if (d <= cm(rules.exclusion_m!)) ex.push(entry);
     }
+  for (const [key, list] of exByKey) {
+    list.sort((a, b) => a.d - b.d || cmpStr(a.ent.id, b.ent.id));
+    const best = list[0]!;
+    if (best.d > cm(rules.exclusion_m!) || blocked(st, best.ent, best.inc)) continue;
+    const tied = list.filter((x) => x.d - best.d <= cm(marginM) && !blocked(st, x.ent, x.inc));
+    if (tied.length < 2) continue;
+    unsure.add(key);
+    listAmbiguous(
+      st,
+      best.inc,
+      tied.map((x) => x.ent.id),
+    );
+  }
   ex.sort(
     (a, b) =>
       a.d - b.d ||
@@ -616,7 +637,7 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   );
   const byKey = new Map<string, Decision>();
   for (const { ent, inc } of ex) {
-    if (byKey.has(inc.key)) continue;
+    if (byKey.has(inc.key) || unsure.has(inc.key)) continue;
     if (blocked(st, ent, inc)) {
       recordCannotLink(st, inc, ent);
       continue;
@@ -630,7 +651,7 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
   // Curb-order 1:1 assignment within the accuracy gate, on the same road and side.
   // An explicit community add is only ever stopped by the 1.0 m exclusion, never swallowed by the wider gate.
   const rows = feats
-    .filter((i) => !matched.has(i.key) && !i.f.explicit_add)
+    .filter((i) => !matched.has(i.key) && !unsure.has(i.key) && !i.f.explicit_add)
     .sort(
       (a, b) =>
         cmpStr(a.f.external_id, b.f.external_id) || cmpStr(a.f.source_namespace, b.f.source_namespace),
@@ -660,13 +681,11 @@ function matchPoints(st: State, feats: CInc[], kind: FeatureKind, out: Decision[
       pairs.push({ r, c });
     }
   });
-  // A record that fits two things within the margin is listed and neither matched nor added.
-  const margin = (st.opts.ambiguity_margin?.[kind] ?? AMBIGUITY_MARGIN[kind]) * 1000;
+  const margin = marginM * 1000;
   const ties = nearTies(
     pairs.map((p) => ({ ...p, cost: cost[p.r]![p.c]! })),
     margin,
   );
-  const unsure = new Set<string>();
   rows.forEach((inc, r) => {
     const t = ties.get(r);
     if (!t) return;

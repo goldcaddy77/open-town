@@ -182,19 +182,26 @@ async function restoreHeld(
 ) {
   const [v] = await sql<{ pack_id: string }[]>`SELECT pack_id FROM pack_versions WHERE id = ${heldId}`;
   const prev = v ? standing.get(`${townId}\u0000${v.pack_id}`) : undefined;
-  if (!v || !prev || prev === heldId) return;
+  if (!v || prev === heldId) return;
   await sql.begin(async (tx) => {
     // A load held for a look is remembered by the name of its list, so naming it later finds the version again.
     if (review)
       await tx`INSERT INTO ingest_runs (town_id, pack_version_id, counts)
         VALUES (${townId}, ${heldId}, ${tx.json({ held_for_review: storedHold(review) } as never)})
         ON CONFLICT (town_id, pack_version_id) DO UPDATE SET counts = EXCLUDED.counts WHERE ingest_runs.finished_at IS NULL`;
-    await tx`UPDATE town_packs SET active_version_id = ${prev} WHERE town_id = ${townId} AND pack_id = ${v.pack_id}
-      AND active_version_id = ${heldId}`;
-    const [still] = await tx`SELECT 1 FROM town_packs WHERE active_version_id = ${heldId} LIMIT 1`;
+    // A pack new to the town has nothing to go back to: it stays off in this town until its list is named or it changes.
+    if (prev)
+      await tx`UPDATE town_packs SET active_version_id = ${prev} WHERE town_id = ${townId} AND pack_id = ${v.pack_id}
+        AND active_version_id = ${heldId}`;
+    else
+      await tx`UPDATE town_packs SET enabled = false WHERE town_id = ${townId} AND pack_id = ${v.pack_id}
+        AND active_version_id = ${heldId}`;
+    const [still] =
+      await tx`SELECT 1 FROM town_packs WHERE active_version_id = ${heldId} AND enabled LIMIT 1`;
     if (still) return;
     await tx`UPDATE pack_versions SET status = 'installed' WHERE id = ${heldId} AND status = 'active'`;
-    await tx`UPDATE pack_versions SET status = 'active' WHERE id = ${prev} AND status = 'installed'`;
+    if (prev)
+      await tx`UPDATE pack_versions SET status = 'active' WHERE id = ${prev} AND status = 'installed'`;
   });
 }
 
@@ -262,7 +269,8 @@ async function reactivateReviewed(
     await sql.begin(async (tx) => {
       await tx`UPDATE pack_versions SET status = 'installed' WHERE pack_id = ${h.pack_id} AND status = 'active'`;
       await tx`UPDATE pack_versions SET status = 'active' WHERE id = ${h.version_id}`;
-      await tx`UPDATE town_packs SET active_version_id = ${h.version_id} WHERE town_id = ${townId} AND pack_id = ${h.pack_id}`;
+      await tx`UPDATE town_packs SET active_version_id = ${h.version_id}, enabled = true
+        WHERE town_id = ${townId} AND pack_id = ${h.pack_id}`;
     });
   }
 }
@@ -313,8 +321,10 @@ export async function revokePackVersion(
     // Only a version that stood hands over to the one before it.
     let fellBackTo: string | null = null;
     const [prev] = await tx<{ id: string; version: string }[]>`
-      SELECT id, version FROM pack_versions WHERE pack_id = ${v.pack_id} AND status <> 'revoked'
-      ORDER BY installed_at DESC LIMIT 1`;
+      SELECT w.id, w.version FROM pack_versions w JOIN pack_versions me ON me.id = ${v.id}
+      WHERE w.pack_id = ${v.pack_id} AND w.status <> 'revoked' AND w.id <> me.id AND w.installed_at < me.installed_at
+        AND EXISTS (SELECT 1 FROM ingest_runs ir WHERE ir.pack_version_id = w.id AND ir.finished_at IS NOT NULL)
+      ORDER BY w.installed_at DESC LIMIT 1`;
     if (v.status === "active" || v.status === "revoked") {
       if (prev) {
         fellBackTo = prev.version;

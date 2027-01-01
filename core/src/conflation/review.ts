@@ -36,9 +36,14 @@ export function reviewItems(r: ConflationResult): ReviewItem[] {
   }
   // An id moves when it leaves one thing and an alias to another thing is written for the same record.
   const upserts = new Map(
-    r.alias_upserts.map((a) => [`${a.source_namespace}/${a.external_id}`, a.entity_id]),
+    // A source whose row ids are renumbered every run has no persistent id to move.
+    r.alias_upserts
+      .filter((a) => a.id_stability !== "none")
+      .map((a) => [`${a.source_namespace}/${a.external_id}`, a.entity_id]),
   );
   for (const d of r.alias_detaches) {
+    // A stale alias on an already closed thing is rematched to its successor: nothing open is moved.
+    if (d.reason === "entity_closed") continue;
     const record = `${d.source_namespace}/${d.external_id}`;
     const to = upserts.get(record);
     if (isExisting(d.entity_id) && to !== undefined && to !== d.entity_id)

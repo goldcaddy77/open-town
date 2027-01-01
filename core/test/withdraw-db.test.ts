@@ -3,7 +3,7 @@
 // are in withdraw.test.ts and conflation.test.ts.
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CARD, TERMS_URL } from "../../tests/support/card";
@@ -198,18 +198,28 @@ test("remove-pack leaves the town as if the pack never loaded, detaches its ids,
       { id: "B", x: 20, y: 320, v },
     ],
   });
-  const blobs = (out: string) => readdirSync(join(out, "data", "blobs")).sort();
+  // What the release says of the town: its manifest without what differs on every run (the release's own id,
+  // number and time, and the story that counts releases). Every release writes a new manifest file, so the files
+  // themselves are not compared by name.
   const publishHere = async () => {
     await resolveTown(db.sql, TOWN);
     const out = mkdtempSync(join(tmpdir(), "opentown-withdraw-out-"));
     made.push(out);
     await publishTown(db.sql, TOWN, localStore(out));
-    return blobs(out);
+    const dir = join(out, "data", "blobs");
+    for (const f of readdirSync(dir)) {
+      if (!f.endsWith(".json")) continue;
+      const m = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      if (m?.release && m?.town && m?.attributes) return { ...m, release: undefined, pyramid: undefined };
+    }
+    throw new Error("no manifest was published");
   };
   const baseline = await publishHere();
 
   await sync([trees("1.0.0", "x")]);
-  expect(await publishHere()).not.toEqual(baseline);
+  const loaded = await publishHere();
+  expect(loaded).not.toEqual(baseline);
+  expect(loaded.attributes["rmtrees.note"]).toBeDefined();
 
   const removed = await removePack(db.sql, "zz-rm-trees", "loaded by mistake");
   expect(removed.closed.claims).toBeGreaterThan(0);
@@ -257,23 +267,30 @@ test("a second source for a kind the town already draws is refused unless the la
   const first: PackDef = {
     name: "zz-ss-a",
     source: "ssa",
-    entity_kind: "building",
+    entity_kind: "tree",
     features: [{ id: "S1", x: 0, y: 360, v: "a" }],
   };
   const second = (conflate?: Record<string, unknown>): PackDef => ({
     name: "zz-ss-b",
     source: "ssb",
-    entity_kind: "building",
+    entity_kind: "tree",
     precedence: 40,
     features: [{ id: "S9", x: 200, y: 360, v: "b" }],
     conflate,
   });
-  await sync([first]);
+  expect((await sync([first])).held).toEqual([]);
   const refused = await sync([first, second()]);
   expect(refused.held.map((h) => h.pack)).toContain("zz-ss-b");
   expect(refused.held.find((h) => h.pack === "zz-ss-b")!.message).toContain("how its records match");
   expect((await standing("zz-ss-b")).length).toBe(0);
-  const ok = await sync([first, second({ kind: "building", id_stability: "stable" })]);
+  // A pack new to the town that was refused is off in it, so it cannot shadow or be published.
+  const [off] = await db.sql`SELECT tp.enabled, v.status FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+    JOIN pack_versions v ON v.id = tp.active_version_id WHERE p.name = 'zz-ss-b' AND tp.town_id = ${TOWN}`;
+  expect(off).toEqual({ enabled: false, status: "installed" });
+  const ok = await sync([
+    first,
+    second({ kind: "tree", id_stability: "stable", accuracy_m: 1, tree_authority: "census" }),
+  ]);
   expect(ok.held.map((h) => h.pack)).not.toContain("zz-ss-b");
 });
 
@@ -380,4 +397,18 @@ test("check-pack shows the middle difference and keeps nothing; a source past th
   expect((await standing("zz-dr-d")).length).toBe(0);
   const inside = await sync([limited(5)]);
   expect(inside.held.map((h) => h.pack)).not.toContain("zz-dr-d");
+});
+
+test("remove-pack is not stopped by the facts the resolver wrote on the things the pack made", async () => {
+  const poles: PackDef = {
+    name: "zz-rs-poles",
+    source: "rspoles",
+    entity_kind: "pole",
+    render: { recipe: "pole" },
+    features: [{ id: "L1", x: 0, y: 520, v: "a" }],
+  };
+  await sync([poles]);
+  await resolveTown(db.sql, TOWN);
+  const removed = await removePack(db.sql, "zz-rs-poles", "loaded by mistake");
+  expect(removed.closed.claims).toBeGreaterThan(0);
 });

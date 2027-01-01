@@ -6,8 +6,8 @@
 import { HeldForReview, HeldSync } from "./conflation/store";
 import type { Sql } from "./db";
 import { type Drift, formatDrift } from "./drift";
-import { ingestPackForTown } from "./ingest";
-import { installPack } from "./install";
+import { ingestInTransaction } from "./ingest";
+import { installPackInTx } from "./install";
 import { discoverPacks } from "./packs";
 
 export interface CheckPackResult {
@@ -43,7 +43,7 @@ export async function checkPack(
   try {
     await sql.begin(async (t) => {
       const tx = t as unknown as Sql;
-      const r = await installPack(tx, pack);
+      const r = await installPackInTx(tx, pack);
       result.version = r.version;
       await tx`INSERT INTO town_packs (town_id, pack_id, active_version_id, precedence)
         VALUES (${town.id}, ${r.packId}, ${r.versionId}, ${pack.manifest.precedence})
@@ -51,7 +51,7 @@ export async function checkPack(
       // A version that already loaded is loaded again for the check; none of it is kept.
       await tx`UPDATE ingest_runs SET finished_at = NULL WHERE town_id = ${town.id} AND pack_version_id = ${r.versionId}`;
       try {
-        await ingestPackForTown({
+        await ingestInTransaction({
           sql: tx,
           townId: town.id,
           versionId: r.versionId,

@@ -4,6 +4,7 @@
 
 import type { Sql } from "./db";
 import { claimOpen, createWorldEvent, geometryOpen, linkOpen } from "./db/intervals";
+import { SEEDER_DERIVED, SEEDER_ESTIMATES } from "./resolve/seeders";
 
 /** What closing wrote. */
 export interface Closed {
@@ -11,6 +12,10 @@ export interface Closed {
   outlines: number;
   links: number;
 }
+
+/** A retraction that a withdrawn version wrote is ignored, so the fact is open again and a new retraction replaces it. */
+const retractedByWithdrawn = (sql: Sql, table: string) => sql`EXISTS (SELECT 1 FROM pack_versions rv
+  WHERE rv.id = ${sql(table)}.pack_version_id AND rv.status = 'revoked')`;
 
 /** A retraction written here carries no pack version, so withdrawing the version it closes never reopens it. */
 export async function closeFactsOfVersions(
@@ -27,21 +32,21 @@ export async function closeFactsOfVersions(
     WHERE e.town_id = ${townId} AND c.pack_version_id = ANY(${versionIds}::uuid[]) AND c.asserted_seq IS NOT NULL
     ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = NULL
-      WHERE claim_retractions.pack_version_id = ANY(${versionIds}::uuid[])`;
+      WHERE claim_retractions.pack_version_id = ANY(${versionIds}::uuid[]) OR ${retractedByWithdrawn(sql, "claim_retractions")}`;
   const outlines =
     await sql`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
     SELECT g.id, ${seq}::bigint, ${reason}, NULL FROM geometry_claims g JOIN entities e ON e.id = g.entity_id
     WHERE e.town_id = ${townId} AND g.pack_version_id = ANY(${versionIds}::uuid[]) AND g.asserted_seq IS NOT NULL
     ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = NULL
-      WHERE geometry_claim_retractions.pack_version_id = ANY(${versionIds}::uuid[])`;
+      WHERE geometry_claim_retractions.pack_version_id = ANY(${versionIds}::uuid[]) OR ${retractedByWithdrawn(sql, "geometry_claim_retractions")}`;
   const links =
     await sql`INSERT INTO entity_link_retractions (entity_link_id, retracted_seq, reason, pack_version_id)
     SELECT l.id, ${seq}::bigint, ${reason}, NULL FROM entity_links l JOIN entities e ON e.id = l.from_entity_id
     WHERE e.town_id = ${townId} AND l.pack_version_id = ANY(${versionIds}::uuid[]) AND l.asserted_seq IS NOT NULL
     ON CONFLICT (entity_link_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
       pack_version_id = NULL
-      WHERE entity_link_retractions.pack_version_id = ANY(${versionIds}::uuid[])`;
+      WHERE entity_link_retractions.pack_version_id = ANY(${versionIds}::uuid[]) OR ${retractedByWithdrawn(sql, "entity_link_retractions")}`;
   return { claims: claims.count, outlines: outlines.count, links: links.count };
 }
 
@@ -99,6 +104,7 @@ export async function removalRefusals(sql: Sql, versionIds: string[]): Promise<R
     WITH made AS (SELECT id, kind, stable_key FROM entities WHERE created_by_pack_version_id = ANY(${versionIds}::uuid[]))
     SELECT DISTINCT m.kind || ' ' || m.stable_key AS label FROM made m
     WHERE EXISTS (SELECT 1 FROM claims c JOIN pack_versions cv ON cv.id = c.pack_version_id AND cv.status <> 'revoked'
+        JOIN packs cp ON cp.id = cv.pack_id AND cp.name NOT IN (${SEEDER_DERIVED}, ${SEEDER_ESTIMATES})
         WHERE c.entity_id = m.id AND c.pack_version_id <> ALL(${versionIds}::uuid[]) AND ${claimOpen(sql, "c")})
       OR EXISTS (SELECT 1 FROM geometry_claims g JOIN pack_versions gv ON gv.id = g.pack_version_id AND gv.status <> 'revoked'
         WHERE g.entity_id = m.id AND g.pack_version_id <> ALL(${versionIds}::uuid[]) AND ${geometryOpen(sql, "g")})
@@ -114,7 +120,12 @@ export async function removalRefusals(sql: Sql, versionIds: string[]): Promise<R
   // An area cut from one of its layers.
   const areas = await sql<{ label: string }[]>`
     SELECT DISTINCT ca.town_id || ' ' || ca.slug AS label FROM coverage_areas ca
+    JOIN pack_versions cav ON cav.id = ca.pack_version_id AND cav.status <> 'revoked'
+    JOIN town_packs catp ON catp.town_id = ca.town_id AND catp.pack_id = cav.pack_id AND catp.enabled
+      AND catp.active_version_id = cav.id
     WHERE ca.pack_version_id <> ALL(${versionIds}::uuid[])
+      AND ca.town_id IN (SELECT town_id FROM town_packs WHERE active_version_id = ANY(${versionIds}::uuid[])
+        UNION SELECT town_id FROM ingest_runs WHERE pack_version_id = ANY(${versionIds}::uuid[]))
       AND ca.selector ->> 'layer' IN (SELECT key FROM layers WHERE pack_version_id = ANY(${versionIds}::uuid[]))
     ORDER BY 1 LIMIT ${LISTED + 1}`;
   if (areas.length)
@@ -221,8 +232,8 @@ export async function detachRecord(
 ): Promise<DetachResult> {
   return sql.begin(async (t) => {
     const tx = t as unknown as Sql;
-    const [a] = await tx<{ id: string; entity_id: string }[]>`
-      SELECT a.id, a.entity_id FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
+    const [a] = await tx<{ id: string; entity_id: string; pack_id: string | null }[]>`
+      SELECT a.id, a.entity_id, (SELECT pv.pack_id FROM pack_versions pv WHERE pv.id = a.pack_version_id) AS pack_id FROM entity_aliases a JOIN entities e ON e.id = a.entity_id
       WHERE e.town_id = ${args.townId} AND a.source_namespace = ${args.source} AND a.external_id = ${args.record}
         AND a.detached_at IS NULL
       ORDER BY a.created_at DESC LIMIT 1`;
@@ -237,20 +248,25 @@ export async function detachRecord(
       SELECT c.id, ${seq}::bigint, ${why}, NULL FROM claims c
       WHERE c.entity_id = ${a.entity_id}::uuid AND c.source_namespace = ${args.source} AND c.external_id = ${args.record}
         AND c.asserted_seq IS NOT NULL AND ${claimOpen(tx, "c")}
-      ON CONFLICT (claim_id) DO NOTHING`;
+      ON CONFLICT (claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+        pack_version_id = NULL WHERE ${retractedByWithdrawn(tx, "claim_retractions")}`;
     const outlines =
       await tx`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
       SELECT g.id, ${seq}::bigint, ${why}, NULL FROM geometry_claims g
       WHERE g.entity_id = ${a.entity_id}::uuid AND g.source_namespace = ${args.source} AND g.external_id = ${args.record}
         AND g.asserted_seq IS NOT NULL AND ${geometryOpen(tx, "g")}
-      ON CONFLICT (geometry_claim_id) DO NOTHING`;
-    // The load that holds the record is the active version of the pack whose source this is.
+      ON CONFLICT (geometry_claim_id) DO UPDATE SET retracted_seq = EXCLUDED.retracted_seq, reason = EXCLUDED.reason,
+        pack_version_id = NULL WHERE ${retractedByWithdrawn(tx, "geometry_claim_retractions")}`;
+    // The load that holds the record is the active version of the pack that wrote the alias; an alias from before
+    // versions were recorded names only the source, so the pack whose source this is.
     const [run] = await tx<{ pack: string; version_id: string }[]>`
       UPDATE ingest_runs ir SET finished_at = NULL
       FROM pack_versions v JOIN packs p ON p.id = v.pack_id
       WHERE ir.town_id = ${args.townId} AND ir.pack_version_id = v.id AND ir.finished_at IS NOT NULL
         AND v.id IN (SELECT tp.active_version_id FROM town_packs tp WHERE tp.town_id = ${args.townId})
-        AND EXISTS (SELECT 1 FROM sources s WHERE s.pack_version_id = v.id AND s.key = ${args.source})
+        AND (v.pack_id = ${a.pack_id}::uuid
+          OR (${a.pack_id}::uuid IS NULL
+            AND EXISTS (SELECT 1 FROM sources s WHERE s.pack_version_id = v.id AND s.key = ${args.source})))
       RETURNING p.name AS pack, v.id AS version_id`;
     return {
       entityId: a.entity_id,

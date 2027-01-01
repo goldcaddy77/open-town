@@ -490,7 +490,10 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
   const mintedHere = result.minted.filter(
     (m) => m.source_namespace === job.namespace && !heirs.has(m.entity_id),
   ).length;
-  if (mintedHere > matchedHere && (aliasRows.length > 0 || rows.some((r) => r.ns === job.namespace)))
+  // Only what the source stands on now counts: a record taken off by hand, or a pack taken out, leaves nothing to double.
+  const standing =
+    aliasRows.some((a) => !a.detached) || rows.some((r) => r.drawn && r.drawn_ns === job.namespace);
+  if (mintedHere > matchedHere && standing)
     throw new HeldSync(job.prefix.replace(/\/$/, ""), mintedHere, matchedHere);
 
   // A load that would change things the town already has waits for a look, before anything is written.

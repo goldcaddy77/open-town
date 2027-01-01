@@ -145,7 +145,7 @@ export async function ingestPackForTown(ctx: IngestContext): Promise<Record<stri
   >;
 }
 
-async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, number>> {
+export async function ingestInTransaction(ctx: IngestContext): Promise<Record<string, number>> {
   const { sql, townId, versionId, manifest } = ctx;
   await sql`SELECT pg_advisory_xact_lock(hashtext(${`ingest:${townId}:${versionId}`}))`;
   const [done] =
@@ -388,8 +388,9 @@ async function secondSourceOf(sql: Sql, job: LayerJob): Promise<string | null> {
     SELECT x.source_namespace AS ns FROM entities e
     JOIN geometry_claims x ON x.entity_id = e.id AND x.source_namespace IS NOT NULL
     JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
+    JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
     WHERE e.town_id = ${job.townId} AND e.kind = ${job.layer.entity_kind}
-      AND x.source_namespace <> ${job.namespace} AND x.asserted_seq IS NOT NULL AND ${geometryOpen(sql, "x")}
+      AND x.source_namespace <> ${job.namespace} AND ${geometryCounts(sql, "x", "tp")}
     LIMIT 1`;
   return r?.ns ?? null;
 }
@@ -587,7 +588,6 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
       job.log?.(
         `layer ${layer.key}: ${a.external_id} fits ${a.candidates.length} things almost equally well, listed and not matched`,
       );
-    Object.assign(job.counts, plan.counts);
     if (plan.counts[`${layer.key}_quarantined`])
       job.log?.(
         `layer ${layer.key}: quarantined, ${plan.counts[`${layer.key}_trample_attempts`]} records tried to overwrite stronger claims and were dropped`,
@@ -595,7 +595,8 @@ async function ingestLayer(sql: Sql, job: LayerJob): Promise<number> {
   } else {
     // A second source for a kind of thing the town already draws would draw each one twice: it must say how its
     // records match the first one's.
-    if (CONFLATABLE_KINDS.has(layer.entity_kind)) {
+    // A backdrop layer (not clipped to the town) is the town's surroundings, never what the town draws itself.
+    if (CONFLATABLE_KINDS.has(layer.entity_kind) && layer.clip_to_town) {
       const other = await secondSourceOf(tx, job);
       if (other)
         throw new RefusedFile(layer.key, [

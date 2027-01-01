@@ -87,6 +87,36 @@ test("an id that moves from one tree to another is listed with the record", () =
   expect(items).toEqual([{ entity: "a", action: "move", to: "b", record: "gis/x" }]);
 });
 
+test("a source whose row ids are renumbered every run has no id to move", () => {
+  const trees = [
+    existing("a", { geom: { type: "point", x: 0, y: 0 } }),
+    existing("b", { geom: { type: "point", x: 5, y: 0 } }),
+  ];
+  const items = reviewItems(
+    conflate(
+      [incoming({ external_id: "x", id_stability: "none", geom: { type: "point", x: 5.2, y: 0 } })],
+      trees,
+      [{ source_namespace: "gis", external_id: "x", entity_id: "a" }],
+    ),
+  );
+  expect(items).toEqual([]);
+});
+
+test("a record that fits two things almost equally well within the 1 m exclusion is listed, not given to the lower id", () => {
+  const trees = [
+    existing("a", { geom: { type: "point", x: 0, y: 0 } }),
+    existing("b", { geom: { type: "point", x: 1.2, y: 0 } }),
+  ];
+  const r = conflate([incoming({ external_id: "x", geom: { type: "point", x: 0.6, y: 0 } })], trees);
+  expect(r.ambiguous).toEqual([{ source_namespace: "gis", external_id: "x", candidates: ["a", "b"] }]);
+  expect(r.matches).toEqual([]);
+  expect(r.minted).toEqual([]);
+  // A clear winner inside the exclusion still matches.
+  const clear = conflate([incoming({ external_id: "y", geom: { type: "point", x: 0.2, y: 0 } })], trees);
+  expect(clear.ambiguous).toEqual([]);
+  expect(clear.matches.map((m) => m.entity_id)).toEqual(["a"]);
+});
+
 test("a load that only adds, matches or stacks parts lists nothing", () => {
   const trees = [existing("a", { geom: { type: "point", x: 0, y: 0 } })];
   expect(
