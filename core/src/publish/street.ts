@@ -2,7 +2,8 @@
 // street must lie from that end to count as the walk's street, and how many walks have none.
 import type { StreetQuality } from "@opentown/contracts";
 import { nearOnLine } from "../estimators/entrances";
-import { onPavement, onSidewalk } from "../estimators/road-place";
+import { CURB_M, onPavement, onSidewalk, type Pavement } from "../estimators/road-place";
+import { boxOf, Grid } from "../resolve/grid";
 
 type Pt = [number, number];
 
@@ -49,16 +50,36 @@ export function streetReach(props: Record<string, unknown>, defaultSurfaceM = 7)
   );
 }
 
+/** Side of the grid cells the town's streets are looked up by, metres. */
+const CELL_M = 50;
+
+/**
+ * What lies near a point, without asking every street in town: each line is filed under its box, grown by how far from
+ * the line it can still matter. What comes back still needs its own test.
+ */
+function byPlace<T>(items: readonly T[], lineOf: (t: T) => Pt[], reachOf: (t: T) => number): (p: Pt) => T[] {
+  const grid = new Grid<T>(CELL_M);
+  for (const t of items) {
+    const [x0, y0, x1, y1] = boxOf(lineOf(t));
+    const r = reachOf(t) + 0.01;
+    grid.add(t, [x0 - r, y0 - r, x1 + r, y1 + r]);
+  }
+  return (p) => grid.near([p[0], p[1], p[0], p[1]], 0);
+}
+
 /** How many of the walk ends (local metres) have no published street within its reach. */
 export function walksWithoutStreet(ends: readonly Pt[], streets: readonly PublishedStreet[]): number {
+  const near = byPlace(
+    streets.flatMap((s) => s.lines.map((line) => ({ line, reach_m: s.reach_m + STREET_SLACK_M }))),
+    (r) => r.line,
+    (r) => r.reach_m,
+  );
   let none = 0;
   for (const end of ends) {
-    const served = streets.some((s) =>
-      s.lines.some((line) => {
-        const near = nearOnLine(end, line);
-        return near !== null && near.d <= s.reach_m + STREET_SLACK_M;
-      }),
-    );
+    const served = near(end).some((r) => {
+      const on = nearOnLine(end, r.line);
+      return on !== null && on.d <= r.reach_m;
+    });
     if (!served) none++;
   }
   return none;
@@ -70,10 +91,20 @@ export interface PlacedThings {
   left_out_keys: readonly string[];
 }
 
+/** The roads whose pavement or sidewalk may lie under a point. */
+const roadsNear = (roads: readonly Pavement[]) =>
+  byPlace(
+    roads,
+    (r) => r.line,
+    (r) => r.width_m / 2 + CURB_M + Math.max(r.walk_left_m ?? 0, r.walk_right_m ?? 0),
+  );
+
 /** How many of the points (local metres) stand on a published street's pavement. */
 export function thingsOnPavement(points: readonly Pt[], streets: readonly PublishedStreet[]): number {
-  const roads = streets.flatMap((s) => s.lines.map((line) => ({ line, width_m: s.surface_m ?? 0 })));
-  return points.filter((p) => onPavement(p, roads)).length;
+  const near = roadsNear(
+    streets.flatMap((s) => s.lines.map((line) => ({ line, width_m: s.surface_m ?? 0 }))),
+  );
+  return points.filter((p) => onPavement(p, near(p))).length;
 }
 
 /** How many of the points (local metres) stand on a published street's sidewalk. */
@@ -86,7 +117,8 @@ export function thingsOnSidewalk(points: readonly Pt[], streets: readonly Publis
       walk_right_m: s.walk_right_m ?? 0,
     })),
   );
-  return points.filter((p) => onSidewalk(p, roads)).length;
+  const near = roadsNear(roads);
+  return points.filter((p) => onSidewalk(p, near(p))).length;
 }
 
 export function streetQuality(
