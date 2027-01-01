@@ -10,7 +10,7 @@ import { DB_TEST_MS } from "../support/db";
 const DB = join(import.meta.dir, "../support/db.ts");
 const sleep = "await new Promise((r) => setTimeout(r, 300));";
 
-async function runProbe(importsDb: boolean, ownLimitMs?: number): Promise<number> {
+async function runProbe(importsDb: boolean, ownLimitMs?: number): Promise<{ code: number; out: string }> {
   const dir = mkdtempSync(join(tmpdir(), "db-timeout-"));
   try {
     const file = join(dir, "probe.test.ts");
@@ -22,10 +22,15 @@ async function runProbe(importsDb: boolean, ownLimitMs?: number): Promise<number
     );
     const p = Bun.spawn([process.execPath, "test", "--timeout", "50", file], {
       cwd: dir,
-      stdout: "ignore",
-      stderr: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
     });
-    return await p.exited;
+    const [out, err, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    return { code, out: out + err };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -38,7 +43,10 @@ test("a file that imports tests/support/db.ts gets the longer database-test limi
     runProbe(true, 20),
   ]);
   expect(DB_TEST_MS).toBe(60_000);
-  expect(withoutDb).not.toBe(0); // control: the bare 50 ms limit fails the probe
-  expect(withDb).toBe(0);
-  expect(ownLimit).not.toBe(0); // a test that states its own limit keeps it
+  expect(withDb.code, withDb.out).toBe(0);
+  // controls: the bare 50 ms limit, and a test's own 20 ms limit, each fail by timing out
+  expect(withoutDb.code).not.toBe(0);
+  expect(withoutDb.out).toMatch(/timed out/i);
+  expect(ownLimit.code).not.toBe(0);
+  expect(ownLimit.out).toMatch(/timed out/i);
 });
