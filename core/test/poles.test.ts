@@ -580,3 +580,121 @@ test("a wire to a building lower than a wire hangs still ends on its wall", asyn
   expect(end.h_m).toBeGreaterThan(0.5);
   expect(end.h_m).toBeLessThanOrEqual(2);
 });
+
+// A utility pole with a street light carries wires; a light pole that is not one does not (CAD-3354).
+test("a utility pole with a street light carries wires, a light pole and a street light do not, and a stated flag wins", () => {
+  const run = (kind: string, extra: Record<string, unknown> = {}) =>
+    estimateWires(
+      [pole("a", [0, 6]), pole("b", [20, 6], { "pole.kind": kind, ...extra })],
+      DEFAULT_WIRES,
+      geo,
+    ).size;
+  expect(run("Utility Pole with Street Light")).toBe(1);
+  for (const kind of ["Light Pole", "Street Light"]) expect(run(kind)).toBe(0);
+  expect(run("Street Light", { "pole.utility": true })).toBe(1);
+  expect(run("Utility Pole with Street Light", { "pole.utility": false })).toBe(0);
+  // A lamp post takes no drop either.
+  const lamp = pole("b", [12, 6], { "pole.kind": "Light Pole" });
+  expect(estimateDrops([lamp], [house()], DEFAULT_WIRES, DEFAULT_DROP, geo).size).toBe(0);
+});
+
+test("turning the ring's start corner does not change which of two equally near corners gets the drop", () => {
+  // A pole due north-south between two corners at the same distance: (0, 10) and (10, 10) from (5, 0).
+  const poles = [pole("a", [5, 0])];
+  const corners: [number, number][] = [
+    [0, 10],
+    [10, 10],
+    [10, 18],
+    [0, 18],
+  ];
+  const ends = [0, 1, 2, 3].map((k) => {
+    const r = [...corners.slice(k), ...corners.slice(0, k)];
+    const out = estimateDrops(poles, [house({ ring: [...r, r[0]!] })], DEFAULT_WIRES, DEFAULT_DROP, geo);
+    return out.get("a")!["building:h1:service_drop"]!.to;
+  });
+  for (const to of ends) expect(to).toEqual([0, 0.01]);
+});
+
+// estimate(): the drop ends at the house's own attach fixture, and a building that is gone gets none.
+import { projector } from "@opentown/contracts";
+
+const townFrame = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
+const box = (x0: number, y0: number, x1: number, y1: number): [number, number][] => [
+  [x0, y0],
+  [x1, y0],
+  [x1, y1],
+  [x0, y1],
+  [x0, y0],
+];
+const single = { arrangement: "single", homes: [{ number: "7", unit: null, span: null }] };
+const attachPart = {
+  kind: "fixture",
+  id: "front.f1",
+  side: "front",
+  u: 3,
+  v: 1,
+  w: 0.4,
+  h: 0.2,
+  type: "service_attach",
+};
+const dropsFor = (extra: Record<string, unknown>, foundation: number) =>
+  estimate({
+    settings: { "estimate.foundation_m": foundation },
+    frame: townFrame,
+    house_claims: [
+      {
+        entity_id: "b1",
+        key: "form.parts",
+        id: "c1",
+        value: { "7/front.f1": attachPart },
+        method: "recorded",
+        confidence: "medium",
+        precedence: 100,
+        as_of: null,
+        source_key: null,
+      },
+    ],
+    poles: [
+      {
+        ...pole("p1", [0, 2]),
+        roads: [{ ...street, surface_width_m: 6, sidewalk_left_m: null, sidewalk_right_m: null }],
+      },
+    ],
+    buildings: [
+      {
+        entity_id: "b1",
+        stable_key: "k1",
+        ring: box(-6, 8, 6, 18),
+        front_bearing_deg: 180,
+        site: {
+          others: [],
+          roads: [{ ...street, surface_width_m: 6, sidewalk_left_m: null, sidewalk_right_m: null }],
+        },
+        values: { "structure.kind": "building", homes: single, ...extra },
+      },
+    ],
+  });
+
+test("a house with a service attach fixture and a raised first floor gets a drop that ends at the fixture, at its height", () => {
+  const out = dropsFor({}, 1.2);
+  const house = out.find((e) => e.key === "house")!.value as {
+    homes: { frame: { first_floor_m: number } }[];
+  };
+  const floor = house.homes[0]!.frame.first_floor_m;
+  expect(floor).toBeGreaterThan(1);
+  const spans = out.find((e) => e.key === "wire.spans")!.value as Record<
+    string,
+    { to: [number, number]; to_h_m: number }
+  >;
+  const s = spans["building:k1:service_drop"]!;
+  // The front wall is the south wall (n = 8), u runs from its west end (e = -6): the fixture's middle is at u = 3.2.
+  const [e, n] = townFrame.toLocal(s.to[0], s.to[1], 0);
+  expect(e).toBeCloseTo(-2.8, 3);
+  expect(n).toBeCloseTo(8, 3);
+  expect(s.to_h_m).toBeCloseTo(floor + 1 + 0.1, 2);
+});
+
+test("a building that is not standing gets no drop", () => {
+  expect(dropsFor({ "building.standing": false }, 1.2).some((e) => e.key === "wire.spans")).toBe(false);
+  expect(dropsFor({}, 1.2).some((e) => e.key === "wire.spans")).toBe(true);
+});

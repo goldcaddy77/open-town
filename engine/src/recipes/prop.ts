@@ -2,6 +2,7 @@
 // a height attribute. Kits are built from primitives here; a glTF model reference is a later kit.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
+import type { PickedPart } from "../feature";
 import { withSeqFilter } from "../render/shared";
 import { pixelSpanM, wireMaterial, wireRadiusM, wireWidthM } from "../render/wire";
 import { type Built, defineRecipe, num, pointOf, type RecipeContext } from "./types";
@@ -132,6 +133,25 @@ function flag(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: s
   return typeof v === "boolean" ? v : null;
 }
 
+/**
+ * A pole is a utility pole when it says so (`pole.utility`), else when its kind says "utility". It keeps the
+ * wooden pole kit whatever else its kind says; only a light pole that is not one gets the lamp post.
+ */
+export function isUtilityPole(utility: boolean | null, kind: string | null): boolean {
+  return utility ?? (kind !== null && /utility/i.test(kind));
+}
+
+/** The kit a pole is drawn with: the lamp post for a light pole that is not a utility pole, else the stated kit. */
+export function poleKitName(stated: string, kind: string | null, utility: boolean | null): string {
+  return kind && /light/i.test(kind) && !isUtilityPole(utility, kind) ? "kit:light-pole" : stated;
+}
+
+/** Whether the lamp is drawn: a stated `pole.lamp` wins; else a utility pole whose kind names a street light has one. */
+export function poleLamp(lamp: boolean | null, utility: boolean | null, kind: string | null): boolean | null {
+  if (lamp !== null) return lamp;
+  return kind !== null && /light/i.test(kind) && isUtilityPole(utility, kind) ? true : null;
+}
+
 function text(f: ChunkFeature, spec: RenderSpec, specKey: string, fallbackKey: string): string | null {
   const key = typeof spec[specKey] === "string" ? (spec[specKey] as string) : fallbackKey;
   const v = f.properties[key];
@@ -172,10 +192,10 @@ interface WireSpan {
   kind?: string;
 }
 
-function spansOf(v: unknown): WireSpan[] {
+function spansOf(v: unknown): [string, WireSpan][] {
   if (!v || typeof v !== "object" || Array.isArray(v)) return [];
-  return Object.values(v as Record<string, unknown>).filter((s): s is WireSpan => {
-    const w = s as Partial<WireSpan> | null;
+  return Object.entries(v as Record<string, unknown>).filter((e): e is [string, WireSpan] => {
+    const w = e[1] as Partial<WireSpan> | null;
     return (
       !!w &&
       Array.isArray(w.to) &&
@@ -185,6 +205,30 @@ function spansOf(v: unknown): WireSpan[] {
       [w.from_h_m, w.to_h_m, w.sag_m].every((x) => typeof x === "number" && Number.isFinite(x))
     );
   });
+}
+
+const WIRE_WORDS: Record<string, string> = {
+  primary: "High-voltage line",
+  secondary: "Low-voltage line",
+  neutral: "Neutral wire",
+  communication: "Cable or phone line",
+  service_drop: "Service drop to a house",
+  guy: "Guy wire",
+};
+
+/** What a tap on one wire says: which wire it is and, from that span's own provenance, whether it was seen. */
+export function wirePart(
+  key: string,
+  kind: string | undefined,
+  prov: readonly unknown[] | undefined,
+): PickedPart {
+  const estimated = !prov || prov[0] === "estimated";
+  return {
+    id: key,
+    title: (kind && WIRE_WORDS[kind]) || "Wire",
+    how: estimated ? "Estimated" : "Seen in a photo",
+    estimated,
+  };
 }
 
 /** One span as a parabola in eight segments of a three-sided tube; `side` shifts it across the span. */
@@ -264,15 +308,17 @@ export function buildProps(
     if (!at) return;
     const stated = typeof spec.model === "string" && spec.model in KITS ? spec.model : model;
     const kind = text(f, spec, "kind", "pole.kind");
-    const kitName = name === "pole" && kind && /light/i.test(kind) ? "kit:light-pole" : stated;
+    const utility = flag(f, spec, "utility", "pole.utility");
+    const kitName = name === "pole" ? poleKitName(stated, kind, utility) : stated;
     const kit = KITS[kitName]!;
     const material = text(f, spec, "material", "pole.material");
     const color = (name === "pole" && material && MATERIAL_COLOR[material.toLowerCase()]) || kit.color;
     const h = num(f, spec, "height", "pole.height_m") ?? Number(spec.default_height_m ?? kit.height);
     const turn = turnOf(num(f, spec, "heading", "pole.heading_deg"), ctx.hash(f.properties._id));
+    const lampStated = flag(f, spec, "lamp", "pole.lamp");
     const hw: Hardware = {
       arms: num(f, spec, "arms", "pole.arms"),
-      lamp: flag(f, spec, "lamp", "pole.lamp"),
+      lamp: kitName === "kit:pole" ? poleLamp(lampStated, utility, kind) : lampStated,
       transformer: flag(f, spec, "transformer", "pole.transformer"),
     };
     const bucket = parts.get(color) ?? { geoms: [], owners: [] };
@@ -289,14 +335,22 @@ export function buildProps(
   if (name === "pole") {
     // One mesh per chunk-sized cell, so a cell far from the camera hides on its own.
     const cell = Number(ctx.settings["publish.chunk_size_m"] ?? 200) || 200;
-    const cells = new Map<string, { tris: number[]; edges: number[]; owners: number[] }>();
+    const cells = new Map<
+      string,
+      { tris: number[]; edges: number[]; owners: number[]; parts: PickedPart[] }
+    >();
     features.forEach((f, i) => {
       const at = pointOf(f, ctx.frame);
       if (!at) return;
       const key = `${Math.floor(at[0] / cell)}:${Math.floor(at[1] / cell)}`;
-      const bucket = cells.get(key) ?? { tris: [], edges: [], owners: [] };
+      const bucket = cells.get(key) ?? { tris: [], edges: [], owners: [], parts: [] };
       cells.set(key, bucket);
-      for (const sp of spansOf(f.properties["wire.spans"])) {
+      const lead = (f.properties._p as Record<string, readonly unknown[]> | undefined)?.["wire.spans"];
+      const own = (f.properties._pe as Record<string, Record<string, readonly unknown[]>> | undefined)?.[
+        "wire.spans"
+      ];
+      for (const [spanKey, sp] of spansOf(f.properties["wire.spans"])) {
+        const part = wirePart(spanKey, sp.kind, own?.[spanKey] ?? lead);
         const to = ctx.frame.toLocal(sp.to[0], sp.to[1], 0);
         const n = Math.max(1, Math.min(6, Math.round(sp.n || 1)));
         for (let c = 0; c < n; c++) {
@@ -309,12 +363,15 @@ export function buildProps(
             bucket.edges,
           );
           for (const v of t) bucket.tris.push(v);
-          for (let k = 0; k < t.length / 9; k++) bucket.owners.push(i);
+          for (let k = 0; k < t.length / 9; k++) {
+            bucket.owners.push(i);
+            bucket.parts.push(part);
+          }
         }
       }
     });
     const material = wireMaterial();
-    for (const { tris, edges, owners } of cells.values()) {
+    for (const { tris, edges, owners, parts: picked } of cells.values()) {
       if (!tris.length) continue;
       const g = new THREE.BufferGeometry();
       g.setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
@@ -323,7 +380,7 @@ export function buildProps(
       g.computeBoundingSphere();
       const mesh = new THREE.Mesh(g, material);
       group.add(new WireSet(mesh));
-      pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
+      pickables.push({ mesh, owner: (face) => owners[face] ?? -1, part: (face) => picked[face] ?? null });
     }
   }
   for (const [color, { geoms, owners }] of parts) {
