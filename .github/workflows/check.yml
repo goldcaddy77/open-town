@@ -10,7 +10,7 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     services:
       postgres:
         image: postgis/postgis:17-3.5
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.4
+          bun-version-file: .tool-versions
       - run: bun install --frozen-lockfile
       # Usually seconds. A stuck download once held a check for ten minutes, so it fails instead.
       - run: cd site && bunx playwright-core install --with-deps chromium-headless-shell
