@@ -351,6 +351,34 @@ function densify(line: [number, number][], step: number): [number, number][] {
   return out;
 }
 
+/** A cut across a strip that lies within this of the straight run between its neighbours is left out, metres. */
+const FLAT_ROW_M = 0.02;
+
+/** The cuts across a strip without those the strip does not need: where the land runs straight, two ends are enough. */
+function withoutFlatRows(rows: number[][][]): number[][][] {
+  const out = [rows[0]!];
+  for (let from = 0; from < rows.length - 1; ) {
+    let to = from + 1;
+    // Reach as far as every cut passed over still lies on the straight run from `from`.
+    while (to + 1 < rows.length && straight(rows, from, to + 1)) to++;
+    out.push(rows[to]!);
+    from = to;
+  }
+  return out;
+}
+/** Whether every cut between two others lies within `FLAT_ROW_M` of the straight run from one to the other, in place and height. */
+function straight(rows: number[][][], from: number, to: number): boolean {
+  const [a, b] = [rows[from]!, rows[to]!];
+  const length = Math.hypot(b[0]![0]! - a[0]![0]!, b[0]![1]! - a[0]![1]!) || 1;
+  for (let i = from + 1; i < to; i++) {
+    const t = Math.hypot(rows[i]![0]![0]! - a[0]![0]!, rows[i]![0]![1]! - a[0]![1]!) / length;
+    for (let c = 0; c < a.length; c++)
+      for (let x = 0; x < 3; x++)
+        if (Math.abs(rows[i]![c]![x]! - (a[c]![x]! + (b[c]![x]! - a[c]![x]!) * t)) > FLAT_ROW_M) return false;
+  }
+  return true;
+}
+
 /**
  * A strip of `width` metres along a line, mitred at the bends and laid at `z(point)`. It is `across` pieces wide: each
  * piece's corners take the height of the land under them, so a strip across a bank follows it.
@@ -390,10 +418,11 @@ function strip(
     }
     rows.push(corners);
   }
+  const kept = across > 1 ? withoutFlatRows(rows) : rows;
   const o = { row, layer: PLAIN_LAYER, tint, shade: 1, textured: false };
-  for (let i = 0; i < line.length - 1; i++)
+  for (let i = 0; i < kept.length - 1; i++)
     for (let c = 0; c < across; c++) {
-      const [a, b, d, e] = [rows[i]![c]!, rows[i]![c + 1]!, rows[i + 1]![c + 1]!, rows[i + 1]![c]!];
+      const [a, b, d, e] = [kept[i]![c]!, kept[i]![c + 1]!, kept[i + 1]![c + 1]!, kept[i + 1]![c]!];
       out.tri(a, b, d, o);
       out.tri(a, d, e, o);
     }

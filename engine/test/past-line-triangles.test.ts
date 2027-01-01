@@ -17,6 +17,7 @@ import { HILL_CRS, hardHillAt, hillFrame, writeHillPack } from "../../tests/supp
 import { Ground } from "../src/ground";
 import { heightfield } from "../src/heightfield";
 import { TownLand } from "../src/streaming/land";
+import { STREET_GROUND_STEP_LOW_M } from "../src/streaming/street";
 import { trianglesOf } from "../src/streaming/tile-triangles";
 import { squareOfPiece, TownTilesPlugin, VersionTable } from "../src/streaming/tiles";
 
@@ -101,31 +102,10 @@ const trianglesIn = (far: boolean): number => {
   return n;
 };
 
-test("a highway stretch past the town line adds at most 2% to the triangles of the rough and middle levels; a seated square of it adds its number, printed", () => {
+test("a highway stretch past the town line adds at most 2% to the triangles of the rough and middle levels", () => {
   const [without, withFar] = [trianglesIn(false), trianglesIn(true)];
   expect(withFar).toBeGreaterThan(without);
   expect(withFar / without - 1).toBeLessThanOrEqual(0.02);
-  // One square of the stretch laid on a street's ground in 1 m steps, instead of its coarse pieces.
-  const features = town(true);
-  const far = compilePyramid({
-    features,
-    groundAt: () => 20,
-    ids: numericIds(features.map((f) => f.id)),
-    epochStarts: [],
-  }).find((b) => b.role === "far")!;
-  const blob = decodeBinary(far.bytes);
-  const key = squareOfPiece(blob.features[0]!);
-  const coarse =
-    trianglesOf(blob, { landAt: () => 20, only: (f) => squareOfPiece(f) === key }).tris.position.length / 9;
-  const seated =
-    trianglesOf(blob, { landAt: () => 20, stepM: 1, only: (f) => squareOfPiece(f) === key }).tris.position
-      .length / 9;
-  const rise = (withFar - without + seated - coarse) / without;
-  console.log(
-    `triangles: rough and middle levels ${without}, with the far stretch ${withFar}, one square seated ${withFar + seated - coarse} (+${(rise * 100).toFixed(2)}%)`,
-  );
-  // The published levels are held to 2% above; a seated square is the page's own, for the few squares near the walker.
-  expect(rise).toBeLessThan(0.1);
 });
 
 // The road past the town line lies on the ground drawn in its square: a scan's hill with a bank, 200 m squares.
@@ -286,6 +266,28 @@ for (const [name, make] of Object.entries(SCENES)) {
     expect(unseated.lowest < 0.02 || unseated.highest > 0.35 || unseated.step >= 0.25).toBe(true);
   });
 }
+
+test("a whole view at the town line, its near square's ground counted, rises by at most 2% with the far road seated in it", async () => {
+  // What a view there always draws: the town's rough or middle levels and, as a square is seated only when its street is
+  // drawn, that square's ground, in the phone's coarser cells. Its houses, curbs and trees are left out, so a real view rises by less than this.
+  const ground = new Ground({ base: drawn });
+  const near = ground.mesh([-200, -200], [0, 0], STREET_GROUND_STEP_LOW_M).ground.length / 9;
+  const base = trianglesIn(false) + near;
+  for (const [name, make] of Object.entries(SCENES)) {
+    const { far, landAt } = make();
+    const pl = plugin(landAt);
+    const root = await arrive(pl, far);
+    const coarse = drawnTriangles(root).length;
+    pl.seatFar(new Map([["-1_-1", (e, n) => drawn(e, n)]]));
+    const seated = drawnTriangles(root).length;
+    // The far stretch of the town's own levels, this square's part of it drawn on the near ground.
+    const rise = (trianglesIn(true) - trianglesIn(false) + seated - coarse) / base;
+    console.log(
+      `view at the line, ${name}: ${base} triangles (${near} near ground), strip ${coarse} coarse, ${seated} seated, +${(rise * 100).toFixed(2)}%`,
+    );
+    expect(rise).toBeLessThanOrEqual(0.02);
+  }
+});
 
 const lineOf = (name: string) => LINES[name]!;
 const GROUNDS = new Map([["-1_-1", (e: number, n: number) => drawn(e, n)]]);
