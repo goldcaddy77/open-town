@@ -10,8 +10,8 @@ import { PNG } from "pngjs";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
-import { CROSSING, writePastLinePack, writeTownLineAreaPack } from "../support/past-line-pack";
-import { pictureTest, steadyIds } from "../support/picture";
+import { CROSSING, EAST_LINE, writePastLinePack, writeTownLineAreaPack } from "../support/past-line-pack";
+import { isRoadGrey, type Pinhole, pictureTest, project, steadyIds } from "../support/picture";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
@@ -22,6 +22,8 @@ let work: string;
 let server: ReturnType<typeof serve>;
 let browser: Browser;
 let camera: string;
+let cameraPinhole: Pinhole;
+const pastLinePoints: { e: number; n: number; u: number }[] = [];
 
 beforeAll(async () => {
   db = await freshDatabase("past-line");
@@ -32,17 +34,34 @@ beforeAll(async () => {
   writeTownLineAreaPack(join(work, "zz-whole"), "zz-qq-testville");
   process.env.DATABASE_URL = db.url;
   await buildSite({ out, packs: [...PACKS, join(work, "zz-past"), join(work, "zz-whole")] });
-  // Standing on the road 60 m in from its west end, a person's height above it, looking east along it.
+  // Standing on the road 10 m before the town line, a person's height above it, looking east along it and over the line.
   const [town] = await db.sql`SELECT origin_lon, origin_lat FROM towns LIMIT 1`;
-  const perDegree = 111_320 * Math.cos((Number(town!.origin_lat) * Math.PI) / 180);
+  const originLon = Number(town!.origin_lon);
+  const originLat = Number(town!.origin_lat);
+  const perDegree = 111_320 * Math.cos((originLat * Math.PI) / 180);
+  const local = (lon: number, lat: number) => ({
+    e: (lon - originLon) * perDegree,
+    n: (lat - originLat) * 111_200,
+  });
+  // The road's own line at the town line, between its second and third points.
+  const [a, b] = [CROSSING[1]!, CROSSING[2]!];
+  const lineLat = a[1]! + ((b[1]! - a[1]!) * (EAST_LINE - a[0]!)) / (b[0]! - a[0]!);
+  const line = local(EAST_LINE, lineLat);
+  const stand = {
+    e: line.e - 10,
+    n: line.n - (10 * (b[1]! - a[1]!) * 111_200) / ((b[0]! - a[0]!) * perDegree),
+    u: 1.6,
+  };
+  cameraPinhole = { at: stand, yaw_deg: 90, pitch_deg: 0, vfov_deg: 60, width: 1000, height: 560 };
+  // Points on the road's line from 15 m to 90 m past the town line (the road runs on to about 200 m).
+  for (let m = 15; m <= 90; m += 5) {
+    const lat = lineLat + (m / perDegree) * ((b[1]! - a[1]!) / (b[0]! - a[0]!));
+    pastLinePoints.push({ e: line.e + m, n: (lat - originLat) * 111_200, u: 0 });
+  }
   camera = JSON.stringify({
-    position: {
-      e: (CROSSING[0]![0]! - Number(town!.origin_lon)) * perDegree + 60,
-      n: (CROSSING[0]![1]! - Number(town!.origin_lat)) * 111_200,
-      u: 1.6,
-    },
+    position: cameraPinhole.at,
     yaw_deg: 90,
-    pitch_deg: 2,
+    pitch_deg: 0,
     roll_deg: 0,
     vfov_deg: 60,
   });
@@ -79,6 +98,21 @@ test("the whole-town area opens with roads past the town line and no page error"
   expect(png.width).toBeGreaterThan(0);
 }, 120_000);
 
-pictureTest("past-line-road-light.png", () => render("light"));
-// A night view of a bare road and land: about 25 distinct colours, so the scene check asks for more than 15, not 40.
+// The road past the line must show in the picture itself: points along it, from the camera's view, are road grey.
+pictureTest("past-line-road-light.png", async () => {
+  const png = await render("light");
+  const seen = new Set<string>();
+  const wrong: unknown[] = [];
+  for (const p of pastLinePoints) {
+    const at = project(cameraPinhole, p);
+    if (!at || at.x < 0 || at.y < 0 || at.x >= png.width || at.y >= png.height) continue;
+    seen.add(`${at.x},${at.y}`);
+    if (!isRoadGrey(png, at.x, at.y)) wrong.push({ e: p.e, ...at });
+  }
+  expect(wrong).toEqual([]);
+  // Distinct pixels: the points really are spread along the road past the line, not one place.
+  expect(seen.size).toBeGreaterThan(8);
+  return png;
+});
+// A night view of a bare road and land: few distinct colours, so the scene check asks for more than 15, not 40 (not measured with the nearer camera).
 pictureTest("past-line-road-dark.png", () => render("dark"), 120_000, undefined, 15);
