@@ -44,6 +44,10 @@ declare global {
       highlight?: (id: string | null) => boolean;
       /** Far detail jobs still to build; zero once everything is. */
       detailLeft?: () => number;
+      /** Calls to the renderer so far, for a test that counts draws between animation frames. */
+      drawPasses?: () => number;
+      /** The far detail's slices: how many, the longest and how many passed their budget (ms). */
+      sliceLog?: () => { count: number; maxMs: number; overBudget: number; budgetMs: number };
     };
     __opentownWhere?: () => [number, number];
     __opentownCameraY?: () => number;
@@ -287,6 +291,13 @@ async function openTown(slug: string) {
       };
     },
   });
+  // Available from the first frame, so a test can count draws while the far detail is still coming in.
+  window.__opentown = {
+    ...window.__opentown,
+    ready: window.__opentown?.ready ?? false,
+    drawPasses: () => viewer.drawPasses(),
+    sliceLog: () => viewer.sliceLog(),
+  };
   try {
     // From here on: tasks after the first frame, not the page load. A browser without them leaves the row unmeasured.
     if (

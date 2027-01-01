@@ -165,6 +165,8 @@ export function table(rows: readonly Row[]): string {
 /** Times are printed and never fail a check: this machine and GitHub's are too uneven. */
 export interface Times {
   firstPictureMs: number;
+  /** First picture on a phone on 4G with nothing saved, CPU slowed 4x, the page opened alone. */
+  fourGFirstPictureMs: number;
   longestTaskMs: number;
   scriptKb: number;
 }
@@ -172,9 +174,27 @@ export interface Times {
 export function timesText(t: Times): string {
   return [
     `first picture, CPU slowed 4x: ${Math.round(t.firstPictureMs)} ms`,
+    `first picture, 4G, nothing saved, CPU slowed 4x: ${Math.round(t.fourGFirstPictureMs)} ms`,
     `longest task, CPU slowed 4x: ${Math.round(t.longestTaskMs)} ms`,
     `script size: ${t.scriptKb.toFixed(1)} KB`,
   ].join("\n");
+}
+
+/** A phone on 4G (the WebPageTest profile): 9 Mbit/s each way, 170 ms round trip, nothing kept from an earlier visit. */
+export const FOUR_G = { latencyMs: 170, bytesPerSecond: (9 * 1024 * 1024) / 8 };
+
+/** Puts a page on 4G with its cache off, and slows its CPU 4x. Call before the page opens. */
+export async function onFourG(page: Page): Promise<void> {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  await cdp.send("Network.enable");
+  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await cdp.send("Network.emulateNetworkConditions", {
+    offline: false,
+    latency: FOUR_G.latencyMs,
+    downloadThroughput: FOUR_G.bytesPerSecond,
+    uploadThroughput: FOUR_G.bytesPerSecond,
+  });
 }
 
 /** Three fixed views on the invented town: along its street, back the other way from the far end, and up high looking down. */
@@ -249,7 +269,7 @@ export interface Run {
   again: Counts;
 }
 
-/** Builds the invented town, opens each fixed view at phone size and counts it; then times one opening with the CPU slowed 4x. */
+/** Builds the invented town, opens each fixed view at phone size and counts it; then times one opening with the CPU slowed 4x and one on 4G, each page alone. */
 export async function measureTown(town: string, repeat = true): Promise<Run> {
   const db = await freshDatabase("speed");
   const out = mkdtempSync(join(tmpdir(), "opentown-speed-"));
@@ -306,10 +326,25 @@ export async function measureTown(town: string, repeat = true): Promise<Run> {
     if (failed) throw new Error(`the town did not open: ${failed}`);
     const longestTaskMs = await page.evaluate(() => (window as unknown as { __longest: number }).__longest);
     await page.close();
+    // The 4G row: the page alone, opened after every other page is closed, so nothing else draws or downloads beside it.
+    const phone = await fresh();
+    await onFourG(phone);
+    await phone.goto(`${base}${urlFor(town, "street", false)}`);
+    await phone.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
+      timeout: 180_000,
+    });
+    const fourFailed = await phone.evaluate(
+      () => (window as unknown as { __opentown?: { error?: string } }).__opentown?.error,
+    );
+    if (fourFailed) throw new Error(`the town did not open on 4G: ${fourFailed}`);
+    const fourGFirstPictureMs = await phone.evaluate(
+      () => performance.getEntriesByName("opentown:street-ready")[0]?.startTime ?? -1,
+    );
+    await phone.close();
     return {
       counts,
       again: again ?? counts[Object.keys(VIEWS)[0]!]!,
-      times: { firstPictureMs, longestTaskMs, scriptKb: scriptKb(out) },
+      times: { firstPictureMs, fourGFirstPictureMs, longestTaskMs, scriptKb: scriptKb(out) },
     };
   } finally {
     await browser?.close();
