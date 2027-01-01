@@ -203,7 +203,7 @@ test("a wire is eight segments of a three-sided tube, lowest in the middle by it
   expect(spanHeight(8, 8, 0.8, 0.5)).toBeCloseTo(7.2, 9);
   const ys: number[] = [];
   for (let i = 1; i < tris.length; i += 3) ys.push(tris[i]!);
-  expect(Math.min(...ys)).toBeCloseTo(7.2 - 0.03 / 2, 2);
+  expect(Math.min(...ys)).toBeCloseTo(7.2 - 0.02 / 1.5 / 2, 3);
 });
 
 test("a span follows each pole's own ground and stands square to its direction", () => {
@@ -250,22 +250,25 @@ test("a wire says it is estimated, or seen", () => {
   );
 });
 
-import { WIRE_HIDE_M, WIRE_THICKNESS_M, wireDrawnWidthM, wireStrength } from "../src/recipes/prop";
+import { WIRE_HIDE_M, wireDrawnWidthM, wireStrength } from "../src/recipes/prop";
+import { WIRE_COLOR, WIRE_WIDTH_M, wireMaterial, wireWidthM } from "../src/render/wire";
+
+const W = WIRE_WIDTH_M.power;
 
 test("a wire is never drawn under one canvas pixel, and keeps its real size up close", () => {
   const px = (d: number) => (2 * d * Math.tan(Math.PI / 6)) / 1170;
   for (const d of [10, 60, 100, 150]) {
-    expect(wireDrawnWidthM(d, 1170, 60)).toBeGreaterThanOrEqual(px(d) - 1e-12);
+    expect(wireDrawnWidthM(W, d, 1170, 60)).toBeGreaterThanOrEqual(px(d) - 1e-12);
   }
-  expect(wireDrawnWidthM(10, 1170, 60)).toBeCloseTo(WIRE_THICKNESS_M, 10);
-  expect(wireStrength(10, 1170, 60)).toBe(1);
+  expect(wireDrawnWidthM(W, 10, 1170, 60)).toBeCloseTo(W, 10);
+  expect(wireStrength(W, 10, 1170, 60)).toBe(1);
 });
 
 test("a wire thinner than a pixel fades steadily with distance and never gets stronger", () => {
   let last = 1;
   let fell = false;
   for (let d = 1; d <= WIRE_HIDE_M; d += 1) {
-    const s = wireStrength(d, 1170, 60);
+    const s = wireStrength(W, d, 1170, 60);
     expect(s).toBeLessThanOrEqual(last);
     if (s < 1) {
       expect(s).toBeLessThan(last);
@@ -274,17 +277,53 @@ test("a wire thinner than a pixel fades steadily with distance and never gets st
     last = s;
   }
   expect(fell).toBe(true);
-  expect(wireStrength(150, 1170, 60)).toBeLessThan(0.5);
+  expect(wireStrength(W, 150, 1170, 60)).toBeLessThan(0.5);
 });
 
-test("each wire vertex carries a unit radial matching its position", () => {
+test("each wire vertex carries a radial of its wire's radius, matching its position", () => {
   const span = { from_h_m: 8, to_h_m: 8, sag_m: 0 };
   const edges: number[] = [];
   const tris = wireTriangles([0, 0], [40, 0], span, () => 0, 0, edges);
   expect(edges.length).toBe(tris.length);
   for (let i = 0; i < tris.length; i += 3) {
-    expect(Math.hypot(edges[i]!, edges[i + 1]!, edges[i + 2]!)).toBeCloseTo(1, 9);
+    expect(Math.hypot(edges[i]!, edges[i + 1]!, edges[i + 2]!)).toBeCloseTo(W / 1.5, 9);
     // Stepping back along the radial lands on the centreline height.
-    expect(tris[i + 1]! - edges[i + 1]! * 0.03).toBeCloseTo(8, 6);
+    expect(tris[i + 1]! - edges[i + 1]!).toBeCloseTo(8, 6);
   }
+});
+
+test("each kind of wire is drawn at its own width, in dark gray", () => {
+  const kinds = [
+    ["primary", 0.02],
+    ["secondary", 0.02],
+    ["neutral", 0.02],
+    ["guy", 0.02],
+    ["service_drop", 0.02],
+    ["communication", 0.04],
+    [undefined, 0.02],
+  ] as const;
+  for (const [kind, width] of kinds) expect(wireWidthM(kind)).toBe(width);
+  // The tube built for each kind is as thick as stated, in the mesh's own vertices: a level wire's lowest point is
+  // its radius (half the thinnest view) below the centreline.
+  for (const [kind, width] of kinds) {
+    if (!kind) continue;
+    const edges: number[] = [];
+    const tris = wireTriangles(
+      [0, 0],
+      [40, 0],
+      { from_h_m: 8, to_h_m: 8, sag_m: 0, kind },
+      () => 0,
+      0,
+      edges,
+    );
+    expect(Math.hypot(edges[0]!, edges[1]!, edges[2]!) * 1.5).toBeCloseTo(width, 9);
+    const ys = tris.filter((_, i) => i % 3 === 1);
+    expect(Math.min(...ys)).toBeCloseTo(8 - width / 1.5 / 2, 9);
+  }
+  // The material's own colour is a dark gray, not black.
+  const c = wireMaterial().color;
+  expect(c.getHex()).toBe(new THREE.Color(WIRE_COLOR).getHex());
+  expect(Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)).toBeLessThan(0.05);
+  expect(c.r).toBeGreaterThan(0.05);
+  expect(c.r).toBeLessThan(0.3);
 });

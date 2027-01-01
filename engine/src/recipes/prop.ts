@@ -3,7 +3,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
-import { pixelSpanM, WIRE_RADIUS_M, wireMaterial } from "../render/wire";
+import { pixelSpanM, wireMaterial, wireRadiusM, wireWidthM } from "../render/wire";
 import { type Built, defineRecipe, num, pointOf, type RecipeContext } from "./types";
 
 /** What a feature says about its hardware; a kit that ignores a field just does not draw it. */
@@ -148,17 +148,14 @@ const WIRE_SEGMENTS = 8;
 const WIRE_SPACING_M = 0.4;
 export const WIRE_HIDE_M = 150;
 
-/** Thinnest the three-sided tube ever looks: its altitude, 1.5 radii, seen from straight along the sides. */
-export const WIRE_THICKNESS_M = 1.5 * WIRE_RADIUS_M;
-
-/** Thickness a wire is drawn at: its real size up close, never under one canvas pixel. */
-export function wireDrawnWidthM(distance: number, heightPx: number, fovDeg: number): number {
-  return Math.max(WIRE_THICKNESS_M, pixelSpanM(distance, heightPx, fovDeg));
+/** Thickness a wire is drawn at: its real width (`widthM`) up close, never under one canvas pixel. */
+export function wireDrawnWidthM(widthM: number, distance: number, heightPx: number, fovDeg: number): number {
+  return Math.max(widthM, pixelSpanM(distance, heightPx, fovDeg));
 }
 
 /** How much of the wire's colour shows: 1 while it is a pixel or thicker, else the share of a pixel it would cover. */
-export function wireStrength(distance: number, heightPx: number, fovDeg: number): number {
-  return WIRE_THICKNESS_M / wireDrawnWidthM(distance, heightPx, fovDeg);
+export function wireStrength(widthM: number, distance: number, heightPx: number, fovDeg: number): number {
+  return widthM / wireDrawnWidthM(widthM, distance, heightPx, fovDeg);
 }
 
 /** Height of a span at fraction t: the chord less a parabola whose lowest point is `sag` below it. */
@@ -172,6 +169,7 @@ interface WireSpan {
   to_h_m: number;
   sag_m: number;
   n: number;
+  kind?: string;
 }
 
 function spansOf(v: unknown): WireSpan[] {
@@ -193,12 +191,13 @@ function spansOf(v: unknown): WireSpan[] {
 export function wireTriangles(
   a: [number, number],
   b: [number, number],
-  span: Pick<WireSpan, "from_h_m" | "to_h_m" | "sag_m">,
+  span: Pick<WireSpan, "from_h_m" | "to_h_m" | "sag_m"> & { kind?: string },
   ground: (e: number, n: number) => number,
   side = 0,
   edges?: number[],
 ): number[] {
   const len = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+  const radius = wireRadiusM(wireWidthM(span.kind));
   const px = (-(b[1] - a[1]) / len) * side;
   const pn = ((b[0] - a[0]) / len) * side;
   // Rings stand square to the span: `right` is the horizontal perpendicular in world axes, `up` is vertical.
@@ -212,8 +211,8 @@ export function wireTriangles(
     const y = spanHeight(gA + span.from_h_m, gB + span.to_h_m, span.sag_m, t);
     return [0, 1, 2].map((k) => {
       const ang = Math.PI / 2 + (k * 2 * Math.PI) / 3;
-      const c = Math.cos(ang) * WIRE_RADIUS_M;
-      return new THREE.Vector3(e + rx * c, y + Math.sin(ang) * WIRE_RADIUS_M, -n + rz * c);
+      const c = Math.cos(ang) * radius;
+      return new THREE.Vector3(e + rx * c, y + Math.sin(ang) * radius, -n + rz * c);
     });
   };
   const out: number[] = [];
@@ -227,7 +226,7 @@ export function wireTriangles(
       if (edges)
         for (const v of [k, k, k2, k, k2, k2]) {
           const ang = Math.PI / 2 + (v * 2 * Math.PI) / 3;
-          edges.push(rx * Math.cos(ang), Math.sin(ang), rz * Math.cos(ang));
+          edges.push(rx * Math.cos(ang) * radius, Math.sin(ang) * radius, rz * Math.cos(ang) * radius);
         }
     }
     prev = next;
