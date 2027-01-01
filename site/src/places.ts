@@ -120,7 +120,7 @@ export function linksDoc(): string {
     "",
     "- Opening a card or the sources panel, or switching view, adds a step to the back button; back closes it.",
     "- Walking only replaces the current step, and only after the walker has stood still for a second.",
-    "- `?thing=` with no `camera` stands the walker where the thing can be seen; with a camera, the camera wins.",
+    "- `?thing=` with no `camera` stands the walker where the thing can be seen, wherever it is in town (the release says where a published building stands, in files read only for such a link); with a camera, the camera wins.",
     "- A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.",
     "- An unknown town or area says so and links to the list of towns.",
     "- A link the page writes keeps `time` and `light` and drops the test switches and `perf`.",

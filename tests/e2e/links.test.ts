@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CameraSpec, ViewReport } from "@opentown/contracts";
 import { type Browser, chromium, type Page } from "playwright-core";
+import { STREET_REACH_M } from "../../engine/src/streaming/near";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
@@ -57,8 +58,9 @@ afterAll(async () => {
 }, 60_000);
 
 /** A fresh page at phone size, opened at an address and waited until the page says it is ready. */
-async function open(path: string): Promise<Page> {
+async function open(path: string, asked?: string[]): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  page.on("request", (r) => asked?.push(r.url()));
   await page.goto(`${base}${path}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 60_000,
@@ -222,3 +224,49 @@ test("a thing, an area and a town that are not there say so, and the last two gi
   expect(await town.locator("#missing-text").innerText()).toBe("This town isn't here.");
   expect(await town.locator("#missing a").getAttribute("href")).toBe("/");
 }, 240_000);
+
+test("a link with only a building's id opens its card with the building in view, wherever it stands, and a page with no thing= reads no spot file", async () => {
+  // The release's own files say which published building is farthest from where the page opens.
+  const data = (url: string) => JSON.parse(readFileSync(join(out, "data", url), "utf8"));
+  const release = data(data("testville/live.json").manifest.url);
+  const { spots } = data(release.pyramid.url) as {
+    spots: { chars: number; shards: Record<string, { url: string }> };
+  };
+  const start = release.areas.find((a: { default?: boolean }) => a.default).start_camera.position;
+  const all: Record<string, [number, number]> = {};
+  for (const ref of Object.values(spots.shards)) Object.assign(all, data(ref.url));
+  const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
+  const [far, [e, n]] = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]!;
+  // Farther than the squares that load around the opening spot, or this proves nothing.
+  expect(Math.hypot(e - start.e, n - start.n)).toBeGreaterThan(STREET_REACH_M);
+  const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
+
+  const plain: string[] = [];
+  const noThing = await open("/testville?stream_over=1", plain);
+  await noThing.waitForFunction(() => window.__opentown?.ready);
+  expect(plain.filter(isSpotFile)).toEqual([]);
+  await noThing.close();
+
+  const asked: string[] = [];
+  const linked = await open(`/testville?stream_over=1&thing=${encodeURIComponent(far)}`, asked);
+  await linked.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 90_000 });
+  expect(asked.filter(isSpotFile).length).toBe(1);
+  expect((await report(linked)).things.some((t) => t.id === far)).toBe(true);
+  expect(Math.abs((await linked.evaluate(() => window.__opentownWhere!()))[0]! - e)).toBeLessThan(
+    STREET_REACH_M,
+  );
+  await linked.close();
+
+  // An id no file holds (a hidden building's is the same: see the privacy test) gets the same sentence as before.
+  const unknown = await open(
+    `/testville?stream_over=1&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
+  );
+  await unknown.waitForFunction(
+    (said) => document.getElementById("hint")!.textContent === said,
+    SAID_NOTHING_HERE,
+    {
+      timeout: 90_000,
+    },
+  );
+  expect(await visible(unknown, "inspect")).toBe(false);
+}, 300_000);

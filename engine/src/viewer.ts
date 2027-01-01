@@ -2159,6 +2159,26 @@ export async function createViewer(opts: ViewerOptions) {
       opts.ui.showInspection(info);
       return true;
     },
+    /**
+     * Where a published building stands (east, north, local metres), for a link that names one the page has not
+     * loaded. Reads one small file, and only when asked. Null for an id the release does not publish, hidden or never made.
+     */
+    async whereIs(id: string): Promise<[number, number] | null> {
+      return (await pyramidAsked)?.spotOf(id) ?? null;
+    },
+    /** Moves the walker to a spot, so the squares there load. False, and nothing changes, in the map view. */
+    standAt(e: number, n: number): boolean {
+      if (view !== "street") return false;
+      mode.enter({
+        position: { e, n, u: groundAt(e, n) + 1.6 },
+        yaw_deg: 0,
+        pitch_deg: 0,
+        roll_deg: 0,
+        vfov_deg: camera.fov,
+      });
+      invalidate();
+      return true;
+    },
     /** Outlines one thing by its id, or clears the outline with null; false for an id not drawn now. */
     highlight(id: string | null): boolean {
       clearOutline();

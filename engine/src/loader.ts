@@ -356,6 +356,12 @@ export interface LoadedPyramid {
   land: Map<number, string>;
   /** The provenance of what is in one superchunk, fetched the first time something there is tapped, then kept. */
   inspect(superchunkId: number): Promise<InspectSidecar | null>;
+  /**
+   * Where a published building stands (east, north, local metres), read from the one small file that holds its id the
+   * first time it is asked for, and never fetched before. Null for an id the release does not publish, whether it is
+   * hidden or never existed, and for a release with no such files.
+   */
+  spotOf(id: string): Promise<[number, number] | null>;
 }
 
 /**
@@ -388,6 +394,7 @@ export async function loadPyramid(
     ...s.chunks.map((c) => at(c.lod0.url)),
   ]);
   const inspected = new Map<number, Promise<InspectSidecar | null>>();
+  const spotFiles = new Map<string, Promise<Record<string, [number, number]>>>();
   return {
     release_manifest: manifest,
     base,
@@ -410,6 +417,22 @@ export async function loadPyramid(
         inspected.set(superchunkId, p);
       }
       return p;
+    },
+    spotOf(id) {
+      const spots = pm.spots;
+      const ref = spots?.shards[id.slice(0, spots.chars)];
+      if (!ref) return Promise.resolve(null);
+      let file = spotFiles.get(ref.url);
+      if (!file) {
+        file = fetcher(at(ref.url)).then(async (res) => {
+          if (!res.ok) throw new Error(`${res.status} loading where buildings stand`);
+          return (await res.json()) as Record<string, [number, number]>;
+        });
+        // A failed read is tried again at the next link.
+        file.catch(() => spotFiles.delete(ref.url));
+        spotFiles.set(ref.url, file);
+      }
+      return file.then((f) => (Object.hasOwn(f, id) ? f[id]! : null));
     },
   };
 }

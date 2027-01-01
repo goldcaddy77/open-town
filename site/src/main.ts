@@ -494,6 +494,16 @@ async function openTown(slug: string) {
       await new Promise((r) => setTimeout(r, 200));
     }
     if (viewer.openThing(id, stand)) return;
+    // A building in a square far from the walker is not loaded: the release says where it stands, the walker goes
+    // there, and the card opens once the square is in. Only a link with no camera moves the walker (the camera wins).
+    const spot = stand ? await viewer.whereIs(id).catch(() => null) : null;
+    if (spot && viewer.standAt(spot[0], spot[1])) {
+      const limit = performance.now() + STREAM_WAIT_MS;
+      while (performance.now() < limit) {
+        if (viewer.openThing(id, true)) return;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
     shownThing = null;
     hint.hidden = false;
     hint.textContent = MISSING_THING;
