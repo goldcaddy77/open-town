@@ -1,11 +1,15 @@
 // The street in front of a published home: walk ends, reach, and the count of walks with no street.
 import { expect, test } from "bun:test";
+import { nearOnLine } from "../src/estimators/entrances";
+import { onPavement, onSidewalk } from "../src/estimators/road-place";
 import {
   apronAfterShift,
   linesOf,
+  STREET_SLACK_M,
   streetQuality,
   streetReach,
   thingsOnPavement,
+  thingsOnSidewalk,
   walkEnds,
   walksWithoutStreet,
 } from "../src/publish/street";
@@ -269,4 +273,44 @@ test("houses with no service drop and not already listed as unwired are the too-
 
 test("a house whose drop a person removed is not counted as too far", () => {
   expect(housesWithoutDrop([], ["r", "z"], [], ["r"])).toEqual(["z"]);
+});
+
+test("a whole town's streets are looked up by place, with the same counts as asking every street", () => {
+  // A small generator, the same on every run.
+  let seed = 7;
+  const rnd = () => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return seed / 2147483648;
+  };
+  const at = (): [number, number] => [rnd() * 3000, rnd() * 3000];
+  const streets = Array.from({ length: 400 }, () => {
+    const a = at();
+    const line = [a, [a[0] + (rnd() - 0.5) * 300, a[1] + (rnd() - 0.5) * 300] as [number, number]];
+    const left = rnd() < 0.5 ? 0 : 1.8;
+    const right = rnd() < 0.5 ? 0 : 2.4;
+    return {
+      lines: [line],
+      reach_m: 3.9 + Math.max(left, right),
+      surface_m: 7.8,
+      walk_left_m: left,
+      walk_right_m: right,
+    };
+  });
+  const points = Array.from({ length: 3000 }, at);
+  const roads = streets.map((s) => ({
+    line: s.lines[0]!,
+    width_m: s.surface_m,
+    walk_left_m: s.walk_left_m,
+    walk_right_m: s.walk_right_m,
+  }));
+  const paved = points.filter((p) => onPavement(p, roads)).length;
+  const walked = points.filter((p) => onSidewalk(p, roads)).length;
+  expect(paved).toBeGreaterThan(20);
+  expect(walked).toBeGreaterThan(5);
+  expect(thingsOnPavement(points, streets)).toBe(paved);
+  expect(thingsOnSidewalk(points, streets)).toBe(walked);
+  const unserved = points.filter(
+    (p) => !streets.some((s) => nearOnLine(p, s.lines[0]!)!.d <= s.reach_m + STREET_SLACK_M),
+  );
+  expect(walksWithoutStreet(points, streets)).toBe(unserved.length);
 });
