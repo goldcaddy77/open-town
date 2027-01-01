@@ -217,7 +217,7 @@ test("the derivation walk in SQL follows a chain and ends on a cycle", async () 
   expect(out.find((o) => o.id === d)!.depth).toBe(3);
   expect(await downstreamClaims(db.sql, [])).toEqual([]);
   // Deleting a claim takes its edges with it (the foreign keys cascade).
-  expect(db.sql`INSERT INTO claim_derivations (parent_claim_id, child_claim_id)
+  await expect(db.sql`INSERT INTO claim_derivations (parent_claim_id, child_claim_id)
     VALUES (${a}, '00000000-0000-0000-0000-000000000001')`).rejects.toThrow();
 });
 
@@ -362,8 +362,8 @@ test("backfill-intervals collapses legacy duplicates into intervals and keeps ev
   // Idempotent, and the append-only guards are back on.
   const again = await backfillIntervals(sql);
   expect(again).toMatchObject({ events: 0, releases: 0, claims: { before: 0 } });
-  expect(sql`DELETE FROM claims`).rejects.toThrow(/append-only/);
-  expect(sql`UPDATE geometry_claims SET role = 'x'`).rejects.toThrow(/append-only/);
+  await expect(sql`DELETE FROM claims`).rejects.toThrow(/append-only/);
+  await expect(sql`UPDATE geometry_claims SET role = 'x'`).rejects.toThrow(/append-only/);
 });
 
 test("seq allocation climbs above a floor and never goes backwards", async () => {
