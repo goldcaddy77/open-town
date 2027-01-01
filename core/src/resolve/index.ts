@@ -53,7 +53,7 @@ import type { EntriesWinner } from "./entries";
 import { GONE_KEYS, GONE_NOTE, settleGone } from "./gone";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
-import { type Candidate, compare, pick, type Winner } from "./pick";
+import { compare, type Winner } from "./pick";
 import { buildRoadGrid, nearRoads, type RoadRow } from "./roads";
 import { isSeederPack, mergeSettings, SEEDER_DERIVED, SEEDER_ESTIMATES } from "./seeders";
 import { type WeighRules, weighAll } from "./weigh";

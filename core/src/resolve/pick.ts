@@ -13,6 +13,8 @@ export interface Candidate {
   source_key: string | null;
   /** The source the claim rests on, carried onto anything derived from it. */
   source_id?: string | null;
+  /** The pack the claim came in: the source of a claim that names none, so one pack's claims on a house are one source. */
+  pack?: string | null;
   pinned?: boolean;
   /** The entity incarnation the claim belongs to; claims never count across incarnations. */
   incarnation?: string | null;

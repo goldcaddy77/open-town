@@ -1274,7 +1274,7 @@ export async function publishTown(
       if (!input.area.length) continue;
       const { file, dropped, kept } = buildBackdrop({
         ...input,
-        ...(ground && ground.chunks.size ? { originH } : {}),
+        ...(ground?.chunks.size ? { originH } : {}),
       });
       areas[i]!.backdrop = await put(file, "mesh", [
         ...kept.buildings,

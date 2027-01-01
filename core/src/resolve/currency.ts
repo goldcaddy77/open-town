@@ -128,8 +128,8 @@ export function pickTogether(claims: PartClaim[], scope?: { incarnation: string 
   const bySource = new Map<string, Map<string, PartClaim[]>>();
   for (const c of claims) {
     if (c.pinned) continue;
-    // A claim naming no source stands alone: unrelated claims are never one source.
-    const s = c.source_key ?? c.source_id ?? `claim:${c.id}`;
+    // A claim naming no source rests on its pack; with no pack either it stands alone.
+    const s = sourceOf(c) ?? `claim:${c.id}`;
     let m = bySource.get(s);
     if (!m) bySource.set(s, (m = new Map()));
     m.set(c.part, [...(m.get(c.part) ?? []), c]);
@@ -178,4 +178,5 @@ export const FOLLOWS: Record<string, string> = {
 };
 
 /** The source a claim rests on, or null when it names none. */
-export const sourceOf = (c: Candidate): string | null => c.source_key ?? c.source_id ?? null;
+export const sourceOf = (c: Candidate): string | null =>
+  c.source_key ?? c.source_id ?? (c.pack ? `pack:${c.pack}` : null);

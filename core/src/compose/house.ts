@@ -9,7 +9,6 @@ import {
   type HomeFrame,
   type House,
   type Method,
-  methodRank,
   methodStrength,
   mirrorPart,
   type Part,

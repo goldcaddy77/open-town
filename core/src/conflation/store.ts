@@ -126,7 +126,7 @@ export function toGeom(json: string): Geom | null {
   }
 }
 
-const attrOf = (job: ConflateJob, c: ConflateJob["claims"][number]): IncomingAttr => ({
+const attrOf = (_job: ConflateJob, c: ConflateJob["claims"][number]): IncomingAttr => ({
   value: JSON.parse(c.v),
   method: c.m as IncomingAttr["method"],
   precedence: 0,

@@ -145,3 +145,18 @@ test("a photo reading nobody checked is stored as an estimate", () => {
   expect(claimMethod({ method: "observed_photo" })).toBe("observed_photo");
   expect(claimMethod({ method: "measured", unchecked: true })).toBe("measured");
 });
+
+test("a pack's heights that name no source are one source together, so three of them beat a town's three", () => {
+  const h = (key: string, value: number, over: Partial<WeighRow>) => row(key, value, over);
+  const pack = { pack: "extra", source_key: null, method: "surveyed" as const };
+  const rows = [
+    h("height.base_elevation_m", 1, { source_key: "town", method: "measured" }),
+    h("height.eave_elevation_m", 9, { source_key: "town", method: "measured" }),
+    h("height.top_elevation_m", 12, { source_key: "town", method: "measured" }),
+    h("height.base_elevation_m", 10, pack),
+    h("height.eave_elevation_m", 12.5, pack),
+    h("height.top_elevation_m", 14, pack),
+  ];
+  const w = win(rows);
+  expect(["base", "eave", "top"].map((p) => w.get(`height.${p}_elevation_m`)!.value)).toEqual([10, 12.5, 14]);
+});

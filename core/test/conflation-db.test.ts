@@ -1024,5 +1024,5 @@ test("a dropped thing brought back by a newer source stays drawn on that source'
   const before = await gone();
   const again = await sync(census("1.0.2", "2025-09-01", rest), later("1.0.1"));
   expect(await gone()).toBe(before);
-  expect(countsOf(again, "zz-back-a-gis")["backa_gone"] ?? 0).toBe(0);
+  expect(countsOf(again, "zz-back-a-gis").backa_gone ?? 0).toBe(0);
 });

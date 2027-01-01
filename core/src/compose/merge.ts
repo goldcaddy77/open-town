@@ -6,7 +6,6 @@ import {
   type Confidence,
   type Method,
   mergePatches,
-  methodRank,
   methodStrength,
   type Part,
   type PartialPart,
