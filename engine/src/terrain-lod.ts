@@ -35,20 +35,22 @@ export const flatWithin = (dist: number) => FLAT_M + FLAT_GROWTH * Math.max(0, d
 
 /** One pixel on a phone: the metres across it per metre of distance (a 60 degree view over 800 pixels). */
 const PIXEL_PER_M = 0.0014;
+/** How many pixels an outline may move, far off. */
+const SIMPLIFY_PIXELS = 2;
 /** How many times its nearest distance a piece typically reaches: the parent was split, so a piece lies up to about this far. */
 const FAR_REACH = 2;
 /** The smallest simplification, metres; each level is twice the last, so pieces share levels and their meshes are kept. */
 const SIMPLIFY_MIN_M = 0.05;
 
 /**
- * How far an outline may move in a piece of this side, metres: about one pixel on a phone at the distance a piece of that
- * side typically lies (`FAR_REACH` times the nearest it can be: a piece is not split once it is within `SPLIT` of its side), in steps. It depends on the side alone, so a piece keeps
+ * How far an outline may move in a piece of this side, metres: about two pixels on a phone at the distance a piece of that
+ * side typically lies (`FAR_REACH` times the nearest it can be: a piece is not split once its side is within `SPLIT` of its distance), in steps. It depends on the side alone, so a piece keeps
  * its level for as long as it is drawn and walking never rebuilds it for the outline. Nothing for a piece too small to
  * reach one step, and none within `NEAR_M`, so up close the outline is the whole one.
  */
 export function simplifyWithin(size: number): number {
   if (size / SPLIT <= NEAR_M) return 0;
-  const px = ((PIXEL_PER_M * size) / SPLIT) * FAR_REACH;
+  const px = ((SIMPLIFY_PIXELS * PIXEL_PER_M * size) / SPLIT) * FAR_REACH;
   if (px < SIMPLIFY_MIN_M) return 0;
   return SIMPLIFY_MIN_M * 2 ** Math.floor(Math.log2(px / SIMPLIFY_MIN_M));
 }
@@ -150,7 +152,7 @@ export function selectLeaves(
       cells *= 2;
     // Only a piece with an outline that simplifying changes carries a level: any other is the same mesh at every
     // distance, so walking does not rebuild it for the outline alone.
-    const tol = dist <= NEAR_M ? 0 : simplifyWithin(size);
+    const tol = simplifyWithin(size);
     const simplify = tol > 0 && changes(m, size, tol) ? tol : 0;
     out.push({ min: m, size, cells, simplify });
   };

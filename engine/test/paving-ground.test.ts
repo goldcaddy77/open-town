@@ -3,7 +3,7 @@
 // top just outside, from near and from 100 m away; no edge between paving, grass and sidewalk is open; the triangles
 // stay under the cap on the block repeated to about 1,500 outlines; and one rebuild's work is counted.
 // Takes about 6 s: it builds the block's ground and paving from three views, and the block repeated, as the terrain does.
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { type ChunkFeature, projector } from "@opentown/contracts";
 import type * as THREE from "three";
 import { insideSimple, ringCcw } from "../src/driveway";
@@ -13,7 +13,7 @@ import { entranceMeshes } from "../src/recipes/entrances";
 import { ribbon, roadWays } from "../src/recipes/ribbon";
 import type { RecipeContext } from "../src/recipes/types";
 import { healSeams } from "../src/seams";
-import { flatWithin, isFlat, type Leaf, selectLeaves, sharedNodes, simplifyWithin } from "../src/terrain-lod";
+import { flatWithin, isFlat, type Leaf, NEAR_M, selectLeaves, sharedNodes, simplifyWithin } from "../src/terrain-lod";
 import { Terrain } from "../src/terrain";
 import { openEdges, type Tri } from "./open-edges";
 
@@ -495,6 +495,100 @@ test("1,450 curved outlines of 20 to 60 corners on noisy ground stay under 45,00
   expect(worst).toBeLessThan(45_000);
 });
 
+/** A walk 8 m long, its edges drawn by hand: corners moved across the walk by up to 0.35 m, so simplifying can drop only some and no edge crosses another. */
+function handDrawn(e: number, n: number, points: number, id: number): Pt[] {
+  const left: Pt[] = [];
+  const right: Pt[] = [];
+  for (let k = 0; k < points; k++) {
+    const t = k / (points - 1);
+    const c: Pt = [e + 8 * t, n + 0.5 * Math.sin(t * Math.PI + id)];
+    const [dx, dy] = [8, 0.5 * Math.PI * Math.cos(t * Math.PI + id)];
+    const len = Math.hypot(dx, dy);
+    const [nx, ny] = [(-dy / len) * 0.6, (dx / len) * 0.6];
+    // Only across the walk, so the corners keep their order along it and no edge can cross another.
+    const jl = 0.35 * jitter(id * 100 + k, 1) / 0.6;
+    const jr = 0.35 * jitter(id * 100 + k, 3) / 0.6;
+    left.push([c[0] + nx * (1 + jl), c[1] + ny * (1 + jl)]);
+    right.push([c[0] - nx * (1 + jr), c[1] - ny * (1 + jr)]);
+  }
+  return [...right, ...left.reverse()];
+}
+
+/** The distance bands a ground mesh is counted in, metres from the walker: a band is its lower edge up to the next. */
+const BANDS = [0, NEAR_M, 90, 250] as const;
+
+/** A block as heavy as the real ones: 27 by 16 hand-drawn walks and drives of 10 to 30 points a side, opened on from its middle. */
+function drawnBlock(simplified: boolean) {
+  const all: Outline[] = [];
+  for (let a = 0; a < 27; a++)
+    for (let b = 0; b < 16; b++) {
+      const id = a * 16 + b;
+      all.push({ ring: handDrawn(a * 26, b * 13, 10 + (id % 21), id), kind: id % 3 === 0 ? "driveway" : "walk" });
+    }
+  expect(all.every((o) => isSimpleRing(o.ring))).toBe(true);
+  const g = new Ground({ base: land, pavings: paved(all, land) });
+  const [min, max, walker]: [Pt, Pt, Pt] = [[-32, -32], [742, 248], [351, 104]];
+  const leaves = selectLeaves(
+    min,
+    max,
+    walker,
+    (m, s, d) =>
+      !g.touches(m, [m[0] + s, m[1] + s]) && isFlat((a, b) => g.landHeight(a, b), m, s, flatWithin(d)),
+    simplified ? (m, s, tol) => g.simplifiable(m, [m[0] + s, m[1] + s], tol) : () => false,
+  );
+  const shared = sharedNodes(leaves);
+  /** Triangles by mesh (grass, paving) and by band of the leaf's distance from the walker. */
+  const table = { grass: BANDS.map(() => 0), paving: BANDS.map(() => 0) };
+  const meshes = leaves.map((l, i) => {
+    const m = g.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, shared[i]!, l.simplify ?? 0);
+    const dist = Math.hypot(
+      Math.max(l.min[0] - walker[0], 0, walker[0] - (l.min[0] + l.size)),
+      Math.max(l.min[1] - walker[1], 0, walker[1] - (l.min[1] + l.size)),
+    );
+    const band = BANDS.filter((from) => dist >= from).length - 1;
+    table.grass[band]! += m.ground.length / 9;
+    table.paving[band]! += (m.paving[0]?.length ?? 0) / 9;
+    return { leaf: l, dist, ground: m.ground, paving: m.paving[0] ?? [] };
+  });
+  const total = table.grass.concat(table.paving).reduce((n, v) => n + v, 0);
+  return { table, total, meshes };
+}
+
+describe("the block of hand-drawn outlines, as heavy as the real ones, from the opening view", () => {
+  const whole = drawnBlock(false);
+  const simple = drawnBlock(true);
+  /** What a failure says: where the triangles are. */
+  const report = (d: { table: unknown; total: number }) =>
+    JSON.stringify({ bands: BANDS, table: d.table, total: d.total });
+
+  test("costs what the real blocks did: 117,000 to 143,000 triangles of grass and paving with outlines whole", () => {
+    expect([report(whole), whole.total >= 117_000 && whole.total <= 143_000]).toEqual([report(whole), true]);
+  });
+
+  test("holds grass and paving under 65,000 triangles with outlines simplified, and says which mesh and which band holds them", () => {
+    // Each mesh (grass, paving) has a count for every band, so a miss names where it is.
+    for (const t of [whole.table, simple.table]) {
+      expect(Object.keys(t)).toEqual(["grass", "paving"]);
+      expect(t.grass).toHaveLength(BANDS.length);
+      expect(t.paving).toHaveLength(BANDS.length);
+      expect(t.paving[1]! + t.paving[2]!).toBeGreaterThan(0);
+    }
+    expect([report(simple), simple.total < 65_000]).toEqual([report(simple), true]);
+  });
+
+  test("changes nothing within 30 m of the walker: the near meshes are the same with and without simplifying", () => {
+    const nearWhole = whole.meshes.filter((m) => m.dist <= NEAR_M);
+    const nearSimple = simple.meshes.filter((m) => m.dist <= NEAR_M);
+    expect(nearWhole.length).toBeGreaterThan(0);
+    expect(nearWhole.some((m) => m.paving.length > 0)).toBe(true);
+    expect(nearSimple.map((m) => m.leaf)).toEqual(nearWhole.map((m) => m.leaf));
+    expect(nearSimple.every((m) => !m.leaf.simplify)).toBe(true);
+    expect(nearSimple.map((m) => [m.ground, m.paving])).toEqual(nearWhole.map((m) => [m.ground, m.paving]));
+    // Farther out the change is real, so the comparison above has something to miss.
+    expect(simple.total).toBeLessThan(whole.total);
+  });
+});
+
 test("simplifying an outline drops corners within the allowance, keeps the rest, and leaves a small paving to the grass far away", () => {
   const ring = winding(0, 0, 30, 7);
   const simple = simplifyRing(ring, 0.1);
@@ -584,9 +678,9 @@ test("walking the terrain builds each piece at one level, whatever paving it hol
   expect([...levels.values()].some((v) => [...v].some((x) => x > 0))).toBe(true);
   // A straight paving that the leaf's level does not drop or simplify is not flagged.
   expect(g.simplifiable([128, 0], [192, 64], simplifyWithin(64))).toBe(false);
-  expect(g.simplifiable([0, 0], [8, 16], 0.2)).toBe(false);
-  expect(g.simplifiable([296, 0], [304, 8], 0.04)).toBe(false);
-  expect(g.simplifiable([296, 0], [304, 8], 0.05)).toBe(true);
+  expect(g.simplifiable([128, 0], [192, 64], simplifyWithin(256))).toBe(true);
+  expect(g.simplifiable([296, 0], [304, 8], 0.08)).toBe(false);
+  expect(g.simplifiable([296, 0], [304, 8], 0.1)).toBe(true);
   expect(g.simplifiable([56, -4], [72, 4], 0.05)).toBe(true);
   expect(g.simplifiable([100, 100], [116, 116], 1)).toBe(false);
 });

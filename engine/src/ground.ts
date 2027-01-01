@@ -100,7 +100,7 @@ type PavingItem = Paving & {
 };
 
 /** A paving whose box is under this many times the simplification is a few pixels across: it joins the grass. */
-const DROP_BOX_FACTOR = 12;
+const DROP_BOX_FACTOR = 6;
 
 /**
  * A closed ring with the corners dropped that move it less than `tol` from the line between the corners kept
