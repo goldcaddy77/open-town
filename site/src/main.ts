@@ -639,3 +639,5 @@ function showFailure(e: unknown) {
   }
   console.error(e);
 }
+
+throw new Error("broken on purpose: this branch proves the smoke test turns red");
