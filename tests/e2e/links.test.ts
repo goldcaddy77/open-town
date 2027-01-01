@@ -203,6 +203,129 @@ test("closing a card with the cross after a walk leaves the address at the walke
   expect(await visible(streamed, "inspect")).toBe(true);
 }, 240_000);
 
+test("the time-lapse opens from one button clear of the stick, follows its year in the address, and closing returns to today's town", async () => {
+  const page = await open(`/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  const opener = page.getByRole("button", { name: "Time-lapse", exact: true });
+  await opener.waitFor({ timeout: 90_000 });
+  // Closed, it covers neither the walking stick, the map button nor the walk hint.
+  const overlaps = await page.evaluate(() => {
+    const r = (e: Element | null) => e!.getBoundingClientRect();
+    const a = r([...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse") ?? null);
+    return ["stick", "view-switch", "hint"].map((id) => {
+      const b = r(document.getElementById(id));
+      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+    });
+  });
+  expect(overlaps).toEqual([false, false, false]);
+  const stick = () => page.evaluate(() => getComputedStyle(document.getElementById("stick")!).display);
+  expect(await stick()).not.toBe("none");
+
+  await opener.click();
+  await page.getByRole("button", { name: "Through the years", exact: true }).click();
+  await page.getByRole("slider", { name: "Year" }).waitFor();
+  // The bar owns the bottom while open; the year it stands on is in the address once the drag settles.
+  expect(await stick()).toBe("none");
+  await page.waitForFunction(() => /^\d{4}$/.test(new URLSearchParams(location.search).get("year") ?? ""));
+
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await opener.waitFor();
+  await page.waitForFunction(() => !new URLSearchParams(location.search).has("year"));
+  expect(await stick()).not.toBe("none");
+}, 240_000);
+
+test("on a sideways phone the speed table and its copy button stay clear of the time-lapse button, the map button and the stick", async () => {
+  const page = await open("/testville?perf=1&stream_over=1");
+  await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
+  await page.waitForFunction(() => getComputedStyle(document.getElementById("perf-box")!).display !== "none");
+  for (const { width, height } of [
+    { width: 480, height: 320 },
+    { width: 533, height: 320 },
+    { width: 568, height: 320 },
+    { width: 844, height: 390 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    const result = await page.evaluate(() => {
+      const r = (e: Element | null) => e!.getBoundingClientRect();
+      const lapse = r(
+        [...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse") ?? null,
+      );
+      const box = r(document.getElementById("perf-box"));
+      const copy = r(document.getElementById("perf-copy"));
+      const hit = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      const others = [lapse, r(document.getElementById("view-switch")), r(document.getElementById("stick"))];
+      return {
+        box: others.map((o) => hit(box, o)),
+        copy: others.map((o) => hit(copy, o)),
+        copyInside: copy.top >= box.top && copy.bottom <= box.bottom + 0.5,
+      };
+    });
+    expect({ width, height, ...result }).toEqual({
+      width,
+      height,
+      box: [false, false, false],
+      copy: [false, false, false],
+      copyInside: true,
+    });
+  }
+  await page.evaluate(() => {
+    const action = document.getElementById("action")!;
+    action.textContent = "Leave boat";
+    action.hidden = false;
+  });
+  for (const { width, height } of [
+    { width: 390, height: 640 },
+    { width: 375, height: 553 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    const upright = await page.evaluate(() => {
+      const r = (e: Element | null) => e!.getBoundingClientRect();
+      const action = r(document.getElementById("action"));
+      const box = r(document.getElementById("perf-box"));
+      const copy = r(document.getElementById("perf-copy"));
+      const hit = (a: DOMRect, b: DOMRect) =>
+        a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      return {
+        box: hit(box, action),
+        copy: hit(copy, action),
+        copyInside: copy.top >= box.top && copy.bottom <= box.bottom + 0.5,
+      };
+    });
+    expect({ width, height, ...upright }).toEqual({
+      width,
+      height,
+      box: false,
+      copy: false,
+      copyInside: true,
+    });
+  }
+}, 240_000);
+
+test("on a sideways phone the walk hint stays clear of the time-lapse button, the map button and the stick", async () => {
+  const page = await open("/testville?stream_over=1");
+  await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
+  await page.waitForFunction(() => document.getElementById("hint")!.textContent !== "");
+  for (const { width, height } of [
+    { width: 480, height: 320 },
+    { width: 533, height: 320 },
+    { width: 568, height: 320 },
+    { width: 844, height: 390 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    const hits = await page.evaluate(() => {
+      const r = (e: Element | null) => e!.getBoundingClientRect();
+      const hint = r(document.getElementById("hint"));
+      const lapse = r(
+        [...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse") ?? null,
+      );
+      return [lapse, r(document.getElementById("view-switch")), r(document.getElementById("stick"))].map(
+        (o) => hint.left < o.right && hint.right > o.left && hint.top < o.bottom && hint.bottom > o.top,
+      );
+    });
+    expect({ width, height, hits }).toEqual({ width, height, hits: [false, false, false] });
+  }
+}, 240_000);
+
 test("a thing, an area and a town that are not there say so, and the last two give the way home", async () => {
   const thing = await open("/testville?thing=no-such-thing");
   // Said once everything the page asked for is in, a moment after the town shows.

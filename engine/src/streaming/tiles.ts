@@ -17,7 +17,7 @@ import {
 import { TilesRenderer } from "3d-tiles-renderer/three";
 import * as THREE from "three";
 import { chunkGeometry } from "../render/chunk-mesh";
-import { eraFlags, type Version } from "../render/time-texture";
+import { eraFlags, sweepOffset, type Version } from "../render/time-texture";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { Street } from "./street";
 import { type LandAt, type TilePart, trianglesOf } from "./tile-triangles";
@@ -125,7 +125,9 @@ export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
       at = deps.versions.indexOf({
         born: r?.born_seq ?? 0,
         died: r?.died_seq ?? 0xffffffff,
-        wave: r?.wave_offset ?? 0,
+        // A version published without an offset gets a fixed one, so a slow time-lapse brings a pack in part by part.
+        wave:
+          r?.wave_offset || sweepOffset(blob.features[r?.geom_idx ?? -1]?.entity_id ?? row, r?.born_seq ?? 0),
         flags: eraFlags(1),
         tint: tints[tint]!,
       });

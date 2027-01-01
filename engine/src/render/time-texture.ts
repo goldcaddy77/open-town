@@ -21,9 +21,32 @@ export interface Version {
 
 const u32 = (n: number) => n >>> 0;
 
-/** The visibility rule shared by CPU and shaders: born <= seq < died, on unsigned 32-bit values. */
-export function visibleAt(born: number, died: number, seq: number): boolean {
-  return u32(seq) >= u32(born) && u32(seq) < u32(died);
+/** The largest wave offset (it is 16 bits): at this `wave` every version born at the moment shows. */
+export const WAVE_FULL = 0xffff;
+
+/**
+ * The visibility rule shared by CPU and shaders: born <= seq < died, on unsigned 32-bit values. A version born exactly
+ * at `seq` shows once the moment's `wave` reaches its own `bornWave` (its wave offset), so a pack comes in part by
+ * part across a beat; with `wave` at its full value, as every walk has it, that is the plain rule.
+ */
+export function visibleAt(born: number, died: number, seq: number, wave = WAVE_FULL, bornWave = 0): boolean {
+  const [s, b] = [u32(seq), u32(born)];
+  return (s > b || (s === b && wave >= bornWave)) && s < u32(died);
+}
+
+/** How many distinct wave offsets a version can get: few enough that the version table grows with colours, not buildings. */
+export const SWEEP_STEPS = 32;
+
+/**
+ * The wave offset of a version that was published without one: a fixed step from its entity and the moment it was
+ * born, so the same release sweeps in the same order every time and one entity has the same offset at every level of
+ * detail. Only a version born after the first moment gets one; the town as first built keeps one shared row.
+ */
+export function sweepOffset(entityId: number, born: number): number {
+  if (born === 0) return 0;
+  const h = Math.imul(entityId + 1, 0x9e3779b1) ^ Math.imul(u32(born), 0x85ebca6b);
+  const step = (Math.imul(h ^ (h >>> 15), 0x2c1b3c6d) >>> 16) % SWEEP_STEPS;
+  return Math.floor((step * WAVE_FULL) / SWEEP_STEPS);
 }
 
 export interface TimeData {
@@ -92,6 +115,7 @@ precision highp sampler2DArray;
 export const TIME_FILTER_GLSL = /* glsl */ `
 uniform highp usampler2D uTime;
 uniform highp uint uSeq;
+uniform highp uint uWave;
 uniform highp uint uEra;
 highp uvec4 versionAt(highp uint idx) {
   highp uint w = uint(textureSize(uTime, 0).x);
@@ -100,7 +124,7 @@ highp uvec4 versionAt(highp uint idx) {
 }
 bool versionVisible(highp uvec4 t) {
   highp uint level = uEra & 255u;
-  return uSeq >= t.x && uSeq < t.y && level >= ((t.w >> 8u) & 255u);
+  return (uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y && level >= ((t.w >> 8u) & 255u);
 }
 `;
 
