@@ -136,6 +136,17 @@ describe("the ratchet", () => {
       expect((text.match(new RegExp(`^${view} `, "gm")) ?? []).length).toBe(5);
   });
 
+  test("the printed times have the 4G row beside the 4x CPU row", () => {
+    const text = timesText({
+      firstPictureMs: 1500.4,
+      fourGFirstPictureMs: 2900.6,
+      longestTaskMs: 80,
+      scriptKb: 10,
+    });
+    expect(text).toContain("first picture, CPU slowed 4x: 1500 ms");
+    expect(text).toContain("first picture, 4G, nothing saved, CPU slowed 4x: 2901 ms");
+  });
+
   test("the committed baseline parses", () => {
     const b = readBaseline();
     expect(b.town).not.toBe("");

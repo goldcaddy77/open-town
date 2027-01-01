@@ -1,6 +1,8 @@
 // The street appears before its far detail is built, the page works with no worker, and the page says ready only
-// after a frame drew the last far detail. The first picture on a simulated 4G phone and the longest frame of a
-// recorded walk are printed, not gated (they moved to CAD-3638). Needs a database and a browser (the pull
+// after a frame drew the last far detail. Which files are asked for before the first picture is held to a list, and a
+// walk through the build draws at most once each animation frame. The first picture on a simulated 4G phone, the
+// longest frame and the far detail's slice times are printed, not gated (a headless frame time says nothing about a
+// phone). Needs a database and a browser (the pull
 // request's check has both).
 // One site build and one browser serve every test in the file.
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -9,7 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { serve } from "../../scripts/serve";
-import { printTable } from "../../scripts/speed";
+import { onFourG, printTable } from "../../scripts/speed";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
 import { steadyIds } from "../support/picture";
@@ -50,13 +52,15 @@ interface Opened {
   longestMs: number;
   /** Frames drawn between the last far detail being added and the page saying it was built (null when nothing was deferred). */
   drawsAfterLastDetail: number | null;
+  /** Files asked for before the first picture was drawn, as a path on this site. */
+  beforeFirstPicture: string[];
   errors: string[];
 }
 
 interface Conditions {
   /** CPU slowdown, 1 for none. */
   cpu?: number;
-  /** A phone on 4G with nothing cached (9 Mbit/s down, 170 ms round trip, the WebPageTest 4G profile). */
+  /** A phone on 4G with nothing cached and the CPU slowed 4x (see `onFourG`). */
   fourG?: boolean;
   /** A browser without workers. */
   noWorkerApi?: boolean;
@@ -73,7 +77,7 @@ async function open(path: string, c: Conditions = {}): Promise<Opened> {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript((noWorkerApi: boolean) => {
-    const w = window as unknown as { __longest: number; __gaps: number[] };
+    const w = window as unknown as { __longest: number; __gaps: number[]; __passes: number[] };
     if (noWorkerApi) delete (window as { Worker?: unknown }).Worker;
     w.__longest = 0;
     new PerformanceObserver((l) => {
@@ -81,25 +85,28 @@ async function open(path: string, c: Conditions = {}): Promise<Opened> {
     }).observe({ type: "longtask" });
     // Every gap between two drawn frames of the page, as the browser reports them.
     w.__gaps = [];
+    // Calls to the renderer between two animation frames, once the page counts them (from its first frame).
+    w.__passes = [];
     let last: number | null = null;
+    let lastPasses: number | null = null;
     const tick = (t: number) => {
       if (last !== null) w.__gaps.push(t - last);
       last = t;
+      const passes = (
+        window as unknown as { __opentown?: { drawPasses?: () => number } }
+      ).__opentown?.drawPasses?.();
+      if (passes !== undefined) {
+        if (lastPasses !== null) w.__passes.push(passes - lastPasses);
+        lastPasses = passes;
+      }
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   }, c.noWorkerApi ?? false);
-  const cdp = await page.context().newCDPSession(page);
-  if (c.cpu && c.cpu > 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: c.cpu });
-  if (c.fourG) {
-    await cdp.send("Network.enable");
-    await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
-    await cdp.send("Network.emulateNetworkConditions", {
-      offline: false,
-      latency: 170,
-      downloadThroughput: (9 * 1024 * 1024) / 8,
-      uploadThroughput: (9 * 1024 * 1024) / 8,
-    });
+  if (c.fourG) await onFourG(page);
+  else if (c.cpu && c.cpu > 1) {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: c.cpu });
   }
   await page.goto(`http://localhost:${server.port}${path}`);
   if (c.wait !== false)
@@ -113,6 +120,12 @@ async function open(path: string, c: Conditions = {}): Promise<Opened> {
       (performance.getEntriesByName("opentown:detail-built")[0] as PerformanceMark | undefined)?.detail
         ?.drawsSinceLastDetail ?? null,
     longest: (window as unknown as { __longest: number }).__longest,
+    early: performance
+      .getEntriesByType("resource")
+      .filter(
+        (e) => e.startTime <= (performance.getEntriesByName("opentown:street-ready")[0]?.startTime ?? -1),
+      )
+      .map((e) => new URL(e.name).pathname),
     error: window.__opentown?.error,
   }));
   expect(marks.error).toBeUndefined();
@@ -122,6 +135,7 @@ async function open(path: string, c: Conditions = {}): Promise<Opened> {
     builtMs: marks.built,
     longestMs: marks.longest,
     drawsAfterLastDetail: marks.draws,
+    beforeFirstPicture: marks.early,
     errors,
   };
 }
@@ -156,6 +170,33 @@ test("the first frame is drawn before the far detail is built, and every house e
   }
 }, 180_000);
 
+test("before the first picture the page asks for its own page, script and style and the town's data files, and no others", async () => {
+  // Breaks if the worker script, the sky, the showcase or any other file joins the first picture's download.
+  const { page, beforeFirstPicture, errors } = await open("/testville");
+  try {
+    const kind = (path: string) =>
+      path === "/testville"
+        ? "page"
+        : /^\/assets\/(?!chunk-worker)[^/]+\.(js|css)$/.test(path)
+          ? "shell"
+          : /^\/data\/(testville|blobs)\/.+\.json$/.test(path)
+            ? "data"
+            : "other";
+    const others = beforeFirstPicture.filter((p) => kind(p) === "other");
+    printTable(
+      `asked for before the first picture: ${beforeFirstPicture.length} files\n${beforeFirstPicture.join("\n")}`,
+    );
+    expect(others).toEqual([]);
+    expect(beforeFirstPicture.some((p) => p.endsWith("/live.json"))).toBe(true);
+    expect(beforeFirstPicture.some((p) => kind(p) === "shell")).toBe(true);
+    // The worker starts once the first picture is out, so it is there by the time the page is ready.
+    expect(page.workers().length).toBeGreaterThanOrEqual(1);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
 test("the page works with no worker: the same town, the same detail, and the far detail still comes after the first frame", async () => {
   const withWorker = await open(`${COUNTED}&firstframems=0`);
   const without = await open(`${COUNTED}&firstframems=0`, { noWorkerApi: true });
@@ -189,7 +230,7 @@ test("a tap right after the page says it is ready opens the building and says wh
 test("on a simulated 4G phone with nothing cached the first picture time is printed", async () => {
   const phone = await open("/testville?perf=1", { cpu: 4, fourG: true });
   try {
-    // Printed, not gated: the line moved to CAD-3638.
+    // Printed, not gated: a headless machine's time says little about a phone.
     printTable(`4G, nothing cached, CPU slowed 4x: first picture ${Math.round(phone.firstMs)} ms`);
     expect(phone.firstMs).toBeGreaterThan(0);
   } finally {
@@ -227,19 +268,41 @@ test("walking from the first frame, the page says ready only after a frame drew 
     });
     const from = await page.evaluate(() => (window as unknown as { __gaps: number[] }).__gaps.length);
     await page.keyboard.down("w");
+    // Draws are counted from a few frames into the walk: a still frame may take a second pass to measure.
+    await page.waitForFunction(
+      () => (window as unknown as { __passes: number[] }).__passes.length > 0,
+      null,
+      { timeout: 120_000 },
+    );
+    const passesFrom = await page.evaluate(
+      () => (window as unknown as { __passes: number[] }).__passes.length + 3,
+    );
     await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 120_000 });
     await page.waitForFunction(
       (n) => (window as unknown as { __gaps: number[] }).__gaps.length > n + 60,
       from,
       { timeout: 120_000 },
     );
+    // Read while the key is still held: a still frame after the key-up may take a second measuring pass.
+    const passes = await page.evaluate(
+      (n) => (window as unknown as { __passes: number[] }).__passes.slice(n),
+      passesFrom,
+    );
     await page.keyboard.up("w");
+    const slices = await page.evaluate(() => window.__opentown!.sliceLog!());
+    printTable(
+      `far detail slices: ${slices.count}, longest ${Math.round(slices.maxMs)} ms, ${slices.overBudget} over the ${slices.budgetMs} ms budget\n` +
+        `walk: ${passes.length} animation frames, at most ${Math.max(...passes)} draw in one`,
+    );
+    // The walk runs through the build: no animation frame has two draws, and the walk was long enough to mean something.
+    expect(passes.length).toBeGreaterThan(30);
+    expect(Math.max(...passes)).toBeLessThanOrEqual(1);
     const gaps = await page.evaluate(
       (n) => (window as unknown as { __gaps: number[] }).__gaps.slice(n),
       from,
     );
     const worst = Math.max(...gaps);
-    // Printed, not gated: the 50 ms line moved to CAD-3638.
+    // Printed, not gated.
     printTable(`recorded walk: ${gaps.length} frames, the longest ${Math.round(worst)} ms`);
     expect(gaps.length).toBeGreaterThan(60);
     const draws = await page.evaluate(

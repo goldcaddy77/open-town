@@ -108,7 +108,7 @@ import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { applyPose, cameraSpecOf, createReporter, lazy } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
-import { startChunkWorker } from "./worker/chunk-client";
+import { type ChunkWorker, startChunkWorker } from "./worker/chunk-client";
 
 /** 0.188 dropped PCFSoftShadowMap; PCFShadowMap with a 1 texel radius keeps edges close to the old soft look. */
 const SHADOW_RADIUS = 1;
@@ -1078,10 +1078,15 @@ export async function createViewer(opts: ViewerOptions) {
   /** Frames drawn, and the count when far detail was last added: the page says it is built only after a frame drew the last. */
   let draws = 0;
   let drawsAtLastDetail = 0;
+  /** Every call to the renderer, including the second pass a still frame takes when measuring: a walking frame makes one. */
+  let drawPasses = 0;
+  /** How long each slice of far detail took on this thread, for the printed table: how many, the longest and how many passed their budget. */
+  const sliceLog = { count: 0, maxMs: 0, overBudget: 0 };
   const drawFrame = (afterFirstRender?: () => void) => {
     draws++;
     skyDome.position.copy(camera.position);
     const redrewShadow = renderer.shadowMap.needsUpdate;
+    drawPasses++;
     renderFrame(renderer, scene, camera, groundAt(camera.position.x, -camera.position.z));
     afterFirstRender?.();
     stats.drawCalls = renderer.info.render.calls;
@@ -1098,6 +1103,7 @@ export async function createViewer(opts: ViewerOptions) {
       // The renderer counts the shadow pass in; a second draw with the shadow map left alone is the picture
       // alone, taken fresh each time so a changed view or scene never leaves an old picture count behind.
       drewTwice = true;
+      drawPasses++;
       renderFrame(renderer, scene, camera, groundAt(camera.position.x, -camera.position.z));
       const split = splitTriangles(stats.triangles, true, renderer.info.render.triangles);
       pictureTriangles = split.picture;
@@ -1303,7 +1309,10 @@ export async function createViewer(opts: ViewerOptions) {
   // geometry goes to a module worker when one starts, and is built here, in slices, when none does.
   const deferredLeft = () =>
     built.reduce((n, b) => n + (b.result.deferred?.remaining() ?? 0), terrain?.pending() ?? 0);
-  let chunkWorker = det || opts.worker === false ? null : startChunkWorker();
+  // The worker's script is not asked for until the first picture is drawn: the jobs built before it run on this
+  // thread, and the rest go to the worker once the street is on screen.
+  const workerWanted = !(det || opts.worker === false);
+  let chunkWorker: ChunkWorker | null = null;
   let inFlight = 0;
   let resolveCells: (() => void) | null = null;
   const addDeferred = (
@@ -1422,15 +1431,30 @@ export async function createViewer(opts: ViewerOptions) {
   // arrives, and for good when it fails, when the town has no setting, or at night.
   performance.mark("opentown:street-ready");
   if (det || !(deferredLeft() || inFlight)) performance.mark("opentown:detail-built");
+  if (workerWanted && !disposed) chunkWorker = startChunkWorker();
   if (!det && (deferredLeft() || inFlight))
     cellsBuilt = new Promise<void>((done) => {
       resolveCells = done;
-      const slice = () => {
-        if (disposed) return done();
-        if (buildCells(CELL_SLICE_MS)) setTimeout(slice, 0);
-        else settleCells();
-      };
-      setTimeout(slice, 0);
+      // One way to build in slices: `runSlices` gives input and drawing a turn whenever a slice has used its budget.
+      function* cellSteps() {
+        while (!disposed) {
+          const from = performance.now();
+          const more = buildCells(CELL_SLICE_MS);
+          const took = performance.now() - from;
+          sliceLog.count++;
+          sliceLog.maxMs = Math.max(sliceLog.maxMs, took);
+          if (took > CELL_SLICE_MS) sliceLog.overBudget++;
+          if (!more) return;
+          yield;
+        }
+      }
+      // The first slice waits one turn, so the page gets its first frame out before any of them runs.
+      void new Promise((turn) => setTimeout(turn, 0))
+        .then(() => runSlices(cellSteps(), () => !disposed, undefined, CELL_SLICE_MS))
+        .then(() => {
+          if (disposed) return done();
+          settleCells();
+        });
     });
   const skySetting = dark ? null : readSkySetting(manifest.settings);
   const sky: Promise<{ credit: string } | null> = skySetting
@@ -1899,6 +1923,10 @@ export async function createViewer(opts: ViewerOptions) {
     detailReady: cellsBuilt,
     /** Far detail not yet built, in jobs; zero once `detailReady` has resolved. */
     detailLeft: () => deferredLeft() + inFlight,
+    /** Calls to the renderer so far; a browser test reads it each animation frame to show a walk draws once a frame. */
+    drawPasses: () => drawPasses,
+    /** The far detail's slices on this thread: how many, the longest (ms), how many passed `budgetMs`. */
+    sliceLog: () => ({ ...sliceLog, budgetMs: CELL_SLICE_MS }),
     /** Resolves when a streamed town is at rest; at once for an area opened whole. */
     atRest,
     ctx,
