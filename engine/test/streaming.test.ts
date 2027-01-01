@@ -1432,6 +1432,35 @@ describe("a road over the town line, seen by a walker near it", () => {
     return spans.sort((a, b) => a[0] - b[0]);
   }
 
+  test("a strip seated on a far tile the library already shows lands where the coarse road was", async () => {
+    const release = "seated";
+    const pub = publish(release, crossingTown(300));
+    const { tiles } = await open(pub, release);
+    const scene = new THREE.Scene();
+    scene.add(tiles.renderer.group);
+    const view = camera([250, 1.6, -100], [600, 1.6, -100]);
+    await frames(tiles, view, 200, undefined, 6);
+    tiles.plugin.seatFar(new Map([["1_0", () => 20]]));
+    // As the renderer does before it draws.
+    scene.updateMatrixWorld();
+    const strips: THREE.Mesh[] = [];
+    scene.traverse((o) => {
+      if (o.name.endsWith("-seated")) strips.push(o as THREE.Mesh);
+    });
+    expect(strips.length).toBe(1);
+    // Read the matrix the scene update left, not one a box helper would refresh.
+    strips[0]!.geometry.computeBoundingBox();
+    const box = strips[0]!.geometry.boundingBox!.clone().applyMatrix4(strips[0]!.matrixWorld);
+    // East 300 to 400 m, the road 100 m north, 20 m up (the engine's own frame turns north into -z).
+    expect(box.min.x).toBeCloseTo(300, 0);
+    expect(box.max.x).toBeCloseTo(400, 0);
+    expect(box.min.y).toBeGreaterThan(20);
+    expect(box.max.y).toBeLessThan(20.5);
+    expect(box.min.z).toBeCloseTo(-103.5, 0);
+    expect(box.max.z).toBeCloseTo(-96.5, 0);
+    tiles.renderer.dispose();
+  });
+
   // The line in the middle of a 400 m square (300 m), at a square's edge (400 m minus a little, the invented town's own
   // case) and just past one (500 m); the walker stands 50 m inside it, eye height, looking east along the road.
   for (const line of [300, 399.4, 500]) {

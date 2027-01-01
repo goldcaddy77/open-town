@@ -445,7 +445,9 @@ export function trianglesOf(blob: DecodedBlob, options: TrianglesOptions = {}): 
         (p) => (onLand ? (landAt(p[0] + ox, p[1] + oy) ?? zrel + oz) - oz : zrel) + ROAD_LIFT_M,
         row,
         bridge ? BRIDGE : ASPHALT,
-        // Short steps along the land are short across it too (a road that lies on a bank), so a strip is cut across into an even number of pieces (so one row is its middle) of at most four times the step; at the usual step a road is one piece wide.
+        // Short steps along the land are short across it too (a road that lies on a bank),
+        // so a strip is cut across into an even number of pieces (so one row is its middle)
+        // of at most four times the step; at the usual step a road is one piece wide.
         onLand && stepM < ROAD_STEP_M ? 2 * Math.ceil(Math.max(1, f.facade.uv_cm / 100) / (8 * stepM)) : 1,
       );
     } else {

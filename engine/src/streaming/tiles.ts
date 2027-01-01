@@ -338,6 +338,8 @@ export class TownTilesPlugin {
     );
     mesh.name = `${site.coarse.name}-seated`;
     site.root.add(mesh);
+    // The library places a tile's scene only when the tile turns active, so a strip added to a tile already shown needs its own matrix.
+    mesh.updateMatrixWorld(true);
     site.strips.set(key, { mesh, ground });
     const index = site.coarse.geometry.index!;
     const saved: Uint32Array[] = [];
