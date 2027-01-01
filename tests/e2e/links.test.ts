@@ -225,6 +225,14 @@ test("the time-lapse opens from one button clear of the stick, follows its year 
   await page.getByRole("slider", { name: "Year" }).waitFor();
   // The bar owns the bottom while open; the year it stands on is in the address once the drag settles.
   expect(await stick()).toBe("none");
+  // The mode buttons (Drone) sit above the bar, not under it.
+  const barClear = await page.evaluate(() => {
+    const height = parseFloat(document.body.style.getPropertyValue("--timelapse-height"));
+    const modes = document.getElementById("modes")!.getBoundingClientRect();
+    return { height, gap: window.innerHeight - height - modes.bottom };
+  });
+  expect(barClear.height).toBeGreaterThan(0);
+  expect(barClear.gap).toBeGreaterThanOrEqual(0);
   await page.waitForFunction(() => /^\d{4}$/.test(new URLSearchParams(location.search).get("year") ?? ""));
 
   await page.getByRole("button", { name: "Close", exact: true }).click();

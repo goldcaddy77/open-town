@@ -2226,7 +2226,7 @@ export async function createViewer(opts: ViewerOptions) {
     },
     /** Street level or map; resolves to the one now showing. */
     setView,
-    /** The mode features the town enables, the home mode (walking) first; a page shows a way into each of the others. */
+    /** Every mode with a button (walking, the base mode, is not in it); a page shows a way into each. */
     modes: buttons,
     /** The mode the visitor is in now. */
     get modeId() {

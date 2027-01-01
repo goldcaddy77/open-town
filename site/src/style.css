@@ -216,7 +216,7 @@ button {
 .actions {
   position: absolute;
   right: 22px;
-  bottom: calc(var(--safe-b) + 26px);
+  bottom: calc(var(--safe-b) + 26px + var(--timelapse-height, 0px));
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -276,8 +276,8 @@ button {
   bottom: calc(var(--safe-b) + 26px);
 }
 
-/* While the time-lapse bar is open it owns the bottom of the screen: the walking stick and map button step aside
-   and the building card sits above it. */
+/* While the time-lapse bar is open it owns the bottom of the screen: the walking stick and map button step aside,
+   the mode buttons and the building card sit above it. */
 .timelapse-open .stick,
 .timelapse-open .view-switch {
   display: none;

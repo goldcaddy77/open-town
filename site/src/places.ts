@@ -141,7 +141,7 @@ export function linksDoc(): string {
     "  start when there is none. A spot too low or too close to a house is moved up to the drone's set limits,",
     "  and a spot past the area's edge is moved to the nearest road inside it (the flight also stops at the edge). Landing",
     "  takes `go` out of the address. An address without `go` loads none of the drone's code.",
-    "- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
+    "- Another way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
     "",
   ].join("\n");
 }
