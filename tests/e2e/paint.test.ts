@@ -29,6 +29,7 @@ let work: string;
 let server: ReturnType<typeof serve>;
 let browser: Browser;
 
+// buildSite plus the Chromium launch share 360 s: the site build now bundles the heavier CAD-3649 viewer.
 beforeAll(async () => {
   db = await freshDatabase("paint");
   await steadyIds(db.sql);
