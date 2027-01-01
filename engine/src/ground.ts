@@ -892,6 +892,38 @@ export class Ground {
         .filter((h) => !(e1 < h.lo[0] || e0 > h.hi[0] || n1 < h.lo[1] || n0 > h.hi[1]))
         .map((h) => h.poly);
     const pavingsInRect = this.pavingIndex.within(min, max);
+    /**
+     * A convex piece with each of `corners` that lies on one of its edges added to that edge (the outline is the same),
+     * started at a corner that neither of those edges touches, so a fan from it holds every added vertex in a real triangle.
+     */
+    const withCorners = (poly: readonly Pt[], corners: readonly Pt[]): Pt[] => {
+      const out: Pt[] = [];
+      const start: number[] = [];
+      const touched: boolean[] = [];
+      for (let k = 0; k < poly.length; k++) {
+        const [a, b] = [pt(poly, k), pt(poly, k + 1)];
+        start.push(out.length);
+        out.push(a);
+        const len2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2;
+        const on = corners
+          .map((v) => ({
+            v,
+            u: len2 ? ((v[0] - a[0]) * (b[0] - a[0]) + (v[1] - a[1]) * (b[1] - a[1])) / len2 : 0,
+          }))
+          .filter(({ v, u }) => u > 1e-9 && u < 1 - 1e-9 && segDistance(v, a, b) < 1e-7)
+          .sort((x, y) => x.u - y.u);
+        let added = 0;
+        for (const { v } of on)
+          if (!out.some((o) => o[0] === v[0] && o[1] === v[1])) {
+            out.push(v);
+            added++;
+          }
+        touched.push(added > 0);
+      }
+      const apex = poly.findIndex((_, k) => !touched[k] && !touched[(k + poly.length - 1) % poly.length]);
+      if (apex <= 0) return out;
+      return [...out.slice(start[apex]!), ...out.slice(0, start[apex]!)];
+    };
     for (let i = 0; i < nx; i++) {
       for (let j = 0; j < ny; j++) {
         const e0 = min[0] + ((max[0] - min[0]) * i) / nx;
@@ -932,7 +964,11 @@ export class Ground {
           pieces,
           (group, poly) => emit((paving[group] ??= []), poly, top),
         );
-        for (const t of pieces) emit(ground, t, top);
+        // Where the land bends along a hole's edge (over the curb), the ground's edge there holds the bend's vertex.
+        const corners = holesHere(e0, n0, e1, n1).flatMap((h) =>
+          h.filter((v, k) => Math.abs(cross(pt(h, k - 1), v, pt(h, k + 1))) < 1e-9),
+        );
+        for (const t of pieces) emit(ground, corners.length ? withCorners(t, corners) : t, top);
       }
     }
     // A wall is split where it crosses the grid lines and cell diagonals, so its top follows the ground triangles.

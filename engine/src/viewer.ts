@@ -558,7 +558,9 @@ export async function createViewer(opts: ViewerOptions) {
   if (field)
     for (const l of manifest.layers)
       if (l.render?.recipe === "ribbon")
-        for (const [k, w] of roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, field, CROWN_M))
+        for (const [k, w] of roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, field, CROWN_M, {
+          driveways: [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)],
+        }))
           roadWayMap.set(k, w);
   // Level water: the ground opens inside its outline and sets itself just below it, as it gives way to a road.
   const waters = field

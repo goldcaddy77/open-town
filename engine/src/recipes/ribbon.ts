@@ -3,9 +3,19 @@
 import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { FOOT_M } from "../adapters/frame";
-import { type CurbPiece, MIN_SEGMENT_M, splitCurb } from "../driveway";
+import { type Corner, type CornerOptions, findCornersSteps } from "../corner";
+import { type CurbPiece, MIN_SEGMENT_M, ringCcw, splitCurb, triangulate } from "../driveway";
 import { type Pt, segDistance } from "../ground";
-import { BEND_M, CURB_HEIGHT_M, type Under, WAY_NODE_M, WAY_SINK_M, Way, type WayInput } from "../way";
+import {
+  BEND_M,
+  CURB_HEIGHT_M,
+  CURB_W_M,
+  type Under,
+  WAY_NODE_M,
+  WAY_SINK_M,
+  Way,
+  type WayInput,
+} from "../way";
 import { type Built, defineSteppedRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
 
 /** Height of a curb where a driveway crosses it, metres. */
@@ -81,10 +91,10 @@ export function crownColumns(crown: number): number {
   if (!crown) return 1;
   return Math.max(2, 2 * Math.ceil(Math.sqrt(Math.abs(crown) / CROWN_TOL_M) / 2));
 }
+/** The cut ends of a corner's mouth lie this far inside the round, metres: under its surface, so they show no edge. */
+const CORNER_LAP_M = 0.1;
 /** A sidewalk's cut end reaches this far below the road that crosses it, so no gap shows under it, metres. */
 const CROSSING_SINK_M = 0.1;
-/** The curb's width, metres. */
-const CURB_W_M = 0.15;
 
 /** The way a road feature's line makes: its strip, the ground's give, and a straight line for a bridge. */
 export function wayOf(
@@ -208,6 +218,9 @@ function* joinStreets(entries: Entry[]): Generator<
   return { normals, joined };
 }
 
+/** Whether the roads' corners are rounded (`true`), or how: where a square's edges lie, which corners to make, and the driveways to keep them off. */
+export type RoadCorners = boolean | Pick<CornerOptions, "driveways" | "lattice_m" | "wholeRoadCorners">;
+
 /**
  * The ways of a layer's roads, by feature and line, so the ground and the strips draw from the same ones. Pieces of one
  * street that meet are joined (`joinStreets`), and a side street that ends on another road ends at that road's height.
@@ -218,8 +231,9 @@ export function roadWays(
   frame: Projector,
   base: (e: number, n: number) => number,
   crown: number,
+  corners: RoadCorners = true,
 ): Map<string, Way> {
-  const steps = roadWaysSteps(features, spec, frame, base, crown);
+  const steps = roadWaysSteps(features, spec, frame, base, crown, 8, corners);
   for (let r = steps.next(); ; r = steps.next()) if (r.done) return r.value;
 }
 
@@ -242,6 +256,7 @@ export function* roadWaysSteps(
   base: (e: number, n: number) => number,
   crown: number,
   batch = 8,
+  corners: RoadCorners = true,
 ): Generator<RoadStep, Map<string, Way>> {
   /** Runs `one` for each of `list`, yielding after every `batch` of them (and after the last) for what it did. */
   function* inBatches<T>(
@@ -349,6 +364,20 @@ export function* roadWaysSteps(
       );
     },
   );
+  // Where two streets with sidewalks meet, the curb rounds the corner (`findCorners`): the last step, on the finished ways.
+  if (corners !== false) {
+    const nameOf = new Map(entries.map((e) => [e.key, String(e.f.properties["road.name"] ?? "")]));
+    const steps = findCornersSteps(
+      out,
+      {
+        overpass_m: OVERPASS_M,
+        sameStreet: (a, b) => !!nameOf.get(a) && nameOf.get(a) === nameOf.get(b),
+        ...(corners === true ? {} : corners),
+      },
+      batch,
+    );
+    for (let r = steps.next(); !r.done; r = steps.next()) yield { name: "road corners", units: r.value };
+  }
   return out;
 }
 
@@ -536,12 +565,31 @@ function sidePieces(
 ): SidePiece[] {
   const mid = side * (way.half + CURB_W_M / 2);
   const drives = splitCurb(way.line, mid, driveways, way.normals);
-  if (!crossing.length) return drives.map((pc) => ({ ...pc, open: false }));
+  // Where a corner rounds the curb, the mouth runs on past the crossing road's edge to where the round begins.
+  const rounds = way.corners.flatMap((c) => [c.a, c.b]).filter((s) => s.way === way && s.side === side);
+  if (!crossing.length && !rounds.length) return drives.map((pc) => ({ ...pc, open: false }));
   const reach = CURB_W_M + walkWidth;
   const clamp = (t: number) => Math.min(1, Math.max(0, t));
   const out: SidePiece[] = [];
   for (const segment of new Set(drives.map((pc) => pc.segment))) {
     const mouths = mouthsOf(way, segment, side, reach, crossing);
+    // Each corner's round takes the mouth on, from the crossing road's edge to just past where the round begins (it
+    // overlaps the round a little, so the cut ends of the strips lie under it).
+    for (const r of rounds)
+      if (r.segment === segment) {
+        const len = Math.hypot(
+          ...([
+            way.line[segment + 1]![0] - way.line[segment]![0],
+            way.line[segment + 1]![1] - way.line[segment]![1],
+          ] as [number, number]),
+        );
+        const lap = CORNER_LAP_M / len;
+        mouths.push(
+          r.t > r.near
+            ? { t0: r.near, d0: r.far - r.near, t1: r.t - lap, d1: 0 }
+            : { t0: r.t + lap, d0: 0, t1: r.near, d1: r.far - r.near },
+        );
+      }
     // A driveway's cut that lies inside a mouth's oblique span would leave a piece folded back on itself: the mouth takes it.
     const inSkew = (t: number) =>
       mouths.some(
@@ -984,6 +1032,143 @@ function cap(
   }
 }
 
+/** Pushes a triangle of a strip, wound so it faces `facing` (three.js axes). `v` holds (east, height, north). */
+function face(
+  out: Strip,
+  owner: number,
+  v: readonly [number, number, number][],
+  tile: number,
+  facing: readonly [number, number, number],
+) {
+  const p = v.map((x): [number, number, number] => [x[0], x[1], -x[2]]);
+  const [u, w] = [
+    [p[1]![0] - p[0]![0], p[1]![1] - p[0]![1], p[1]![2] - p[0]![2]],
+    [p[2]![0] - p[0]![0], p[2]![1] - p[0]![1], p[2]![2] - p[0]![2]],
+  ] as const;
+  const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]] as const;
+  const order = n[0] * facing[0] + n[1] * facing[1] + n[2] * facing[2] >= 0 ? [0, 1, 2] : [0, 2, 1];
+  for (const j of order) {
+    out.pos.push(p[j]![0], p[j]![1], p[j]![2]);
+    out.uv.push(v[j]![0] / tile, v[j]![2] / tile);
+  }
+  out.owners.push(owner);
+}
+
+/** The corner where two streets' sidewalks meet, drawn once: the road under it, the round curb with its ramp, the sidewalk, and the faces. */
+function drawCorner(
+  roadStrip: Strip,
+  walkStrip: Strip,
+  curbStrip: Strip,
+  owner: number,
+  c: Corner,
+  lifts: readonly [number, number],
+  curbHeight: number,
+  ground: ((e: number, n: number) => number) | undefined,
+) {
+  const lift = (u: number) => lifts[0] + (lifts[1] - lifts[0]) * u;
+  const us = c.us;
+  const h = c.arcs.map((arc) => arc.map((p, k) => c.heightAt(p, us[k]!)));
+  const drop = (k: number) => DROPPED_CURB_M + c.rise(us[k]!) * (curbHeight - DROPPED_CURB_M);
+  const up = [0, 1, 0] as const;
+  type V = [number, number, number];
+  const at = (j: number, k: number, y: number): V => [c.arcs[j]![k]![0], y, c.arcs[j]![k]![1]];
+  // The road under the corner, at the lip: its edge along each street's road edge is that street's own surface (the
+  // step down from the road's edge is drawn there), from where the crossing road's mouth ends to where the round begins.
+  const heights = new Map<Pt, number>();
+  const edgeOf = (side: Corner["a"]): Pt[] => {
+    const { way, segment } = side;
+    const [t0, t1] = [side.near, side.t];
+    const ts = [
+      t0,
+      ...way.bends(segment, Math.min(t0, t1), Math.max(t0, t1)).sort((p, q) => (t1 > t0 ? p - q : q - p)),
+      t1,
+    ];
+    return ts.map((t, k) => {
+      const [line, off] = [way.line, side.side * way.half];
+      const [p, q] = [line[segment]!, line[segment + 1]!];
+      const [np, nq] = [way.normals[segment]!, way.normals[segment + 1]!];
+      const pt: Pt =
+        k === ts.length - 1
+          ? c.arcs[0]![side === c.a ? 0 : c.arcs[0]!.length - 1]!
+          : [
+              p[0] + (q[0] - p[0]) * t + (np[0] + (nq[0] - np[0]) * t) * off,
+              p[1] + (q[1] - p[1]) * t + (np[1] + (nq[1] - np[1]) * t) * off,
+            ];
+      heights.set(pt, way.surface(way.along(segment, t), off) + CROSSING_LIP_M);
+      return pt;
+    });
+  };
+  const [edgeA, edgeB] = [edgeOf(c.a), edgeOf(c.b)];
+  const fan: Pt[] = [...edgeA];
+  for (let k = 1; k + 1 < us.length; k++) {
+    const p = c.arcs[0]![k]!;
+    heights.set(p, h[0]![k]! + CROSSING_LIP_M);
+    fan.push(p);
+  }
+  fan.push(...edgeB.reverse());
+  const ring = ringCcw(fan);
+  const vertex = (p: Pt): V => [p[0], heights.get(p) ?? c.surfaceAt(p) + CROSSING_LIP_M, p[1]];
+  for (const [a, b, d] of triangulate(fan))
+    face(roadStrip, owner, [vertex(ring[a]!), vertex(ring[b]!), vertex(ring[d]!)], 6, up);
+  for (let k = 0; k + 1 < us.length; k++) {
+    const out = (j: number, inward: boolean): V => {
+      const [p, q] = [c.arcs[j]![k]!, c.arcs[j]![k + 1]!];
+      const d = [(p[0] + q[0]) / 2 - c.centre[0], (p[1] + q[1]) / 2 - c.centre[1]];
+      const len = Math.hypot(d[0]!, d[1]!) || 1;
+      const s = inward ? -1 : 1;
+      return [(s * d[0]!) / len, 0, (-s * d[1]!) / len];
+    };
+    const quad = (
+      strip: Strip,
+      tile: number,
+      j0: number,
+      y0: (k: number) => number,
+      j1: number,
+      y1: (k: number) => number,
+    ) => {
+      const [a, b, d, e] = [
+        at(j0, k, y0(k)),
+        at(j0, k + 1, y0(k + 1)),
+        at(j1, k + 1, y1(k + 1)),
+        at(j1, k, y1(k)),
+      ];
+      face(strip, owner, [a, b, d], tile, up);
+      face(strip, owner, [a, d, e], tile, up);
+    };
+    const curbY = (j: number) => (i: number) => h[j]![i]! + drop(i) + lift(us[i]!);
+    const walkY = (j: number) => (i: number) => h[j]![i]! + curbHeight + lift(us[i]!);
+    quad(curbStrip, 1, 0, curbY(0), 1, curbY(1));
+    quad(walkStrip, 1.5, 1, walkY(1), 2, walkY(2));
+    // A wall along an arc from `low` to `high`, facing out from the centre or in to it.
+    const wall = (j: number, low: (i: number) => number, high: (i: number) => number, inward: boolean) => {
+      if (Math.abs(high(k) - low(k)) < 1e-6 && Math.abs(high(k + 1) - low(k + 1)) < 1e-6) return;
+      const [a, b, d, e] = [
+        at(j, k, low(k)),
+        at(j, k + 1, low(k + 1)),
+        at(j, k + 1, high(k + 1)),
+        at(j, k, high(k)),
+      ];
+      const f = out(j, inward);
+      face(curbStrip, owner, [a, b, d], 1, f);
+      face(curbStrip, owner, [a, d, e], 1, f);
+    };
+    // The curb's face above the road, the step up to the sidewalk where the curb is lower, and the skirt that reaches the ground.
+    wall(0, (i) => h[0]![i]! + CROSSING_LIP_M, curbY(0), false);
+    wall(1, curbY(1), walkY(1), false);
+    if (ground)
+      wall(
+        2,
+        (i) => {
+          const top = walkY(2)(i);
+          const p = c.arcs[2]![i]!;
+          return top - depthFrom(skirtLow(ground, p[0], p[1]), top);
+        },
+        walkY(2),
+        true,
+      );
+  }
+}
+
 function meshOf(
   s: Strip,
   material: THREE.Material,
@@ -1018,10 +1203,18 @@ export const ribbon = defineSteppedRecipe({
     const base = ctx.baseHeight ?? ctx.groundHeight;
     const curbHeight = Number(spec.curb_height_m ?? CURB_HEIGHT_M);
     const ground = ctx.groundHeight;
+    // The lift of each road this call draws: a corner carries on from both streets' own, so it meets each where it ends.
+    const callLifts = new Map<string, number>();
+    for (const [i, f] of features.entries())
+      for (const k of linesOf(f, ctx.frame).keys())
+        callLifts.set(`${f.properties._id}#${k}`, 0.01 + liftStep(f, i) * 0.003);
     // The roads this layer's strips are cut against: the town's ways, or this layer's own where it was given none.
     let table: ReadonlyMap<string, Way>;
     if (ctx.ways?.size) table = ctx.ways;
-    else table = yield* drainRoadSteps(roadWaysSteps(features, spec, ctx.frame, base, 0));
+    else
+      table = yield* drainRoadSteps(
+        roadWaysSteps(features, spec, ctx.frame, base, 0, 8, { driveways: ctx.driveways ?? [] }),
+      );
     for (const [i, f] of features.entries()) {
       // Overlapping strips at junctions: a per-road lift keeps them from fighting for the same pixels.
       // Pieces of one street share a lift, so those that meet hold the same height along their joint.
@@ -1063,6 +1256,25 @@ export const ribbon = defineSteppedRecipe({
           // The curb drops (to a 2 cm lip) only where a driveway outline or a crossing road crosses it.
           const pieces = sidePieces(way, side, ctx.driveways ?? [], crossing, w);
           const sideName = side > 0 ? "left" : "right";
+          // The road's edge steps down to a corner's road right up to where the round begins, a little past the mouth's end.
+          const roundCuts = way.corners
+            .flatMap((c) => [c.a, c.b])
+            .filter((r) => r.way === way && r.side === side);
+          const lapped = (list: SidePiece[]): SidePiece[] =>
+            list.map((pc) => {
+              const out = { ...pc };
+              const len = Math.hypot(
+                way.line[pc.segment + 1]![0] - way.line[pc.segment]![0],
+                way.line[pc.segment + 1]![1] - way.line[pc.segment]![1],
+              );
+              const lap = CORNER_LAP_M / len;
+              for (const r of roundCuts) {
+                if (r.segment !== pc.segment) continue;
+                if (r.t > r.near && Math.abs(pc.t1 - (r.t - lap)) < 1e-9) out.t1 = r.t;
+                if (r.t < r.near && Math.abs(pc.t0 - (r.t + lap)) < 1e-9) out.t0 = r.t;
+              }
+              return out;
+            });
           sidesPieces[sideName] = pieces;
           const anyOpen = pieces.some((pc) => pc.open);
           // Where a road crosses, the sidewalk is not there: only what is left is drawn, and the walk's far edge is skirted only there.
@@ -1113,7 +1325,7 @@ export const ribbon = defineSteppedRecipe({
             if (kind.top < lift)
               // Across a crossing road the road's own edge steps down to the lip: it is road, so where the crossing road
               // lifts less it shows as asphalt, never as a pale curb-coloured sliver on the road.
-              wall(road, i, way, side * half, kind.top, lift, false, pieces.filter(kind.has));
+              wall(road, i, way, side * half, kind.top, lift, false, lapped(pieces.filter(kind.has)));
             else wall(riser, i, way, side * half, lift, kind.top, true, pieces.filter(kind.has));
           // Where the curb drops and a sidewalk is still there, the walk's inner edge stands above it.
           wall(
@@ -1215,6 +1427,19 @@ export const ribbon = defineSteppedRecipe({
             cap(riser, i, way, atEnd, top, ground, gone, where);
           }
         }
+        // A corner is drawn once: by the street that sorts first, or by this one when the first is not among this call's roads.
+        for (const c of way.corners)
+          if (c.a.key === key || (c.b.key === key && !callLifts.has(c.a.key)))
+            drawCorner(
+              road,
+              walk,
+              curb,
+              i,
+              c,
+              [callLifts.get(c.a.key) ?? 0.01, callLifts.get(c.b.key) ?? 0.01],
+              curbHeight,
+              open ? ground : undefined,
+            );
         if (spec.walkable)
           walkways.push({ id: f.properties._id, name: String(f.properties["road.name"] ?? ""), line });
       });

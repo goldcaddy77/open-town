@@ -442,9 +442,9 @@ test("a pole, a hydrant or a sign stands on the sidewalk's top, and the walker's
     n,
   )!;
   expect(Math.abs(g.standHeight(e, n) - walkTop)).toBeLessThan(0.02);
-  // The land under the strip is a few centimetres under its surface; the sidewalk stands above it.
-  expect(g.standHeight(e, n) - g.height(e, n)).toBeGreaterThan(CURB_HEIGHT_M);
-  expect(g.standHeight(e, n) - g.height(e, n)).toBeLessThan(CURB_HEIGHT_M + WAY_SINK_M + 0.05);
+  // The land under a sidewalk is level with its top, a little under the strip (so the lawn beside it meets the top).
+  expect(g.standHeight(e, n) - g.height(e, n)).toBeGreaterThan(0);
+  expect(g.standHeight(e, n) - g.height(e, n)).toBeLessThan(0.03);
   // Off the strips the walker stands on the land.
   expect(g.standHeight(-30, 30)).toBe(g.height(-30, 30));
   // A pole is set at the height it is given.
