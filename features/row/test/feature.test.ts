@@ -12,6 +12,7 @@ function rig(
   inArea: (e: number, n: number) => boolean = () => true,
 ) {
   const held = new Set<string>();
+  const taps: { x: number; y: number }[] = [];
   const left: unknown[] = [];
   const hints: (string | null)[] = [];
   let action: { label: string; run(): void } | null = null;
@@ -37,7 +38,12 @@ function rig(
   };
   const ctx = {
     camera,
-    input: { look: () => [0, 0], held: (k: string) => held.has(k), setPads: () => {} },
+    input: {
+      look: () => [0, 0],
+      held: (k: string) => held.has(k),
+      setPads: () => {},
+      taps: () => taps.splice(0),
+    },
     modes: { leave: (to: unknown) => left.push(to) },
     query: {
       waterHeightAt: (e: number, n: number) => (water(e, n) ? 0 : null),
@@ -56,7 +62,7 @@ function rig(
   const inst = (feature as never as { setup(c: unknown, s: unknown): RowInstance }).setup(ctx, {
     eye_height_m: 0.9,
   });
-  return { inst, held, left, hints, action: () => action, camera };
+  return { inst, held, taps, left, hints, action: () => action, camera };
 }
 
 test("a start point with no water in reach puts the walker back where they were and says so", () => {
@@ -112,4 +118,12 @@ test("Escape pressed after entry, when it was not held on entry, leaves the boat
   r.held.add("escape");
   r.inst.update(0.016);
   expect(r.left).toHaveLength(1);
+});
+
+test("taps made on the picture while rowing are not saved up for the walker", () => {
+  const r = rig((e, n) => Math.hypot(e, n) < 60);
+  r.inst.enter(start);
+  r.taps.push({ x: 195, y: 500 });
+  r.inst.update(0.016);
+  expect(r.taps).toHaveLength(0);
 });

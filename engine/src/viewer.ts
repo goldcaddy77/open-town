@@ -83,7 +83,7 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
-import { baseFeatureId, type StartPoint, startPointNear, startPointsOf } from "./start-points";
+import { baseFeatureId, type StartPoint, startPointNear, startPointsFor } from "./start-points";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
@@ -971,17 +971,13 @@ export async function createViewer(opts: ViewerOptions) {
 
   // Other enabled modes start where the town's data says (a dock): found from data alone, their code loads on the tap.
   // A streamed area builds only the squares near the walker, so it has no whole pond to row on: no start is offered.
-  const startPoints = loaded.streamed
-    ? []
-    : enabled
-        .filter((id) => id !== baseId)
-        .flatMap((id) =>
-          startPointsOf(
-            id,
-            manifest.settings,
-            (lon, lat) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
-          ),
-        );
+  const startPoints = startPointsFor(
+    loaded.streamed,
+    enabled,
+    baseId,
+    manifest.settings,
+    (lon, lat) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
+  );
   // While another mode runs, a reload would start walking at the boat: keep where the walker boarded instead.
   let walkerSpec: ReturnType<typeof cameraSpecOf> | null = null;
   let changing = false;
@@ -1001,6 +997,7 @@ export async function createViewer(opts: ViewerOptions) {
       opts.onAction?.(null);
       opts.ui.showInspection(null);
       opts.onMode?.(modeId, false);
+      input.taps(); // Taps made before the mode began are not for it.
       next.enter({
         position: { e: at.e, n: at.n, u: 0 },
         yaw_deg: at.yaw_deg,
@@ -1020,6 +1017,7 @@ export async function createViewer(opts: ViewerOptions) {
     opts.onAction?.(null);
     mode = baseMode;
     modeId = def.id;
+    input.taps(); // Taps made on the boat's picture must not act on the walker's.
     baseMode.enter(to);
     opts.onMode?.(modeId, true);
     offerStart();

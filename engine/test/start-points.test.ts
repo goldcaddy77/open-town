@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { baseFeatureId, START_RADIUS_M, startPointNear, startPointsOf } from "../src/start-points";
+import { baseFeatureId, START_RADIUS_M, startPointNear, startPointsFor, startPointsOf } from "../src/start-points";
 
 const toLocal = (lon: number, lat: number): [number, number] => [lon * 100, lat * 100];
 
@@ -50,4 +50,11 @@ test("the base mode is walk whatever order the published list is in, else the fi
   expect(baseFeatureId(["walk", "row"])).toBe("walk");
   expect(baseFeatureId(["row"])).toBe("row");
   expect(baseFeatureId([])).toBeUndefined();
+});
+
+test("a streamed area offers no start point, and the base mode never starts from one", () => {
+  const settings = { "row.start_points": [{ lon: 1, lat: 2 }], "walk.start_points": [{ lon: 3, lat: 4 }] };
+  expect(startPointsFor(true, ["walk", "row"], "walk", settings, toLocal)).toEqual([]);
+  const whole = startPointsFor(false, ["walk", "row"], "walk", settings, toLocal);
+  expect(whole.map((p) => p.featureId)).toEqual(["row"]);
 });

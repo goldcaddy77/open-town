@@ -509,7 +509,12 @@ async function openTown(slug: string) {
       writeStep("replace", null, { thing: null, camera: cameraSpecOf(viewer.ctx.camera) });
     }
     const a = addressNow();
-    if (a.view !== viewer.view) showView(await viewer.setView(a.view));
+    if (a.view !== viewer.view) {
+      const now = await viewer.setView(a.view);
+      // The switch is refused while a boat is out: keep the page as it is and put the address back.
+      if (now === viewer.view && now !== a.view) writeStep("replace", null, { view: now });
+      else showView(now);
+    }
     if (a.panel && !dialog.open) dialog.showModal();
     if (!a.panel && dialog.open) dialog.close();
     if (a.thing) {

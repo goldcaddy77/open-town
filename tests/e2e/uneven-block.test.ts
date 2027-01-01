@@ -58,6 +58,7 @@ const geojson = (features: unknown[]) => JSON.stringify({ type: "FeatureCollecti
 function writeBlockPack(dir: string) {
   mkdirSync(join(dir, "data"), { recursive: true });
   const [[e0, e1], [n0, n1]] = [POND.e, POND.n];
+  const dock = lonLat(0, n0 - 6);
   const ring = [lonLat(e0, n0), lonLat(e1, n0), lonLat(e1, n1), lonLat(e0, n1), lonLat(e0, n0)];
   writeFileSync(
     join(dir, "data/ponds.geojson"),
@@ -176,6 +177,8 @@ function writeBlockPack(dir: string) {
       kind: "layer",
       title: "An uneven block (invented): a pond, a crowned lane and a bridge",
       applies_to: { towns: "*" },
+      // Where the boat starts: on the grass just south of the pond's near shore, facing north over the water.
+      settings: { "row.start_points": [{ lon: dock[0], lat: dock[1], yaw_deg: 0 }] },
       licenses: [
         {
           id: "testville-open",
@@ -372,6 +375,8 @@ beforeAll(async () => {
   // The pond from its south-west shore, clear of every road, the lane on its bank from the low land south of it
   // looking at where it meets the cross lane, and two drives close together where the lane's curb drops, from the grass on the far side of the lane (about 9 m back from
   // its south edge) looking north across it, so the road is a narrow band and grass fills the near half of the frame.
+  // The start point of the boat, on the grass 6 m south of the pond's near shore.
+  views.dock = cameraAt(0, POND.n[0] - 6, 0, 0);
   views.shore = cameraAt(-230, 126, 10, -6);
   views.bank = cameraAt(-40, -125, 73, -8);
   // The eye is lifted after load (see lifts): the bank there falls 1.4 m, so at walking height the south sidewalk and
@@ -458,6 +463,26 @@ for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving"
       expect(state.stats?.drawCalls).toBeLessThan(120);
     }, 120_000);
 }
+
+// The whole way: the town's data lists a start point, its button shows there, Row puts the oars on the screen, and
+// Leave boat puts the walker back on the shore with the Row button offered again.
+test("at the start point Row shows the oars, and Leave boat puts the walker back on the shore", async () => {
+  const { page, errors } = await open("dock", "light");
+  const action = page.locator("#action");
+  await action.waitFor({ state: "visible", timeout: 30_000 });
+  expect(await action.textContent()).toBe("Row");
+  await action.click();
+  await page.locator("#pads").waitFor({ state: "visible", timeout: 30_000 });
+  expect(await page.locator("#pads .pad").count()).toBe(2);
+  expect(await action.textContent()).toBe("Leave boat");
+  await action.click();
+  await page.locator("#pads").waitFor({ state: "hidden", timeout: 30_000 });
+  await page.waitForFunction(() => document.getElementById("action")?.textContent === "Row", null, {
+    timeout: 30_000,
+  });
+  await page.close();
+  expect(errors).toEqual([]);
+}, 120_000);
 
 pictureTest("uneven-block-light.png", () => render("light"));
 pictureTest("uneven-block-dark.png", () => render("dark"));

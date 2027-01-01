@@ -311,8 +311,8 @@ The `line` recipe draws each line feature as a thin flat strip on the road: lane
 ## Renderer
 
 `engine/` loads a town's live release, builds each layer with the recipe it names, lights it with
-the sun for the town's place and time (daylight and shadows), and runs the first mode feature the
-town enables. The carried modules (`engine/oc/`) work in feet and positional records; one adapter
+the sun for the town's place and time (daylight and shadows), and runs the walk feature when the town enables it (else the first
+feature listed); other modes start from a start point. The carried modules (`engine/oc/`) work in feet and positional records; one adapter
 (`engine/src/adapters/frame.ts`) converts at the boundary. Building solids use measured eave and top
 heights with the carried roof clipper, so a ridge never bridges a notch.
 

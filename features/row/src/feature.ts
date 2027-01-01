@@ -115,6 +115,8 @@ export default defineFeature({
           leave();
           return true;
         }
+        // A tap on the picture means nothing here; left saved, it would act on the walker after leaving.
+        ctx.input.taps();
         const [lx, ly] = ctx.input.look();
         const oars = { left: ctx.input.held("left"), right: ctx.input.held("right") };
         const gliding = boat.speed > 0.01 || Math.abs(boat.turn) > 0.01;

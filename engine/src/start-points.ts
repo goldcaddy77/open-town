@@ -76,3 +76,18 @@ export function startPointNear(points: readonly StartPoint[], e: number, n: numb
   }
   return best;
 }
+
+/**
+ * Every start point of the other enabled modes. A streamed area builds only the squares near the walker, so it has no
+ * whole pond to row on: it offers none.
+ */
+export function startPointsFor(
+  streamed: boolean,
+  enabled: readonly string[],
+  baseId: string | undefined,
+  settings: Record<string, unknown>,
+  toLocal: (lon: number, lat: number) => [number, number],
+): StartPoint[] {
+  if (streamed) return [];
+  return enabled.filter((id) => id !== baseId).flatMap((id) => startPointsOf(id, settings, toLocal));
+}
