@@ -184,6 +184,8 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
         top_m,
         input.roof?.ridge_bearing_deg ?? null,
       );
+  // A published house of many homes carries one set of finishes (`shared_finishes`): a home without its own takes it.
+  const sharedFinishes = (input.house as { shared_finishes?: unknown } | null)?.shared_finishes === true;
   let roofSeen = false;
 
   for (const entry of house.parts) {
@@ -325,7 +327,10 @@ export function buildHouse(input: HouseInput): HouseBuilt | null {
       top_m: roof.top_m,
       roof,
       overhang_m: roof.pitched ? (drawnRoof?.overhang_m ?? 0) : 0,
-      finishes: resolveFinishes(finishes.get(home) ?? [], input.colors),
+      finishes: resolveFinishes(
+        finishes.get(home) ?? (sharedFinishes ? [...finishes.values()][0] : undefined) ?? [],
+        input.colors,
+      ),
       mesh,
       lowPower: input.lowPower ?? false,
       issue: (code, message) => issues.push({ code, home, id: part.id, message }),
