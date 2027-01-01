@@ -471,6 +471,9 @@ beforeAll(async () => {
   // with the pond's shore far up the slope. The pond in the second view is a best aim, not a checked sight line.
   views.threeQuarter = cameraAt(he + 50, hn - 70, 325, -22);
   views.walkEye = cameraAt(he + 30, hn - 22, 330, 0);
+  // The round corner where the crowned lane's south curb meets the cross lane's west one (about (97, -87)): from the
+  // grass 13 m off to the south-east, looking at it, so the curb's arc, its ramp and the sidewalk beside the lawn are in frame.
+  views.corner = cameraAt(106, -97, 316, -6);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 300_000);
@@ -552,9 +555,10 @@ for (const view of [
   "exit",
   "threeQuarter",
   "walkEye",
+  "corner",
 ]) {
   // The new views' pictures are drawn in both lights below; their draw calls do not differ with the light.
-  for (const light of view === "junction" || view === "exit" || view === "threeQuarter" || view === "walkEye"
+  for (const light of ["junction", "exit", "threeQuarter", "walkEye", "corner"].includes(view)
     ? (["light"] as const)
     : (["light", "dark"] as const))
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
@@ -636,6 +640,7 @@ for (const [name, view] of [
   // The hard test town: the pond, the sunken garage, the slope and the trees in one frame.
   ["hard-test-town-three-quarter", "threeQuarter"],
   ["hard-test-town-walk-eye", "walkEye"],
+  ["street-corner", "corner"],
 ] as const)
   for (const light of ["light", "dark"] as const)
     pictureTest(`${name}-${light}.png`, () => render(light, view));

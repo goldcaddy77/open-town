@@ -6,7 +6,7 @@ import * as THREE from "three";
 import { ATLAS_GLSL, ROOF_LAYER } from "./atlas";
 import { narrowest, unitBytes } from "./compact";
 import { ERA_GLSL } from "./eras";
-import { addShaderPatch, type SharedUniforms } from "./shared";
+import { addShaderPatch, type SharedUniforms, sharedUniforms } from "./shared";
 import { PRECISION_GLSL, TIME_FILTER_GLSL, VERTEX_TIME_TEST } from "./time-texture";
 
 export interface ChunkArrays {
@@ -98,6 +98,7 @@ export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
       uColor: { value: u.color },
       uFacades: { value: u.facades },
       uSeq: u.shared.seq,
+      uWave: u.shared.wave,
       uEra: u.shared.era,
       uEraFrom: u.shared.eraFrom,
       uEraBlend: u.shared.eraBlend,
@@ -122,12 +123,15 @@ export function chunkDepthMaterial(shared: {
   time: THREE.Texture;
   seq: { value: number };
   era: { value: number };
+  /** The sweep's place inside the moment; the scene's own unless given. */
+  wave?: { value: number };
 }) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.userData.textures = [shared.time];
   return addShaderPatch(m, "chunk-building-depth", (sh) => {
     sh.uniforms.uTime = { value: shared.time };
     sh.uniforms.uSeq = shared.seq;
+    sh.uniforms.uWave = shared.wave ?? sharedUniforms.wave;
     sh.uniforms.uEra = shared.era;
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", `#include <common>\n${DEPTH_VERTEX_DECL}`)

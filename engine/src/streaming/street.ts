@@ -76,6 +76,7 @@ export const STEP_LIMITS: Readonly<Record<string, number>> = {
   "road ways": STEP_UNITS_MAX,
   "road joins": STEP_UNITS_MAX,
   "road crossings": STEP_UNITS_MAX,
+  "road corners": STEP_UNITS_MAX,
   waters: STEP_UNITS_MAX,
   "ground ways": STEP_UNITS_MAX,
   "ground waters": STEP_UNITS_MAX,
@@ -313,13 +314,23 @@ export async function buildStreet(
   if (field)
     for (const l of manifest.layers)
       if (l.render?.recipe === "ribbon") {
+        // The corners are found on the whole roads, and none may lie across a square's edge (neither square would draw it).
+        const layerWays = new Map<string, Way>();
         for (const [k, w] of await drive(
-          roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX),
+          roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
+            lattice_m: size,
+          }),
           "road ways",
-        ))
+        )) {
           groundWays.set(k, w);
+          layerWays.set(k, w);
+        }
+        // The cut roads, which this square draws, take those same corners: the ground is open exactly where they are drawn.
+        const wholeRoadCorners = [...new Set([...layerWays.values()].flatMap((w) => w.corners))];
         for (const [k, w] of await drive(
-          roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX),
+          roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
+            wholeRoadCorners,
+          }),
           "road ways",
         ))
           ways.set(k, w);

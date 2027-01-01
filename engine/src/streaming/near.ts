@@ -28,6 +28,11 @@ export interface NearOptions {
   max?: number;
   /** Called when a street arrives or leaves, so the page draws a frame and rebuilds what it keeps for walking. */
   changed?(): void;
+  /**
+   * True while the scene shows a moment other than today's. The full streets are built for today's town alone (they
+   * carry no born or died moment), so while this holds they are hidden and every square shows its simple form, which does.
+   */
+  past?(): boolean;
   onError?(e: unknown, cell: readonly [number, number]): void;
 }
 
@@ -56,6 +61,7 @@ export class NearStreets {
 
   /** The streets drawn now: built, and in a tile the library shows. */
   streets(): Street[] {
+    if (this.hidden) return [];
     const out: Street[] = [];
     for (const s of this.o.sites()) if (s.street && (this.o.shown?.(s) ?? true)) out.push(s.street);
     return out;
@@ -100,8 +106,24 @@ export class NearStreets {
     return this.wanted(e, n).every((s) => s.street !== null || this.failed.has(s));
   }
 
+  /** Whether the streets are hidden for a past moment, as of the last frame. */
+  private hidden = false;
+
+  /** Hides every built street, and gives its square back its simple form, or undoes that. */
+  private setHidden(on: boolean): void {
+    this.hidden = on;
+    for (const site of this.o.sites())
+      if (site.street) {
+        site.street.group.visible = !on;
+        site.box.geometry.setDrawRange(0, on ? Number.POSITIVE_INFINITY : 0);
+      }
+    this.changed();
+  }
+
   /** Called every frame: lets go of streets that are no longer wanted and starts the next one that is. Cheap when nothing changed. */
   update(e: number, n: number, heading?: Heading): void {
+    const past = this.o.past?.() ?? false;
+    if (past !== this.hidden) this.setHidden(past);
     const want = this.wanted(e, n);
     const keep = new Set(want);
     let changed = false;
@@ -142,13 +164,14 @@ export class NearStreets {
       // Lowered by the datum the tile group is raised by, turned from east-north-up to the engine's frame.
       street.group.rotation.x = Math.PI / 2;
       street.group.position.set(0, 0, this.o.originH);
+      street.group.visible = !this.hidden;
       site.root.add(street.group);
       // The tile library works out positions only when a tile is shown or the whole town moves, never for something
       // added to a tile already shown: without this, a part with its own scale or offset is drawn somewhere else.
       street.group.updateMatrixWorld(true);
       site.street = street;
       // The simple form leaves in the same step the street arrives: the square is never empty.
-      site.box.geometry.setDrawRange(0, 0);
+      if (!this.hidden) site.box.geometry.setDrawRange(0, 0);
       this.built++;
       this.changed();
     } catch (err) {

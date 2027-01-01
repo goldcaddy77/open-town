@@ -181,7 +181,7 @@ test("every shader says highp and the colour and shadow passes share one time fi
   expect(FRAGMENT_DECL).toContain("precision highp float;");
   expect(`${FRAGMENT_DECL}${FRAGMENT_COLOR}${VERTEX_DECL}`).not.toMatch(/mediump|lowp/);
   expect(TIME_FILTER_GLSL).toContain("uniform highp uint uSeq;");
-  expect(TIME_FILTER_GLSL).toContain("uSeq >= t.x && uSeq < t.y");
+  expect(TIME_FILTER_GLSL).toContain("(uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y");
   expect(TIME_FILTER_GLSL).toContain("texelFetch(uTime");
   expect(VERTEX_TIME_TEST).toContain("versionVisible(versionAt(aVersionIdx))");
   expect(FRAGMENT_COLOR).not.toContain("discard");
@@ -216,6 +216,7 @@ test("the colour pass is three's Lambert shader with the version test and era co
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
   expect(sh.uniforms.uSeq).toBe(sharedUniforms.seq);
   expect(sh.uniforms.uEra).toBe(sharedUniforms.era);
+  expect(sh.uniforms.uWave).toBe(sharedUniforms.wave);
   // The shadow pass reads the very same uniform objects, so both passes test one [born_seq, died_seq).
   const depth = {
     uniforms: {} as Record<string, { value: unknown }>,
@@ -228,6 +229,7 @@ test("the colour pass is three's Lambert shader with the version test and era co
   );
   expect(depth.uniforms.uSeq).toBe(sh.uniforms.uSeq);
   expect(depth.uniforms.uEra).toBe(sh.uniforms.uEra);
+  expect(depth.uniforms.uWave).toBe(sh.uniforms.uWave);
 });
 
 test("eras: level 3 adds no roof tint, level 2 flattens roofs, level 1 has no texture", () => {
@@ -474,9 +476,15 @@ test("halving averages each 2 x 2 block in all four channels and drops an odd la
 test("compact buffers: the narrowest integer at each limit, bytes only for 0 to 1, clamped normals", () => {
   const kind = (top: number) => narrowest(Uint32Array.of(0, top)).constructor.name;
   expect(narrowest(new Uint32Array(0))).toBeInstanceOf(Uint8Array);
-  expect([255, 256, 65535, 65536].map(kind)).toEqual(["Uint8Array", "Uint16Array", "Uint16Array", "Uint32Array"]);
+  expect([255, 256, 65535, 65536].map(kind)).toEqual([
+    "Uint8Array",
+    "Uint16Array",
+    "Uint16Array",
+    "Uint32Array",
+  ]);
   expect(unitBytes([0, 0.5, 1], 3).array).toEqual(Uint8Array.of(0, 128, 255));
-  for (const bad of [-0.1, 1.1, Number.NaN]) expect(unitBytes([0.5, bad, 0.5], 3).array).toBeInstanceOf(Float32Array);
+  for (const bad of [-0.1, 1.1, Number.NaN])
+    expect(unitBytes([0.5, bad, 0.5], 3).array).toBeInstanceOf(Float32Array);
   const g = new THREE.BufferGeometry();
   g.setAttribute("normal", new THREE.BufferAttribute(Float32Array.of(0, 2, -3), 3));
   compactNormals(g);
@@ -484,5 +492,8 @@ test("compact buffers: the narrowest integer at each limit, bytes only for 0 to 
   expect(once).toEqual(Int8Array.of(0, 127, -127));
   compactNormals(g);
   expect((g.getAttribute("normal") as THREE.BufferAttribute).array).toBe(once);
-  expect([65535, 65536].map((n) => indexArray(3, n).constructor.name)).toEqual(["Uint16Array", "Uint32Array"]);
+  expect([65535, 65536].map((n) => indexArray(3, n).constructor.name)).toEqual([
+    "Uint16Array",
+    "Uint32Array",
+  ]);
 });
