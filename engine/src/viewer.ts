@@ -173,6 +173,8 @@ export interface ViewerOptions {
   perf?: boolean;
   /** An area of more chunks than this streams from the town's tile pyramid; unset, the release's own limit. A test sets it low. */
   streamOver?: number;
+  /** How far from the walker a square shows its full street, metres; unset, `STREET_REACH_M`. A test sets it low, so a small invented town has squares out of reach. */
+  streetReachM?: number;
   /** Called, and then the open fails with `WebGL2Unavailable`, when the browser cannot draw: the page shows its 2D map. */
   onNoWebGL2?: () => void;
 }
@@ -1830,6 +1832,7 @@ export async function createViewer(opts: ViewerOptions) {
             sites: () => t.plugin.sites.values(),
             build: async (cell) => buildStreet(await filesOf(q), streetLook, cell),
             size: chunkM,
+            reach: opts.streetReachM,
             originH: q.manifest.origin_enu_f64[2],
             shown: (site) => shownIn(site.root),
             // The full streets know only today's town: at any other moment the squares show their simple, dated form.
@@ -2205,6 +2208,26 @@ export async function createViewer(opts: ViewerOptions) {
         invalidate();
       }
       opts.ui.showInspection(info);
+      return true;
+    },
+    /**
+     * Where a published building stands (east, north, local metres), for a link that names one the page has not
+     * loaded. Reads one small file, and only when asked. Null for an id the release does not publish, hidden or never made.
+     */
+    async whereIs(id: string): Promise<[number, number] | null> {
+      return (await pyramidAsked)?.spotOf(id) ?? null;
+    },
+    /** Moves the walker to a spot, so the squares there load. False, and nothing changes, in the map view. */
+    standAt(e: number, n: number): boolean {
+      if (view !== "street") return false;
+      mode.enter({
+        position: { e, n, u: groundAt(e, n) + 1.6 },
+        yaw_deg: 0,
+        pitch_deg: 0,
+        roll_deg: 0,
+        vfov_deg: camera.fov,
+      });
+      invalidate();
       return true;
     },
     /** Outlines one thing by its id, or clears the outline with null; false for an id not drawn now. */

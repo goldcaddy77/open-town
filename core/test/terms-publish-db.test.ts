@@ -2,7 +2,7 @@
 // and the file index as they were, and the published files of a source are named as the release wrote them, the
 // ones carried by facts derived from it included. Needs OPENTOWN_TEST_DATABASE_URL. One database for the file.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
@@ -58,4 +58,19 @@ test("the published files of a source include those held by facts derived from i
     await db.sql`SELECT blob_hash, artifact_kind FROM artifact_entities WHERE artifact_kind IN ('overview', 'past')`;
   for (const k of kinds) expect(files).not.toContain(`data/blobs/${k.blob_hash}.json`);
   expect(await publishedFilesOf(db.sql, "zz-testville", "no-such-source")).toEqual([]);
+});
+
+test("every file named for a source is one the release wrote, the files that say where a building stands included", async () => {
+  const site = folder();
+  await publishTown(db.sql, TOWN, localStore(site));
+  const files = await publishedFilesOf(db.sql, "zz-testville", "structures");
+  // A `live` file is named both ways, as only one of the two exists; any other kind is named as it was written.
+  const live = new Set(
+    (await db.sql`SELECT DISTINCT blob_hash FROM artifact_entities WHERE artifact_kind = 'live'`).map(
+      (r) => r.blob_hash as string,
+    ),
+  );
+  const named = files.filter((f) => !live.has(/([0-9a-f]{64})/.exec(f)![1]!));
+  expect(named.length).toBeGreaterThan(0);
+  expect(named.filter((f) => !existsSync(join(site, f)))).toEqual([]);
 });

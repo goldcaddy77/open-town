@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CameraSpec, ViewReport } from "@opentown/contracts";
 import { type Browser, chromium, type Page } from "playwright-core";
+import { distanceToCell } from "../../engine/src/streaming/near";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
@@ -16,6 +17,9 @@ const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
 const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
 const SPEC = CameraSpec.parse(JSON.parse(CAMERA));
+// Squares are 200 m and the invented town is smaller than the usual reach, so the page is told a short one.
+const SQUARE_M = 200;
+const REACH_M = 20;
 const SAID_NOTHING_HERE = "This place isn't available right now.";
 
 let db: TestDb;
@@ -43,7 +47,28 @@ beforeAll(async () => {
       settings: { "publish.chunk_size_m": 200 },
     }),
   );
-  await buildSite({ out, packs: [...PACKS, squares] });
+  // The town's one area is a few houses wide, inside a single square. A second, wide one holds both where its page opens
+  // and buildings in squares that spot does not load, as a whole town's area does.
+  const wide = mkdtempSync(join(tmpdir(), "opentown-links-wide-"));
+  writeFileSync(
+    join(wide, "pack.json"),
+    JSON.stringify({
+      name: "zz-links-wide",
+      version: "1.0.0",
+      kind: "area",
+      title: "Far buildings (invented)",
+      town_id: "zz-qq-testville",
+      areas: [
+        {
+          slug: "wide",
+          title: "Wide",
+          select: { layer: "addresses", where: { "address.number": { between: [1, 99] } }, buffer_m: 30 },
+          published: true,
+        },
+      ],
+    }),
+  );
+  await buildSite({ out, packs: [...PACKS, squares, wide] });
   server = serve(out, 0);
   base = `http://localhost:${server.port}`;
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -57,8 +82,9 @@ afterAll(async () => {
 }, 60_000);
 
 /** A fresh page at phone size, opened at an address and waited until the page says it is ready. */
-async function open(path: string): Promise<Page> {
+async function open(path: string, asked?: string[]): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  page.on("request", (r) => asked?.push(r.url()));
   await page.goto(`${base}${path}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 60_000,
@@ -345,3 +371,52 @@ test("a thing, an area and a town that are not there say so, and the last two gi
   expect(await town.locator("#missing-text").innerText()).toBe("This town isn't here.");
   expect(await town.locator("#missing a").getAttribute("href")).toBe("/");
 }, 240_000);
+
+test("a link with only a building's id opens its card with the building in view, wherever it stands, and a page with no thing= reads no spot file", async () => {
+  // The release's own files say which published building is farthest from where the page opens.
+  const data = (url: string) => JSON.parse(readFileSync(join(out, "data", url), "utf8"));
+  const release = data(data("testville/live.json").manifest.url);
+  const { spots } = data(release.pyramid.url) as {
+    spots: { chars: number; shards: Record<string, { url: string }> };
+  };
+  const start = release.areas.find((a: { slug: string }) => a.slug === "wide").start_camera.position;
+  const all: Record<string, [number, number]> = {};
+  for (const ref of Object.values(spots.shards)) Object.assign(all, data(ref.url));
+  const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
+  const [far, [e, n]] = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]!;
+  // In a square out of reach of the opening spot, or this proves nothing.
+  const cell: [number, number] = [Math.floor(e / SQUARE_M), Math.floor(n / SQUARE_M)];
+  expect(distanceToCell(start.e, start.n, cell, SQUARE_M)).toBeGreaterThan(REACH_M);
+  const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
+
+  const plain: string[] = [];
+  const noThing = await open(`/testville/wide?stream_over=1&stream_reach=${REACH_M}`, plain);
+  await noThing.waitForFunction(() => window.__opentown?.ready);
+  expect(plain.filter(isSpotFile)).toEqual([]);
+  await noThing.close();
+
+  const asked: string[] = [];
+  const linked = await open(
+    `/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
+    asked,
+  );
+  await linked.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 150_000 });
+  expect(asked.filter(isSpotFile).length).toBe(1);
+  expect((await report(linked)).things.some((t) => t.id === far)).toBe(true);
+  const [we, wn] = await linked.evaluate(() => window.__opentownWhere!());
+  expect(Math.hypot(we! - e, wn! - n)).toBeLessThan(REACH_M + SQUARE_M);
+  await linked.close();
+
+  // An id no file holds (a hidden building's is the same: see the privacy test) gets the same sentence as before.
+  const unknown = await open(
+    `/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
+  );
+  await unknown.waitForFunction(
+    (said) => document.getElementById("hint")!.textContent === said,
+    SAID_NOTHING_HERE,
+    {
+      timeout: 150_000,
+    },
+  );
+  expect(await visible(unknown, "inspect")).toBe(false);
+}, 480_000);
