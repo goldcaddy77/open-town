@@ -348,6 +348,32 @@ function resolveAll(
   return weighAll(rows, pins, byEntry, rules);
 }
 
+/**
+ * Lays the kept seen values and corrections over the town-only base values. A home with one is weighed again,
+ * all its claims, by the function the final pass uses, so the estimates read what the final pass settles on.
+ */
+export function layerSeen(
+  base: Map<string, Map<string, Winner | EntriesWinner>>,
+  kept: ClaimRow[],
+  pins: Map<string, string>,
+  byEntry: ReadonlySet<string>,
+  rules: WeighRules,
+): void {
+  const entities = new Set(kept.filter((r) => r.method === "seen").map((r) => r.entity_id));
+  if (!entities.size) return;
+  const settled = resolveAll(
+    kept.filter((r) => entities.has(r.entity_id)),
+    pins,
+    byEntry,
+    rules,
+  );
+  for (const [entity, won] of settled) {
+    let m = base.get(entity);
+    if (!m) base.set(entity, (m = new Map()));
+    for (const [key, w] of won) m.set(key, w);
+  }
+}
+
 /** The sources a town names as the owner's own word: what they say stays until they change it. */
 export function spokenSources(settings: Record<string, unknown>): ReadonlySet<string> {
   const v = settings["corrections.spoken_sources"];
@@ -894,13 +920,7 @@ export async function resolveTown(
         as_of: r.as_of ?? null,
       }));
       const review = reviewCorrections([...rows, ...derivedRows], reviewOptions(pins, spoken));
-      for (const r of withoutRetired(rows, review).filter((r) => r.method === "seen")) {
-        let m = base.get(r.entity_id);
-        if (!m) base.set(r.entity_id, (m = new Map()));
-        const own = m.get(r.key);
-        const seenCopy: Winner = { ...r, disputed: false };
-        m.set(r.key, overlay(own, seenCopy));
-      }
+      layerSeen(base, withoutRetired(rows, review), pins, byEntry, weighRules);
       for (const [di, r] of d.entries()) {
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));

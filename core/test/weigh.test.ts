@@ -1,7 +1,10 @@
 // The whole of one town's facts weighed: era, doubt, one source for parts, and what follows a value.
 import { expect, test } from "bun:test";
 import { claimMethod } from "../src/ingest";
+import { layerSeen } from "../src/resolve";
 import { weighedMethod } from "../src/resolve/corrections";
+import type { EntriesWinner } from "../src/resolve/entries";
+import type { Winner } from "../src/resolve/pick";
 import { type WeighRow, weighAll } from "../src/resolve/weigh";
 
 let n = 0;
@@ -487,4 +490,35 @@ test("on a reviewed house an old source's set stays together against a later sou
   expect(
     heights([A(H.base, 20, "2012-01-01"), A(H.eave, 26), A(H.top, 29), N(H.eave, 21), N(H.top, 24)]),
   ).toEqual([20, 26, 29]);
+});
+
+test("the value the estimates read for a corrected key is the one the final pass settles on", () => {
+  const rows = (stated: "measured" | "estimated"): WeighRow[] => [
+    row(H.base, 1, { method: "measured", source_key: "A" }),
+    row(H.eave, 7, { method: "measured", source_key: "A" }),
+    row(H.top, 12, { method: "measured", source_key: "A" }),
+    row(H.eave, 8.3, {
+      source_key: "fix",
+      pack: "fixes",
+      pack_kind: "corrections",
+      stated_method: stated,
+      method: "seen",
+    }),
+  ];
+  for (const [stated, eave] of [
+    ["measured", 8.3],
+    ["estimated", 7],
+  ] as const) {
+    const all = rows(stated);
+    // the base the estimates start from leaves the seen rows out, then the kept ones are laid over it
+    const base = weighAll(
+      all.filter((r) => r.method !== "seen"),
+      new Map(),
+    ) as Map<string, Map<string, Winner | EntriesWinner>>;
+    layerSeen(base, all as never, new Map(), new Set(), {});
+    const settled = win(all);
+    for (const [key, w] of settled) expect(base.get("h1")!.get(key)!.value).toBe(w.value);
+    expect(base.get("h1")!.get(H.eave)!.value).toBe(eave);
+    expect(settled.get(H.eave)!.value).toBe(eave);
+  }
 });
