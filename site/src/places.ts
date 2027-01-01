@@ -83,6 +83,7 @@ export const PLACES: Place[] = [
     "firstframems",
     "noworker",
     "stream_over",
+    "stream_reach",
     "chrome",
   ].map(
     (key): Place => ({

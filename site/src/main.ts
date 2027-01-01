@@ -340,6 +340,7 @@ async function openTown(slug: string) {
     },
     // A browser test sets the size at which an area streams, so a small invented town can take that path.
     streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
+    streetReachM: params.get("stream_reach") ? Number(params.get("stream_reach")) : undefined,
     features,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),

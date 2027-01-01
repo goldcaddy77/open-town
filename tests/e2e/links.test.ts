@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CameraSpec, ViewReport } from "@opentown/contracts";
 import { type Browser, chromium, type Page } from "playwright-core";
-import { STREET_REACH_M } from "../../engine/src/streaming/near";
+import { distanceToCell } from "../../engine/src/streaming/near";
 import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
@@ -17,6 +17,9 @@ const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
 const CAMERA = readFileSync(join(ROOT, "tests/fixtures/cam1.json"), "utf8");
 const SPEC = CameraSpec.parse(JSON.parse(CAMERA));
+// Squares are 200 m and the invented town is smaller than the usual reach, so the page is told a short one.
+const SQUARE_M = 200;
+const REACH_M = 20;
 const SAID_NOTHING_HERE = "This place isn't available right now.";
 
 let db: TestDb;
@@ -237,29 +240,32 @@ test("a link with only a building's id opens its card with the building in view,
   for (const ref of Object.values(spots.shards)) Object.assign(all, data(ref.url));
   const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
   const [far, [e, n]] = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]!;
-  // Farther than the squares that load around the opening spot, or this proves nothing.
-  expect(Math.hypot(e - start.e, n - start.n)).toBeGreaterThan(STREET_REACH_M);
+  // In a square out of reach of the opening spot, or this proves nothing.
+  const cell: [number, number] = [Math.floor(e / SQUARE_M), Math.floor(n / SQUARE_M)];
+  expect(distanceToCell(start.e, start.n, cell, SQUARE_M)).toBeGreaterThan(REACH_M);
   const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
 
   const plain: string[] = [];
-  const noThing = await open("/testville?stream_over=1", plain);
+  const noThing = await open(`/testville?stream_over=1&stream_reach=${REACH_M}`, plain);
   await noThing.waitForFunction(() => window.__opentown?.ready);
   expect(plain.filter(isSpotFile)).toEqual([]);
   await noThing.close();
 
   const asked: string[] = [];
-  const linked = await open(`/testville?stream_over=1&thing=${encodeURIComponent(far)}`, asked);
+  const linked = await open(
+    `/testville?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
+    asked,
+  );
   await linked.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 90_000 });
   expect(asked.filter(isSpotFile).length).toBe(1);
   expect((await report(linked)).things.some((t) => t.id === far)).toBe(true);
-  expect(Math.abs((await linked.evaluate(() => window.__opentownWhere!()))[0]! - e)).toBeLessThan(
-    STREET_REACH_M,
-  );
+  const [we, wn] = await linked.evaluate(() => window.__opentownWhere!());
+  expect(Math.hypot(we! - e, wn! - n)).toBeLessThan(REACH_M + SQUARE_M);
   await linked.close();
 
   // An id no file holds (a hidden building's is the same: see the privacy test) gets the same sentence as before.
   const unknown = await open(
-    `/testville?stream_over=1&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
+    `/testville?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
   );
   await unknown.waitForFunction(
     (said) => document.getElementById("hint")!.textContent === said,

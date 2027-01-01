@@ -172,6 +172,8 @@ export interface ViewerOptions {
   perf?: boolean;
   /** An area of more chunks than this streams from the town's tile pyramid; unset, the release's own limit. A test sets it low. */
   streamOver?: number;
+  /** How far from the walker a square shows its full street, metres; unset, `STREET_REACH_M`. A test sets it low, so a small invented town has squares out of reach. */
+  streetReachM?: number;
   /** Called, and then the open fails with `WebGL2Unavailable`, when the browser cannot draw: the page shows its 2D map. */
   onNoWebGL2?: () => void;
 }
@@ -1799,6 +1801,7 @@ export async function createViewer(opts: ViewerOptions) {
             sites: () => t.plugin.sites.values(),
             build: async (cell) => buildStreet(await filesOf(q), streetLook, cell),
             size: chunkM,
+            reach: opts.streetReachM,
             originH: q.manifest.origin_enu_f64[2],
             shown: (site) => shownIn(site.root),
             changed: () => {
