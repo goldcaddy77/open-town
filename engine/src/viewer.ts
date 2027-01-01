@@ -970,15 +970,20 @@ export async function createViewer(opts: ViewerOptions) {
   };
 
   // Other enabled modes start where the town's data says (a dock): found from data alone, their code loads on the tap.
-  const startPoints = enabled
-    .filter((id) => id !== baseId)
-    .flatMap((id) =>
-      startPointsOf(
-        id,
-        manifest.settings,
-        (lon, lat) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
-      ),
-    );
+  // A streamed area builds only the squares near the walker, so it has no whole pond to row on: no start is offered.
+  const startPoints = loaded.streamed
+    ? []
+    : enabled
+        .filter((id) => id !== baseId)
+        .flatMap((id) =>
+          startPointsOf(
+            id,
+            manifest.settings,
+            (lon, lat) => frame.toLocal(lon, lat, 0).slice(0, 2) as [number, number],
+          ),
+        );
+  // While another mode runs, a reload would start walking at the boat: keep where the walker boarded instead.
+  let walkerSpec: ReturnType<typeof cameraSpecOf> | null = null;
   let changing = false;
   const startMode = async (at: StartPoint) => {
     if (changing || switching || view !== "street" || modeId !== def.id) return;
@@ -988,6 +993,7 @@ export async function createViewer(opts: ViewerOptions) {
       // The walker may have moved on or the viewer closed while the code loaded.
       if (disposed || switching || view !== "street" || modeId !== def.id) return;
       const next = other.setup(ctx, settingsOf(other));
+      walkerSpec = cameraSpecOf(camera);
       baseMode.exit();
       mode = next;
       modeId = other.id;
@@ -1612,7 +1618,10 @@ export async function createViewer(opts: ViewerOptions) {
   const keepPlace = () => {
     if (disposed || !seqReady) return;
     try {
-      saveResume(sessionStorage, resumeId, { camera: cameraSpecOf(camera), seq: sharedUniforms.seq.value });
+      saveResume(sessionStorage, resumeId, {
+        camera: modeId !== def.id && walkerSpec ? walkerSpec : cameraSpecOf(camera),
+        seq: sharedUniforms.seq.value,
+      });
     } catch {
       // Storage the page may not use only costs the resume.
     }

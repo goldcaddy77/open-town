@@ -393,8 +393,9 @@ Row mode (`features/row`): the boat floats only where the drawn water is (`query
 hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):
 both drive it straight, one swings it away from that oar, and with the oars up it glides and slows
 (`features/row/src/boat.ts`). It launches on the nearest water to the start point, and Leave boat (or Escape)
-puts the walker on the nearest dry spot, an island's included, clear of buildings. The pond must lie within the
-published area, which loads whole before the first picture. A new pond needs only a `row.start_points` entry.
+puts the walker on the nearest dry spot, an island's included, clear of buildings. Rowing needs an area that
+loads whole (the published area does, before the first picture): a streamed area builds only the squares near the
+walker, so it offers no start point. A new pond needs only a `row.start_points` entry.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.

@@ -5,6 +5,8 @@ import feature from "../src/feature";
 
 const start = { position: { e: 0, n: 0, u: 0 }, yaw_deg: 0, pitch_deg: 0, roll_deg: 0, vfov_deg: 60 };
 
+type RowInstance = { enter(at: unknown): void; update(dt: number): boolean; exit(): void };
+
 function rig(
   water: (e: number, n: number) => boolean,
   inArea: (e: number, n: number) => boolean = () => true,
@@ -51,7 +53,9 @@ function rig(
     },
     invalidate: () => {},
   };
-  const inst = (feature as never as { setup(c: unknown, s: unknown): any }).setup(ctx, { eye_height_m: 0.9 });
+  const inst = (feature as never as { setup(c: unknown, s: unknown): RowInstance }).setup(ctx, {
+    eye_height_m: 0.9,
+  });
   return { inst, held, left, hints, action: () => action, camera };
 }
 
@@ -60,7 +64,11 @@ test("a start point with no water in reach puts the walker back where they were 
   r.inst.enter(start);
   expect(r.inst.update(0.016)).toBe(true);
   expect(r.left).toHaveLength(1);
-  expect((r.left[0] as any).position).toEqual({ e: 7, n: 9, u: 0 });
+  expect((r.left[0] as { position: { e: number; n: number; u: number } }).position).toEqual({
+    e: 7,
+    n: 9,
+    u: 0,
+  });
   expect(r.hints.at(-1)).toBe("There is no water here to row on.");
 });
 
@@ -79,7 +87,7 @@ test("leaving skips a shore outside the published area", () => {
   );
   r.inst.enter(start);
   r.action()!.run();
-  const to = (r.left[0] as any).position;
+  const to = (r.left[0] as { position: { e: number; n: number; u: number } }).position;
   expect(to.e).toBeGreaterThanOrEqual(30);
   expect(to.e).toBeLessThan(100);
 });
