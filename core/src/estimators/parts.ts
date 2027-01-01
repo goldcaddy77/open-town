@@ -6,6 +6,20 @@ import { type HomeFrame, mergePatches, mirrorSide, SIDES, type Side } from "@ope
 import { type BuildingFrame, cornerUs, fitsWall, wallAt } from "../compose/frame";
 import { normalizeEntry, type PartsClaimIn, rung, type Tier } from "../compose/merge";
 import { type Candidate, pick } from "../resolve/pick";
+import { barsOf, type WindowLook, wallWindows } from "./window-rules";
+
+/**
+ * Bars the sashes of one home may draw in all, each two triangles on every device. A home of up to
+ * `FEW_WINDOWS` windows gets `SASH_BARS_MAX`; every window past that takes `BARS_PER_EXTRA_WINDOW` off, because
+ * a big house already spends most of the phone limit on its walls and windows.
+ */
+const SASH_BARS_MAX = 60;
+const FEW_WINDOWS = 27;
+const BARS_PER_EXTRA_WINDOW = 3;
+/** The sashes a home falls back to, heaviest first, when the one its period gives draws too many bars. */
+const LIGHTER_SASHES: readonly (string | undefined)[] = ["1/1", undefined];
+/** The narrowest unit of a paired window, metres. */
+const MIN_UNIT_W_M = 0.5;
 
 export interface PartsInput {
   /** Home ids, in the order of the `homes` value. */
@@ -19,6 +33,8 @@ export interface PartsInput {
   /** Wall height above the first floor, when known: windows stay under it. */
   above_floor_m?: number;
   bay_m: number;
+  /** What the window rules read (age, style, key); without it every window is the plain one. */
+  look?: WindowLook;
   door: { width_m: number; height_m: number };
   /** Sides another source marks as described, per home id. */
   described: ReadonlyMap<string, ReadonlySet<Side>>;
@@ -317,17 +333,15 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     ok: (u: number, w: number) => boolean,
   ): number | null => {
     if (holds(f, side, len, want, w) && ok(want, w)) return want;
-    if (!fp) return null;
     w = round(w);
     const o = offsetOf(f, side);
     const raw = [0, len - w];
     for (let u = 0; u <= len - w; u += SLIDE_STEP_M) raw.push(u);
-    for (const c of cornerUs(fp, side).map((x) => x - o))
-      raw.push(c + CORNER_MARGIN_M, c - w - CORNER_MARGIN_M);
+    // Without a footprint the wall is one straight stretch: only the steps along it are tried.
+    const corners = fp ? cornerUs(fp, side).map((x) => x - o) : [];
+    for (const c of corners) raw.push(c + CORNER_MARGIN_M, c - w - CORNER_MARGIN_M);
     // Any straight stretch wide enough for the part is tried, at its middle.
-    const stops = [0, len, ...cornerUs(fp, side).map((x) => Math.min(len, Math.max(0, x - o)))].sort(
-      (a, b) => a - b,
-    );
+    const stops = [0, len, ...corners.map((x) => Math.min(len, Math.max(0, x)))].sort((a, b) => a - b);
     for (let i = 1; i < stops.length; i++)
       if (stops[i]! - stops[i - 1]! >= w) raw.push((stops[i]! + stops[i - 1]! - w) / 2);
     const cands = [...new Set(raw.map(round).filter((u) => u >= 0 && u <= len - w + 1e-9))].sort(
@@ -437,6 +451,9 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     const [lo, hi] = storeyRange(group, rank);
     const levels = Array.from({ length: Math.max(0, hi - lo) }, (_, k) => lo + k);
     const described = input.described.get(home);
+    // The windows of this home, placed first: its one sash is chosen after, from what all of them would draw.
+    const windows: { key: string; claim: Record<string, unknown>; units: number }[] = [];
+    let homeLites: string | undefined;
     const door = doors.get(home);
     if (door) {
       value[`${home}/${home}.front.door`] = {
@@ -455,8 +472,7 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
     for (const side of SIDES) {
       if (!f.exposed.includes(side) || described?.has(side)) continue;
       const len = lengthOf(f, side, input.depth_m);
-      const bays = Math.max(1, Math.round(len / input.bay_m));
-      const w = Math.min(1, (len / bays) * 0.6);
+      const { bays, w, units, lites } = wallWindows(input.look, len, input.bay_m);
       const h = Math.min(WINDOW_H_M, storey_m - SILL_M - 0.2);
       if (!(w > 0) || !(h > 0)) continue;
       for (const s of levels) {
@@ -479,9 +495,8 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
         const moved: number[] = [];
         for (let b = 0; b < bays; b++) {
           const u = ((b + 0.5) * len) / bays - w / 2;
-          if (holds(f, side, len, u, w)) {
-            if (clearOfDoors(u, w)) placed[b] = [u, w];
-          } else moved.push(b);
+          if (holds(f, side, len, u, w) && clearOfDoors(u, w)) placed[b] = [u, w];
+          else moved.push(b);
         }
         // The rest slide to the nearest straight stretch that holds them, narrowing if they must.
         for (const b of moved) {
@@ -502,19 +517,36 @@ export function estimateParts(input: PartsInput): PartsClaimIn[] {
         placed.forEach((p, b) => {
           if (!p) return;
           const id = `${home}.${side}.f${s + 1}.w${b + 1}`;
-          value[`${home}/${id}`] = {
-            kind: "window",
-            id,
-            side,
-            u: round(p[0]),
-            v: round(s * storey_m + SILL_M),
-            w: round(p[1]),
-            h: round(h),
-            type: "double_hung",
-          };
+          // A pair squeezed to fit a jog keeps its units only while each half is a sensible width.
+          const u2 = units > 1 && p[1] / units >= MIN_UNIT_W_M ? units : 1;
+          homeLites = lites;
+          windows.push({
+            key: `${home}/${id}`,
+            units: u2,
+            claim: {
+              kind: "window",
+              id,
+              side,
+              u: round(p[0]),
+              v: round(s * storey_m + SILL_M),
+              w: round(p[1]),
+              h: round(h),
+              type: "double_hung",
+              ...(u2 > 1 ? { units: u2 } : {}),
+            },
+          });
         });
       }
     }
+    // One sash for the whole home: the period's own if all its bars fit the budget, else a lighter one, else none.
+    const budget = Math.max(
+      0,
+      SASH_BARS_MAX - BARS_PER_EXTRA_WINDOW * Math.max(0, windows.length - FEW_WINDOWS),
+    );
+    const sash = [homeLites, ...LIGHTER_SASHES].find(
+      (l) => !l || windows.reduce((n, x) => n + barsOf(l, x.units), 0) <= budget,
+    );
+    for (const x of windows) value[x.key] = { ...x.claim, ...(sash ? { lites: sash } : {}) };
   });
   if (!Object.keys(value).length) return [];
   return [

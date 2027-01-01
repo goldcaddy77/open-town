@@ -576,6 +576,11 @@ export function houseStepInput(
       foundation_m: foundation,
       guess: {
         ...guess,
+        look: {
+          year: num(v["built.year"]),
+          style: typeof v["building.style"] === "string" ? (v["building.style"] as string) : null,
+          key: b.stable_key,
+        },
         storeys: num(v.stories) ?? 1,
         ...(eaveAbove !== null ? { above_floor_m: eaveAbove } : {}),
       },
