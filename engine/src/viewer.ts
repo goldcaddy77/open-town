@@ -83,6 +83,7 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
+import { baseFeatureId, type StartPoint, startPointNear, startPointsOf } from "./start-points";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
@@ -107,7 +108,6 @@ import {
   VersionTable,
   watchContext,
 } from "./streaming/tiles";
-import { baseFeatureId, type StartPoint, startPointNear, startPointsOf } from "./start-points";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
@@ -968,7 +968,6 @@ export async function createViewer(opts: ViewerOptions) {
     camera.position.y = stand + seat.above;
     invalidate();
   };
-
 
   // Other enabled modes start where the town's data says (a dock): found from data alone, their code loads on the tap.
   const startPoints = enabled

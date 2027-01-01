@@ -201,6 +201,13 @@ button {
   box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
   cursor: pointer;
 }
+/* A phone held sideways: the button sits in the gap between the two pads and beside the walking stick. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .action {
+    bottom: calc(var(--safe-b) + 60px);
+    max-width: calc(100% - 300px);
+  }
+}
 .action[hidden] {
   display: none;
 }
@@ -359,11 +366,17 @@ button {
   display: flex;
   flex-direction: column;
   max-width: 460px;
-  max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 212px);
+  max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 270px);
   padding: 6px 8px;
   border-radius: 6px;
   background: rgb(0 0 0 / 0.6);
   color: #fff;
+}
+/* On a short screen the button is low, so the panel needs the height. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .perf {
+    max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 212px);
+  }
 }
 
 .perf pre {

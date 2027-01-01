@@ -97,3 +97,11 @@ test("one press of Escape leaves once, however long it is held; one held on entr
   r.inst.update(0.016);
   expect(r.left).toHaveLength(1);
 });
+
+test("Escape pressed after entry, when it was not held on entry, leaves the boat", () => {
+  const r = rig((e, n) => Math.hypot(e, n) < 60);
+  r.inst.enter(start);
+  r.held.add("escape");
+  r.inst.update(0.016);
+  expect(r.left).toHaveLength(1);
+});

@@ -132,7 +132,8 @@ export function surfaceTriangles(
       return Math.min(top - WATER_SKIRT_M, low - 0.1);
     };
     // Each island ring is walked the other way round, so `out` points into the island.
-    const rings = [q, ...holes.map((h) => ringCcw(h).reverse() as P[])];
+    const islands = holes.map((h) => ringCcw(h)).filter((h) => h.length >= 3);
+    const rings = [q, ...islands.map((h) => h.reverse() as P[])];
     for (const ring of rings)
       for (let i = 0; i < ring.length; i++) {
         const [a, b] = [ring[i]!, ring[(i + 1) % ring.length]!];

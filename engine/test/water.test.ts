@@ -223,28 +223,19 @@ test("an island in a pond is no water: the boat finds none there, and the ground
 });
 
 test("every side of an island meets the water at one height, and its shore has a skirt", () => {
-  const g = new Ground({
-    base: (e) => 10 + 0.02 * e,
-    waters: [
-      {
-        polygon: [
-          [0, 0],
-          [100, 0],
-          [100, 100],
-          [0, 100],
-        ],
-        level: 10,
-        holes: [
-          [
-            [40, 40],
-            [60, 40],
-            [60, 60],
-            [40, 60],
-          ],
-        ],
-      },
-    ],
-  });
+  const ring: [number, number][] = [
+    [0, 0],
+    [100, 0],
+    [100, 100],
+    [0, 100],
+  ];
+  const hole: [number, number][] = [
+    [40, 40],
+    [60, 40],
+    [60, 60],
+    [40, 60],
+  ];
+  const g = new Ground({ base: (e) => 10 + 0.02 * e, waters: [{ polygon: ring, level: 10, holes: [hole] }] });
   for (const [e, n] of [
     [40, 50],
     [50, 40],
@@ -254,26 +245,17 @@ test("every side of an island meets the water at one height, and its shore has a
     expect(g.height(e, n)).toBeCloseTo(9.95, 5);
   // Inland it blends back up to the scan.
   expect(g.height(50, 50)).toBeCloseTo(11, 5);
-  const ring = [
-    [0, 0],
-    [100, 0],
-    [100, 100],
-    [0, 100],
-  ] as [number, number][];
-  const hole = [
-    [40, 40],
-    [60, 40],
-    [60, 60],
-    [40, 60],
-  ] as [number, number][];
   const skirt = (h: [number, number][][]) =>
     surfaceTriangles(
       ring,
       (e) => 10 + 0.02 * e,
       true,
       (e) => 10 + 0.02 * e,
+      false,
       h,
     ).length;
   // Four island edges, six vertices of three numbers each, beyond what the island's cut-out triangles add.
   expect(skirt([hole])).toBeGreaterThan(skirt([]) + 4 * 18);
+  // A ring of fewer than three points is no island: it adds no sheet.
+  expect(skirt([[[50, 50], [55, 50]]])).toBe(skirt([]));
 });
