@@ -158,7 +158,7 @@ test("the release carries the four houses with their blocks and parts, and no bl
       refused: [...read.issues, ...house.issues].map((i) => i.code),
     };
   });
-  // The pack's surveyed heights beat the town's measured ones: eave over base is what the pack says.
+  // The pack's surveyed base, eave and top, taken together, beat the town's measured ones: eave over base is what the pack says.
   expect(rows.map((r) => r.eaveM).sort()).toEqual([2.5, 2.5, 3.2, 5.2]);
   // No block is refused, by the page's reading or by the estimator.
   expect(rows.flatMap((r) => r.refused).filter((c) => c.startsWith("block_"))).toEqual([]);

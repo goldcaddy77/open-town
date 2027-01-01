@@ -269,7 +269,7 @@ test("a door and a walk from a corrections pack replace the estimates, and the t
   const one = byLabel("1 ORCHARD WAY");
   expect(one.properties["door.positions"]).toEqual(door);
   expect(one.properties["front_walk.paths"]).toEqual(walk);
-  expect((one.properties._p as Record<string, string[]>)["door.positions"]![0]).toBe("measured");
+  expect((one.properties._p as Record<string, string[]>)["door.positions"]![0]).toBe("seen");
   expect(inspectFeature(m, layer, one).notes.join(" ")).not.toContain("estimated.");
   // A house nobody corrected still says so.
   const other = byLabel("3 ORCHARD WAY");
