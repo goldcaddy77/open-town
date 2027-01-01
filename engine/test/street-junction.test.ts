@@ -480,8 +480,7 @@ test("a hundred metres off, the grass beside a road down a bank no longer stands
   const coarse = worst();
   const fine = worst((m, s, cells) => strays(land, m, s, cells));
   expect(coarse.most).toBeGreaterThan(0.5);
-  // Known: the land beside a sidewalk meets its top, 15 cm over the road's, so a cell edged by it stands about that much higher over the bank (0.69 before, 0.89 now).
-  expect(fine.most).toBeLessThan(0.9);
+  expect(fine.most).toBeLessThan(0.75);
 });
 
 test("a crossing that is an overpass leaves both roads whole: the sidewalk runs on under it", () => {

@@ -53,13 +53,6 @@ export const PLACES: Place[] = [
     key: "time",
     covers: [],
   },
-  {
-    name: "A year of the town",
-    kind: "setting",
-    address: "?year=<four-digit year>",
-    key: "year",
-    covers: [],
-  },
   { name: "Night", kind: "setting", address: "?light=dark", key: "light", covers: [] },
   { name: "The speed page", kind: "page", address: "?perf=1", key: "perf", covers: ["panel:perf-box"] },
   {
@@ -80,6 +73,7 @@ export const PLACES: Place[] = [
       "A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls.",
   },
   // Each way of getting around adds its own entry with its `?go=` link when it is built (bike, car, drone, row).
+  // A year adds `?year=` when the year slider is built.
   ...[
     "render",
     "phone",
@@ -130,16 +124,10 @@ export function linksDoc(): string {
     "- A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.",
     "- An unknown town or area says so and links to the list of towns.",
     "- A link the page writes keeps `time` and `light` and drops the test switches and `perf`.",
-    "- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
+    "- A way of getting around (`?go=`) and a year (`?year=`) add their entries when they are built.",
     "",
   ].join("\n");
 }
-
-/** A year worth opening: a whole number in a sane range, else nothing. */
-const readYear = (raw: string | null): number | null => {
-  const n = raw ? Number(raw) : Number.NaN;
-  return Number.isInteger(n) && n >= 1600 && n <= 2200 ? n : null;
-};
 
 export interface Address {
   town: string | undefined;
@@ -151,8 +139,6 @@ export interface Address {
   thing: string | null;
   panel: "sources" | null;
   time: string | null;
-  /** The calendar year the time-lapse opens on, or null. */
-  year: number | null;
   light: "light" | "dark";
   /** Test switches, read by name. */
   switches: { get(key: string): string | null };
@@ -171,7 +157,6 @@ export function readAddress(search = location.search, pathname = location.pathna
     thing: p.get("thing") || null,
     panel: p.get("panel") === "sources" ? "sources" : null,
     time: p.get("time"),
-    year: readYear(p.get("year")),
     light: p.get("light") === "dark" ? "dark" : "light",
     switches: { get: (key) => p.get(key) },
   };
@@ -182,7 +167,6 @@ export interface Where {
   thing?: string | null;
   panel?: "sources" | null;
   camera?: CameraSpec | null;
-  year?: number | null;
 }
 
 /** The address for a state of the page: this town and area, `time` and `light` kept, test switches dropped. */
@@ -198,7 +182,6 @@ export function writeAddress(where: Where, search = location.search, pathname = 
   }
   if (where.thing) out.set("thing", where.thing);
   if (where.panel) out.set("panel", where.panel);
-  if (where.year) out.set("year", String(where.year));
   const q = out.toString();
   return `${pathname}${q ? `?${q}` : ""}`;
 }

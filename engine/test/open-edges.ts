@@ -130,13 +130,7 @@ export function openEdges(
       [a, b].every((v) => Math.abs(Math.abs(v[2]) - 64) < EPS);
     if (outer) continue;
     let closed = false;
-    // The cell of the edge's middle and the cells beside it: a point on a cell's line may fall either side by a rounding.
-    const [cx, cz] = [Math.floor(m[0] / 4), Math.floor(m[2] / 4)];
-    const near = new Set<number>();
-    for (const dx of [-1, 0, 1])
-      for (const dz of [-1, 0, 1])
-        for (const i of bucketsOfTri.get(`${cx + dx},${cz + dz}`) ?? []) near.add(i);
-    for (const i of near) {
+    for (const i of bucketsOfTri.get(`${Math.floor(m[0] / 4)},${Math.floor(m[2] / 4)}`) ?? []) {
       if (i === owner) continue;
       const t = tris[i]!;
       // On another surface: the edge touches it.

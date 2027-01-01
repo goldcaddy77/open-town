@@ -741,19 +741,6 @@ describe("a walk fetches no history and no provenance", () => {
     expect(await pyramid.inspect(123456789)).toBeNull();
     tiles.renderer.dispose();
   });
-
-  test("a past sidecar is read only when asked for, once per call, and decodes its rows", async () => {
-    const pub = publish("a");
-    const { tiles, pyramid, mem } = await open(pub, "a");
-    expect(pyramid.pastSuperchunks.length).toBeGreaterThan(0);
-    expect(mem.asked.filter((u) => pub.pastUrls.includes(u))).toEqual([]);
-    const blob = await pyramid.past(pyramid.pastSuperchunks[0]!);
-    expect(blob?.past).toHaveLength(1);
-    expect(blob?.past[0]).toMatchObject({ valid_to_min: 5, valid_to_max: 5 });
-    expect(mem.asked.filter((u) => pub.pastUrls.includes(u))).toHaveLength(1);
-    expect(await pyramid.past(123456789)).toBeNull();
-    tiles.renderer.dispose();
-  });
 });
 
 describe("a town with no pyramid", () => {
@@ -880,63 +867,6 @@ describe("a near square's street rides in its tile", () => {
     await frames(tiles, camera([90000, 10, 90000], [120000, 10, 90000]), 120);
     expect(tiles.plugin.sites.size).toBe(0);
     expect(disposed).toBe(got.length);
-    tiles.renderer.dispose();
-  });
-
-  test("at a moment other than today's the full streets are hidden and every square shows its dated simple form, and today's brings them back", async () => {
-    const pub = publish("a");
-    const { tiles } = await open(pub, "a");
-    const here: [number, number, number] = [350, 30, -350];
-    await frames(tiles, camera(here, [450, 5, -450]), 400, undefined, 10);
-    let past = false;
-    const near = new NearStreets({
-      sites: () => tiles.plugin.sites.values(),
-      build: async (cell) => {
-        const group = new THREE.Group();
-        return {
-          cell: [cell[0], cell[1]] as [number, number],
-          group,
-          ground: new Ground({}),
-          solids: [],
-          walkways: [],
-          pickables: [],
-          groundMeshes: [],
-          built: [],
-          byId: new Map(),
-          dispose: () => group.removeFromParent(),
-        };
-      },
-      size: 200,
-      originH: 0,
-      past: () => past,
-    });
-    for (let i = 0; i < 30; i++) {
-      near.update(350, 350);
-      await settle();
-    }
-    const built = [...tiles.plugin.sites.values()].filter((site) => site.street);
-    expect(built.length).toBeGreaterThan(0);
-    past = true;
-    near.update(350, 350);
-    expect(near.streets()).toEqual([]);
-    for (const site of built) {
-      expect(site.street!.group.visible).toBe(false);
-      expect(site.box.geometry.drawRange.count).toBe(Number.POSITIVE_INFINITY);
-    }
-    // A street that arrives while the past is shown is hidden as it comes.
-    for (let i = 0; i < 30; i++) {
-      near.update(350, 350);
-      await settle();
-    }
-    for (const site of tiles.plugin.sites.values())
-      if (site.street) expect(site.street.group.visible).toBe(false);
-    past = false;
-    near.update(350, 350);
-    expect(near.streets().length).toBeGreaterThan(0);
-    for (const site of built) {
-      expect(site.street!.group.visible).toBe(true);
-      expect(site.box.geometry.drawRange.count).toBe(0);
-    }
     tiles.renderer.dispose();
   });
 });

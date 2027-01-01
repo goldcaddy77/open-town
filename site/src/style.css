@@ -111,7 +111,7 @@ button {
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
-  top: calc(var(--safe-t) + 116px);
+  top: calc(var(--safe-t) + 70px);
   margin: 0;
   width: min(92vw, 360px);
   padding: 10px 14px;
@@ -248,19 +248,12 @@ button {
   bottom: calc(var(--safe-b) + 26px);
 }
 
-/* While the time-lapse bar is open it owns the bottom of the screen: the walking stick and map button step aside
-   and the building card sits above it. */
-.timelapse-open .stick,
-.timelapse-open .view-switch {
-  display: none;
-}
-
 .sheet {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: var(--timelapse-height, 0px);
-  max-height: min(48vh, calc(100% - var(--safe-t) - 60px - var(--timelapse-height, 0px)));
+  bottom: 0;
+  max-height: 48vh;
   overflow-y: auto;
   background: var(--card);
   border-radius: 14px 14px 0 0;
@@ -273,7 +266,7 @@ button {
   .sheet {
     left: auto;
     right: 14px;
-    bottom: calc(14px + var(--timelapse-height, 0px));
+    bottom: 14px;
     width: 380px;
     border-radius: 14px;
   }
@@ -368,43 +361,21 @@ button {
   position: absolute;
   left: 10px;
   right: 10px;
-  top: calc(var(--safe-t) + 116px);
+  top: calc(var(--safe-t) + 64px);
   z-index: 2;
   display: flex;
   flex-direction: column;
   max-width: 460px;
-  /* The table starts 52px lower, below the time-lapse button, so it ends 52px lower too and keeps its height.
-     The bottom reserve must clear the map button (ends 204px up); see the rule after the sideways block for the action button. */
-  max-height: calc(100% - var(--safe-t) - var(--safe-b) - 116px - 218px);
+  max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 270px);
   padding: 6px 8px;
   border-radius: 6px;
   background: rgb(0 0 0 / 0.6);
   color: #fff;
 }
-/* On a short sideways screen the speed table and the walk hint go back up to the top, standing between the map
-   button on the left and the time-lapse button on the right. The table ends above the walking stick. */
+/* On a short screen the button is low, so the panel needs the height. */
 @media (max-height: 480px) and (min-width: 480px) {
-  .hint {
-    top: calc(var(--safe-t) + 64px);
-    left: 114px;
-    right: 118px;
-    width: auto;
-    max-width: 360px;
-    margin-inline: auto;
-    transform: none;
-  }
   .perf {
-    top: calc(var(--safe-t) + 64px);
-    left: 114px;
-    right: 118px;
-    max-width: 460px;
-    max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 156px);
-  }
-}
-/* While the Row or Leave boat button shows on an upright screen, the table ends above it and its numbers scroll. */
-@media not all and (max-height: 480px) and (min-width: 480px) {
-  .action:not([hidden]) ~ .perf {
-    max-height: calc(100% - var(--safe-t) - var(--safe-b) - 116px - 270px);
+    max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 212px);
   }
 }
 

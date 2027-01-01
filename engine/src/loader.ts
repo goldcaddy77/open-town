@@ -6,8 +6,6 @@ import {
   ChunkGround,
   ChunkIndex,
   chunkBox,
-  type DecodedBlob,
-  decodeBinary,
   type GroundNodes,
   HouseModel,
   type InspectSidecar,
@@ -356,13 +354,6 @@ export interface LoadedPyramid {
   links: string[];
   /** The land file of each superchunk that has one, resolved, by superchunk id. */
   land: Map<number, string>;
-  /** The ids of the superchunks that have a past sidecar. Listing them costs nothing: no sidecar is fetched until `past` is called. */
-  pastSuperchunks: number[];
-  /**
-   * The past sidecar of one superchunk (demolished and replaced incarnations, and who replaced whom), read only when
-   * the time-lapse is open on "through the years". `signal` cancels the read. Null when the superchunk has none.
-   */
-  past(superchunkId: number, signal?: AbortSignal): Promise<DecodedBlob | null>;
   /** The provenance of what is in one superchunk, fetched the first time something there is tapped, then kept. */
   inspect(superchunkId: number): Promise<InspectSidecar | null>;
 }
@@ -398,14 +389,6 @@ export async function loadPyramid(
   ]);
   const inspected = new Map<number, Promise<InspectSidecar | null>>();
   return {
-    pastSuperchunks: pm.superchunks.filter((s) => s.past).map((s) => s.id),
-    async past(superchunkId, signal) {
-      const ref = pm.superchunks.find((s) => s.id === superchunkId)?.past;
-      if (!ref) return null;
-      const res = await fetcher(at(ref.url), { signal });
-      if (!res.ok) throw new Error(`${res.status} loading the past of superchunk ${superchunkId}`);
-      return decodeBinary(new Uint8Array(await res.arrayBuffer()));
-    },
     release_manifest: manifest,
     base,
     manifest: pm,

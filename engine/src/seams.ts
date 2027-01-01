@@ -3,8 +3,6 @@
 
 /** Distance in the plane within which a vertex counts as on an edge, metres. */
 const ON_EDGE_M = 1e-6;
-/** A triangle whose twice-area (square metres) is under this lies on one line and is dropped. */
-const FLAT_TRIANGLE_M2 = 1e-7;
 /** Cell of the hash the vertices are found by, metres. */
 const CELL_M = 2;
 /** Cell numbers are made from the two cell indices, each shifted to be positive and spread so no two cells share one. */
@@ -92,15 +90,6 @@ export function healSeams(pos: readonly number[], also: readonly number[] = []):
   let split = false;
   for (let t = 0; t < count; t++) {
     const v = [0, 1, 2].map((i) => [pos[t * 9 + i * 3]!, pos[t * 9 + i * 3 + 1]!, pos[t * 9 + i * 3 + 2]!]);
-    // A flat triangle (its corners on one line) draws nothing; splitting it would only add a vertex that is on no surface.
-    if (
-      Math.abs(
-        (v[1]![0]! - v[0]![0]!) * (v[2]![2]! - v[0]![2]!) - (v[1]![2]! - v[0]![2]!) * (v[2]![0]! - v[0]![0]!),
-      ) < FLAT_TRIANGLE_M2
-    ) {
-      split = true;
-      continue;
-    }
     const edges = [0, 1, 2].map((i) => along(v[i]!, v[(i + 1) % 3]!));
     if (!edges.some((e) => e.length)) {
       for (const p of v) out.push(p[0]!, p[1]!, p[2]!);

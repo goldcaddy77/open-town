@@ -15,7 +15,6 @@ An address holds an id and never a house number, a street or a person. Opening o
 | A building with its card open | card | `?thing=<its id>` |  |
 | The sources panel | panel | `?panel=sources` |  |
 | A time of day | setting | `?time=now or ?time=<ISO time>` |  |
-| A year of the town | setting | `?year=<four-digit year>` |  |
 | Night | setting | `?light=dark` |  |
 | The speed page | page | `?perf=1` |  |
 | Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
@@ -38,4 +37,4 @@ An address holds an id and never a house number, a street or a person. Opening o
 - A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.
 - An unknown town or area says so and links to the list of towns.
 - A link the page writes keeps `time` and `light` and drops the test switches and `perf`.
-- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.
+- A way of getting around (`?go=`) and a year (`?year=`) add their entries when they are built.
