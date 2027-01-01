@@ -4,6 +4,7 @@ import { CameraSpec, type ViewPick, type ViewReport, type ViewTap } from "@opent
 import {
   type BudgetRow,
   budgetRows,
+  cameraSpecOf,
   createViewer,
   type FeatureDefinition,
   type Inspection,
@@ -12,6 +13,7 @@ import {
   perfText,
   type ViewerStats,
 } from "@opentown/engine";
+import { readAddress, type Where, writeAddress } from "./places";
 import { openScene } from "./scenes";
 
 // The town's data: beside the page, or at the address the page was built with (always read as a folder).
@@ -27,8 +29,15 @@ for (const [path, load] of Object.entries(found)) {
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const params = new URLSearchParams(location.search);
-const [townSlug, areaSlug] = location.pathname.split("/").filter(Boolean);
+// The address is read in one place (./places); `params` reads the test switches.
+const address = readAddress();
+const params = address.switches;
+const { town: townSlug, area: areaSlug } = address;
+/** How long the walker stands still before the address follows. */
+const STILL_MS = 1000;
+/** How long a streamed town is given to bring in the squares round a linked thing. */
+const STREAM_WAIT_MS = 60000;
+const MISSING_THING = "This place isn't available right now.";
 
 declare global {
   interface Window {
@@ -75,6 +84,16 @@ function parseCamera(text: string | null): CameraSpec | null {
   } catch {
     return null;
   }
+}
+
+/** Says a town or area is not here, with the way to the list of towns; nothing else of the page shows. */
+function showMissing(what: "town" | "area") {
+  $("town").hidden = true;
+  $("missing-text").textContent = what === "town" ? "This town isn't here." : "This area isn't here.";
+  $("missing").hidden = false;
+  $("cover").hidden = true;
+  document.title = "Open Town";
+  window.__opentown = { ready: true, error: undefined };
 }
 
 function showInspection(i: Inspection | null) {
@@ -185,9 +204,22 @@ async function showcaseHouses() {
 }
 
 async function openTown(slug: string) {
+  // A town with no published pointer is said to be missing at once, not after the loader's retries.
+  // Only a 404, or the HTML page a local server answers with, says so; a brief server error goes on to the loader's retries.
+  const missing = await fetch(new URL(`${slug}/live.json`, DATA))
+    .then(async (r) => {
+      if (r.status === 404) return true;
+      if (!r.ok) return false;
+      return r.json().then(
+        () => false,
+        () => true,
+      );
+    })
+    .catch(() => false);
+  if (missing) return showMissing("town");
   $("town").hidden = false;
   const det = params.get("render") === "1";
-  const camera = params.get("camera");
+  const camera = address.camera;
   const hint = $("hint");
   const perfOn = params.get("perf") === "1";
   const perf = $("perf");
@@ -239,12 +271,57 @@ async function openTown(slug: string) {
     if (perfOn) perf.textContent = perfText(rows, device(), params.get("perfstable") === "1");
     return { ...s, budget: rows };
   };
+  // The address follows the card, the panel and the view. Opening one adds a step to the back button (marked in
+  // the step's state, so closing it goes back rather than adding another); walking only replaces the step.
+  let viewerNow: Awaited<ReturnType<typeof createViewer>> | null = null;
+  let shownThing: string | null = null;
+  let fixAddressAfterBack = false;
+  const nowView = () => viewerNow?.view ?? address.view;
+  const addressNow = () => readAddress();
+  const writeStep = (
+    mode: "push" | "replace",
+    state: { card?: true; panel?: true } | null,
+    over: Partial<Where> = {},
+  ) => {
+    const a = addressNow();
+    const url = writeAddress({
+      view: nowView(),
+      thing: shownThing,
+      panel: a.panel,
+      camera: a.camera ? parseCamera(a.camera) : null,
+      ...over,
+    });
+    if (mode === "push") history.pushState(state, "", url);
+    else history.replaceState(state ?? history.state, "", url);
+  };
+  const closeCard = () => {
+    const wasShown = shownThing;
+    shownThing = null;
+    showInspection(null);
+    // Only a card the address still names is the address's to close (back has already done it otherwise).
+    if (!wasShown || addressNow().thing !== wasShown) return;
+    if ((history.state as { card?: boolean } | null)?.card) {
+      // Back returns to the step before the card, with its old camera: popstate writes where the walker stands.
+      fixAddressAfterBack = true;
+      history.back();
+    } else writeStep("replace", null);
+  };
+  const cardShown = (i: Inspection | null) => {
+    if (!i) return closeCard();
+    showInspection(i);
+    const already = shownThing;
+    shownThing = i.entityId;
+    if (addressNow().thing === i.entityId) return;
+    // A second house tapped while a card is open takes the card's step; a first one adds a step.
+    if (already && (history.state as { card?: boolean } | null)?.card) writeStep("replace", { card: true });
+    else writeStep("push", { card: true });
+  };
   $("inspect")
     .querySelector(".close")!
-    .addEventListener("click", () => showInspection(null));
+    .addEventListener("click", () => closeCard());
   const showcase = params.get("showcase") === "1" ? await showcaseHouses() : undefined;
   const viewer = await createViewer({
-    lighting: params.get("light") === "dark" ? "dark" : "light",
+    lighting: address.light,
     showcase,
     canvas: $("scene") as HTMLCanvasElement,
     // `noworker=1` builds the far detail on the page's own thread, as a browser without workers does.
@@ -267,17 +344,17 @@ async function openTown(slug: string) {
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     start: det ? null : parseCamera(camera),
-    startExact: !det && params.get("exact") === "1",
-    startView: params.get("view") === "map" ? "map" : "street",
-    time: params.get("time"),
+    startExact: !det && address.exact,
+    startView: address.view,
+    time: address.time,
     deterministic: det
       ? {
-          time: params.get("time"),
+          time: address.time,
           camera: parseCamera(camera) ?? undefined,
         }
       : null,
     ui: {
-      showInspection,
+      showInspection: cardShown,
       setHint(text) {
         hint.hidden = det || perfOn || !text;
         hint.textContent = text ?? "";
@@ -312,7 +389,12 @@ async function openTown(slug: string) {
   } catch {
     longTasks = undefined;
   }
+  viewerNow = viewer;
   const { manifest, area } = viewer;
+  if (areaSlug && !manifest.areas.some((a) => a.slug === areaSlug)) {
+    viewer.dispose();
+    return showMissing("area");
+  }
   document.title = `${area.title}, ${manifest.town.name}`;
   $("town-name").textContent = manifest.town.name;
   $("area-title").textContent = area.title;
@@ -325,11 +407,21 @@ async function openTown(slug: string) {
     $("stick").hidden = now === "map";
   };
   if (viewer.view === "map") showView("map");
+  // `?view=map` with no exact camera: the viewer starts at street level, so switch once it is up.
+  else if (address.view === "map" && !det) {
+    try {
+      showView(await viewer.setView("map"));
+    } catch (e) {
+      console.error(e);
+    }
+  }
   sw.addEventListener("click", async () => {
     sw.disabled = true;
+    const to = viewer.view === "street" ? "map" : "street";
     try {
-      const now = await viewer.setView(viewer.view === "street" ? "map" : "street");
-      showView(now);
+      showView(await viewer.setView(to));
+      // The step is added without the card (the map closes it), so closing it makes no step of its own.
+      writeStep("push", null, { view: viewer.view, thing: null });
     } catch (e) {
       console.error(e);
     } finally {
@@ -352,7 +444,16 @@ async function openTown(slug: string) {
     list.append(li);
   });
   const dialog = $("credits") as HTMLDialogElement;
-  $("credits-open").addEventListener("click", () => dialog.showModal());
+  $("credits-open").addEventListener("click", () => {
+    dialog.showModal();
+    writeStep("push", { panel: true }, { panel: "sources" });
+  });
+  dialog.addEventListener("close", () => {
+    // A panel the address still names is the address's to close; after back it is already gone from it.
+    if (addressNow().panel !== "sources") return;
+    if ((history.state as { panel?: boolean } | null)?.panel) history.back();
+    else writeStep("replace", null, { panel: null });
+  });
   $("cover").hidden = true;
   // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
   // Ready means everything is built: the far detail comes after the first frame.
@@ -364,6 +465,64 @@ async function openTown(slug: string) {
   }
   // A streamed town is shown when everything it was asked for is in.
   if (det) await viewer.atRest;
+  // A link to a card or panel opens it. A thing the page did not load gets one sentence, the same whether it never
+  // existed or is held back. With a camera in the link the camera wins; without one the walker stands where it is seen.
+  // A streamed town loads its squares after the first frame, so the thing is looked for until they are in, up to a limit.
+  const openLinkedThing = async (id: string, stand: boolean) => {
+    const until = performance.now() + STREAM_WAIT_MS;
+    let settled = false;
+    void viewer.atRest.then(() => {
+      settled = true;
+    });
+    for (;;) {
+      if (viewer.openThing(id, stand)) return;
+      if (settled || performance.now() >= until) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    if (viewer.openThing(id, stand)) return;
+    shownThing = null;
+    hint.hidden = false;
+    hint.textContent = MISSING_THING;
+  };
+  if (address.thing && !det) void openLinkedThing(address.thing, !address.camera);
+  if (address.panel && !det) dialog.showModal();
+  // Back and forward: the page follows the address.
+  window.addEventListener("popstate", async () => {
+    if (fixAddressAfterBack) {
+      fixAddressAfterBack = false;
+      shownThing = null;
+      showInspection(null);
+      writeStep("replace", null, { thing: null, camera: cameraSpecOf(viewer.ctx.camera) });
+    }
+    const a = addressNow();
+    if (a.view !== viewer.view) showView(await viewer.setView(a.view));
+    if (a.panel && !dialog.open) dialog.showModal();
+    if (!a.panel && dialog.open) dialog.close();
+    if (a.thing) {
+      if (shownThing !== a.thing) openLinkedThing(a.thing, false);
+    } else if (shownThing) {
+      shownThing = null;
+      showInspection(null);
+    }
+  });
+  // Walking writes no address; a second of standing still after it replaces the current step with where the walker is.
+  if (!det) {
+    let last = JSON.stringify(cameraSpecOf(viewer.ctx.camera));
+    let pending: CameraSpec | null = null;
+    let movedAt = 0;
+    setInterval(() => {
+      const spec = cameraSpecOf(viewer.ctx.camera);
+      const text = JSON.stringify(spec);
+      if (text !== last) {
+        last = text;
+        pending = spec;
+        movedAt = performance.now();
+      } else if (pending && performance.now() - movedAt >= STILL_MS) {
+        writeStep("replace", null, { camera: pending });
+        pending = null;
+      }
+    }, 250);
+  }
   window.__opentown = {
     ...window.__opentown,
     ready: true,

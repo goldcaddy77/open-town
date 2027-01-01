@@ -1,0 +1,39 @@
+# Links
+
+Every important place in Open Town opens from a link. This page is made from the table in
+`site/src/places.ts`; `tests/guards/links.test.ts` prints the page to write when it drifts, and fails
+when a panel, dialog, view or mode of the page has neither an address nor a written reason.
+
+An address holds an id and never a house number, a street or a person. Opening one changes no data.
+
+| Place | Kind | Address | Why there is no link |
+| --- | --- | --- | --- |
+| The list of towns | page | / |  |
+| A town, an area | page | /<town>, /<town>/<area> |  |
+| A spot and a direction | page | `?camera=<spot>&exact=1` |  |
+| The map view | view | `?view=map` |  |
+| A building with its card open | card | `?thing=<its id>` |  |
+| The sources panel | panel | `?panel=sources` |  |
+| A time of day | setting | `?time=now or ?time=<ISO time>` |  |
+| Night | setting | `?light=dark` |  |
+| The speed page | page | `?perf=1` |  |
+| Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
+| Test switch render | test switch | `?render=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch phone | test switch | `?phone=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch showcase | test switch | `?showcase=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch era_level | test switch | `?era_level=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch perfstable | test switch | `?perfstable=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch firstframems | test switch | `?firstframems=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch noworker | test switch | `?noworker=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch stream_over | test switch | `?stream_over=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch chrome | test switch | `?chrome=…` | A switch for tests and proofs; a link the page writes never carries it. |
+
+## How the address follows the page
+
+- Opening a card or the sources panel, or switching view, adds a step to the back button; back closes it.
+- Walking only replaces the current step, and only after the walker has stood still for a second.
+- `?thing=` with no `camera` stands the walker where the thing can be seen; with a camera, the camera wins.
+- A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.
+- An unknown town or area says so and links to the list of towns.
+- A link the page writes keeps `time` and `light` and drops the test switches and `perf`.
+- A way of getting around (`?go=`) and a year (`?year=`) add their entries when they are built.
