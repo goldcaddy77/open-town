@@ -283,7 +283,7 @@ test("a trampling duplicate pack is dropped and credit stays with the original s
     // weaker conflicting value: dropped as a trample attempt
     tree("dump", "d2", 10.1, 0, {
       precedence: 10,
-      attrs: { species: attr("Birch", "recorded", 10, "2026-01-01") },
+      attrs: { species: attr("Birch", "recorded", 10, "2024-01-01") },
     }),
     // a winning refinement on a key nobody had, and a net-new tree
     tree("dump", "d3", 30.1, 0.1, {
@@ -515,10 +515,23 @@ test("building overlap rules: IoU >= 0.50 matches 1:1, the ambiguity band keeps 
   const near = bldg("gis", "same", sq(0.5, 0.5, 10, 10));
   expect(conflate([near], [e1]).matches[0]).toMatchObject({ entity_id: "e1", stage: "hungarian" });
   // overlap 5 x 10 of 10 x 10 each: IoU 1/3, IoS 0.5
+  // the one order: the newer outline (2024) wins inside one strength whatever its pack rank (20 against 80)
   const band = conflate([bldg("gis", "band", sq(5, 0, 10, 10), { precedence: 20 })], [e1]);
   expect(band.matches).toEqual([]);
   expect(band.minted.length).toBe(1);
-  expect(band.suppressed_overlap).toEqual([{ entity_id: "new:gis:band", by: "e1" }]);
+  expect(band.suppressed_overlap).toEqual([{ entity_id: "e1", by: "new:gis:band" }]);
+  // the same day: the pack rank decides
+  const same = conflate(
+    [bldg("gis", "band", sq(5, 0, 10, 10), { precedence: 20, as_of: "2020-01-01" })],
+    [e1],
+  );
+  expect(same.suppressed_overlap).toEqual([{ entity_id: "new:gis:band", by: "e1" }]);
+  // a stronger method beats a newer one
+  const strong = conflate(
+    [bldg("gis", "band", sq(5, 0, 10, 10), { precedence: 20 })],
+    [{ ...e1, method: "surveyed" }],
+  );
+  expect(strong.suppressed_overlap).toEqual([{ entity_id: "new:gis:band", by: "e1" }]);
 });
 
 test("the Hungarian assignment finds the cheapest 1:1 pairing and breaks ties by order", () => {
@@ -640,12 +653,15 @@ test("resolution pins decide which record counts, and a pinned correction is lef
   const weak = claim({ id: "t-weak", value: 5, as_of: "2026-03-01", precedence: 10 });
   const strong = claim({ id: "t-strong", value: 3, as_of: "2026-02-01", precedence: 90 });
   const none = reviewCorrections([seenClaim(), weak, strong]);
-  expect(none.retired.map((x) => x.record_id)).toEqual(["t-strong"]);
+  // Between equals the newest wins, whatever the pack rank: the newer weak-pack record decides.
+  expect(none.retired).toEqual([]);
+  expect(none.conflicts.map((x) => x.record_id)).toEqual(["t-weak"]);
+  // A pin is set by hand and outranks the date.
   const pinned = reviewCorrections([seenClaim(), weak, strong], {
-    resolution_pins: [{ entity_id: "b1", key: "levels", claim_id: "t-weak" }],
+    resolution_pins: [{ entity_id: "b1", key: "levels", claim_id: "t-strong" }],
   });
-  expect(pinned.retired).toEqual([]);
-  expect(pinned.conflicts.map((x) => x.record_id)).toEqual(["t-weak"]);
+  expect(pinned.retired.map((x) => x.record_id)).toEqual(["t-strong"]);
+  expect(pinned.conflicts).toEqual([]);
   expect(
     reviewCorrections([seenClaim(), strong], {
       resolution_pins: [{ entity_id: "b1", key: "levels", claim_id: "s1" }],

@@ -263,6 +263,17 @@ export function inspectFeature(
     notes.push(`${label}: ${provenanceWords(prov, prov?.[2] ? sources.get(prov[2]) : undefined)}.`);
   }
   if (p._f?.currency === "possibly_outdated") notes.push(OLD_OUTLINE);
+  // A fact a newer, weaker record disagrees with, or one made before the house stood, is said with the newer value.
+  const doubts = (p._f?.doubts ?? {}) as Record<string, { why?: string; newer_value?: unknown }>;
+  for (const [key, d] of Object.entries(doubts)) {
+    const def = manifest.attributes[key];
+    const label = def?.label ?? key;
+    notes.push(
+      d.newer_value !== undefined
+        ? `${label} may be out of date: a newer record says ${formatValue(d.newer_value, def?.unit ?? null, lengths)}.`
+        : `${label} may be out of date: it was recorded before this house was built.`,
+    );
+  }
   if (p._f?.road_place) {
     const src = (p._f.road_place as { source?: unknown }).source;
     notes.push(src === "land" ? ROAD_ESTIMATED : ROAD_DERIVED);

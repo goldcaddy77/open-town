@@ -1,6 +1,7 @@
 // Deterministic matching of incoming features to the town's entities. Pure code: spatial arithmetic,
 // minimum-cost 1:1 assignment and precedence rules. No model, no network, no clock, no randomness,
 // and no step reads row order: features are put in a canonical order first and every tie breaks on ids.
+import { methodStrength } from "@opentown/contracts";
 import { stableStringify } from "../db/intervals";
 import { minCostAssignment } from "./bipartite";
 import {
@@ -548,12 +549,20 @@ function matchBuildings(st: State, feats: CInc[], out: Decision[]): void {
   }
 }
 
-/** The lower (precedence, as_of, id) of two overlapping shells is hidden; nothing is deleted. */
+/** The one order for two shells: strength, dated before undated, newest date, pack rank, then id. */
+export function outranks(a: ExistingEntity, aId: string, b: ExistingEntity, bId: string): boolean {
+  const sa = methodStrength(a.method ?? "recorded");
+  const sb = methodStrength(b.method ?? "recorded");
+  if (sa !== sb) return sa < sb;
+  if (a.as_of !== b.as_of) return !b.as_of ? true : !a.as_of ? false : a.as_of > b.as_of;
+  const pa = a.precedence ?? 0;
+  const pb = b.precedence ?? 0;
+  return pa !== pb ? pa > pb : aId < bId;
+}
+
+/** The lower (strength, as_of, precedence, id) of two overlapping shells is hidden; nothing is deleted. */
 function suppressLower(st: State, a: CEnt, b: CEnt): void {
-  const rank = (c: CEnt) => [c.e.precedence ?? 0, c.e.as_of ?? ""] as const;
-  const [pa, da] = rank(a);
-  const [pb, db] = rank(b);
-  const aWins = pa !== pb ? pa > pb : da !== db ? da > db : a.id < b.id;
+  const aWins = outranks(a.e, a.id, b.e, b.id);
   const [win, lose] = aWins ? [a, b] : [b, a];
   if (!st.res.suppressed_overlap.some((s) => s.entity_id === lose.id))
     st.res.suppressed_overlap.push({ entity_id: lose.id, by: win.id });

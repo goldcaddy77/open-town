@@ -2,7 +2,7 @@
 // today, using the same `pick()` and `sameValue()` the rest of the system uses. The same value, or a
 // claim that does not strictly outrank the winner, writes nothing and takes no credit from whoever
 // said it first. Only a key nobody has claimed, or a claim that strictly outranks the winner, is kept.
-import { METHODS, methodRank } from "@opentown/contracts";
+import { methodStrength } from "@opentown/contracts";
 import { sameValue } from "../resolve/corrections";
 import { type Candidate, pick } from "../resolve/pick";
 import type { ExistingClaim, FieldDrop, IncomingAttr } from "./types";
@@ -11,24 +11,19 @@ export type FieldVerdict =
   | { verdict: "insert"; as: "net_new" | "refinement" }
   | { verdict: "drop"; reason: FieldDrop["reason"] };
 
-/** An unknown method (a pack saying something outside the vocabulary) ranks weakest, never strongest. */
-const safeRank = (m: IncomingAttr["method"]): number => {
-  const r = methodRank(m);
-  return r < 0 ? METHODS.length : r;
-};
-
-/** Negative when `a` is the stronger claim by (method, precedence, as_of); zero when equally strong. */
+/** Negative when `a` is the stronger claim by the one order (strength, dated, newest, precedence); zero when equally strong. */
 export function rankCmp(
   a: { method: IncomingAttr["method"]; precedence: number; as_of: string | null },
   b: { method: IncomingAttr["method"]; precedence: number; as_of: string | null },
 ): number {
-  const m = safeRank(a.method) - safeRank(b.method);
+  const m = methodStrength(a.method) - methodStrength(b.method);
   if (m) return m;
-  if (a.precedence !== b.precedence) return b.precedence - a.precedence;
-  if (a.as_of === b.as_of) return 0;
-  if (!a.as_of) return 1;
-  if (!b.as_of) return -1;
-  return a.as_of < b.as_of ? 1 : -1;
+  if (a.as_of !== b.as_of) {
+    if (!a.as_of) return 1;
+    if (!b.as_of) return -1;
+    return a.as_of < b.as_of ? 1 : -1;
+  }
+  return b.precedence - a.precedence;
 }
 
 /** Weigh one incoming field against the claims already on one entity incarnation. */

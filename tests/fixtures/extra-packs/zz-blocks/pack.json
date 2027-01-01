@@ -75,6 +75,17 @@
         "kind": "building",
         "stable_key": "TV-103"
       },
+      "key": "height.base_elevation_m",
+      "value": 19.26,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a two-storey house with a one-storey back room"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-103"
+      },
       "key": "height.eave_elevation_m",
       "value": 24.46,
       "method": "surveyed",
@@ -126,6 +137,17 @@
       ],
       "method": "recorded",
       "confidence": "medium",
+      "note": "invented: a cape"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-104"
+      },
+      "key": "height.base_elevation_m",
+      "value": 19.48,
+      "method": "surveyed",
+      "confidence": "high",
       "note": "invented: a cape"
     },
     {
@@ -215,6 +237,17 @@
         "kind": "building",
         "stable_key": "TV-105"
       },
+      "key": "height.base_elevation_m",
+      "value": 19.7,
+      "method": "surveyed",
+      "confidence": "high",
+      "note": "invented: a hip roof with a cross gable"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-105"
+      },
       "key": "height.eave_elevation_m",
       "value": 22.9,
       "method": "surveyed",
@@ -266,6 +299,17 @@
       ],
       "method": "recorded",
       "confidence": "medium",
+      "note": "invented: a low ranch"
+    },
+    {
+      "entity": {
+        "kind": "building",
+        "stable_key": "TV-102"
+      },
+      "key": "height.base_elevation_m",
+      "value": 19.04,
+      "method": "surveyed",
+      "confidence": "high",
       "note": "invented: a low ranch"
     },
     {

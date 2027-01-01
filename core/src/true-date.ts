@@ -101,6 +101,17 @@ export const storedTrueDateText = (r: string, v: string) => `(CASE
     THEN ${r}.as_of
   ELSE NULL END)`;
 
+/**
+ * The precision of the span a stored date starts (`day`, `month`, `year`, `range`), read from the layer that
+ * wrote the row, as a SQL expression; a row whose layer says nothing is a day.
+ */
+export const storedPrecisionText = (r: string, v: string) => `COALESCE((SELECT CASE
+    WHEN l.layer->'true_date'->>'format' = 'year' THEN 'year'
+    ELSE COALESCE(l.layer->'true_date'->>'precision', 'day') END
+  FROM jsonb_array_elements(CASE WHEN jsonb_typeof(${v}.manifest->'layers') = 'array'
+      THEN ${v}.manifest->'layers' ELSE '[]'::jsonb END) AS l(layer)
+  WHERE l.layer->>'key' = split_part(${r}.external_id, '/', 1) LIMIT 1), 'day')`;
+
 /** The same expression for a tagged-template query. */
 export const storedTrueDate = (sql: Sql, r: string, v: string) => {
   const text = storedTrueDateText(r, v);

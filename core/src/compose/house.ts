@@ -9,7 +9,7 @@ import {
   type HomeFrame,
   type House,
   type Method,
-  methodRank,
+  methodStrength,
   mirrorPart,
   type Part,
   type PartialPart,
@@ -299,9 +299,15 @@ export function composeBuilding(
             .filter((a) => a.hash === partHash(now))
             .sort(
               (a, b) =>
-                methodRank(a.claim.method) - methodRank(b.claim.method) ||
-                b.claim.precedence - a.claim.precedence ||
-                cmp(b.claim.as_of ?? "", a.claim.as_of ?? ""),
+                methodStrength(a.claim.method) - methodStrength(b.claim.method) ||
+                (a.claim.as_of
+                  ? b.claim.as_of
+                    ? cmp(b.claim.as_of, a.claim.as_of)
+                    : -1
+                  : b.claim.as_of
+                    ? 1
+                    : 0) ||
+                b.claim.precedence - a.claim.precedence,
             )[0]
         : undefined;
       if (hit) {
@@ -312,7 +318,7 @@ export function composeBuilding(
           const c = hit.claim;
           // Placement stays only where it is weaker than the check that now leads the part.
           const carried = mp.p[4] ?? (mirror && mc && tierOf(mc.method) === 2 ? "estimated" : undefined);
-          const placed = carried && methodRank(carried) > methodRank(c.method) ? carried : undefined;
+          const placed = carried && methodStrength(carried) > methodStrength(c.method) ? carried : undefined;
           mp.p = [
             c.method,
             c.confidence,

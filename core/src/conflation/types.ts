@@ -75,6 +75,8 @@ export interface ExistingEntity {
   accuracy_m?: number;
   /** The day the footprint or position this entity stands on was true; null when unknown. */
   as_of: string | null;
+  /** The method of the claim that draws it: the first term of the one order. */
+  method?: Method;
   born_seq?: number;
   /** The day it stopped standing; null while it stands. */
   valid_to: string | null;

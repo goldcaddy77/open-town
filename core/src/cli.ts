@@ -17,7 +17,9 @@
 //   opentown publish [--town ID] [--packs DIR]... [--private-copy] [--partial]   write a release to ARTIFACT_STORE_URL and flip live.json;
 //                                            a private copy also carries sources a public release leaves out
 //   opentown plan-candidates FILE [--json]  groups of look-alike homes as one plan, with the proof still missing (writes nothing)
-//   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
+//   opentown rule-diff [--town ID] [--json]    every standing fact that switches under the new evidence order, by key and pair of
+//                                              sources; writes nothing. `sync` refuses the first release until it is named reviewed
+//   opentown flagged [--town ID]             seen corrections in conflict or retired, outlines and facts older than the house, newer outlines a finished house keeps out
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
 //   opentown trace [--town ID]               by kind, how many current facts have a source, a license, a true date,
 //                                            an unknown date and inputs; lists the facts that have neither a source nor inputs
@@ -32,7 +34,7 @@
 //                                            a later version of the pack has loaded (then resolve and publish)
 //   opentown remove-pack NAME --reason R      take a whole pack out, so each town ends as if it had never been loaded;
 //                                            refused, with the list, when other data rests on it
-//   opentown detach --town ID --source KEY --record LAYER/ID --reason R   take one record off the thing it was wrongly
+//   opentown detach --town ID --source KEY --record LAYER/ID --reason R [--reviewed ID]...   take one record off the thing it was wrongly
 //                                            matched to, with its facts, and match it again
 //   opentown retract --town ID --claim ID... --reason R   close claims at a new world event; the past keeps them
 //   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)
@@ -63,9 +65,10 @@ import { listThings } from "./publish/corrections";
 import { livePageFromSite, writeTownList } from "./publish/live";
 import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
+import { formatRuleDiff, ruleDiffReport } from "./resolve/rule-diff";
 import { restoreDates } from "./restore-dates";
 import { noindexFromEnv, storeFromUrl } from "./store";
-import { revokePackVersion, syncPacks } from "./sync";
+import { refuseUnreviewedRuleDiff, revokePackVersion, syncPacks } from "./sync";
 import { formatTerms, publishedFilesOf, termsReport } from "./terms";
 import { formatTrace, linkTrace, traceReport } from "./trace";
 import { detachRecord, RemoveRefused, removePack } from "./withdraw";
@@ -130,7 +133,12 @@ export const lockedRun = <T>(
   fn: () => Promise<T>,
 ) => lockNames(sql, only).then((names) => withTownLocks(sql, names, fn));
 
-export async function runPipeline(opts: { packs: string[]; store: string; town?: string }) {
+export async function runPipeline(opts: {
+  packs: string[];
+  store: string;
+  town?: string;
+  reviewed?: string[];
+}) {
   const url = databaseUrl();
   const p = await provision(url);
   if (p.created) log(`created database`);
@@ -139,7 +147,7 @@ export async function runPipeline(opts: { packs: string[]; store: string; town?:
   try {
     // One run at a time per town: the second waits here until the first has published.
     return await lockedRun(sql, opts.town, async () => {
-      const s = await syncPacks(sql, opts.packs, log);
+      const s = await syncPacks(sql, opts.packs, log, { reviewed: opts.reviewed });
       log(
         `sync: ${s.installed.length} installed, ${s.ingested.length} ingested, ${s.held.length} held, ${s.links} links`,
       );
@@ -264,6 +272,20 @@ async function main(argv: string[]) {
           for (const t of await towns(sql, arg(all, "--town")))
             console.log(JSON.stringify(await resolveTown(sql, t, log)));
         });
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "rule-diff": {
+      // Every standing fact that would change between the old order and the new, by key and pair of sources. Writes nothing.
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, arg(all, "--town"))) {
+          const switches = await ruleDiffReport(sql, t);
+          if (all.includes("--json")) console.log(JSON.stringify({ town: t, switches }, null, 2));
+          else process.stdout.write(formatRuleDiff(t, switches));
+        }
       } finally {
         await sql.end();
       }
@@ -411,16 +433,25 @@ async function main(argv: string[]) {
       const record = arg(all, "--record");
       const reason = arg(all, "--reason");
       if (!only || !source || !record || !reason)
-        throw new Error("usage: opentown detach --town ID --source KEY --record LAYER/ID --reason TEXT");
+        throw new Error(
+          "usage: opentown detach --town ID --source KEY --record LAYER/ID --reason TEXT [--reviewed ID]...",
+        );
       const sql = connect(databaseUrl());
       try {
         const [town] = await towns(sql, only);
+        // Refuse before anything is closed: the sync that follows would refuse the same list.
+        const reviewed = args_(all, "--reviewed");
+        await refuseUnreviewedRuleDiff(
+          sql,
+          discoverPacks(packDirs(args_(all, "--packs"))),
+          new Set(reviewed),
+        );
         const r = await detachRecord(sql, { townId: town!, source, record, reason });
         log(
           `detached ${source} ${record} from ${r.entityId}: closed ${r.closed.claims} claims and ${r.closed.outlines} outlines, kept as history`,
         );
         // The load is marked unfinished: this sync matches the record again, with that thing ruled out.
-        const s = await syncPacks(sql, packDirs(args_(all, "--packs")), log);
+        const s = await syncPacks(sql, packDirs(args_(all, "--packs")), log, { reviewed });
         console.log(JSON.stringify({ detached: r, sync: s }, null, 2));
       } finally {
         await sql.end();
@@ -503,13 +534,17 @@ async function main(argv: string[]) {
     }
     case "build-site": {
       const out = arg(all, "--out");
-      if (!out) throw new Error("usage: opentown build-site --out DIR [--packs DIR]... [--data-url ADDRESS]");
+      if (!out)
+        throw new Error(
+          "usage: opentown build-site --out DIR [--packs DIR]... [--data-url ADDRESS] [--reviewed ID]...",
+        );
       const { buildSite } = await import("../../site/build");
       await buildSite({
         out: resolvePath(out),
         packs: packDirs(args_(all, "--packs")),
         town: arg(all, "--town"),
         dataUrl: arg(all, "--data-url"),
+        reviewed: args_(all, "--reviewed"),
       });
       return;
     }
@@ -520,7 +555,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | rule-diff | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

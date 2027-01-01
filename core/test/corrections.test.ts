@@ -90,3 +90,13 @@ test("a photo observation or a corrections pack is not the town's record", () =>
   ]);
   expect(r).toEqual({ retired: [], conflicts: [] });
 });
+
+test("a correction from a source the town names as the owner's own word is never retired or contested", () => {
+  const spoken = seen({ source_key: "owner" });
+  const record = claim({ id: "t1", value: "9 Elm Way" });
+  const opts = { spoken_sources: new Set(["owner"]) };
+  expect(reviewCorrections([spoken, record], opts)).toEqual({ retired: [], conflicts: [] });
+  // the same claim from anyone else is contested as before
+  expect(reviewCorrections([seen({ source_key: "visitor" }), record], opts).conflicts).toHaveLength(1);
+  expect(reviewCorrections([spoken, claim({ id: "t2", value: "7 Elm Way" })], opts).retired).toEqual([]);
+});

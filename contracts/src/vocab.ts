@@ -21,6 +21,63 @@ export type Method = (typeof METHODS)[number];
 /** Lower is stronger. An estimate in a high-precedence pack never beats a measurement in a lower one. */
 export const methodRank = (m: Method): number => METHODS.indexOf(m);
 
+/**
+ * The strength of a method: `observed_photo` and `seen` are equals, every other method stands alone.
+ * Lower is stronger. An unknown method ranks weakest. This is the only place the ladder is written:
+ * the code and the SQL (`strengthSql`) both read it.
+ */
+export const STRENGTH_TIERS: readonly (readonly Method[])[] = [
+  ["surveyed"],
+  ["measured"],
+  ["observed_photo", "seen"],
+  ["recorded"],
+  ["reported"],
+  ["derived"],
+  ["estimated"],
+];
+export const methodStrength = (m: string): number => {
+  const i = STRENGTH_TIERS.findIndex((t) => (t as readonly string[]).includes(m));
+  return i < 0 ? STRENGTH_TIERS.length : i;
+};
+
+/** The SQL that gives `methodStrength` for a method column: the same ladder, so SQL and code never disagree. */
+export const strengthSql = (column: string): string =>
+  `CASE ${STRENGTH_TIERS.map((t, i) => `WHEN ${column} IN (${t.map((m) => `'${m}'`).join(", ")}) THEN ${i}`).join(" ")} ELSE ${STRENGTH_TIERS.length} END`;
+
+/** What `compareEvidence` weighs. `as_of` is the day the fact was true, or null when unknown. */
+export interface Evidence {
+  /** Set by hand, or spoken by Dan: outranks every strength. */
+  pinned?: boolean;
+  method: string;
+  as_of: string | null;
+  precedence: number;
+  /** The value as canonical text, so the same data always gives the same winner. */
+  valueKey: string;
+  id: string;
+}
+
+/**
+ * The one order of evidence, negative when `a` wins: set by hand first; then strength; inside one
+ * strength dated before undated, the newest date, the higher pack rank, then the value and the id.
+ */
+export function compareEvidence(a: Evidence, b: Evidence): number {
+  if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+  const s = methodStrength(a.method) - methodStrength(b.method);
+  if (s) return s;
+  if (a.as_of !== b.as_of) {
+    if (!a.as_of) return 1;
+    if (!b.as_of) return -1;
+    return a.as_of < b.as_of ? 1 : -1;
+  }
+  if (a.precedence !== b.precedence) return b.precedence - a.precedence;
+  if (a.valueKey !== b.valueKey) return a.valueKey < b.valueKey ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** The same order as `compareEvidence` as SQL ORDER BY terms (pinned, when the query has it, goes first by the caller). */
+export const evidenceOrderSql = (c: { method: string; asOf: string; precedence: string }): string =>
+  `${strengthSql(c.method)}, ${c.asOf} DESC NULLS LAST, ${c.precedence} DESC`;
+
 export const CONFIDENCE = ["high", "medium", "low", "disputed"] as const;
 export type Confidence = (typeof CONFIDENCE)[number];
 

@@ -163,10 +163,43 @@ in the sync log and the ingest counts (`missing_basement_garages`); nothing is g
 
 ### Resolve
 
-For each entity and key: a pin wins; else the strongest method (`surveyed`, `measured`,
-`observed_photo`, `recorded`, `reported`, `derived`, `estimated`); then the higher pack precedence;
-then the newest `as_of`; then the claim id. An estimate in a high-precedence pack can never beat a
-measurement in a lower one. Equally ranked claims that disagree mark the winner `disputed`.
+For each entity and key, one order decides everywhere (`compareEvidence` in `contracts/src/vocab.ts`;
+the SQL reads the same ladder through `strengthSql`): a pin (set by hand) wins; else the strongest
+method (`surveyed`, `measured`, `observed_photo` and `seen` as equals, `recorded`, `reported`,
+`derived`, `estimated`); inside one strength, dated before undated, the newest `as_of`, the higher pack
+precedence, then the value and the claim id. An estimate in a high-precedence pack can never beat a
+measurement in a lower one, and a newer record of the same kind beats an older one whatever its pack
+rank. Equally strong, equally dated and equally ranked claims that disagree mark the winner `disputed`.
+Outlines, facts, the matcher, house parts and the correction review all use it.
+
+The rules beside it are pure (`core/src/resolve/currency.ts`) and resolve applies them (`weigh.ts`):
+
+- **Era.** An observation of strength `surveyed` to `recorded` made wholly before the present house was built
+  (a year or a season counts as its last day; the build year itself is not before it; an outbuilding is never
+  affected) stays, flagged `possibly_outdated`, until the house is named in the town setting
+  `era.reviewed_houses` (stable keys, or `"*"`), because a town's build year can be a renovation's. Once named,
+  it ranks below what came after, and stays, flagged, when it is the only one. The same rule re-ranks outlines in
+  `currencyCheck`. `opentown flagged` prints the list and marks houses that carry a hand-set fact.
+- **Doubt.** A newer, weaker fact that disagrees with the current one, or an undated one whose value changed at
+  the source since, flags it `possibly_outdated` with the newer value in `resolved.flags`; publish carries it as
+  `_f.doubts` and the tap view says it.
+- **One source.** Base, eave and top height, and the parts of an address, come from the strongest source that
+  has every part any source has, chosen among claims that are not estimates (an estimate fills only a part no
+  source gives). Once a house is reviewed, a source made before it was built gives way only whole: to one later,
+  dated, non-estimated source that covers every part it gives; otherwise its set stays together, flagged. A part
+  set by hand overrides only that part. A colour's word, a siding word and a roof's ridge direction follow their
+  value (`wall.color`, `wall.material`, `roof.form`): when the winner's own source gives none, a weaker
+  source's is not shown. A roof below its eave is never published.
+- **Hand and voice.** A pin sets a fact by hand. A source named in `corrections.spoken_sources` is the owner's
+  own word: its claims are set by hand and stay until the owner changes them. Any other correction or
+  contribution is weighed as `seen`. A pack claim with `unchecked: true` and method `observed_photo` is a photo
+  reading nobody compared with the house and is stored as `estimated`.
+- **Finished houses.** A house with an approved `house.model` or `house.description` keeps its outline; a
+  newer one is recorded as `newer_outline` on the resolved outline and listed by `opentown flagged`, and never
+  stops a publish.
+- **Rule diff.** `opentown rule-diff` prints, by key and pair of sources, every standing fact that switches
+  between the order before and this one, and writes nothing. `sync` refuses while any would switch, until
+  `rule-diff:evidence-order` is named with `--reviewed` or in a pack's `rule_diff.reviewed` setting.
 
 `as_of` is the day a fact was true, or null when that is unknown. A layer says where it comes from with
 `true_date`: a `column` (each record's own date, read strictly: a bare number is a year or milliseconds only

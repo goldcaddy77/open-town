@@ -1,5 +1,5 @@
 // The pure core of resolve: from every claim on one (entity, key), the one that counts.
-import { type Confidence, type Method, methodRank } from "@opentown/contracts";
+import { type Confidence, compareEvidence, type Method, methodStrength } from "@opentown/contracts";
 
 export interface Candidate {
   id: string;
@@ -13,6 +13,8 @@ export interface Candidate {
   source_key: string | null;
   /** The source the claim rests on, carried onto anything derived from it. */
   source_id?: string | null;
+  /** The pack the claim came in: the source of a claim that names none, so one pack's claims on a house are one source. */
+  pack?: string | null;
   pinned?: boolean;
   /** The entity incarnation the claim belongs to; claims never count across incarnations. */
   incarnation?: string | null;
@@ -23,13 +25,17 @@ export interface Candidate {
 export interface Winner extends Candidate {
   /** Set when equally strong claims disagree: the value shown is the first, flagged disputed. */
   disputed: boolean;
+  /** What doubt rests on the value: an old fact kept, or a newer weaker one that disagrees. */
+  flags?: Record<string, unknown>;
 }
 
 /**
- * A pin wins; else the strongest method; then the higher pack precedence; then the newest `as_of`;
- * then the claim id, so the answer never depends on row order. Equally ranked claims (same method
- * and precedence) that disagree make the winner `disputed`. Claims are only ever weighed inside one
- * incarnation of an entity: with a `scope` the others are left out, and without one a mix is an error.
+ * The one order (see `compareEvidence`): a pin wins; else the strongest method (`observed_photo` and
+ * `seen` are equals); inside one strength dated before undated, the newest `as_of`, the higher pack
+ * precedence, then the value and the claim id, so the answer never depends on row order. Claims of
+ * the same strength, date and precedence that disagree make the winner `disputed`. Claims are only
+ * ever weighed inside one incarnation of an entity: with a `scope` the others are left out, and
+ * without one a mix is an error.
  */
 export function pick(cands: Candidate[], scope?: { incarnation: string }): Winner | null {
   if (scope) cands = cands.filter((c) => c.incarnation == null || c.incarnation === scope.incarnation);
@@ -42,7 +48,8 @@ export function pick(cands: Candidate[], scope?: { incarnation: string }): Winne
     (c) =>
       !c.pinned &&
       !w.pinned &&
-      methodRank(c.method) === methodRank(w.method) &&
+      methodStrength(c.method) === methodStrength(w.method) &&
+      c.as_of === w.as_of &&
       c.precedence === w.precedence,
   );
   const values = new Set(tied.map((c) => (c.asserted_absent ? "absent" : JSON.stringify(c.value))));
@@ -50,19 +57,8 @@ export function pick(cands: Candidate[], scope?: { incarnation: string }): Winne
   return { ...w, disputed, confidence: disputed ? "disputed" : w.confidence };
 }
 
+const valueKeyOf = (c: Candidate) => (c.asserted_absent ? "absent" : JSON.stringify(c.value));
+
 export function compare(a: Candidate, b: Candidate): number {
-  if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
-  const m = methodRank(a.method) - methodRank(b.method);
-  if (m) return m;
-  if (a.precedence !== b.precedence) return b.precedence - a.precedence;
-  if (a.as_of !== b.as_of) {
-    if (!a.as_of) return 1;
-    if (!b.as_of) return -1;
-    return a.as_of < b.as_of ? 1 : -1;
-  }
-  // Same strength and date: decide by the value itself, so rebuilding the same data gives the same answer.
-  const va = a.asserted_absent ? "absent" : JSON.stringify(a.value);
-  const vb = b.asserted_absent ? "absent" : JSON.stringify(b.value);
-  if (va !== vb) return va < vb ? -1 : 1;
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+  return compareEvidence({ ...a, valueKey: valueKeyOf(a) }, { ...b, valueKey: valueKeyOf(b) });
 }

@@ -173,6 +173,11 @@ test("a detail cap clamps one building to its public-record massing", async () =
   expect(keys.length).toBeGreaterThan(0);
   for (const k of keys) expect(k.startsWith("height.")).toBe(true);
   expect(capped.properties._f.detail_cap).toBe(true);
+  // an eave without a top never reaches the chunk: the top stands on the eave
+  if (capped.properties["height.eave_elevation_m"] !== undefined)
+    expect(capped.properties["height.top_elevation_m"]).toBeGreaterThanOrEqual(
+      capped.properties["height.eave_elevation_m"],
+    );
   await db.sql`UPDATE entity_restrictions SET active = false WHERE entity_id = ${e!.id}`;
 });
 
@@ -269,7 +274,7 @@ test("a door and a walk from a corrections pack replace the estimates, and the t
   const one = byLabel("1 ORCHARD WAY");
   expect(one.properties["door.positions"]).toEqual(door);
   expect(one.properties["front_walk.paths"]).toEqual(walk);
-  expect((one.properties._p as Record<string, string[]>)["door.positions"]![0]).toBe("measured");
+  expect((one.properties._p as Record<string, string[]>)["door.positions"]![0]).toBe("seen");
   expect(inspectFeature(m, layer, one).notes.join(" ")).not.toContain("estimated.");
   // A house nobody corrected still says so.
   const other = byLabel("3 ORCHARD WAY");
