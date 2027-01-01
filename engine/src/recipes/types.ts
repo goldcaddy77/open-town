@@ -99,6 +99,29 @@ export interface Built {
 export interface Recipe {
   name: string;
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built;
+  /**
+   * The same build as a generator, for a caller that gives the page a turn between pieces: it yields the number of
+   * features it has handled since its last yield, and returns what `build` returns. Only a recipe that can pause
+   * between features (its meshes are made after the loop) has one.
+   */
+  steps?(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built>;
+}
+
+/** A recipe written as steps: `build` is its steps run to the end. */
+export function defineSteppedRecipe(r: {
+  name: string;
+  steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built>;
+}): Recipe {
+  return {
+    name: r.name,
+    steps: r.steps,
+    build(features, spec, ctx) {
+      for (const it = r.steps(features, spec, ctx); ; ) {
+        const n = it.next();
+        if (n.done) return n.value;
+      }
+    },
+  };
 }
 
 export function defineRecipe(r: Recipe): Recipe {

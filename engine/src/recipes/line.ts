@@ -8,7 +8,7 @@ import * as THREE from "three";
 import { MIN_SEGMENT_M } from "../driveway";
 import { Buckets } from "../spatial";
 import type { Way } from "../way";
-import { type Built, defineRecipe, linesOf, type RecipeContext } from "./types";
+import { type Built, defineSteppedRecipe, linesOf, type RecipeContext } from "./types";
 
 type P = readonly [number, number];
 
@@ -228,16 +228,16 @@ export function paintMaterial(name: PaintColor): THREE.Material {
   return m;
 }
 
-export const line = defineRecipe({
+export const line = defineSteppedRecipe({
   name: "line",
-  build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built {
+  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
     const lines = features.map((f) => linesOf(f, ctx.frame));
     const height = lieOnRoad(spec) ? roadHeight(ctx, lines.flat(2)) : ctx.groundHeight;
     const layerPaint = spec.color === undefined ? "white" : paintName(spec.color, "layer color");
     // One mesh per paint per chunk-sized cell, so a cell far from the camera hides on its own.
     const cell = Number(ctx.settings["publish.chunk_size_m"] ?? 200) || 200;
     const cells = new Map<string, { paint: PaintColor; pos: number[]; widthM: number }>();
-    features.forEach((f, i) => {
+    for (const [i, f] of features.entries()) {
       const paint = featurePaint(f, spec) ?? layerPaint;
       const width = paintWidth(f, spec);
       for (const l of lines[i]!) {
@@ -250,7 +250,8 @@ export const line = defineRecipe({
         into.widthM = Math.max(into.widthM, width);
         cells.set(key, into);
       }
-    });
+      yield 1;
+    }
     const group = new THREE.Group();
     group.name = "line";
     for (const { paint, pos, widthM } of cells.values()) {

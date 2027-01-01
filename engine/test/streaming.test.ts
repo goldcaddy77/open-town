@@ -11,7 +11,7 @@ import {
 import { buildPyramidManifest, planPyramid } from "../../core/src/publish/manifest";
 import { Ground } from "../src/ground";
 import { loadPyramid } from "../src/loader";
-import { EarlyFiles, roughFiles } from "../src/streaming/early";
+import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "../src/streaming/early";
 import { landIsWhole, TownLand } from "../src/streaming/land";
 import { NearStreets } from "../src/streaming/near";
 import { quickShell } from "../src/streaming/tile-triangles";
@@ -19,11 +19,13 @@ import {
   createStreamCache,
   createStreamQueues,
   createTownTiles,
+  firstViewGate,
   followSeq,
   hasWebGL2,
   isSettled,
   pixelRatioFor,
   readResume,
+  roughTownDrawn,
   STREAM_DEFAULTS,
   saveResume,
   startSeq,
@@ -488,6 +490,127 @@ describe("the order tiles load and show in", () => {
     tiles.renderer.dispose();
   });
 
+  test("the first view holds houses and streets, not only land: the rough town is drawn before the squares sharpen, and stays drawn", async () => {
+    // The invented town with a street through the houses the view looks at.
+    const street: PyramidFeature = {
+      id: "street-1",
+      cls: "road",
+      facade: { uv_cm: 700 },
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            [
+              [300, 385],
+              [600, 385],
+            ],
+          ],
+          z: 20,
+        },
+      ],
+    };
+    const town = [...inventedTown(), street];
+    const pub = publish("a", town);
+    const streetId = numericIds([...town.map((f) => f.id), "gone"]).get("street-1")!;
+    const { tiles } = await open(pub, "a");
+    const view = camera([350, 30, -350], [450, 5, -450]);
+    expect(roughTownDrawn(tiles)).toBe(false);
+    let first: { meshes: THREE.Mesh[]; settled: boolean; frame: number } | null = null;
+    let droppedAfter = 0;
+    await frames(
+      tiles,
+      view,
+      400,
+      () => {
+        const now = roughTownDrawn(tiles);
+        if (now && !first)
+          first = {
+            meshes: drawn(tiles),
+            settled: isSettled(tiles),
+            frame: (tiles.renderer as unknown as { frameCount: number }).frameCount,
+          };
+        if (first && !now) droppedAfter++;
+      },
+      10,
+    );
+    expect(first).not.toBeNull();
+    const seen = first!;
+    // Houses are in the first frame: each drawn tile carries triangles and the parts (house ids) that own them.
+    expect(seen.meshes.length).toBeGreaterThan(0);
+    for (const m of seen.meshes) {
+      const data = m.userData.town as { parts: { count: number }[]; lod: number };
+      expect(data.parts.length).toBeGreaterThan(0);
+      expect(m.geometry.getAttribute("position").count).toBeGreaterThan(0);
+    }
+    // It is the rough town: the finest squares are not yet in, and the view was not yet at rest.
+    expect(seen.meshes.every((m) => (m.userData.town as { lod: number }).lod > 0)).toBe(true);
+    // And a street is drawn with them, in that first frame: not houses only.
+    const parts = seen.meshes.flatMap(
+      (m) => (m.userData.town as { parts: { entity_id: number; count: number }[] }).parts,
+    );
+    expect(parts.some((p) => p.entity_id === streetId && p.count > 0)).toBe(true);
+    expect(parts.some((p) => p.entity_id !== streetId && p.count > 0)).toBe(true);
+    expect(seen.settled).toBe(false);
+    expect(droppedAfter).toBe(0);
+    tiles.renderer.dispose();
+  });
+
+  test("the page keeps its loading picture until the land is in and the rough town is drawn, and never past the time limit", async () => {
+    // Each way the gate opens, on a clock of its own: nothing waits in real time.
+    const clock = () => {
+      let fire: (() => void) | null = null;
+      let cleared = 0;
+      return {
+        timers: {
+          set: (fn: () => void) => {
+            fire = fn;
+            return 1;
+          },
+          clear: () => {
+            cleared++;
+          },
+        },
+        late: () => fire?.(),
+        cleared: () => cleared,
+      };
+    };
+    const settled = (g: { opened: Promise<void> }) => {
+      let done = false;
+      void g.opened.then(() => (done = true));
+      return async () => {
+        await Promise.resolve();
+        return done;
+      };
+    };
+    // The town drawn before the land is in: still waiting. The land in before the town is drawn: still waiting.
+    const a = clock();
+    const gateA = firstViewGate(1000, a.timers);
+    const isOpenA = settled(gateA);
+    gateA.offer(true);
+    expect(await isOpenA()).toBe(false);
+    gateA.landIn();
+    gateA.offer(false);
+    expect(await isOpenA()).toBe(false);
+    gateA.offer(true);
+    expect(await isOpenA()).toBe(true);
+    expect(a.cleared()).toBe(1);
+    // Neither arrives: the time limit opens it, so a stalled file never keeps the picture.
+    const b = clock();
+    const gateB = firstViewGate(1000, b.timers);
+    const isOpenB = settled(gateB);
+    expect(await isOpenB()).toBe(false);
+    b.late();
+    expect(await isOpenB()).toBe(true);
+    // A town that cannot be read, or has no tile in view once everything is in, is opened by hand, and only once.
+    const c = clock();
+    const gateC = firstViewGate(1000, c.timers);
+    const isOpenC = settled(gateC);
+    gateC.open();
+    gateC.open();
+    expect(await isOpenC()).toBe(true);
+    expect(c.cleared()).toBe(1);
+  });
+
   test("a dive from above sharpens in steps without a hole, down to the street", async () => {
     const pub = publish("a");
     const { tiles } = await open(pub, "a");
@@ -766,6 +889,33 @@ describe("the rough town's files are asked for before the page is ready, and the
     failing.start(["https://town.test/x"], (() => Promise.reject(new Error("offline"))) as never);
     await settle();
     expect(failing.take("https://town.test/x")).toBeUndefined();
+  });
+
+  test("the opening square's street files are named with the rough files: the nine squares' ground and layers, and the area's index file", () => {
+    const own = (i: number, j: number) => ({
+      id: `${i}_${j}`,
+      bounds: [0, 0, 0, 0] as [number, number, number, number],
+      layers:
+        i === 5 && j === 5
+          ? { buildings: { url: "blobs/b.json", sha256: "0".repeat(64), bytes: 1, count: 1 } }
+          : {},
+      ground: { url: `blobs/g${i}_${j}.json`, sha256: "0".repeat(64), bytes: 1, count: 1 },
+    });
+    const index = new Map<string, ReturnType<typeof own>[]>();
+    for (let i = 3; i <= 7; i++) for (let j = 3; j <= 7; j++) index.set(`${i}_${j}`, [own(i, j)]);
+    const manifest = { chunk_size_m: 200, layers: [] } as never;
+    // Standing in square 5_5: its own layer file and the nine ground files round it, and none of the squares further off.
+    const files = openingStreetFiles({ base: BASE, index: index as never, manifest }, { e: 1100, n: 1100 });
+    expect(files).toHaveLength(10);
+    expect(files).toContain(`${BASE}blobs/b.json`);
+    expect(files.filter((u) => u.includes("/g"))).toHaveLength(9);
+    expect(files).not.toContain(`${BASE}blobs/g3_3.json`);
+    // Nothing listed for the square: nothing is asked for early, and the street asks for its files later as before.
+    expect(openingStreetFiles({ base: BASE, index: new Map(), manifest }, { e: 0, n: 0 })).toEqual([]);
+    expect(
+      areaIndexFile({ base: BASE }, { index: { url: "blobs/i.json", sha256: "0", bytes: 1 } } as never),
+    ).toEqual([`${BASE}blobs/i.json`]);
+    expect(areaIndexFile({ base: BASE }, {} as never)).toEqual([]);
   });
 
   test("the land of each superchunk is read from its file, answers its height, and leaves the squares whose street is drawn", () => {

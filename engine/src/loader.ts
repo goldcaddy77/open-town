@@ -240,15 +240,31 @@ export async function loadAreaIndex(
   fetcher: typeof fetch = fetch,
 ): Promise<Map<string, ChunkIndex[]>> {
   const root = base.endsWith("/") ? base : `${base}/`;
+  const own = area.index
+    ? readAs(
+        ChunkIndex.array(),
+        (await getJson<unknown>(new URL(area.index.url, root).href, fetcher, false)).data,
+      )
+    : [];
+  return areaIndexOf(manifest, area, own);
+}
+
+/**
+ * The area's chunk index by grid cell, from the release manifest's own list and the area's own index file's. The
+ * manifest alone is enough to name a square's files when the manifest lists them, so they can start downloading
+ * before the index file has come.
+ */
+export function areaIndexOf(
+  manifest: ReleaseManifest,
+  area: ReleaseArea,
+  own: readonly ChunkIndex[] = [],
+): Map<string, ChunkIndex[]> {
   // The release's index lists every area's chunks: another area's layer files are not this area's, but the ground
   // is shared, so the square's edges still meet.
   const mine = new Set(area.chunks);
   let list = manifest.chunks.map((c) => (mine.has(c.id) ? c : { ...c, layers: {} }));
-  if (area.index) {
-    const own = await getJson<unknown>(new URL(area.index.url, root).href, fetcher, false);
-    const have = new Set(list.map((c) => c.id));
-    list = [...list, ...readAs(ChunkIndex.array(), own.data).filter((c) => !have.has(c.id))];
-  }
+  const have = new Set(list.map((c) => c.id));
+  list = [...list, ...own.filter((c) => !have.has(c.id))];
   const out = new Map<string, ChunkIndex[]>();
   for (const c of list) {
     const cell = c.id.split("@")[0]!;
@@ -287,18 +303,30 @@ const spanCount = (f: Chunk["features"][number]): number =>
 
 /** A road a wider area carries further is in two chunks under one id: the longer cut stands. */
 export function oneFeaturePerId(list: Chunk["features"]): Chunk["features"] {
+  const steps = oneFeaturePerIdSteps(list, Math.max(1, list.length));
+  for (let r = steps.next(); ; r = steps.next()) if (r.done) return r.value;
+}
+
+/** `oneFeaturePerId` in pieces: yields the number of features it has looked at since the last yield, every `batch`. */
+export function* oneFeaturePerIdSteps(
+  list: Chunk["features"],
+  batch: number,
+): Generator<number, Chunk["features"]> {
   const byId = new Map<string, Chunk["features"][number]>();
   const out: Chunk["features"] = [];
-  for (const f of list) {
-    const id = f.properties._id;
-    const seen = id === undefined ? undefined : byId.get(id);
-    if (!seen) {
-      if (id !== undefined) byId.set(id, f);
-      out.push(f);
-    } else if (lineLength(f.geometry) > lineLength(seen.geometry) || spanCount(f) > spanCount(seen)) {
-      out[out.indexOf(seen)] = f;
-      byId.set(id, f);
+  for (let k = 0; k < list.length; k += batch) {
+    for (const f of list.slice(k, k + batch)) {
+      const id = f.properties._id;
+      const seen = id === undefined ? undefined : byId.get(id);
+      if (!seen) {
+        if (id !== undefined) byId.set(id, f);
+        out.push(f);
+      } else if (lineLength(f.geometry) > lineLength(seen.geometry) || spanCount(f) > spanCount(seen)) {
+        out[out.indexOf(seen)] = f;
+        byId.set(id, f);
+      }
     }
+    yield Math.min(batch, list.length - k);
   }
   return out;
 }

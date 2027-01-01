@@ -44,6 +44,7 @@ import {
   shadowMapSize,
 } from "./lighting";
 import {
+  areaIndexOf,
   indexLinks,
   type LoadedArea,
   loadAreaIndex,
@@ -82,20 +83,22 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
-import { EarlyFiles, roughFiles } from "./streaming/early";
+import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
-import { NearStreets, nextTurn } from "./streaming/near";
+import { type Heading, NearStreets, nextTurn } from "./streaming/near";
 import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
 import {
   createStreamCache,
   createStreamQueues,
   createTownTiles,
+  firstViewGate,
   followSeq,
   hasWebGL2,
   isSettled,
   PinnedFetch,
   pixelRatioFor,
   readResume,
+  roughTownDrawn,
   STREAM_TIME_ROWS,
   saveResume,
   startSeq,
@@ -313,6 +316,8 @@ function bufferDescs(scene: THREE.Scene): BufferDesc[] {
 const WALL_CLEARANCE_M = 0.6;
 /** How long a tile waits for the land before it is made without it, milliseconds. */
 const LAND_WAIT_MS = 8000;
+/** The longest the page keeps its loading picture for the first houses and streets, milliseconds: a town that cannot show them is shown as it is. */
+const FIRST_VIEW_WAIT_MS = 20000;
 /** Frames in a row a streamed town must be complete for before it counts as at rest. */
 const REST_FRAMES = 12;
 
@@ -325,6 +330,13 @@ const EVERYTHING_FIRST_MS = 100_000;
 const CELL_SLICE_MS = 8;
 /** The most a slice of a walking ground step may take, milliseconds. */
 const TERRAIN_SLICE_MS = 5;
+
+/** Which way the camera faces on the map: a unit step east and north, or undefined when it looks straight up or down. */
+export function headingOf(camera: THREE.Camera): Heading | undefined {
+  const d = camera.getWorldDirection(new THREE.Vector3());
+  const len = Math.hypot(d.x, d.z);
+  return len < 1e-3 ? undefined : [d.x / len, -d.z / len];
+}
 
 export async function createViewer(opts: ViewerOptions) {
   // Asked of a canvas of its own: a context made here on the page's canvas would ignore the attributes below.
@@ -342,6 +354,24 @@ export async function createViewer(opts: ViewerOptions) {
     undefined,
     opts.streamOver,
   );
+  const det = opts.deterministic ?? null;
+  // `stable` is for browser tests that walk: the host's cores and pointer never pick the quality, the phone's is used.
+  const stable = opts.stable === true;
+  // A reloaded tab picks up where it was: the camera and the moment of the town, kept per tab and per area. Read
+  // before anything is asked for by place, so the files of the square the page opens on are the ones it needs.
+  const resumable = !det && !stable;
+  const resumeId = `${opts.town}/${loaded.area.slug}`;
+  const resume = (() => {
+    if (!resumable || opts.start) return null;
+    try {
+      return readResume(sessionStorage, resumeId);
+    } catch {
+      // A page that may not use its own storage only loses the resume.
+      return null;
+    }
+  })();
+  /** Where the page opens: one answer for the files asked for early, the street built first and the mode. */
+  const startCamera = det?.camera ?? opts.start ?? resume?.camera ?? loaded.area.start_camera;
   // The whole town's rough files start downloading now, before the scene and its finishes are made: they are the
   // first thing shown, and the tile library takes them from here when it asks.
   const early = new EarlyFiles();
@@ -355,7 +385,20 @@ export async function createViewer(opts: ViewerOptions) {
     : Promise.resolve(null);
   if (loaded.streamed)
     pyramidAsked.then(
-      (p) => p && early.start(roughFiles(p), (url, init) => fetch(url, init)),
+      (p) => {
+        if (!p) return;
+        // The area's index file and the opening square's street files go with the rough files, not after them: the
+        // manifest's own list names the square's files when it holds them, and the index file names the rest once it is in.
+        const area = pickArea(p.release_manifest, opts.area) ?? loaded.area;
+        const at = startCamera.position;
+        const opening = openingStreetFiles(
+          { base: p.base, index: areaIndexOf(p.release_manifest, area), manifest: p.release_manifest },
+          at,
+        );
+        early.start([...roughFiles(p), ...areaIndexFile(p, area), ...opening], (url, init) =>
+          fetch(url, init),
+        );
+      },
       () => {}, // an out-of-date page is raised below, where the pyramid is awaited
     );
   const models = new Map<string, LoadedModel>();
@@ -374,9 +417,6 @@ export async function createViewer(opts: ViewerOptions) {
   const t0 = performance.now();
   const { manifest, area } = loaded;
   const frame = projector(manifest.frame.origin);
-  const det = opts.deterministic ?? null;
-  // `stable` is for browser tests that walk: the host's cores and pointer never pick the quality, the phone's is used.
-  const stable = opts.stable === true;
   const lowPower =
     stable || (!det && (matchMedia("(pointer: coarse)").matches || navigator.hardwareConcurrency <= 4));
 
@@ -882,21 +922,7 @@ export async function createViewer(opts: ViewerOptions) {
     ? def.settings.parse(manifest.features.find((f) => f.id === def.id)?.settings ?? {})
     : {};
   const mode: FeatureInstance = def.setup(ctx, settings);
-  // A reloaded tab picks up where it was: the camera and the moment of the town, kept per tab and per area. Read
-  // before the mode starts, so the mode begins at the kept place and the first frame is drawn there.
-  const resumable = !det && !stable;
-  const resumeId = `${opts.town}/${area.slug}`;
-  const resume = (() => {
-    if (!resumable || opts.start) return null;
-    try {
-      return readResume(sessionStorage, resumeId);
-    } catch {
-      // A page that may not use its own storage only loses the resume.
-      return null;
-    }
-  })();
   if (resume) sharedUniforms.seq.value = resume.seq;
-  const startCamera = det?.camera ?? opts.start ?? resume?.camera ?? area.start_camera;
   mode.enter(startCamera);
   // A streamed town's land and squares arrive after the camera is placed: until the walker moves, the camera is
   // seated again on the ground as it comes in, at the same height above it (or the height a proof render asks for).
@@ -1545,7 +1571,10 @@ export async function createViewer(opts: ViewerOptions) {
   const streamQueues = createStreamQueues();
   const startStreaming = async () => {
     const p = await pyramidAsked;
-    if (!p || disposed) return;
+    if (!p || disposed) {
+      gate.open();
+      return;
+    }
     // Without a kept place the moment is the release's latest: a building born at or before it is live.
     let highWater = p.manifest.high_water_seq;
     sharedUniforms.seq.value = startSeq(resume, highWater);
@@ -1605,6 +1634,7 @@ export async function createViewer(opts: ViewerOptions) {
     // The squares' street files and ground come from the area's own index, read when the first street is wanted.
     const releaseOf = (t: TownTiles) => t.release;
     // Each release's own index, read the first time one of its squares wants its street: never with the town.
+    const viaEarly = early.through((url, init) => fetch(url, init));
     const filesOfRelease = new Map<string, Promise<StreetFiles>>();
     const filesOf = (q: NonNullable<Awaited<typeof pyramidAsked>>): Promise<StreetFiles> => {
       let made = filesOfRelease.get(q.release);
@@ -1614,11 +1644,9 @@ export async function createViewer(opts: ViewerOptions) {
             q.base,
             q.release_manifest,
             pickArea(q.release_manifest, opts.area) ?? loaded.area,
-            fetch,
+            viaEarly as typeof fetch,
           );
-          const pinned = new PinnedFetch(q.release, new Set(indexLinks(q.base, index)), (url, init) =>
-            fetch(url, init),
-          );
+          const pinned = new PinnedFetch(q.release, new Set(indexLinks(q.base, index)), viaEarly);
           return {
             manifest: q.release_manifest,
             frame: projector(q.release_manifest.frame.origin),
@@ -1637,6 +1665,13 @@ export async function createViewer(opts: ViewerOptions) {
       }
       return made;
     };
+    // The index is read now, with the rough files, so the opening square's street files start as soon as it is in.
+    void filesOf(p).then(
+      (files) => {
+        early.start(openingStreetFiles(files, startCamera.position), (url, init) => fetch(url, init));
+      },
+      () => {}, // a failed read is asked for again by the first square that wants its street
+    );
     // The land is waited for, but never for long: a stalled file must not keep the whole town from showing.
     const landReady = Promise.race([landIn, new Promise((resolve) => setTimeout(resolve, LAND_WAIT_MS))]);
     const streetLook: StreetLook = {
@@ -1647,6 +1682,7 @@ export async function createViewer(opts: ViewerOptions) {
       dark,
       daylight: ctxR.daylight,
       yieldTurn: nextTurn,
+      chunkWorker: () => chunkWorker,
     };
     const makeTiles = (q: NonNullable<Awaited<typeof pyramidAsked>>): TownTiles => {
       const t = createTownTiles({
@@ -1661,6 +1697,7 @@ export async function createViewer(opts: ViewerOptions) {
         originH: q.manifest.origin_enu_f64[2],
         landAt,
         landReady,
+        yieldTurn: nextTurn,
       });
       if (manifest.chunk_size_m === CHUNK_M)
         nearOf.set(
@@ -1707,6 +1744,8 @@ export async function createViewer(opts: ViewerOptions) {
       return isSettled(t) && (!near || near.ready(camera.position.x, -camera.position.z));
     };
     let quietFrames = 0;
+    // The first view is drawn when the land is in (or given up on) and the rough houses and streets in view are shown.
+    void landReady.then(() => gate.landIn());
     streamStep = () => {
       const s = session;
       if (!s) return;
@@ -1716,13 +1755,18 @@ export async function createViewer(opts: ViewerOptions) {
         t.renderer.setCamera(camera);
         t.renderer.setResolutionFromRenderer(camera, renderer);
         t.renderer.update();
-        nearOf.get(t)?.update(camera.position.x, -camera.position.z);
+        nearOf.get(t)?.update(camera.position.x, -camera.position.z, headingOf(camera));
       }
       repack();
       if (s.step(ready)) invalidate();
+      gate.offer(roughTownDrawn(s.current));
       // At rest: the shown release has everything and no newer one waits, for a few frames in a row.
       quietFrames = !s.next && !s.pending && ready(s.current) ? quietFrames + 1 : 0;
-      if (quietFrames >= REST_FRAMES) restResolve();
+      if (quietFrames >= REST_FRAMES) {
+        restResolve();
+        // Everything asked for is in: a view with no town tile in it (the sky, past the edge) has nothing more to wait for.
+        gate.open();
+      }
       // What walking uses follows the squares drawn as a full street now, and the land leaves them.
       const near = nearOf.get(s.current);
       const now = near ? `${releaseOf(s.current)}:${near.covered().sort().join(",")}` : "";
@@ -1792,7 +1836,17 @@ export async function createViewer(opts: ViewerOptions) {
     restResolve = resolve;
   });
   if (!loaded.streamed) restResolve();
-  if (loaded.streamed) void startStreaming();
+  // Resolves once a streamed town's land and its rough houses and streets in view are drawn together: the page keeps
+  // its loading picture until then. At once for an area opened whole.
+  const gate = firstViewGate(FIRST_VIEW_WAIT_MS);
+  const firstView = gate.opened;
+  if (!loaded.streamed) gate.open();
+  if (loaded.streamed)
+    startStreaming().catch((e) => {
+      // A town that fails to start is shown as it is: the page never stays on its loading picture for it.
+      console.warn("the town's streaming could not start", e);
+      gate.open();
+    });
   if (!det) renderer.setAnimationLoop(frameOnce);
   // The town past the area, after the page has had its turn to say the street is ready; it changes nothing else.
   const backdrop = attachBackdrop({
@@ -1927,6 +1981,8 @@ export async function createViewer(opts: ViewerOptions) {
     drawPasses: () => drawPasses,
     /** The far detail's slices on this thread: how many, the longest (ms), how many passed `budgetMs`. */
     sliceLog: () => ({ ...sliceLog, budgetMs: CELL_SLICE_MS }),
+    /** Resolves when a streamed town shows its land with the rough houses and streets in view; at once for an area opened whole. */
+    firstView,
     /** Resolves when a streamed town is at rest; at once for an area opened whole. */
     atRest,
     ctx,

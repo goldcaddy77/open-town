@@ -15,12 +15,13 @@ import {
 import * as THREE from "three";
 import { Ground, type Pt } from "../ground";
 import { heightfield } from "../heightfield";
-import { oneFeaturePerId } from "../loader";
+import { oneFeaturePerIdSteps } from "../loader";
 import { type Built, type RecipeContext, recipes, type Solid, type Walkway } from "../recipes";
 import { fnv } from "../recipes/hash";
-import { CROWN_M, roadWays } from "../recipes/ribbon";
+import { CROWN_M, roadWaysSteps } from "../recipes/ribbon";
 import { watersOf } from "../recipes/surface";
 import type { Way } from "../way";
+import type { ChunkWorker } from "../worker/chunk-client";
 
 /** Where the street's files come from: the pinned release's index and a fetch that refuses anything outside it. */
 export interface StreetFiles {
@@ -45,7 +46,50 @@ export interface StreetLook {
   daylight?: RecipeContext["daylight"];
   /** Gives the page a turn: awaited between one layer and the next, so walking never stalls. */
   yieldTurn(): Promise<void>;
+  /** The worker that builds far detail off the main thread, when the page has one running. */
+  chunkWorker?(): ChunkWorker | null;
+  /** Told of every step of the build that ran on the main thread, with the work it did: what a test or a report reads. */
+  onStep?(step: StreetStep): void;
 }
+
+/** One piece of a street's build that ran on the main thread without giving the page a turn inside it. */
+export interface StreetStep {
+  name: string;
+  /** What it handled: features, ground nodes or ground cells, as `name` says. */
+  units: number;
+}
+
+/** The most features, roads, nodes or cells one step of the cuttable work handles. */
+export const STEP_UNITS_MAX = 8;
+/** The cells along a side of one piece of the ground's mesh: 10 by 10 cells are at most 100 of them in a step. */
+export const GROUND_PIECE_CELLS = 10;
+/**
+ * The most each kind of step handles, in the unit its name says. Every step a street's build reports is in this table;
+ * a step of a name not in it is a piece of work no one bounded.
+ */
+export const STEP_LIMITS: Readonly<Record<string, number>> = {
+  "read ground": 1,
+  "merge layer": STEP_UNITS_MAX,
+  "cut roads": STEP_UNITS_MAX,
+  "road lines": STEP_UNITS_MAX,
+  "join streets": 1,
+  "road ways": STEP_UNITS_MAX,
+  "road joins": STEP_UNITS_MAX,
+  "road crossings": STEP_UNITS_MAX,
+  waters: STEP_UNITS_MAX,
+  "ground ways": STEP_UNITS_MAX,
+  "ground waters": STEP_UNITS_MAX,
+  "ground mesh": GROUND_PIECE_CELLS * GROUND_PIECE_CELLS,
+  // The triangles of one ground material: the lattice's two triangles a cell over the square, and what cuts add.
+  "ground geometry": 2 * 50 * 50 * 4,
+  // A layer's recipe pauses after each feature; what it makes of them (one merged mesh for each material, one
+  // instanced mesh for each kind of tree) is the one step after the last, whose size is the layer's triangles.
+  "layer build": 1,
+  "layer merge": 1,
+  "far detail": 1,
+};
+/** The most a run of steps goes on before the page gets a turn, milliseconds. */
+const STEP_SLICE_MS = 4;
 
 /** One square's street, built. */
 export interface Street {
@@ -70,10 +114,8 @@ export interface Street {
 /** How coarse the ground's triangles are, metres. */
 export const STREET_GROUND_STEP_M = 4;
 export const STREET_GROUND_STEP_LOW_M = 6;
-/** The most a slice of a street's deferred detail runs before the page gets a turn, milliseconds. */
 /** How near an edge a line point is taken to lie on it, metres: far under what a map holds. */
 const EDGE_SNAP_M = 1e-6;
-const DEFERRED_SLICE_MS = 4;
 
 /** The cell a point is in. */
 export const cellOf = (e: number, n: number, size: number): [number, number] => [
@@ -206,66 +248,155 @@ export async function buildStreet(
     (cell[1] + 1) * size,
   ];
   const urls = streetFileUrls(files, cell);
-  const [groundFiles, layerFiles] = await Promise.all([
-    Promise.all(urls.ground.map(async (u) => nodesOf(ChunkGround.parse(await files.json(u))))),
+  // The files come over the network off the main thread; what is made of them is cut into steps below.
+  const [groundRaw, layerRaw] = await Promise.all([
+    Promise.all(urls.ground.map((u) => files.json(u))),
     Promise.all(urls.layers.map(async (l) => ({ key: l.key, chunk: (await files.json(l.url)) as Chunk }))),
   ]);
+  let sliceFrom = performance.now();
+  /** Tells the ledger of a piece of work just done on the main thread, and gives the page a turn once the run of pieces has used its slice. */
+  const tick = async (name: string, units: number): Promise<void> => {
+    look.onStep?.({ name, units });
+    if (performance.now() - sliceFrom >= STEP_SLICE_MS) {
+      await look.yieldTurn();
+      sliceFrom = performance.now();
+    }
+  };
+  /** Runs one step, and tells the ledger. */
+  const step = async <T>(name: string, units: number, fn: () => T): Promise<T> => {
+    const made = fn();
+    await tick(name, units);
+    return made;
+  };
+  /** Runs a generator of pieces to its end, one piece (the work up to each yield) a step. */
+  const drive = async <T>(gen: Generator<StreetStep | number, T>, name: string): Promise<T> => {
+    for (let r = gen.next(); ; r = gen.next()) {
+      if (r.done) return r.value;
+      await tick(
+        typeof r.value === "number" ? name : r.value.name,
+        typeof r.value === "number" ? r.value : r.value.units,
+      );
+    }
+  };
+  const groundFiles: GroundNodes[] = [];
+  for (const raw of groundRaw)
+    groundFiles.push(await step("read ground", 1, () => nodesOf(ChunkGround.parse(raw))));
   const byLayer = new Map<string, ChunkFeature[]>();
-  for (const { key, chunk } of layerFiles) byLayer.set(key, [...(byLayer.get(key) ?? []), ...chunk.features]);
+  for (const { key, chunk } of layerRaw) byLayer.set(key, [...(byLayer.get(key) ?? []), ...chunk.features]);
   // Every road of the nine squares whole: a road just outside the square still cuts and sinks this square's land.
   const wholeRoads = new Map<string, ChunkFeature[]>();
-  for (const [key, list] of byLayer) {
+  for (const [key, list] of [...byLayer]) {
     // A road two chunks carry is one road: the longer cut stands. Then every road is cut at the square's edge.
-    const one = oneFeaturePerId(list);
+    const one = await drive(oneFeaturePerIdSteps(list, STEP_UNITS_MAX), "merge layer");
     const ribbon = manifest.layers.find((l) => l.key === key)?.render?.recipe === "ribbon";
-    if (ribbon) wholeRoads.set(key, one);
-    byLayer.set(key, ribbon ? one.flatMap((f) => clipFeature(f, frame, box) ?? []) : one);
+    if (!ribbon) {
+      byLayer.set(key, one);
+      continue;
+    }
+    wholeRoads.set(key, one);
+    const cut: ChunkFeature[] = [];
+    for (let k = 0; k < one.length; k += STEP_UNITS_MAX) {
+      const batch = one.slice(k, k + STEP_UNITS_MAX);
+      cut.push(
+        ...(await step("cut roads", batch.length, () =>
+          batch.flatMap((f) => clipFeature(f, frame, box) ?? []),
+        )),
+      );
+    }
+    byLayer.set(key, cut);
   }
-  // The area's ground: the square's own and the eight round it, so edges meet.
-  const grounds: GroundNodes[] = groundFiles;
-  const field = grounds.length ? heightfield(grounds, size) : null;
+  // The area's ground: the square's own and the eight round it, so edges meet. (It looks heights up as they are asked for.)
+  const field = groundFiles.length ? heightfield(groundFiles, size) : null;
   // The ground is cut for every road of the nine squares; the ribbon draws only the part inside this square.
   const groundWays = new Map<string, Way>();
   const ways = new Map<string, Way>();
   if (field)
     for (const l of manifest.layers)
       if (l.render?.recipe === "ribbon") {
-        for (const [k, w] of roadWays(wholeRoads.get(l.key) ?? [], l.render, frame, field, CROWN_M))
+        for (const [k, w] of await drive(
+          roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX),
+          "road ways",
+        ))
           groundWays.set(k, w);
-        for (const [k, w] of roadWays(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M))
+        for (const [k, w] of await drive(
+          roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX),
+          "road ways",
+        ))
           ways.set(k, w);
       }
-  const waters = field
-    ? manifest.layers.flatMap((l) =>
-        l.render?.recipe === "surface" ? watersOf(byLayer.get(l.key) ?? [], l.render, frame, field) : [],
-      )
-    : [];
-  const ground = new Ground({ ...(field ? { base: field } : {}), ways: [...groundWays.values()], waters });
+  const waters: { polygon: Pt[]; level: number }[] = [];
+  if (field)
+    for (const l of manifest.layers)
+      if (l.render?.recipe === "surface") {
+        const list = byLayer.get(l.key) ?? [];
+        for (let k = 0; k < list.length; k += STEP_UNITS_MAX) {
+          const batch = list.slice(k, k + STEP_UNITS_MAX);
+          waters.push(
+            ...(await step("waters", batch.length, () => watersOf(batch, l.render!, frame, field))),
+          );
+        }
+      }
+  const ground = new Ground({ ...(field ? { base: field } : {}) });
+  const every = [...groundWays.values()];
+  for (let k = 0; k < every.length; k += STEP_UNITS_MAX) {
+    const batch = every.slice(k, k + STEP_UNITS_MAX);
+    await step("ground ways", batch.length, () => ground.addWays(batch));
+  }
+  for (let k = 0; k < waters.length; k += STEP_UNITS_MAX) {
+    const batch = waters.slice(k, k + STEP_UNITS_MAX);
+    await step("ground waters", batch.length, () => ground.addWaters(batch));
+  }
   const group = new THREE.Group();
   group.name = `street-${cell[0]}_${cell[1]}`;
   const groundMeshes: THREE.Mesh[] = [];
-  const step = look.lowPower ? STREET_GROUND_STEP_LOW_M : STREET_GROUND_STEP_M;
-  const gm = ground.mesh([box[0], box[1]] as Pt, [box[2], box[3]] as Pt, step);
-  for (const [pos, material, textured] of [
+  const cellM = look.lowPower ? STREET_GROUND_STEP_LOW_M : STREET_GROUND_STEP_M;
+  // The ground is meshed in pieces of `GROUND_PIECE_CELLS` cells a side, each its own step, on the lattice the whole
+  // square would have: the pieces' shared sides hold the same nodes at the same heights, so they meet without cracks.
+  const cellsAcross: [number, number] = [
+    Math.max(1, Math.ceil((box[2] - box[0]) / cellM - 1e-9)),
+    Math.max(1, Math.ceil((box[3] - box[1]) / cellM - 1e-9)),
+  ];
+  const spacing: [number, number] = [(box[2] - box[0]) / cellsAcross[0], (box[3] - box[1]) / cellsAcross[1]];
+  const gm = { ground: [] as number[], floor: [] as number[], walls: [] as number[] };
+  for (let j0 = 0; j0 < cellsAcross[1]; j0 += GROUND_PIECE_CELLS)
+    for (let i0 = 0; i0 < cellsAcross[0]; i0 += GROUND_PIECE_CELLS) {
+      const [i1, j1] = [
+        Math.min(cellsAcross[0], i0 + GROUND_PIECE_CELLS),
+        Math.min(cellsAcross[1], j0 + GROUND_PIECE_CELLS),
+      ];
+      const lo: Pt = [box[0] + i0 * spacing[0], box[1] + j0 * spacing[1]];
+      const hi: Pt = [
+        i1 === cellsAcross[0] ? box[2] : box[0] + i1 * spacing[0],
+        j1 === cellsAcross[1] ? box[3] : box[1] + j1 * spacing[1],
+      ];
+      await step("ground mesh", (i1 - i0) * (j1 - j0), () => {
+        const piece = ground.mesh(lo, hi, spacing[0]);
+        for (const k of ["ground", "floor", "walls"] as const) for (const v of piece[k]) gm[k].push(v);
+      });
+    }
+  const drawn = [
     [gm.ground, look.grass, true],
     [gm.floor, look.concrete, false],
     [gm.walls, look.concrete, false],
-  ] as const) {
+  ] as const;
+  for (const [pos, material, textured] of drawn) {
     if (!pos.length) continue;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-    if (textured) {
-      const w = (look.materials.grass?.w ?? 1) * 0.3048;
-      const h = (look.materials.grass?.h ?? 1) * 0.3048;
-      const uv: number[] = [];
-      for (let k = 0; k < pos.length; k += 3) uv.push(pos[k]! / w, -pos[k + 2]! / h);
-      g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
-    }
-    g.computeVertexNormals();
-    const mesh = new THREE.Mesh(g, material);
-    mesh.receiveShadow = true;
-    group.add(mesh);
-    groundMeshes.push(mesh);
+    await step("ground geometry", pos.length / 9, () => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      if (textured) {
+        const w = (look.materials.grass?.w ?? 1) * 0.3048;
+        const h = (look.materials.grass?.h ?? 1) * 0.3048;
+        const uv: number[] = [];
+        for (let k = 0; k < pos.length; k += 3) uv.push(pos[k]! / w, -pos[k + 2]! / h);
+        g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+      }
+      g.computeVertexNormals();
+      const mesh = new THREE.Mesh(g, material);
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      groundMeshes.push(mesh);
+    });
   }
   await look.yieldTurn();
   const ctx: RecipeContext = {
@@ -293,7 +424,20 @@ export async function buildStreet(
     if (!layer.render || !features.length) continue;
     const recipe = recipes[layer.render.recipe];
     if (!recipe) continue;
-    const result = recipe.build(features, layer.render, ctx);
+    // A recipe that can pause between features does: one feature a step, and one step more to make its meshes.
+    const result = recipe.steps
+      ? await (async () => {
+          const it = recipe.steps!(features, layer.render!, ctx);
+          for (;;) {
+            const r = it.next();
+            if (r.done) {
+              await tick("layer merge", 1);
+              return r.value;
+            }
+            await tick("layer build", r.value);
+          }
+        })()
+      : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));
     group.add(result.object);
     built.push(result);
     solids.push(...(result.solids ?? []));
@@ -302,9 +446,14 @@ export async function buildStreet(
     // Far detail the recipe left for later (a described house, a foundation) is built here, a few ms at a time.
     const focus: [number, number] = [(box[0] + box[2]) / 2, -(box[1] + box[3]) / 2];
     while (result.deferred?.remaining()) {
-      for (const p of result.deferred.step(DEFERRED_SLICE_MS, focus))
+      const job = result.deferred.next(focus)!;
+      const worker = job.chunk ? (look.chunkWorker?.() ?? null) : null;
+      let made: Awaited<ReturnType<ChunkWorker["build"]>> | undefined;
+      // Off the main thread where the worker can; a worker that fails leaves the job to be made here.
+      if (job.chunk && worker)
+        made = await worker.build(job.chunk.tris, job.chunk.eye).catch(() => undefined);
+      for (const p of await step("far detail", 1, () => job.finish(made)))
         pickables.push({ ...p, layer, features: result.features });
-      await look.yieldTurn();
     }
     for (const f of result.features) byId.set(f.properties._id, { layer, feature: f });
     await look.yieldTurn();

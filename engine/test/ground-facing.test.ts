@@ -3,11 +3,12 @@
 // behind it shows through as a thin line. Drawing the upper side only removes the line; this holds that no triangle
 // is lost by it (one facing down would vanish).
 import { expect, test } from "bun:test";
+import { type ChunkFeature, packNodes, projector } from "@opentown/contracts";
 import * as THREE from "three";
-import { type ChunkFeature, projector } from "@opentown/contracts";
 import { Ground, type Pt } from "../src/ground";
 import { roadWays } from "../src/recipes/ribbon";
 import { healSeams } from "../src/seams";
+import { landMaterial, TownLand } from "../src/streaming/land";
 import { Terrain } from "../src/terrain";
 
 const nodeNoise = (i: number, j: number) => {
@@ -195,4 +196,53 @@ test("healSeams keeps the winding of every triangle it splits, with a vertex jus
     expect(out.length).toBeGreaterThan(9);
     for (let k = 0; k < out.length; k += 9) expect(flatY(out.slice(k, k + 9))).toBeGreaterThan(0);
   }
+});
+
+test("every triangle of the town's rough land faces up over hills, with and without a square's street cut out of it, and its material draws the upper side only", () => {
+  // Hills with a steep bank: 20 m nodes, heights in centimetres, a crest every few nodes.
+  const cols = 41;
+  const v = new Int16Array(cols * cols).map((_, k) => {
+    const [i, j] = [k % cols, Math.floor(k / cols)];
+    return Math.round(600 * Math.sin(i / 2.5) * Math.cos(j / 3) + 40 * i + (j > 20 ? 900 : 0));
+  });
+  const land = new TownLand(landMaterial(), 200);
+  land.add(3, {
+    v: 1,
+    id: "land_3",
+    e0: 0,
+    n0: 0,
+    cell_m: 20,
+    cols,
+    rows: cols,
+    unit_m: 0.01,
+    data: packNodes(v, cols, cols),
+  });
+  const mesh = land.group.children[0] as THREE.Mesh;
+  const down: number[] = [];
+  let checked = 0;
+  for (const covered of [[], ["1_1", "2_1"]]) {
+    land.cover(covered);
+    const pos = mesh.geometry.getAttribute("position");
+    const index = mesh.geometry.index!;
+    const [a, b, c, normal] = [
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+      new THREE.Vector3(),
+    ];
+    for (let t = 0; t < index.count; t += 3) {
+      a.fromBufferAttribute(pos, index.getX(t));
+      b.fromBufferAttribute(pos, index.getX(t + 1));
+      c.fromBufferAttribute(pos, index.getX(t + 2));
+      new THREE.Triangle(a, b, c).getNormal(normal);
+      checked++;
+      if (!(normal.y > 0)) down.push(t / 3);
+    }
+  }
+  expect(checked).toBeGreaterThan(3000);
+  expect(down).toEqual([]);
+  // The upper side only, with the depth offset kept (a road laid on it at any distance wins).
+  expect(land.group.children[0]).toBe(mesh);
+  expect((mesh.material as THREE.Material).side).toBe(THREE.FrontSide);
+  expect((mesh.material as THREE.Material).polygonOffset).toBe(true);
 });
