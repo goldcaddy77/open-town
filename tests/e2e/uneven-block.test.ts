@@ -558,7 +558,7 @@ for (const view of [
   "corner",
 ]) {
   // The new views' pictures are drawn in both lights below; their draw calls do not differ with the light.
-  for (const light of view === "junction" || view === "exit" || view === "threeQuarter" || view === "walkEye" || view === "corner"
+  for (const light of ["junction", "exit", "threeQuarter", "walkEye", "corner"].includes(view)
     ? (["light"] as const)
     : (["light", "dark"] as const))
     test(`the town loads and draws under 120 calls: ${view}, ${light}`, async () => {
