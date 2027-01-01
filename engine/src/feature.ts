@@ -58,6 +58,17 @@ export interface Hit {
   part?: PickedPart;
 }
 
+/** A button a mode puts on the screen for the visitor to press (take off, climb). */
+export interface Control {
+  id: string;
+  /** What the button says: its action, in plain words. */
+  label: string;
+  /** Called when the button goes down. */
+  onPress(): void;
+  /** Called when the press ends, for a button that is held (climb); a tap need not have one. */
+  onRelease?(): void;
+}
+
 /** Everything a feature may touch. */
 export interface FeatureContext {
   scene: THREE.Scene;
@@ -79,7 +90,7 @@ export interface FeatureContext {
     axes(): [number, number];
     /** Taps since the last frame, in canvas pixels. */
     taps(): { x: number; y: number }[];
-    /** True while the pad `id` (see `setPads`) is held by a thumb or one of its keys; a bare key name (`escape`) also works. */
+    /** True while the pad `id` (see `setPads`) is held by a thumb or one of its keys; a bare key name (`escape`, `shift`, `space`) also works. */
     held(name: string): boolean;
     /** Puts held pads on screen in place of the walking stick (null brings the stick back). Each pad names its own keys. */
     setPads(pads: Pad[] | null): void;
@@ -98,6 +109,12 @@ export interface FeatureContext {
     inside(e: number, n: number): boolean;
     /** Whether a point is inside the town's published area (a town with no outline is all area). */
     inArea(e: number, n: number): boolean;
+    /**
+     * The highest roof or crown of a thing of `kind` (any kind when absent) whose outline lies within `radiusM` of the
+     * point (0 asks what stands right there), metres above the datum like `groundHeight`; null where nothing does.
+     * What a flyer keeps out of: the walker's `move` knows footprints only.
+     */
+    obstacleTop(e: number, n: number, radiusM: number, kind?: "building" | "tree"): number | null;
     nearestRoadPoint(
       e: number,
       n: number,
@@ -115,17 +132,27 @@ export interface FeatureContext {
     setHint(text: string | null): void;
     /** One button on screen beside the controls ("Leave boat"); null removes it. */
     setAction(action: { label: string; run(): void } | null): void;
+    /** The buttons the mode shows now, replacing any shown before; null takes them all away. */
+    setControls(controls: Control[] | null): void;
   };
   /** Requests a re-render (the loop renders on demand when nothing moves). */
   invalidate(): void;
 }
 
+/**
+ * How a mode was reached: handed over from another mode where the visitor stands (`mode`); the page opened on a
+ * camera its address names (`link`); or the page opened at the area's usual start, or set the visitor down at a
+ * place on the ground (`start`).
+ */
+export type Arrival = "mode" | "link" | "start";
+
 export interface FeatureInstance {
   /**
    * Starts the mode at `start`. A mode other than the base one is entered where the town lists a start point
-   * for it (setting `<id>.start_points`, see start-points.ts), and stands on the ground there.
+   * for it (setting `<id>.start_points`, see start-points.ts) and stands on the ground there; the drone is entered
+   * where the visitor stands, or where a link names. `from` says how it was reached (`start` when not told).
    */
-  enter(start: CameraSpec): void;
+  enter(start: CameraSpec, from?: Arrival): void;
   /** Returns true while something is still moving, so the loop keeps rendering. */
   update(dt: number): boolean;
   exit(): void;

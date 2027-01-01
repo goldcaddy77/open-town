@@ -1,6 +1,6 @@
 {
   "name": "core",
-  "version": "1.0.15",
+  "version": "1.0.16",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Open Town core attributes and defaults",
@@ -81,6 +81,9 @@
     "walk.eye_height_m": 1.6,
     "walk.speed_mps": 2.2,
     "walk.run_mps": 10,
+    "drone.roof_clearance_m": 8,
+    "drone.wall_clearance_m": 12,
+    "drone.ceiling_m": 120,
     "estimate.storey_height_m": 3,
     "estimate.gable_min_rise_m": 1,
     "estimate.window_bay_m": 2.6,

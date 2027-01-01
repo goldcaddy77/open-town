@@ -42,7 +42,7 @@ engine/      the renderer: loader, recipes, viewer, input, inspect, sun
 engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
 engine/pascal/ Pascal's part code (walls, openings, roofs, fences, plants), copied from one pinned commit; see docs/pascal-parts.md
 engine/src/house/model.ts  a finished mesh drawn in place of a building's estimated shape; see docs/house-models.md
-features/    code features, one folder each (walk, row)
+features/    code features, one folder each (walk, row, drone)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site
 tests/       guards, the invented test town, end-to-end and golden-image tests
@@ -354,6 +354,30 @@ to a far spot. The town's `walk.speed_mps` and `walk.run_mps` settings override 
 carried collision steps a foot at a time, so the top speed on a slow frame cannot pass a wall.
 Tapping a house that holds several homes lists them, the home on the tapped side first. The panel says when the door and the walk are estimated.
 
+### Drone mode
+
+`features/drone/` is a second mode on the same contract. The town lists `drone` in its `features`; the page then shows a
+Drone button while the visitor is walking (the home mode, `walk` when the town enables it). The button loads the drone's code only when it is
+tapped, and `?go=drone` is the same tap made by the address, so a page without it never fetches that code. Tapping it takes
+off from where the walker stands; `?go=drone` with a `camera` opens in the air at that spot, and with none waits on the
+ground at the usual start for Take off. Left thumb on the stick (or W A S D) flies, a drag (or Q and E) turns, Up and
+Down (or R and F) climb and descend, Land sets it down and puts the visitor on foot at that spot.
+
+It keeps out of what the recipes declare as `obstacles` (roofs with their top height, crowns with theirs): within the
+town's `drone.wall_clearance_m` of a house (default 12 m) it stays at least `drone.roof_clearance_m` (default 8 m) above the
+roof, so it cannot look into a window or a yard; a spot in a link that is lower or nearer is moved up to that, never
+sideways. A spot past the area's edge is the one exception: it moves to the nearest road inside, and the flight stops at
+the edge ("This is the edge of the area"), since past it there are no roofs or crowns to keep from. Waiting on the ground
+the drone offers Walk beside Take off, for a spot where a tree keeps it from rising. `drone.ceiling_m` (default 120 m) is the highest it goes above the ground. It never passes through the ground; a
+tree's crown, or ground that rises above it, is a crash, which puts it back on the ground where it took off. Far houses and
+trees take their lighter levels from their distance to the camera, as they do for the walker, so height costs no more to draw
+than the phone limits allow. Tests: `features/drone/test/`, `engine/test/obstacles.test.ts`, `tests/e2e/drone.test.ts`.
+
+The contract grew for it (`engine/src/feature.ts`): `query.obstacleTop`, `ui.setControls` (buttons a mode shows) and `enter(start, from)` (how the mode was
+reached). `input.held` (a key name, Space included), `query.inArea` and `modes.leave(to)` (landing) are the row mode's, used as they are. One mode runs at
+a time, with one lock for changing it; walking is the base, a button or `?go=` starts every other mode that is not entered from a start point
+(rowing is not), and the map switch is hidden only for rowing.
+
 ### Streaming the whole town
 
 An area of more than 64 chunks in a release with a tile pyramid is the whole town: `loadTown` returns it
@@ -413,7 +437,7 @@ setting `<id>.start_points` (`{ lon, lat, label?, yaw_deg?, radius_m? }`, radius
 is fetched only on the tap (the glob is lazy, and `tests/guards/lazy-features.test.ts` holds that nothing else
 imports it). The contract grew for this: `query.inArea`, `input.held` and `input.setPads` (held touch pads that replace the
 stick, each with the keys that do the same), `ui.setAction` (one button), and `modes.leave(to)` (back to walking
-at a point). The map switch is off while a non-walking mode runs.
+at a point). The map switch is off while rowing; the drone keeps it.
 
 Row mode (`features/row`): the boat floats only where the drawn water is (`query.waterHeightAt`; an island is a
 hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):

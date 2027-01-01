@@ -4,6 +4,7 @@ import { CameraSpec, type ViewPick, type ViewReport, type ViewTap } from "@opent
 import {
   type BudgetRow,
   budgetRows,
+  type Control,
   cameraSpecOf,
   createViewer,
   type FeatureDefinition,
@@ -54,6 +55,8 @@ declare global {
       onPick?: (listener: (t: ViewTap) => void) => () => void;
       snapshot?: () => Promise<Blob>;
       highlight?: (id: string | null) => boolean;
+      /** The mode feature the visitor is in: `walk` when walking, `drone` in the air. */
+      mode?: () => string;
       /** Far detail jobs still to build; zero once everything is. */
       detailLeft?: () => number;
       /** Calls to the renderer so far, for a test that counts draws between animation frames. */
@@ -277,9 +280,12 @@ async function openTown(slug: string) {
   // The address follows the card, the panel and the view. Opening one adds a step to the back button (marked in
   // the step's state, so closing it goes back rather than adding another); walking only replaces the step.
   let viewerNow: Awaited<ReturnType<typeof createViewer>> | null = null;
+  let modeChanged = () => {};
   let shownThing: string | null = null;
   let fixAddressAfterBack = false;
   const nowView = () => viewerNow?.view ?? address.view;
+  /** The mode the visitor is in when it is not walking, for the address; null when walking. */
+  const nowGo = () => (viewerNow && viewerNow.modes.includes(viewerNow.modeId) ? viewerNow.modeId : null);
   const addressNow = () => readAddress();
   const writeStep = (
     mode: "push" | "replace",
@@ -293,6 +299,7 @@ async function openTown(slug: string) {
       panel: a.panel,
       camera: a.camera ? parseCamera(a.camera) : null,
       year: a.year,
+      go: nowGo(),
       ...over,
     });
     if (mode === "push") history.pushState(state, "", url);
@@ -323,6 +330,38 @@ async function openTown(slug: string) {
   $("inspect")
     .querySelector(".close")!
     .addEventListener("click", () => closeCard());
+  // The buttons of the mode the visitor is in (take off, climb), and a way into each other mode while walking.
+  const controlsBox = $("controls");
+  const showControls = (list: Control[] | null) => {
+    controlsBox.replaceChildren(
+      ...(list ?? []).map((c) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.textContent = c.label;
+        b.dataset.control = c.id;
+        const end = () => {
+          if (!b.classList.contains("held")) return;
+          b.classList.remove("held");
+          c.onRelease?.();
+        };
+        b.addEventListener("pointerdown", (ev) => {
+          ev.preventDefault();
+          b.setPointerCapture(ev.pointerId);
+          b.classList.add("held");
+          c.onPress();
+        });
+        b.addEventListener("pointerup", end);
+        b.addEventListener("pointercancel", end);
+        b.addEventListener("keydown", (ev) => {
+          if (ev.key !== "Enter") return;
+          c.onPress();
+          c.onRelease?.();
+        });
+        return b;
+      }),
+    );
+    controlsBox.hidden = det || !list?.length;
+  };
   const showcase = params.get("showcase") === "1" ? await showcaseHouses() : undefined;
   const viewer = await createViewer({
     lighting: address.light,
@@ -356,10 +395,8 @@ async function openTown(slug: string) {
       b.textContent = action?.label ?? "";
       b.onclick = action ? () => action.run() : null;
     },
-    // The map switch suits walking only; a boat is left by its own button.
-    onMode: (_id, base) => {
-      $("view-switch").hidden = det || !base;
-    },
+    // Called while the viewer is made, before the page has it: `modeChanged` does nothing until the page does.
+    onMode: () => modeChanged(),
     start: det ? null : parseCamera(camera),
     startExact: !det && address.exact,
     startView: address.view,
@@ -370,8 +407,10 @@ async function openTown(slug: string) {
           camera: parseCamera(camera) ?? undefined,
         }
       : null,
+    go: address.go,
     ui: {
       showInspection: cardShown,
+      setControls: showControls,
       setHint(text) {
         hint.hidden = det || perfOn || !text;
         hint.textContent = text ?? "";
@@ -422,6 +461,34 @@ async function openTown(slug: string) {
         }, YEAR_WRITE_MS);
       });
     });
+  // A way into each other mode, shown while walking; its code loads only when it is tapped.
+  const modesBox = $("modes");
+  const otherModes = viewer.modes;
+  modesBox.replaceChildren(
+    ...otherModes.map((id) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = id.charAt(0).toUpperCase() + id.slice(1);
+      b.dataset.mode = id;
+      b.addEventListener("click", () => viewer.go(id));
+      return b;
+    }),
+  );
+  const syncMode = () => {
+    const onFoot = viewer.onFoot;
+    // The map is not for a boat, which is left by its own button.
+    $("view-switch").hidden = det || !viewer.suitsMap;
+    modesBox.hidden = det || !onFoot || !otherModes.length || viewer.view === "map";
+    $("stick").setAttribute("aria-label", onFoot ? "Walk" : "Fly");
+  };
+  modeChanged = () => {
+    syncMode();
+    // The address follows the mode: a way of getting around is in it, and landing takes it out.
+    // The camera goes in only for walking and the modes with a ?go= address; a boat's spot would reopen as walking there.
+    const keepsCamera = viewer.onFoot || viewer.modes.includes(viewer.modeId);
+    writeStep("replace", null, keepsCamera ? { camera: cameraSpecOf(viewer.ctx.camera) } : undefined);
+  };
+  syncMode();
   const { manifest, area } = viewer;
   if (areaSlug && !manifest.areas.some((a) => a.slug === areaSlug)) {
     viewer.dispose();
@@ -437,6 +504,8 @@ async function openTown(slug: string) {
     sw.classList.toggle("map", now === "map");
     sw.setAttribute("aria-label", now === "map" ? "Switch to street level" : "Switch to map view");
     $("stick").hidden = now === "map";
+    // The other ways of getting around are for street level.
+    syncMode();
   };
   if (viewer.view === "map") showView("map");
   // `?view=map` with no exact camera: the viewer starts at street level, so switch once it is up.
@@ -573,6 +642,7 @@ async function openTown(slug: string) {
     onPick: (listener) => viewer.onPick(listener),
     snapshot: () => viewer.snapshot(),
     highlight: (id) => viewer.highlight(id),
+    mode: () => viewer.modeId,
     detailLeft: () => viewer.detailLeft(),
   };
   // For browser tests: where the walker stands, in local metres.

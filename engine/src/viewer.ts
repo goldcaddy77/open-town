@@ -18,7 +18,7 @@ import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
 import { confine, insideArea } from "./bounds";
 import type { HouseLod } from "./compiler/read";
 import { planDriveway } from "./driveway";
-import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
+import type { Arrival, FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
 import { Ground } from "./ground";
 import { heightfield } from "./heightfield";
 import {
@@ -54,6 +54,7 @@ import {
   pickArea,
 } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
+import { indexObstacles, type ObstacleIndex } from "./obstacles";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
@@ -83,7 +84,15 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
-import { baseFeatureId, type StartPoint, startPointNear, startPointsFor } from "./start-points";
+import {
+  baseFeatureId,
+  buttonModes,
+  entersAtStartPoint,
+  type StartPoint,
+  startPointNear,
+  startPointsFor,
+  useNowOrAfterLoad,
+} from "./start-points";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
@@ -142,7 +151,7 @@ export interface ViewerOptions {
   pads?: HTMLElement | null;
   /** The one action button: a mode's own ("Leave boat") or the start of another mode ("Row") near its start point; null clears it. */
   onAction?: (action: { label: string; run(): void } | null) => void;
-  /** Told when the running mode changes; `base` is true for the walking mode, the only one the map switch suits. */
+  /** Told when the running mode changes (and when the page opens), with its id and whether it is the base mode (walking). */
   onMode?: (id: string, base: boolean) => void;
   /** `now` for the live sun, an ISO time for that moment; nothing for the default fixed summer afternoon. */
   time?: string | null;
@@ -156,6 +165,8 @@ export interface ViewerOptions {
   startExact?: boolean;
   /** The mode a link opens in; street level when absent. */
   startView?: "street" | "map";
+  /** The mode feature the page opens in (`?go=`); walking when absent, when the town does not enable it or when it starts at a start point (rowing). */
+  go?: string | null;
   /** The calendar year the time-lapse opens on ("through the years"), as a link with `?year=` asks; also reported. */
   year?: number | null;
   onStats?: (s: ViewerStats) => void;
@@ -849,6 +860,21 @@ export async function createViewer(opts: ViewerOptions) {
     return [e, n];
   };
 
+  // What a flyer keeps out of, found by place. Made on the first question, and again when the streamed squares change.
+  let obstacleSource: unknown = null;
+  let obstacleIndex: ObstacleIndex | null = null;
+  const obstaclesNow = (): ObstacleIndex => {
+    const source = loaded.streamed ? streets : built;
+    if (obstacleIndex && obstacleSource === source) return obstacleIndex;
+    obstacleSource = source;
+    obstacleIndex = indexObstacles(
+      loaded.streamed
+        ? streets.flatMap((s) => s.built.flatMap((b) => b.obstacles ?? []))
+        : built.flatMap((b) => b.result.obstacles ?? []),
+    );
+    return obstacleIndex;
+  };
+
   const ctx: FeatureContext = {
     scene,
     camera,
@@ -869,6 +895,7 @@ export async function createViewer(opts: ViewerOptions) {
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
+      obstacleTop: (e, n, radiusM, kind) => obstaclesNow().topWithin(e, n, radiusM, kind),
       nearestRoadPoint(e, n) {
         if (!nav) return null;
         const at = nav.nearest(toEngine(e), toEngine(n));
@@ -936,19 +963,28 @@ export async function createViewer(opts: ViewerOptions) {
   let leaveMode: (to: CameraSpec) => void = () => {};
 
   // The base mode is walk when the town enables it (the published list is in alphabetical order, so its first entry
-  // is not the base), else the first enabled feature the town lists.
+  // is not the base), else the first enabled feature the town lists. Every other mode is entered one way: by its
+  // button or `?go=` where it starts from where the visitor stands (the drone), or at a start point in the town's data
+  // (rowing). One mode runs at a time, and one lock (`changing`) covers every change of it.
   const enabled = manifest.features.map((f) => f.id).filter((id) => opts.features[id]);
   if (!enabled.length) throw new Error("this town enables no feature this site knows");
   const settingsOf = (d: FeatureDefinition) =>
     d.settings ? d.settings.parse(manifest.features.find((f) => f.id === d.id)?.settings ?? {}) : {};
   const baseId = baseFeatureId(enabled)!;
-  const def = await opts.features[baseId]!();
-  const baseMode: FeatureInstance = def.setup(ctx, settingsOf(def));
-  let mode: FeatureInstance = baseMode;
-  let modeId = def.id;
+  const buttons = buttonModes(enabled, baseId, manifest.settings);
+  const openId = opts.go && buttons.includes(opts.go) ? opts.go : baseId;
+  const setupOf = async (id: string): Promise<FeatureInstance> => {
+    const d = await opts.features[id]!();
+    return d.setup(ctx, settingsOf(d));
+  };
+  // The base mode is made once. A page opened in another mode loads only that one, and the base when it lands.
+  let baseMode: FeatureInstance | null = null;
+  const baseOf = async () => (baseMode ??= await setupOf(baseId));
+  let mode: FeatureInstance = openId === baseId ? await baseOf() : await setupOf(openId);
+  let modeId = openId;
   if (resume) sharedUniforms.seq.value = resume.seq;
-  baseMode.enter(startCamera);
-  opts.onMode?.(modeId, true);
+  mode.enter(startCamera, opts.start ? "link" : "start");
+  opts.onMode?.(modeId, modeId === baseId);
   // A streamed town's land and squares arrive after the camera is placed: until the walker moves, the camera is
   // seated again on the ground as it comes in, at the same height above it (or the height a proof render asks for).
   let seat: { x: number; z: number; stand: number; above: number } | null = loaded.streamed
@@ -960,7 +996,7 @@ export async function createViewer(opts: ViewerOptions) {
       })()
     : null;
   const reseat = () => {
-    if (!seat || view !== "street") return;
+    if (!seat || view !== "street" || modeId !== baseId) return;
     if (camera.position.x !== seat.x || camera.position.z !== seat.z) {
       seat = null;
       return;
@@ -984,57 +1020,83 @@ export async function createViewer(opts: ViewerOptions) {
   // While another mode runs, a reload would start walking at the boat: keep where the walker boarded instead.
   let walkerSpec: ReturnType<typeof cameraSpecOf> | null = null;
   let changing = false;
-  const startMode = async (at: StartPoint) => {
-    if (changing || switching || view !== "street" || modeId !== def.id) return;
-    changing = true;
-    try {
-      const other = await opts.features[at.featureId]!();
-      // The walker may have moved on or the viewer closed while the code loaded.
-      if (disposed || switching || view !== "street" || modeId !== def.id) return;
-      const next = other.setup(ctx, settingsOf(other));
-      walkerSpec = cameraSpecOf(camera);
-      baseMode.exit();
+  /**
+   * Hands the visitor to another mode at `spec`: its code loads on the first ask, and only one change runs at a time.
+   * Only walking leads to another mode, and every other mode leads back to walking.
+   */
+  const changeMode = (id: string, spec: CameraSpec, from: Arrival): Promise<void> | void => {
+    if (changing || switching || view !== "street" || id === modeId) return;
+    if (id !== baseId && modeId !== baseId) return;
+    const was = modeId;
+    const swap = (next: FeatureInstance) => {
+      // The visitor may have gone to the map or left while the code loaded.
+      if (disposed || switching || view !== "street" || modeId !== was) return;
+      // Only a start-point mode moves the visitor from where they stood, so only it keeps that place for a reload.
+      walkerSpec = entersAtStartPoint(id, manifest.settings) ? cameraSpecOf(camera) : null;
+      mode.exit();
+      input.setPads(null);
       mode = next;
-      modeId = other.id;
+      modeId = id;
       offered = null;
       opts.onAction?.(null);
       opts.ui.showInspection(null);
-      opts.onMode?.(modeId, false);
       input.taps(); // Taps made before the mode began are not for it.
-      next.enter({
+      next.enter(spec, from);
+      opts.onMode?.(modeId, modeId === baseId);
+      offerStart();
+      invalidate();
+    };
+    changing = true;
+    const done = () => {
+      changing = false;
+    };
+    try {
+      // Walking is already made, so leaving to it runs in this call and the hint the leaving mode set is not overwritten.
+      const pending = useNowOrAfterLoad(
+        id === baseId ? baseMode : null,
+        () => (id === baseId ? baseOf() : setupOf(id)),
+        swap,
+      );
+      if (!pending) return done();
+      return pending.finally(done);
+    } catch (e) {
+      done();
+      throw e;
+    }
+  };
+  const changeModeOrSay = (id: string, spec: CameraSpec, from: Arrival) => {
+    const failed = (e: unknown) => {
+      console.error(e);
+      opts.ui.setHint("That could not be loaded. Try again.");
+    };
+    try {
+      return changeMode(id, spec, from)?.catch(failed);
+    } catch (e) {
+      failed(e);
+    }
+  };
+  leaveMode = (to) => void changeModeOrSay(baseId, to, "mode");
+  const startMode = (at: StartPoint) =>
+    changeModeOrSay(
+      at.featureId,
+      {
         position: { e: at.e, n: at.n, u: 0 },
         yaw_deg: at.yaw_deg,
         pitch_deg: 0,
         roll_deg: 0,
         vfov_deg: camera.fov,
-      });
-      invalidate();
-    } finally {
-      changing = false;
-    }
-  };
-  leaveMode = (to) => {
-    if (modeId === def.id) return;
-    mode.exit();
-    input.setPads(null);
-    opts.onAction?.(null);
-    mode = baseMode;
-    modeId = def.id;
-    input.taps(); // Taps made on the boat's picture must not act on the walker's.
-    baseMode.enter(to);
-    opts.onMode?.(modeId, true);
-    offerStart();
-    invalidate();
-  };
+      },
+      "start",
+    );
   // Shows the start button while the walker stands at a start point.
   function offerStart() {
     const at =
-      modeId === def.id && view === "street" && startPoints.length
+      modeId === baseId && view === "street" && startPoints.length
         ? startPointNear(startPoints, camera.position.x, -camera.position.z)
         : null;
-    if (at === offered || modeId !== def.id) return;
+    if (at === offered || modeId !== baseId) return;
     offered = at;
-    opts.onAction?.(at ? { label: at.label, run: () => void startMode(at).catch(console.error) } : null);
+    opts.onAction?.(at ? { label: at.label, run: () => void startMode(at) } : null);
   }
 
   const resize = () => {
@@ -1266,8 +1328,8 @@ export async function createViewer(opts: ViewerOptions) {
   };
   const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
   const setView = async (to: "street" | "map") => {
-    // The map suits walking only: a boat is left by its own button.
-    if (to === view || switching || changing || modeId !== def.id) return view;
+    // The map is not for a boat, which is left by its own button; walking and the drone go to it and come back.
+    if (to === view || switching || changing || entersAtStartPoint(modeId, manifest.settings)) return view;
     switching = true;
     pictureTriangles = null;
     try {
@@ -1310,6 +1372,8 @@ export async function createViewer(opts: ViewerOptions) {
           camera.quaternion.copy(streetCam.quaternion);
           camera.updateMatrixWorld(true);
         }
+        // A mode other than walking stands down for the map: it takes the camera back where the map left it.
+        if (modeId !== baseId) mode.enter(cameraSpecOf(camera), "start");
         input.enable(true);
         opts.ui.setHint(null);
       }
@@ -1419,7 +1483,8 @@ export async function createViewer(opts: ViewerOptions) {
   // A link made by `report()` opens at exactly its view, in the mode it was made in.
   if (opts.start && opts.startExact && !det) {
     if (opts.startView === "map") await setView("map");
-    applyPose(camera, opts.start);
+    // A mode other than walking has already set the camera itself, inside its limits: the link's pose is not put back.
+    if (modeId === baseId || opts.startView === "map") applyPose(camera, opts.start);
     // The map must not treat the linked place as a move to settle on the first frame.
     if (opts.startView === "map") (map as MapMode | null)?.sync();
     shadowFollowDirty();
@@ -1628,7 +1693,7 @@ export async function createViewer(opts: ViewerOptions) {
       // A moment picked in the time-lapse is never kept: the place is, at today's moment, so a reload opens today's town.
       const seq = timeLapse?.state.open ? timeLapse.today : sharedUniforms.seq.value;
       saveResume(sessionStorage, resumeId, {
-        camera: modeId !== def.id && walkerSpec ? walkerSpec : cameraSpecOf(camera),
+        camera: modeId !== baseId && walkerSpec ? walkerSpec : cameraSpecOf(camera),
         seq,
       });
     } catch {
@@ -2161,6 +2226,25 @@ export async function createViewer(opts: ViewerOptions) {
     },
     /** Street level or map; resolves to the one now showing. */
     setView,
+    /** The mode features the town enables, the home mode (walking) first; a page shows a way into each of the others. */
+    modes: buttons,
+    /** The mode the visitor is in now. */
+    get modeId() {
+      return modeId;
+    },
+    /** Whether the visitor is walking (the base mode). */
+    get onFoot() {
+      return modeId === baseId;
+    },
+    /** Whether the map switch suits the mode the visitor is in (not rowing). */
+    get suitsMap() {
+      return !entersAtStartPoint(modeId, manifest.settings);
+    },
+    /** Hands the visitor to a mode feature, as a feature's own `go` does; null goes back to walking. */
+    go: (to: string | null) => {
+      if (to === null || buttons.includes(to))
+        void changeModeOrSay(to ?? baseId, cameraSpecOf(camera), "mode");
+    },
     get view() {
       return view;
     },
@@ -2201,7 +2285,7 @@ export async function createViewer(opts: ViewerOptions) {
       const box = stand && view === "street" ? reporter().boxOf(id) : null;
       if (box) {
         const road = ctx.query.nearestRoadPoint((box.min.x + box.max.x) / 2, -(box.min.z + box.max.z) / 2);
-        mode.enter(spotBefore(box, road, groundAt, camera.fov));
+        mode.enter(spotBefore(box, road, groundAt, camera.fov), "start");
         invalidate();
       }
       opts.ui.showInspection(info);

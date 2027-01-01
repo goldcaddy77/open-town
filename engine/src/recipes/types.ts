@@ -47,6 +47,17 @@ export interface Solid {
   ring: [number, number][];
 }
 
+/**
+ * A roof or a crown a flyer must keep out of, standing on the scene's ground: its outline in local metres, and the
+ * highest point, metres above the datum like the scene's own heights. A tree's outline is its crown's footprint.
+ */
+export interface Obstacle {
+  id: string;
+  kind: "building" | "tree";
+  ring: [number, number][];
+  top: number;
+}
+
 /** A walkable centreline in local metres. */
 export interface Walkway {
   id: string;
@@ -89,6 +100,8 @@ export interface Built {
   /** Cell meshes built later, in slices; `ready` waits for them. */
   deferred?: Deferred;
   solids?: Solid[];
+  /** What a flyer must keep out of: roofs and crowns (the walker's `solids` are footprints only). */
+  obstacles?: Obstacle[];
   walkways?: Walkway[];
   /** Moves a look with the clock (seconds); true when something in view changed, so a frame is drawn. Costs nothing out of view. */
   animate?(seconds: number, camera: THREE.Camera): boolean;

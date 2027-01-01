@@ -26,6 +26,11 @@ style and year, the width and pairing per period, and the sash patterns) port th
 `viewer/details.js`, read at commit `fca54b05` (MIT License, the same credit as above). Its measured houses and
 data are not included.
 
+The drone (`features/drone/`) follows the approach of Open Cambridge's drone flight (take-off, climb, turn, hover,
+land and crash, steered with a thumb stick and keys), MIT License, the same credit as above. The code is written anew
+for any town, with its limits read from the town's settings. None of its photos, film, soundtrack or building models
+are included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.

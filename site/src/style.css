@@ -212,6 +212,34 @@ button {
   display: none;
 }
 
+/* The buttons of the mode the visitor is in, under the right thumb: a way into another mode, or its own controls. */
+.actions {
+  position: absolute;
+  right: 22px;
+  bottom: calc(var(--safe-b) + 26px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.actions button {
+  min-width: 88px;
+  height: 52px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.actions button.held {
+  background: var(--accent);
+  color: var(--card);
+}
+
 .view-switch {
   position: absolute;
   left: 60px;

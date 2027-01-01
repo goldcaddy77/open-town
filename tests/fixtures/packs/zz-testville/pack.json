@@ -22,7 +22,7 @@
     "country": "ZZ",
     "boundary": { "from": "limits", "where": { "nm": "Testville" } },
     "frame": { "working_srid": 32760, "vertical_datum": "invented mean sea level" },
-    "features": ["walk", "row"]
+    "features": ["walk", "row", "drone"]
   },
   "layers": [
     {

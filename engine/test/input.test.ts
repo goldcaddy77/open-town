@@ -66,8 +66,7 @@ test("turned off, held keys and the thumb stick are cleared and stay ignored", (
     addEventListener: win.addEventListener.bind(win),
     removeEventListener: win.removeEventListener.bind(win),
   });
-  const key = (type: string, k: string) =>
-    win.dispatchEvent(Object.assign(new Event(type), { key: k }));
+  const key = (type: string, k: string) => win.dispatchEvent(Object.assign(new Event(type), { key: k }));
   const classes = new Set<string>();
   const stick = new EventTarget() as unknown as HTMLElement;
   Object.assign(stick, {
@@ -171,4 +170,25 @@ test("pads: a thumb on a pad or one of its keys holds it, the stick is swapped o
   expect(stick.hidden).toBe(false);
   expect(root.hidden).toBe(true);
   input.dispose();
+});
+
+test("a key is held from its press to its release, by the name the browser gives it", () => {
+  const on: Record<string, (e: unknown) => void> = {};
+  Object.assign(globalThis, {
+    addEventListener: (type: string, fn: (e: unknown) => void) => {
+      on[type] = fn;
+    },
+    removeEventListener() {},
+  });
+  const input = createInput(fakeCanvas(), null, () => {});
+  expect(input.held("q")).toBe(false);
+  on.keydown!({ key: "Q", target: null });
+  expect(input.held("q")).toBe(true);
+  on.keydown!({ key: " ", target: null });
+  expect(input.held("space")).toBe(true);
+  on.keyup!({ key: "q" });
+  expect(input.held("q")).toBe(false);
+  expect(input.held("space")).toBe(true);
+  // A look, the stick and a tap are not keys.
+  expect(input.held("shift")).toBe(false);
 });
