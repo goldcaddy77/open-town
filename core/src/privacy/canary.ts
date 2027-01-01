@@ -86,6 +86,9 @@ export function runCanaryScan(
   if (hits.length) throw new CanaryLeakError(hits);
 }
 
+/** `kind:stable_key` as a file names a thing without its id (`building:<key>:service_drop`, or a key in a quality list). */
+const KEY_REF = /(?<![A-Za-z0-9_-])([a-z][a-z_]*):([A-Za-z0-9_.-]+)/g;
+
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 
 /** Records which of the town's entities each blob holds. A blob already indexed keeps its earlier `min_seq`. */
@@ -103,6 +106,30 @@ export async function recordArtifactEntities(
       let s = found.get(id);
       if (!s) found.set(id, (s = new Set()));
       s.add(`${b.hash}\u0000${b.kind}`);
+    }
+  }
+  // A file that names a thing only by its key still holds it: a home hidden later takes that file off the site too.
+  const pairs = new Map<string, Set<string>>();
+  for (const b of blobs)
+    for (const m of b.text.matchAll(KEY_REF)) {
+      const ref = `${m[1]}\u0000${m[2]}`;
+      let s = pairs.get(ref);
+      if (!s) pairs.set(ref, (s = new Set()));
+      s.add(`${b.hash}\u0000${b.kind}`);
+    }
+  const refs = [...pairs.keys()];
+  for (let i = 0; i < refs.length; i += 5000) {
+    const part = refs.slice(i, i + 5000).map((r) => r.split("\u0000") as [string, string]);
+    for (const r of await sql<
+      { id: string; kind: string; stable_key: string }[]
+    >`SELECT e.id, e.kind, e.stable_key
+      FROM entities e JOIN unnest(${part.map((x) => x[0])}::text[], ${part.map((x) => x[1])}::text[]) AS t(k, s)
+        ON e.kind = t.k AND e.stable_key = t.s WHERE e.town_id = ${townId}`) {
+      const id = r.id.toLowerCase();
+      all.add(id);
+      let s = found.get(id);
+      if (!s) found.set(id, (s = new Set()));
+      for (const w of pairs.get(`${r.kind}\u0000${r.stable_key}`) ?? []) s.add(w);
     }
   }
   const ids = [...all];

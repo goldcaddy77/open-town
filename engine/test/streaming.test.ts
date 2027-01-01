@@ -158,7 +158,11 @@ function compileTown(release: string, features: PyramidFeature[]): Published {
   files.set(`${BASE}${pyramidRef.url}`, JSON.stringify(pm));
   files.set(
     `${BASE}town/live.json`,
-    JSON.stringify({ manifest: { url: `blobs/${release}release.json`, sha256: "0".repeat(64), bytes: 1 } }),
+    JSON.stringify({
+      town: "town",
+      seq: 1,
+      manifest: { url: `blobs/${release}release.json`, sha256: "0".repeat(64), bytes: 1 },
+    }),
   );
   files.set(
     `${BASE}blobs/${release}release.json`,

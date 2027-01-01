@@ -210,6 +210,19 @@ export const ReleaseManifest = z.object({
 });
 export type ReleaseManifest = z.infer<typeof ReleaseManifest>;
 
+/**
+ * The version of the page's own code. It goes up when the page can no longer read data an older page could, and
+ * the site writes it into `version.json` so a publisher can see which page is live.
+ */
+export const PAGE_VERSION = 1;
+
+/** The oldest page version that reads the files a publisher writes today. `live.json` carries it as `min_page`. */
+export const MIN_PAGE_FOR_DATA = 1;
+
+/** `version.json`: which build of the page is live. `page` is absent in a page built before the page had a version. */
+export const SiteVersion = z.object({ sha: z.string(), page: z.number().int().optional() });
+export type SiteVersion = z.infer<typeof SiteVersion>;
+
 /** `live.json`: the one mutable file per town, pointing at its live release manifest. */
 export const LivePointer = z.union([
   z.object({
@@ -218,9 +231,11 @@ export const LivePointer = z.union([
     manifest: BlobRef,
     /** The highest world event number this release published. */
     high_water_seq: z.number().int().optional(),
+    /** The oldest page version that can read this release; a page older than this asks for a reload instead of drawing it. */
+    min_page: z.number().int().optional(),
   }),
   /** The town has no published area any more: nothing is served for it. */
-  z.object({ town: z.string(), withdrawn: z.literal(true) }),
+  z.object({ town: z.string(), withdrawn: z.literal(true), min_page: z.number().int().optional() }),
 ]);
 export type LivePointer = z.infer<typeof LivePointer>;
 
