@@ -835,6 +835,10 @@ interface ManifestJob {
   changes: { n: number };
 }
 
+/** The method a pack claim is stored with: a photo reading nobody checked is an estimate. */
+export const claimMethod = (c: { method: string; unchecked?: boolean }): string =>
+  c.method === "observed_photo" && c.unchecked ? "estimated" : c.method;
+
 const manifestNamespace = (m: PackManifest, source?: string) => source ?? `pack:${m.name}`;
 
 /**
@@ -854,7 +858,7 @@ async function ingestManifestClaims(sql: Sql, job: ManifestJob): Promise<number 
     const json = JSON.stringify(absent ? null : (c.value ?? null));
     const r = await sql`INSERT INTO stage_manifest
       SELECT e.id, ${c.key}, ${json}::text::jsonb, opentown_value_hash(${json}::text::jsonb),
-        ${c.method}, ${c.confidence}, ${c.as_of ?? null}, ${c.note ?? null}, ${c.source ? (job.sourceIds.get(c.source) ?? null) : null}::uuid,
+        ${claimMethod(c)}, ${c.confidence}, ${c.as_of ?? null}, ${c.note ?? null}, ${c.source ? (job.sourceIds.get(c.source) ?? null) : null}::uuid,
         ${manifestNamespace(manifest, c.source)}, ${absent}, ${`manifest/${c.entity.kind}/${c.entity.stable_key}`}
       FROM entities e WHERE e.town_id = ${job.townId} AND e.kind = ${c.entity.kind} AND e.stable_key = ${c.entity.stable_key}`;
     if (!r.count) unmatched.push(`${c.entity.kind}/${c.entity.stable_key}`);

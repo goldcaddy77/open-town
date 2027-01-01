@@ -1,7 +1,15 @@
 // The conflation pipeline: canonical pre-pass, Stage 1 verified aliases, Stage 2 physical exclusion
 // and bipartite matching, Stage 3 credit-only-the-delta. Pure and offline: the same features in any
 // order give a byte-identical result.
-import { aliasKey, type CInc, canonEntity, canonicalize, matchGroup, type State } from "./algorithm";
+import {
+  aliasKey,
+  type CInc,
+  canonEntity,
+  canonicalize,
+  matchGroup,
+  outranks,
+  type State,
+} from "./algorithm";
 import { judgeFeature } from "./dedupe";
 import type {
   Alias,
@@ -190,14 +198,11 @@ export function conflate(
   for (const [whole, parts] of wholes) {
     // The whole is weighed against its parts as a group: whichever side outranks draws the massing,
     // and the other side attaches attributes only, so no shell is drawn twice and none is left out.
-    const rank = (c: { e: ExistingEntity; id: string }) => [c.e.precedence ?? 0, c.e.as_of ?? ""] as const;
     const best = [...parts]
       .map((id) => st.ents.get(id)!)
-      .sort((a, b) => rank(b)[0] - rank(a)[0] || cmpStr(rank(b)[1], rank(a)[1]) || cmpStr(a.id, b.id))[0]!;
+      .sort((a, b) => (outranks(a.e, a.id, b.e, b.id) ? -1 : outranks(b.e, b.id, a.e, a.id) ? 1 : 0))[0]!;
     const w = st.ents.get(whole)!;
-    const [wp, wd] = rank(w);
-    const [pp, pd] = rank(best);
-    const wholeWins = wp !== pp ? wp > pp : wd !== pd ? wd > pd : true;
+    const wholeWins = !outranks(best.e, best.id, w.e, w.id);
     const sortedParts = [...parts].sort();
     const g: PartGroup = {
       whole,

@@ -4,7 +4,7 @@
 // says so); when a newer record disagrees, the correction stays and the pair is listed for a person.
 
 import { createHash } from "node:crypto";
-import type { Confidence, Method } from "@opentown/contracts";
+import { type Confidence, type Method, methodStrength } from "@opentown/contracts";
 import { stableStringify } from "../db/intervals";
 import { newestDate } from "../true-date";
 import { pick } from "./pick";
@@ -37,6 +37,8 @@ export interface ReviewClaim {
    * town record that still carries that value is the old record again, not news.
    */
   base_value_hash?: string | null;
+  /** The source the claim is credited to: a source named as the owner's own word is never reviewed away. */
+  source_key?: string | null;
   /** Where the claim was made, in metres; a record anchored far from it describes something else. */
   anchor?: { x: number; y: number } | null;
 }
@@ -51,6 +53,8 @@ export interface ResolutionPin {
 
 export interface ReviewOptions {
   resolution_pins?: ResolutionPin[];
+  /** Sources whose corrections are the owner's own word: they stay until the owner changes them. */
+  spoken_sources?: ReadonlySet<string>;
   /** A record anchored farther than this from the correction is not about the same thing (metres). */
   anchor_tolerance_m?: number;
 }
@@ -104,6 +108,20 @@ export function sameValue(a: unknown, b: unknown): boolean {
   return JSON.stringify(x) === JSON.stringify(y);
 }
 
+/**
+ * The method a claim is weighed by. A correction the owner speaks keeps its method and is set by hand
+ * (see `isSpoken`); a correction from anyone else, in a corrections or contribution pack, is weighed as
+ * `seen` whatever stronger word it carries. Every other claim is weighed as it is.
+ */
+export function weighedMethod(method: Method, packKind: string | undefined, spoken: boolean): Method {
+  if (spoken || !(packKind && NOT_TOWN_KINDS.has(packKind))) return method;
+  return methodStrength(method) < methodStrength("seen") ? "seen" : method;
+}
+
+/** A claim from a source named as the owner's own word. */
+export const isSpoken = (sourceKey: string | null | undefined, spoken: ReadonlySet<string>): boolean =>
+  !!sourceKey && spoken.has(sourceKey);
+
 /** Packs whose claims are guesses, never a town's record. */
 const NOT_A_RECORD = new Set([SEEDER_ESTIMATES]);
 /** Packs that carry people's corrections and contributions, not what the town recorded. */
@@ -139,6 +157,8 @@ export function reviewCorrections(claims: ReviewClaim[], opts: ReviewOptions = {
   const out: CorrectionReview = { retired: [], conflicts: [] };
   for (const s of seen.sort((a, b) => a.id.localeCompare(b.id))) {
     if (!s.as_of) continue;
+    // The owner spoke it: it stays until the owner changes it.
+    if (isSpoken(s.source_key, opts.spoken_sources ?? new Set())) continue;
     // A person pinned this very correction: they have decided, so the town's record does not review it.
     if (pins.has(s.id)) continue;
     const list = records

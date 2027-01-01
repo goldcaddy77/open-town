@@ -47,17 +47,24 @@ test("every ordering of mixed facts gives the same winner, in the documented ord
     c("rec-undated", { method: "recorded", as_of: null, precedence: 99 }),
     c("est", { method: "estimated", as_of: "2026-01-01", precedence: 99 }),
   ];
-  const winners = new Set(permutations(facts.slice(0, 7)).map((p) => pick(p)!.id));
-  expect([...winners]).toEqual(["hand"]);
-  const rest = facts.filter((f) => f.id !== "hand");
+  // Six facts, a hand-set one among them: 720 orderings, one winner.
+  expect([...new Set(permutations(facts.slice(0, 6)).map((p) => pick(p)!.id))]).toEqual(["hand"]);
+  // Seven unpinned facts, every adjacent pair of strengths and dates among them: 5040 orderings, one order and one winner.
+  const rest = facts.filter((f) => f.id !== "hand").slice(0, 7);
   const sorted = (l: Candidate[]) =>
     [...l]
       .sort((a, b) => compareEvidence({ ...a, valueKey: a.id }, { ...b, valueKey: b.id }))
       .map((x) => x.id);
-  const want = ["survey", "measured", "photo", "seen", "rec-new", "rec-old-high", "rec-undated", "est"];
-  const seen = new Set<string>();
-  for (const p of permutations(rest.slice(0, 8)).filter((_, i) => i % 97 === 0)) seen.add(sorted(p).join());
-  expect([...seen]).toEqual([want.join()]);
+  const want = ["survey", "measured", "photo", "seen", "rec-new", "rec-old-high", "rec-undated"];
+  const orders = new Set<string>();
+  const winners = new Set<string>();
+  for (const p of permutations(rest)) {
+    orders.add(sorted(p).join());
+    winners.add(pick(p)!.id);
+  }
+  expect([...orders]).toEqual([want.join()]);
+  expect([...winners]).toEqual(["survey"]);
+  expect(sorted(facts.filter((f) => f.id !== "hand"))).toEqual([...want, "est"]);
 });
 
 test("newest beats pack rank inside one strength, dated beats undated, then pack rank, then value", () => {
@@ -182,4 +189,55 @@ test("a roof below its eave is never published", () => {
   expect(roofAboveEave(5, 4)).toBe(false);
   expect(roofAboveEave(5, 5)).toBe(true);
   expect(roofAboveEave(null, 4)).toBe(true);
+});
+
+test("a season whose end is not known is never wholly before the build year; a known end is", () => {
+  expect(madeBeforeBuilt({ method: "recorded", as_of: "2020-12-01", precision: "range" }, 2021)).toBe(false);
+  expect(
+    madeBeforeBuilt(
+      { method: "recorded", as_of: "2020-12-01", precision: "range", until: "2021-02-28" },
+      2021,
+    ),
+  ).toBe(false);
+  expect(
+    madeBeforeBuilt(
+      { method: "recorded", as_of: "2020-09-01", precision: "range", until: "2020-11-30" },
+      2021,
+    ),
+  ).toBe(true);
+});
+
+test("an undated weaker fact changed at the source after the current one's day flags it; a same-valued one does not", () => {
+  const winner = c("w", { method: "measured", as_of: "2020-01-01", value: 9, source_key: "A" });
+  const later = c("u", { as_of: null, edited_on: "2025-01-01", value: 12, source_key: "B" });
+  expect(doubtOn(winner, [later])).toEqual({ newer_value: 12, newer_id: "u", why: "source_changed" });
+  expect(doubtOn(winner, [{ ...later, edited_on: "2019-01-01" }])).toBeNull();
+  expect(doubtOn(winner, [{ ...later, value: 9 }])).toBeNull();
+  // an undated winner with no known day cannot be doubted by an edit day
+  expect(doubtOn({ ...winner, as_of: null }, [later])).toBeNull();
+  // the same value written another way is not a disagreement
+  expect(
+    doubtOn(c("w2", { method: "measured", as_of: "2020-01-01", value: "Oak" }), [
+      c("r", { as_of: "2024-01-01", value: " oak " }),
+    ]),
+  ).toBeNull();
+});
+
+test("parts from a source that belongs to another incarnation are left out, and sourceless claims stand alone", () => {
+  const part = (id: string, over: Partial<Candidate> & { part?: string } = {}) => ({
+    ...c(id),
+    part: "base",
+    ...over,
+  });
+  const got = pickTogether(
+    [
+      part("1", { source_key: "A", incarnation: "inc-1", method: "measured" }),
+      part("2", { source_key: "B", incarnation: "inc-2" }),
+    ],
+    { incarnation: "inc-2" },
+  );
+  expect(got.get("base")!.id).toBe("2");
+  // two claims naming no source are two sources, not one
+  const alone = pickTogether([part("x", { part: "base", value: 1 }), part("y", { part: "eave", value: 2 })]);
+  expect([...alone.keys()].length).toBe(1);
 });

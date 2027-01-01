@@ -9,11 +9,12 @@ import { join } from "node:path";
 import {
   type Confidence,
   type DeriveRule,
+  evidenceOrderSql,
   type Method,
   type PackManifest,
   PlanSize,
   projector,
-  strengthSql,
+  type TrueDatePrecision,
 } from "@opentown/contracts";
 import { cutArea, picksEntities } from "../areas";
 import { HOUSE_CLAIM_KEYS, type HouseClaimRow, type PlanSource } from "../compose/estimate-house";
@@ -38,20 +39,24 @@ import { loadRedactor } from "../privacy/redactions";
 import { readThingClaims } from "../publish/corrections";
 import { sourceRefs, standingSources, withheldOf } from "../terms";
 import { estimateRecipe, INPUTS_MARK, noteWithInputs, type OutlineInput } from "../trace";
-import { newestDate, storedTrueDate, storedTrueDateText } from "../true-date";
+import { newestDate, storedPrecisionText, storedTrueDate, storedTrueDateText } from "../true-date";
 import {
   type CorrectionReview,
+  isSpoken,
   type ReviewClaim,
   type ReviewOptions,
   reviewCorrections,
+  weighedMethod,
 } from "./corrections";
-import { type EntriesWinner, mergeEntries } from "./entries";
+import { type EraCandidate, weighByEra } from "./currency";
+import type { EntriesWinner } from "./entries";
 import { GONE_KEYS, GONE_NOTE, settleGone } from "./gone";
 import { boxOf, Grid } from "./grid";
 import { joinLabels, sameStreet } from "./join";
 import { type Candidate, compare, pick, type Winner } from "./pick";
 import { buildRoadGrid, nearRoads, type RoadRow } from "./roads";
 import { isSeederPack, mergeSettings, SEEDER_DERIVED, SEEDER_ESTIMATES } from "./seeders";
+import { type WeighRules, weighAll } from "./weigh";
 
 export interface ResolveResult {
   runId: string;
@@ -100,7 +105,7 @@ export function codeFingerprint(): string {
   return h.digest("hex");
 }
 
-interface ClaimRow {
+export interface ClaimRow {
   id: string;
   entity_id: string;
   key: string;
@@ -121,6 +126,10 @@ interface ClaimRow {
   gone?: boolean;
   value_hash?: string | null;
   base_value_hash?: string | null;
+  /** How much of a span the fact's date stands for: a year, a month; a day when the layer says nothing. */
+  precision?: TrueDatePrecision;
+  /** The owner's own word: a correction from a source the town names as spoken. Set by hand. */
+  spoken?: boolean;
 }
 
 async function activeVersions(sql: Sql, townId: string) {
@@ -146,7 +155,7 @@ async function qualifiedRefs(sql: Sql, townId: string): Promise<Map<string, stri
   return new Map([...sourceRefs(standing)].filter(([id, ref]) => ref !== key.get(id)));
 }
 
-async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
+export async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Promise<ClaimRow[]> {
   const refs = await qualifiedRefs(sql, townId);
   const rows = await sql<ClaimRow[]>`
     SELECT c.id, c.entity_id, c.key, c.value, c.method, c.confidence, to_char(${storedTrueDate(sql, "c", "v")}, 'YYYY-MM-DD') AS as_of,
@@ -155,7 +164,7 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
           JOIN claims pc ON pc.id = d.parent_claim_id JOIN sources ps ON ps.id = pc.source_id
           WHERE d.child_claim_id = c.id)) ELSE s.source_updated_at END AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS edited_on,
       tp.precedence, s.key AS source_key, c.source_id, p.name AS pack, p.kind AS pack_kind, c.asserted_absent,
-      c.value_hash, c.base_value_hash,
+      c.value_hash, c.base_value_hash, ${sql.unsafe(storedPrecisionText("c", "v"))} AS precision,
       (c.note = ${GONE_NOTE} AND c.key IN ${sql([...GONE_KEYS])} AND c.value = 'false'::jsonb) AS gone
     FROM claims c
     JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId} AND e.valid_to_window IS NULL
@@ -167,6 +176,12 @@ async function loadClaims(sql: Sql, townId: string, excludeSeeders: boolean): Pr
       AND (p.name <> ${SEEDER_ESTIMATES} OR (${CURRENT_ESTIMATE_CLAIM(sql)}))`;
   if (refs.size)
     for (const r of rows) if (r.source_id && refs.has(r.source_id)) r.source_key = refs.get(r.source_id)!;
+  // A correction the owner speaks keeps its method and is set by hand; anyone else's is weighed as seen.
+  const spoken = spokenSources(await townSettings(sql, townId));
+  for (const r of rows) {
+    r.spoken = isSpoken(r.source_key, spoken);
+    r.method = weighedMethod(r.method, r.pack_kind, isSpoken(r.source_key, spoken));
+  }
   return await withGoneSettled(sql, townId, rows);
 }
 
@@ -306,7 +321,7 @@ export async function dropReplacedEstimates(tx: Sql, ids: readonly string[]): Pr
 }
 
 /** The claims that count: a correction the town has caught up with is left out. */
-function withoutRetired(rows: ClaimRow[], review: CorrectionReview): ClaimRow[] {
+export function withoutRetired(rows: ClaimRow[], review: CorrectionReview): ClaimRow[] {
   if (!review.retired.length) return rows;
   const gone = new Set(review.retired.map((r) => r.correction_id));
   return rows.filter((r) => !gone.has(r.id));
@@ -322,23 +337,29 @@ function resolveAll(
   rows: ClaimRow[],
   pins: Map<string, string>,
   byEntry: ReadonlySet<string> = new Set(),
+  rules: WeighRules = {},
 ): Map<string, Map<string, Winner | EntriesWinner>> {
-  const groups = new Map<string, Candidate[]>();
-  for (const r of rows) {
-    const g = `${r.entity_id}\u0000${r.key}`;
-    let list = groups.get(g);
-    if (!list) groups.set(g, (list = []));
-    list.push({ ...r, pinned: pins.get(g) === r.id });
-  }
-  const out = new Map<string, Map<string, Winner | EntriesWinner>>();
-  for (const [g, list] of groups) {
-    const [entity, key] = g.split("\u0000") as [string, string];
-    const w = (byEntry.has(key) ? mergeEntries(list) : null) ?? pick(list)!;
-    let m = out.get(entity);
-    if (!m) out.set(entity, (m = new Map()));
-    m.set(key, w);
-  }
-  return out;
+  return weighAll(rows, pins, byEntry, rules);
+}
+
+/** The sources a town names as the owner's own word: what they say stays until they change it. */
+export function spokenSources(settings: Record<string, unknown>): ReadonlySet<string> {
+  const v = settings["corrections.spoken_sources"];
+  return new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+}
+
+/**
+ * Houses a town has named as reviewed (`era.reviewed_houses`, stable keys, or `"*"` for all): only for these
+ * may a fact made before the house was built rank below one made after. A town's build year can be the year of a renovation.
+ */
+export function reviewedHouses(
+  settings: Record<string, unknown>,
+  stableKeyOf: ReadonlyMap<string, string>,
+): (entityId: string) => boolean {
+  const v = settings["era.reviewed_houses"];
+  if (v === "*") return () => true;
+  const named = new Set(Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+  return (id) => named.has(stableKeyOf.get(id) ?? "");
 }
 
 /** Creates (or finds) the seeder pack version for this fingerprint and makes it the town's active one. */
@@ -726,7 +747,7 @@ export function applyDerive(
 }
 
 /** A person's pinned choices, keyed `entity\0key`, each naming the claim that shows. */
-async function loadPins(sql: Sql, townId: string): Promise<Map<string, string>> {
+export async function loadPins(sql: Sql, townId: string): Promise<Map<string, string>> {
   return new Map(
     (
       await sql<{ entity_id: string; key: string; claim_id: string }[]>`
@@ -736,8 +757,12 @@ async function loadPins(sql: Sql, townId: string): Promise<Map<string, string>> 
 }
 
 /** The pins as review options: a pinned correction is never retired, a pinned record always wins. */
-function reviewOptions(pins: ReadonlyMap<string, string>): ReviewOptions {
+export function reviewOptions(
+  pins: ReadonlyMap<string, string>,
+  spoken: ReadonlySet<string> = new Set(),
+): ReviewOptions {
   return {
+    spoken_sources: spoken,
     resolution_pins: [...pins].sort().map(([k, claim_id]) => {
       const [entity_id, key] = k.split("\u0000") as [string, string];
       return { entity_id, key, claim_id, incarnation: entity_id };
@@ -747,7 +772,11 @@ function reviewOptions(pins: ReadonlyMap<string, string>): ReviewOptions {
 
 /** The review of what has been seen against the town's records, as resolve would make it now. */
 export async function townReview(sql: Sql, townId: string): Promise<CorrectionReview> {
-  return reviewCorrections(await loadClaims(sql, townId, false), reviewOptions(await loadPins(sql, townId)));
+  const spoken = spokenSources(await townSettings(sql, townId));
+  return reviewCorrections(
+    await loadClaims(sql, townId, false),
+    reviewOptions(await loadPins(sql, townId), spoken),
+  );
 }
 
 /**
@@ -802,11 +831,14 @@ export async function resolveTown(
   >`INSERT INTO resolve_runs (town_id, inputs_fingerprint, code_fingerprint)
     VALUES (${townId}, ${inputs}, ${code}) RETURNING id`;
   let pins = await loadPins(sql, townId);
-  const kinds = new Map(
-    (await sql<{ id: string; kind: string }[]>`SELECT id, kind FROM entities WHERE town_id = ${townId}`).map(
-      (r) => [r.id, r.kind] as const,
-    ),
-  );
+  const entityRows = await sql<
+    { id: string; kind: string; stable_key: string }[]
+  >`SELECT id, kind, stable_key FROM entities WHERE town_id = ${townId}`;
+  const kinds = new Map(entityRows.map((r) => [r.id, r.kind] as const));
+  const weighRules: WeighRules = {
+    reviewed: reviewedHouses(settings, new Map(entityRows.map((r) => [r.id, r.stable_key] as const))),
+  };
+  const spoken = spokenSources(settings);
 
   const byEntry: ReadonlySet<string> = new Set(
     (await sql<{ key: string }[]>`SELECT key FROM attribute_defs WHERE merge = 'by_entry'`).map((r) => r.key),
@@ -832,6 +864,7 @@ export async function resolveTown(
         rows.filter((r) => r.method !== "seen"),
         pins,
         byEntry,
+        weighRules,
       );
       const rules = versions.flatMap((v) => v.manifest.derive ?? []);
       const links = await currentLinks(tx, townId);
@@ -854,7 +887,7 @@ export async function resolveTown(
         pack: SEEDER_DERIVED,
         as_of: r.as_of ?? null,
       }));
-      const review = reviewCorrections([...rows, ...derivedRows], reviewOptions(pins));
+      const review = reviewCorrections([...rows, ...derivedRows], reviewOptions(pins, spoken));
       for (const r of withoutRetired(rows, review).filter((r) => r.method === "seen")) {
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));
@@ -892,7 +925,7 @@ export async function resolveTown(
             asserted_absent: false,
           })),
         ].filter((r) => byEntry.has(r.key));
-        for (const [e, em] of resolveAll(raw, pins, byEntry)) {
+        for (const [e, em] of resolveAll(raw, pins, byEntry, weighRules)) {
           let m = base.get(e);
           if (!m) base.set(e, (m = new Map()));
           for (const [k, w] of em) m.set(k, w);
@@ -992,8 +1025,8 @@ export async function resolveTown(
 
   // Final pass over everything, seeders included.
   const allRows = await loadClaims(sql, townId, false);
-  const review = reviewCorrections(allRows, reviewOptions(pins));
-  const winners = resolveAll(withoutRetired(allRows, review), pins, byEntry);
+  const review = reviewCorrections(allRows, reviewOptions(pins, spoken));
+  const winners = resolveAll(withoutRetired(allRows, review), pins, byEntry, weighRules);
   let values = 0;
   await sql.begin(async (tx) => {
     await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
@@ -1003,12 +1036,13 @@ export async function resolveTown(
     values = flat.length;
     for (let i = 0; i < flat.length; i += 5000) {
       const b = flat.slice(i, i + 5000);
-      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, entries, resolve_run_id)
-        SELECT e, k, c, v::jsonb, m, cf, s, en::jsonb, ${run!.id}::uuid
+      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, entries, flags, resolve_run_id)
+        SELECT e, k, c, v::jsonb, m, cf, s, en::jsonb, fl::jsonb, ${run!.id}::uuid
         FROM unnest(${b.map((r) => r.e)}::uuid[], ${b.map((r) => r.k)}::text[], ${b.map((r) => r.w.id)}::uuid[],
           ${b.map((r) => JSON.stringify(r.w.value))}::text[], ${b.map((r) => r.w.method)}::text[],
           ${b.map((r) => r.w.confidence)}::text[], ${b.map((r) => r.w.source_key)}::text[],
-          ${b.map((r) => ("entries" in r.w ? JSON.stringify(r.w.entries) : null))}::text[]) AS t(e, k, c, v, m, cf, s, en)`;
+          ${b.map((r) => ("entries" in r.w ? JSON.stringify(r.w.entries) : null))}::text[],
+          ${b.map((r) => (r.w.flags ? JSON.stringify(r.w.flags) : null))}::text[]) AS t(e, k, c, v, m, cf, s, en, fl)`;
     }
     await dropReplacedEstimates(tx as unknown as Sql, replacedEstimateIds);
   });
@@ -1029,44 +1063,154 @@ export async function resolveTown(
   };
 }
 
-/** Geometry first: it never depends on seeders, and the estimators read it. */
-async function resolveGeometry(sql: Sql, townId: string, runId: string) {
-  await sql.begin(async (tx) => {
-    await tx`DELETE FROM resolved_geometry r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
-    // Geometry: same precedence, in SQL. The one order: strength, newest (dated before undated), pack precedence, claim id.
-    const stored = storedTrueDateText("g", "v");
-    const rank = strengthSql("g.method");
-    await tx.unsafe(
-      `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
-       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, COALESCE($3::jsonb ->> s.id::text, s.key), $2::uuid
-       FROM geometry_claims g
+/** The geometry claims that count, for one town: the rows `resolveGeometry` ranks by the one order. */
+const GEOMETRY_CANDIDATES = `FROM geometry_claims g
        JOIN entities e ON e.id = g.entity_id AND e.town_id = $1 AND e.valid_to_window IS NULL
        JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
        JOIN town_packs tp ON tp.town_id = $1 AND tp.pack_id = v.pack_id AND tp.enabled AND ${GEOMETRY_COUNTS_TEXT("g", "tp")}
-       LEFT JOIN sources s ON s.id = g.source_id
-       ORDER BY g.entity_id, g.role, ${rank}, ${stored} DESC NULLS LAST, tp.precedence DESC, g.id`,
-      [townId, runId, JSON.stringify(Object.fromEntries(await qualifiedRefs(tx as unknown as Sql, townId)))],
+       LEFT JOIN sources s ON s.id = g.source_id`;
+
+/** The one order as the outline query states it: strength, dated before undated, newest, pack rank, claim id. */
+const GEOMETRY_ORDER = `${evidenceOrderSql({ method: "g.method", asOf: storedTrueDateText("g", "v"), precedence: "tp.precedence" })}, g.id`;
+
+/**
+ * Geometry first: it never depends on seeders, and the estimators read it. A house with an approved model or
+ * description keeps the outline it had (while that claim still counts); a newer competing outline is
+ * recorded on the row as `newer_outline`, for `opentown flagged`, and never stops a publish.
+ */
+async function resolveGeometry(sql: Sql, townId: string, runId: string) {
+  await sql.begin(async (tx) => {
+    const kept = await tx<{ entity_id: string; role: string; claim: string }[]>`
+      SELECT rg.entity_id, rg.role, rg.geometry_claim_id AS claim
+      FROM resolved_geometry rg JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
+      WHERE EXISTS (SELECT 1 FROM resolved r WHERE r.entity_id = rg.entity_id
+        AND (r.key = 'house.model' OR (r.key = 'house.description' AND r.value ->> 'approved' = 'true')))`;
+    await tx`DELETE FROM resolved_geometry r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
+    const keptJson = JSON.stringify(kept);
+    await tx.unsafe(
+      `INSERT INTO resolved_geometry (entity_id, role, geometry_claim_id, geom, method, confidence, source_key, resolve_run_id)
+       SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, g.geom, g.method, g.confidence, COALESCE($3::jsonb ->> s.id::text, s.key), $2::uuid
+       ${GEOMETRY_CANDIDATES}
+       LEFT JOIN jsonb_to_recordset($4::jsonb) AS k(entity_id uuid, role text, claim uuid) ON k.entity_id = g.entity_id AND k.role = g.role
+       ORDER BY g.entity_id, g.role, COALESCE(g.id = k.claim, false) DESC, ${GEOMETRY_ORDER}`,
+      [
+        townId,
+        runId,
+        JSON.stringify(Object.fromEntries(await qualifiedRefs(tx as unknown as Sql, townId))),
+        keptJson,
+      ],
     );
+    if (kept.length)
+      await tx.unsafe(
+        `UPDATE resolved_geometry rg SET flags = COALESCE(rg.flags, '{}'::jsonb) || jsonb_build_object('newer_outline',
+           jsonb_build_object('claim', top.id, 'geometry_as_of', to_char(top.day, 'YYYY-MM-DD'), 'source', top.source_key))
+         FROM (SELECT DISTINCT ON (g.entity_id, g.role) g.entity_id, g.role, g.id, ${storedTrueDateText("g", "v")} AS day,
+             COALESCE($2::jsonb ->> s.id::text, s.key) AS source_key
+           ${GEOMETRY_CANDIDATES}
+           WHERE g.entity_id IN (SELECT entity_id FROM jsonb_to_recordset($3::jsonb) AS k(entity_id uuid))
+           ORDER BY g.entity_id, g.role, ${GEOMETRY_ORDER}) top
+         WHERE top.entity_id = rg.entity_id AND top.role = rg.role AND top.id <> rg.geometry_claim_id`,
+        [
+          townId,
+          JSON.stringify(Object.fromEntries(await qualifiedRefs(tx as unknown as Sql, townId))),
+          keptJson,
+        ],
+      );
   });
 }
 
+interface OutlineCandidate {
+  id: string;
+  entity_id: string;
+  role: string;
+  method: Method;
+  confidence: Confidence;
+  precedence: number;
+  as_of: string | null;
+  precision: TrueDatePrecision;
+  source_key: string | null;
+}
+
 /**
- * The generic currency check: an outline recorded on or before the year the building was built may
- * show what stood there before. Flags it; never changes it.
+ * The era rule for outlines, and the flag for whatever it leaves: an outline made wholly before the
+ * present house was built (`surveyed` to `recorded`, a year or a season counting as its last day, an
+ * outbuilding never) ranks below a later one once the house is named as reviewed, and stays, flagged,
+ * when it is the only one; before that it stays and is flagged. Returns how many outlines are flagged.
  */
 export async function currencyCheck(sql: Sql, townId: string): Promise<number> {
-  const r = await sql`
-    UPDATE resolved_geometry rg SET flags = jsonb_build_object(
-        'currency', 'possibly_outdated',
-        'geometry_as_of', to_char(${storedTrueDate(sql, "g", "gv")}, 'YYYY-MM-DD'),
-        'built_year', (r.value #>> '{}')::int,
-        'claims', jsonb_build_array(rg.geometry_claim_id, r.claim_id))
-    FROM geometry_claims g JOIN pack_versions gv ON gv.id = g.pack_version_id, resolved r, entities e
-    WHERE g.id = rg.geometry_claim_id AND r.entity_id = rg.entity_id AND r.key = 'built.year'
-      AND e.id = rg.entity_id AND e.town_id = ${townId}
-      AND ${storedTrueDate(sql, "g", "gv")} IS NOT NULL AND jsonb_typeof(r.value) = 'number'
-      AND extract(year FROM ${storedTrueDate(sql, "g", "gv")}) <= (r.value #>> '{}')::int`;
-  return r.count;
+  const settings = await townSettings(sql, townId);
+  const keys = new Map(
+    (
+      await sql<
+        { id: string; stable_key: string }[]
+      >`SELECT id, stable_key FROM entities WHERE town_id = ${townId}`
+    ).map((e) => [e.id, e.stable_key] as const),
+  );
+  const reviewed = reviewedHouses(settings, keys);
+  // Only houses whose winning outline is dated on or before the build year can be in question.
+  const near = await sql<{ entity_id: string; role: string; built: number }[]>`
+    SELECT rg.entity_id, rg.role, (r.value #>> '{}')::int AS built
+    FROM resolved_geometry rg
+    JOIN geometry_claims g ON g.id = rg.geometry_claim_id
+    JOIN pack_versions gv ON gv.id = g.pack_version_id
+    JOIN resolved r ON r.entity_id = rg.entity_id AND r.key = 'built.year' AND jsonb_typeof(r.value) = 'number'
+    JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
+    WHERE ${storedTrueDate(sql, "g", "gv")} IS NOT NULL
+      AND extract(year FROM ${storedTrueDate(sql, "g", "gv")}) <= (r.value #>> '{}')::int
+      AND NOT EXISTS (SELECT 1 FROM resolved k WHERE k.entity_id = rg.entity_id AND k.key = 'structure.kind'
+        AND k.value = '"outbuilding"'::jsonb)`;
+  if (!near.length) return 0;
+  const built = new Map<string, number>(near.map((n) => [`${n.entity_id}\u0000${n.role}`, n.built]));
+  let flagged = 0;
+  for (let i = 0; i < near.length; i += 2000) {
+    const part = near.slice(i, i + 2000);
+    const rows = await sql<OutlineCandidate[]>`
+      SELECT g.id, g.entity_id, g.role, g.method, g.confidence, tp.precedence,
+        to_char(${storedTrueDate(sql, "g", "v")}, 'YYYY-MM-DD') AS as_of,
+        ${sql.unsafe(storedPrecisionText("g", "v"))} AS precision,
+        COALESCE(s.key, NULL) AS source_key
+      FROM geometry_claims g
+      JOIN pack_versions v ON v.id = g.pack_version_id AND v.status <> 'revoked'
+      JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = v.pack_id AND tp.enabled AND ${geometryCounts(sql, "g", "tp")}
+      LEFT JOIN sources s ON s.id = g.source_id
+      WHERE g.entity_id IN ${sql([...new Set(part.map((n) => n.entity_id))])}`;
+    const by = new Map<string, EraCandidate[]>();
+    for (const r of rows) {
+      const k = `${r.entity_id}\u0000${r.role}`;
+      if (!built.has(k)) continue;
+      by.set(k, [...(by.get(k) ?? []), { ...r, value: r.id, asserted_absent: false }]);
+    }
+    for (const [k, list] of by) {
+      const [entity, role] = k.split("\u0000") as [string, string];
+      const verdict = weighByEra(list, built.get(k)!, reviewed(entity));
+      const w = verdict.winner;
+      if (!w) continue;
+      if (verdict.flagged)
+        await sql`UPDATE resolved_geometry rg SET flags = COALESCE(rg.flags, '{}'::jsonb) || ${JSON.stringify(
+          {
+            currency: "possibly_outdated",
+            why: "before_built",
+            geometry_as_of: w.as_of,
+            built_year: built.get(k)!,
+            claims: [w.id],
+          },
+        )}::text::jsonb
+          WHERE rg.entity_id = ${entity} AND rg.role = ${role}`;
+      if (w.id !== (await currentClaim(sql, entity, role)))
+        await sql`UPDATE resolved_geometry rg SET geometry_claim_id = g.id, geom = g.geom, method = g.method,
+            confidence = g.confidence, source_key = COALESCE(s.key, rg.source_key)
+          FROM geometry_claims g LEFT JOIN sources s ON s.id = g.source_id
+          WHERE g.id = ${w.id} AND rg.entity_id = ${entity} AND rg.role = ${role}`;
+      if (verdict.flagged) flagged++;
+    }
+  }
+  return flagged;
+}
+
+async function currentClaim(sql: Sql, entity: string, role: string): Promise<string | undefined> {
+  const [r] = await sql<{ id: string }[]>`
+    SELECT geometry_claim_id AS id FROM resolved_geometry WHERE entity_id = ${entity} AND role = ${role}`;
+  return r?.id;
 }
 
 /**
@@ -1167,7 +1311,7 @@ async function placeOnRoads(
   // The width the final pass resolves: seen values count, retired corrections do not.
   const widthRows = await loadClaims(sql, townId, true);
   const base = resolveAll(
-    withoutRetired(widthRows, reviewCorrections(widthRows, reviewOptions(pins))),
+    withoutRetired(widthRows, reviewCorrections(widthRows, reviewOptions(pins, spokenSources(settings)))),
     pins,
     byEntry,
   );

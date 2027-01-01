@@ -8,6 +8,8 @@ import { ingestPackForTown, linkTown } from "./ingest";
 import { attachWidePack, installPack } from "./install";
 import { gatePacks, type HeldPack, type IncompleteCard } from "./pack-gate";
 import { discoverPacks, installOrder, KIND_ORDER, type LoadedPack } from "./packs";
+import { townSettings } from "./resolve";
+import { RULE_DIFF_REVIEW_ID, ruleDiffReport, ruleDiffReviewed } from "./resolve/rule-diff";
 import { publishedFilesOf } from "./terms";
 import { closeFactsOfVersions, quietEvent, townsOfVersions } from "./withdraw";
 
@@ -49,6 +51,17 @@ export async function syncPacks(
   opts: SyncOptions = {},
 ): Promise<SyncResult> {
   const reviewed = new Set(opts.reviewed ?? []);
+  // The first release under the new evidence order: refused while any standing fact would switch, until
+  // a person has looked at `opentown rule-diff` and a pack or a flag names the list as reviewed.
+  for (const t of await sql<{ id: string }[]>`SELECT id FROM towns ORDER BY id`) {
+    if (ruleDiffReviewed(await townSettings(sql, t.id), reviewed)) continue;
+    const switches = await ruleDiffReport(sql, t.id);
+    if (switches.length)
+      throw new Error(
+        `town ${t.id}: ${switches.reduce((n, s) => n + s.count, 0)} standing facts would change under the new evidence order; ` +
+          `read \`opentown rule-diff --town ${t.id}\`, then name "${RULE_DIFF_REVIEW_ID}" with --reviewed or in a pack's \`rule_diff.reviewed\` setting. Nothing was written.`,
+      );
+  }
   const gate = await gatePacks(sql, installOrder(discoverPacks(roots)));
   const packs = gate.packs;
   for (const h of gate.held) log(`held ${h.pack}: ${h.reason}`);

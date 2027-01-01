@@ -319,7 +319,7 @@ export function composeBuilding(
           const c = hit.claim;
           // Placement stays only where it is weaker than the check that now leads the part.
           const carried = mp.p[4] ?? (mirror && mc && tierOf(mc.method) === 2 ? "estimated" : undefined);
-          const placed = carried && methodRank(carried) > methodRank(c.method) ? carried : undefined;
+          const placed = carried && methodStrength(carried) > methodStrength(c.method) ? carried : undefined;
           mp.p = [
             c.method,
             c.confidence,

@@ -190,3 +190,15 @@ test("the estimator ranks below a plan guess and maps to own", () => {
   const only = mergeParts([claim({ method: "derived", origin: "estimator", value: { k: win } })]);
   expect(only.parts[0]!.p[3]).toBe("own");
 });
+
+test("a photo and a sighting are equals: placement from one is not tagged weaker than existence from the other", () => {
+  const r = mergeParts([
+    claim({
+      method: "observed_photo",
+      as_of: "2025-05-01",
+      value: { "front.w1": { kind: "window", side: "front", type: "double_hung" } },
+    }),
+    claim({ method: "seen", as_of: "2025-04-01", value: { "front.w1": { u: 1, v: 1, w: 1, h: 1.2 } } }),
+  ]);
+  expect(r.parts[0]!.p).toHaveLength(4);
+});

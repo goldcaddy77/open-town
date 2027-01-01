@@ -1,7 +1,7 @@
 // The database side of conflation: read what the town holds, run the pure matcher, write back aliases,
 // lineage, incarnation windows and the entity each staged record belongs to. All matching lives in
 // `conflate()`; nothing here decides anything, so the same town and the same pack give the same rows.
-import type { ConflateSpec } from "@opentown/contracts";
+import { type ConflateSpec, type Method, strengthSql } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { claimCounts, claimOpen, geometryCounts } from "../db/intervals";
 import { GONE_NOTE } from "../resolve/gone";
@@ -229,6 +229,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       drawn: boolean | null;
       /** Who draws the outline read, when it is open. */
       drawn_ns: string | null;
+      gmethod: Method | null;
       ns: string | null;
       pvid: string | null;
       prec: number | null;
@@ -240,13 +241,13 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
     }[]
   >`
     SELECT e.id, e.stable_key, e.born_seq::text AS born_seq, lower(e.valid_to_window)::text AS valid_to,
-      g.json, g.as_of, g.drawn, g.drawn_ns, o.ns, o.pvid, o.prec, o.ext, o.manifest,
+      g.json, g.as_of, g.drawn, g.drawn_ns, g.gmethod, o.ns, o.pvid, o.prec, o.ext, o.manifest,
       e.suppressed_by IS NOT NULL AS suppressed
     FROM entities e
     LEFT JOIN LATERAL (
       SELECT ST_AsGeoJSON(ST_Transform(${shapeSql(sql, "x.geom", kind)}, t.working_srid), 2) AS json,
         to_char(${storedTrueDate(sql, "x", "xv")}, 'YYYY-MM-DD') AS as_of,
-        (${geomSeen("x", "tp")}) AS drawn, x.source_namespace AS drawn_ns
+        (${geomSeen("x", "tp")}) AS drawn, x.source_namespace AS drawn_ns, x.method AS gmethod
       FROM geometry_claims x
       JOIN pack_versions xv ON xv.id = x.pack_version_id AND xv.status <> 'revoked'
       JOIN town_packs tp ON tp.town_id = e.town_id AND tp.pack_id = xv.pack_id AND tp.enabled
@@ -257,7 +258,8 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       WHERE x.entity_id = e.id
       -- A closed incarnation, or a thing its list has dropped, keeps its last outline even once retracted, so aliases and lineage still reach it
       -- (a source that lists the thing again finds it, rather than adding a second).
-      ORDER BY (${geomSeen("x", "tp")}) DESC, tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) g ON true
+      ORDER BY (${geomSeen("x", "tp")}) DESC, ${sql.unsafe(strengthSql("x.method"))}, ${storedTrueDate(sql, "x", "xv")} DESC NULLS LAST,
+        tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) g ON true
     LEFT JOIN LATERAL (
       -- A row from before intervals names neither its source nor its record: the source row and the layer say it.
       SELECT COALESCE(x.source_namespace, xs.key) AS ns, x.pack_version_id::text AS pvid, tp.precedence AS prec,
@@ -310,6 +312,7 @@ export async function conflateStaged(sql: Sql, job: ConflateJob): Promise<Confla
       geom,
       accuracy_m: layer?.conflate ? layer.conflate.accuracy_m : job.spec.accuracy_m,
       as_of: r.as_of,
+      method: r.gmethod ?? undefined,
       born_seq: Number(r.born_seq),
       valid_to: r.valid_to,
       suppressed: r.suppressed,
@@ -658,7 +661,8 @@ export async function markOverlaps(sql: Sql, townId: string, entityKind: string)
         AND ${geometryCounts(sql, "x", "tp")}
       JOIN towns t ON t.id = e.town_id
       WHERE x.entity_id = e.id
-      ORDER BY tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) p ON true
+      ORDER BY ${sql.unsafe(strengthSql("x.method"))}, ${storedTrueDate(sql, "x", "xv")} DESC NULLS LAST,
+        tp.precedence DESC, x.asserted_seq DESC NULLS LAST, x.id LIMIT 1) p ON true
     WHERE e.town_id = ${townId} AND e.kind = ${entityKind} AND e.valid_to_window IS NULL
       -- A tree a pack placed by hand is left alone: duplicate joining never undoes a spoken place.
       AND NOT EXISTS (SELECT 1 FROM claims o

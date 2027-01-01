@@ -49,6 +49,7 @@ import {
   runCanaryScan,
 } from "../privacy";
 import { townSettings } from "../resolve";
+import { roofAboveEave } from "../resolve/currency";
 import { type EntryProvenance, publicEntries } from "../resolve/entries";
 import type { Store } from "../store";
 import { effectiveTerms, standingSources, storedLicense, strictest, withheldOf } from "../terms";
@@ -608,6 +609,7 @@ export async function publishTown(
         source_key: string | null;
         seen_on: string | null;
         entries: Record<string, EntryProvenance> | null;
+        flags: Record<string, unknown> | null;
       }[] = [];
       const capped = policy.capped;
       // Chunked: a town can hold more wired poles than one statement can bind.
@@ -615,7 +617,7 @@ export async function publishTown(
         const part = ids.slice(i, i + 5000);
         vals.push(
           ...(await sql<(typeof vals)[number][]>`
-            SELECT r.entity_id, r.key, r.value, r.method, r.confidence, r.source_key, r.entries,
+            SELECT r.entity_id, r.key, r.value, r.method, r.confidence, r.source_key, r.entries, r.flags,
               CASE WHEN r.method = 'seen' THEN to_char(c.as_of, 'YYYY-MM-DD') END AS seen_on
             FROM resolved r JOIN claims c ON c.id = r.claim_id WHERE r.entity_id IN ${sql(part)} ORDER BY r.key`),
         );
@@ -752,6 +754,8 @@ export async function publishTown(
           zones: zoneGeoms.filter((_, i) => zoneIds[i] === r.id),
         };
         const props: ChunkFeature["properties"] = { _id: r.id, _kind: l.entity_kind, _p: {} };
+        // A fact a newer, weaker one disagrees with (or that predates the house) is said, with the newer value.
+        const doubts: Record<string, { why: unknown; newer_value?: unknown; built_year?: unknown }> = {};
         for (const v of byEntity.get(r.id) ?? []) {
           if (!publicKeys.has(v.key) || (!v.entries && v.source_key && forbidden.has(v.source_key))) continue;
           if (
@@ -776,6 +780,25 @@ export async function publishTown(
             if (v.source_key && forbidden.has(v.source_key)) lead = first;
           } else props[v.key] = v.value;
           props._p[v.key] = lead as never;
+          if (v.flags?.currency === "possibly_outdated") {
+            const src = v.flags.newer_source as string | null | undefined;
+            const hidden = !!src && forbidden.has(src);
+            doubts[v.key] = {
+              why: v.flags.why,
+              ...("newer_value" in v.flags && !hidden ? { newer_value: v.flags.newer_value } : {}),
+              ...("built_year" in v.flags ? { built_year: v.flags.built_year } : {}),
+            };
+          }
+        }
+        // A roof below its eave is never published: the top falls back to the estimate.
+        const eaveM = props["height.eave_elevation_m"];
+        const topM = props["height.top_elevation_m"];
+        if (
+          !roofAboveEave(typeof eaveM === "number" ? eaveM : null, typeof topM === "number" ? topM : null)
+        ) {
+          delete props["height.top_elevation_m"];
+          delete props._p["height.top_elevation_m"];
+          delete doubts["height.top_elevation_m"];
         }
         if (props.homes !== undefined) props.homes = compactHomes(props.homes);
         // The quality report counts the building's whole house, not the shortened value the chunk carries.
@@ -824,6 +847,9 @@ export async function publishTown(
           }
         }
         const flags: Record<string, unknown> = { ...((r.flags as object) ?? {}) };
+        // A newer competing outline is for `opentown flagged`, not for the map.
+        delete flags.newer_outline;
+        if (Object.keys(doubts).length) flags.doubts = doubts;
         // An outline older than the house may show the one before it: drawn as an estimate, never measured.
         props._p._geometry =
           flags.currency === "possibly_outdated"

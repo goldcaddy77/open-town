@@ -515,10 +515,23 @@ test("building overlap rules: IoU >= 0.50 matches 1:1, the ambiguity band keeps 
   const near = bldg("gis", "same", sq(0.5, 0.5, 10, 10));
   expect(conflate([near], [e1]).matches[0]).toMatchObject({ entity_id: "e1", stage: "hungarian" });
   // overlap 5 x 10 of 10 x 10 each: IoU 1/3, IoS 0.5
+  // the one order: the newer outline (2024) wins inside one strength whatever its pack rank (20 against 80)
   const band = conflate([bldg("gis", "band", sq(5, 0, 10, 10), { precedence: 20 })], [e1]);
   expect(band.matches).toEqual([]);
   expect(band.minted.length).toBe(1);
-  expect(band.suppressed_overlap).toEqual([{ entity_id: "new:gis:band", by: "e1" }]);
+  expect(band.suppressed_overlap).toEqual([{ entity_id: "e1", by: "new:gis:band" }]);
+  // the same day: the pack rank decides
+  const same = conflate(
+    [bldg("gis", "band", sq(5, 0, 10, 10), { precedence: 20, as_of: "2020-01-01" })],
+    [e1],
+  );
+  expect(same.suppressed_overlap).toEqual([{ entity_id: "new:gis:band", by: "e1" }]);
+  // a stronger method beats a newer one
+  const strong = conflate(
+    [bldg("gis", "band", sq(5, 0, 10, 10), { precedence: 20 })],
+    [{ ...e1, method: "surveyed" }],
+  );
+  expect(strong.suppressed_overlap).toEqual([{ entity_id: "new:gis:band", by: "e1" }]);
 });
 
 test("the Hungarian assignment finds the cheapest 1:1 pairing and breaks ties by order", () => {

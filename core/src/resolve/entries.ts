@@ -2,7 +2,7 @@
 // provenance. A claim's value is a map of entry key to a value (or `null`, "not there").
 //
 // The rule for which claim represents the resolved row: the claim that `pick` would choose among all
-// of the key's map-valued claims (pin, strongest method, pack precedence, newest `as_of`, value, id).
+// of the key's map-valued claims (pin, strongest method, dated before undated, newest `as_of`, pack precedence, value, id).
 // It is stored as `claim_id` and is the claim a reader follows for the key as a whole; each entry's
 // own claim is in `entries`. Per entry the same ranking decides between claims that name the same
 // entry; equally ranked claims that disagree make that entry `disputed`.

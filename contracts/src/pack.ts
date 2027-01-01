@@ -421,6 +421,11 @@ export const ClaimSpec = z.object({
   absent: z.boolean().optional(),
   method: z.enum(METHODS),
   confidence: z.enum(CONFIDENCE).default("medium"),
+  /**
+   * A photo reading nobody has compared with the house: it is stored as `estimated`, whatever method it
+   * declares. Only a reading a person checked counts as `observed_photo`.
+   */
+  unchecked: z.boolean().optional(),
   as_of: isoDate.optional(),
   /** Why: for a `seen` claim, what was looked at and what it showed. */
   note: z.string().optional(),

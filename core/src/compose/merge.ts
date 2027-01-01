@@ -303,9 +303,9 @@ export function mergeParts(claims: readonly PartsClaimIn[]): MergeResult {
       const winner = used.find((e) => (e.patch as Record<string, unknown>)[f] !== undefined);
       if (!winner) continue;
       const m = effectiveMethod(winner.claim);
-      if (!weakest || methodRank(m) > methodRank(weakest)) weakest = m;
+      if (!weakest || methodStrength(m) > methodStrength(weakest)) weakest = m;
     }
-    const placed = weakest && methodRank(weakest) > methodRank(existence) ? weakest : undefined;
+    const placed = weakest && methodStrength(weakest) > methodStrength(existence) ? weakest : undefined;
     const conf: Confidence = bad.length ? "disputed" : lead.confidence;
     const p: MergedPart["p"] = [existence, conf, lead.source_key, lead.origin === "plan" ? "plan" : "own"];
     if (placed) p.push(placed);

@@ -17,7 +17,9 @@
 //   opentown publish [--town ID] [--packs DIR]... [--private-copy] [--partial]   write a release to ARTIFACT_STORE_URL and flip live.json;
 //                                            a private copy also carries sources a public release leaves out
 //   opentown plan-candidates FILE [--json]  groups of look-alike homes as one plan, with the proof still missing (writes nothing)
-//   opentown flagged [--town ID]             seen corrections in conflict or retired, and outlines older than the house
+//   opentown rule-diff [--town ID] [--json]    every standing fact that switches under the new evidence order, by key and pair of
+//                                              sources; writes nothing. `sync` refuses the first release until it is named reviewed
+//   opentown flagged [--town ID]             seen corrections in conflict or retired, outlines and facts older than the house, newer outlines a finished house keeps out
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
 //   opentown trace [--town ID]               by kind, how many current facts have a source, a license, a true date,
 //                                            an unknown date and inputs; lists the facts that have neither a source nor inputs
@@ -63,6 +65,7 @@ import { listThings } from "./publish/corrections";
 import { livePageFromSite, writeTownList } from "./publish/live";
 import { flaggedReport } from "./report";
 import { resolveTown } from "./resolve";
+import { formatRuleDiff, ruleDiffReport } from "./resolve/rule-diff";
 import { restoreDates } from "./restore-dates";
 import { noindexFromEnv, storeFromUrl } from "./store";
 import { revokePackVersion, syncPacks } from "./sync";
@@ -264,6 +267,20 @@ async function main(argv: string[]) {
           for (const t of await towns(sql, arg(all, "--town")))
             console.log(JSON.stringify(await resolveTown(sql, t, log)));
         });
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
+    case "rule-diff": {
+      // Every standing fact that would change between the old order and the new, by key and pair of sources. Writes nothing.
+      const sql = connect(databaseUrl());
+      try {
+        for (const t of await towns(sql, arg(all, "--town"))) {
+          const switches = await ruleDiffReport(sql, t);
+          if (all.includes("--json")) console.log(JSON.stringify({ town: t, switches }, null, 2));
+          else process.stdout.write(formatRuleDiff(t, switches));
+        }
       } finally {
         await sql.end();
       }
@@ -520,7 +537,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | rule-diff | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

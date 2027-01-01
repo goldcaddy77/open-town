@@ -23,6 +23,8 @@ export interface Candidate {
 export interface Winner extends Candidate {
   /** Set when equally strong claims disagree: the value shown is the first, flagged disputed. */
   disputed: boolean;
+  /** What doubt rests on the value: an old fact kept, or a newer weaker one that disagrees. */
+  flags?: Record<string, unknown>;
 }
 
 /**

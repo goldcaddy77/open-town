@@ -4,9 +4,10 @@
 // `sync` holds a layer whose source is past the limit it declares.
 
 import type { LayerSpec } from "@opentown/contracts";
-import { strengthSql } from "@opentown/contracts";
+import { evidenceOrderSql, strengthSql } from "@opentown/contracts";
 import type { Sql } from "./db";
 import { claimCounts } from "./db/intervals";
+import { storedTrueDateText } from "./true-date";
 
 export interface Drift {
   key: string;
@@ -88,7 +89,7 @@ export async function readDrift(sql: Sql, townId: string, packId: string): Promi
       JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = xv.pack_id AND tp.enabled AND ${claimCounts(sql, "x", "tp")}
       WHERE x.entity_id = c.eid AND x.key = c.key AND NOT x.asserted_absent AND x.value <> 'null'::jsonb
         AND ${sql.unsafe(strengthSql("x.method"))} <= ${sql.unsafe(strengthSql("c.m"))}
-      ORDER BY ${sql.unsafe(strengthSql("x.method"))}, tp.precedence DESC, x.id
+      ORDER BY ${sql.unsafe(evidenceOrderSql({ method: "x.method", asOf: storedTrueDateText("x", "xv"), precedence: "tp.precedence" }))}, x.id
       LIMIT 1) s ON true
     WHERE c.eid IS NOT NULL
     GROUP BY c.key ORDER BY c.key`;
