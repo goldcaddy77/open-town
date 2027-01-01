@@ -234,7 +234,7 @@ any exist (`core/src/trace.ts`).
 ### The scorecard
 
 `opentown scorecard [--town ID] [--json]` says how clean the joined town is. It reads only, and counts things that
-stand (not ended, not suppressed). Every name comes from the town's packs: the kinds and links its layers declare and the
+stand: not ended, not suppressed, still with an outline or a current claim from a source (a record its source dropped is not counted), and not resolved as gone. Every name comes from the town's packs: the kinds and links its layers declare and the
 attributes its packs define. Each count is printed with the total it is out of, so it also reads as a share. Output is
 `{town, totals, counts}`; the keys of `totals` and `counts` come from the packs, so two runs compare key for key.
 

@@ -24,6 +24,7 @@ let townId: string;
 let versionId: string;
 let baseline: Scorecard;
 let disputedValue = "";
+let claimShape: { key: string; method: string; confidence: string };
 const planted = { building: "ZZ-SC-BUILDING", address: "ZZ-SC-ADDRESS", home: "ZZ-SC-HOME" };
 
 beforeAll(async () => {
@@ -31,7 +32,17 @@ beforeAll(async () => {
   await syncPacks(db.sql, PACKS);
   await resolveTown(db.sql, TOWN);
   townId = (await db.sql<{ id: string }[]>`SELECT id FROM towns WHERE slug = ${TOWN} OR id = ${TOWN}`)[0]!.id;
-  versionId = (await db.sql<{ id: string }[]>`SELECT id FROM pack_versions LIMIT 1`)[0]!.id;
+  // A version of a pack the town has on, that is not a seeder: what a planted thing's fact is asserted by.
+  versionId = (
+    await db.sql<{ id: string }[]>`
+      SELECT tp.active_version_id AS id FROM town_packs tp JOIN packs p ON p.id = tp.pack_id
+      WHERE tp.town_id = ${townId} AND tp.enabled AND p.name NOT IN ('core-derived', 'core-estimates')
+      AND tp.active_version_id IS NOT NULL ORDER BY p.name LIMIT 1`
+  )[0]!.id;
+  const [shape] = await db.sql<{ key: string; method: string; confidence: string }[]>`
+    SELECT key, method, confidence FROM claims WHERE key NOT IN ('thing.present', 'building.standing')
+    ORDER BY key LIMIT 1`;
+  claimShape = shape!;
   baseline = await scorecard(db.sql, townId);
 });
 afterAll(async () => {
@@ -47,16 +58,26 @@ const setLinkConfidence = (where: string, id: string | null, confidence: string)
     else await tx`UPDATE entity_links SET confidence = ${confidence} WHERE confidence = ${where}`;
     await tx.unsafe("ALTER TABLE entity_links ENABLE TRIGGER entity_links_append_only");
   });
-const plant = (kind: string, stableKey: string) => db.sql`
-  INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
-  VALUES (${townId}, ${kind}, ${stableKey}, ${versionId})`;
+/** A thing that stands: a row, and one current claim of a pack the town has on (a thing with none is gone). */
+const plant = async (kind: string, stableKey: string) => {
+  const [e] = await db.sql<{ id: string }[]>`
+    INSERT INTO entities (town_id, kind, stable_key, created_by_pack_version_id)
+    VALUES (${townId}, ${kind}, ${stableKey}, ${versionId}) RETURNING id`;
+  await db.sql`INSERT INTO claims (entity_id, key, value, pack_version_id, method, confidence, asserted_seq)
+    VALUES (${e!.id}, ${claimShape.key}, '"x"'::jsonb, ${versionId}, ${claimShape.method}, ${claimShape.confidence}, 1)`;
+};
+/** What ingest writes when a source drops a record: its claim is closed and nothing else. */
+const dropRecord = (stableKey: string) => db.sql`
+  INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+  SELECT c.id, 2, 'dropped', ${versionId} FROM claims c JOIN entities e ON e.id = c.entity_id
+  WHERE e.town_id = ${townId} AND e.stable_key = ${stableKey}`;
 
 test("a building with no parcel, an address in no building, a home with no building, a disputed link and a disputed value are each counted once and listed", async () => {
   await plant("building", planted.building);
   await plant("address", planted.address);
   await plant("home", planted.home);
-  const [link] = await db.sql<{ id: string }[]>`
-    SELECT l.id FROM entity_links l
+  const [link] = await db.sql<{ id: string; from_key: string; to_key: string }[]>`
+    SELECT l.id, f.stable_key AS from_key, t.stable_key AS to_key FROM entity_links l
     JOIN entities f ON f.id = l.from_entity_id AND f.town_id = ${townId} AND f.valid_to_window IS NULL AND f.suppressed_by IS NULL
     JOIN entities t ON t.id = l.to_entity_id AND t.valid_to_window IS NULL AND t.suppressed_by IS NULL
     WHERE l.rel = 'on_parcel' AND l.confidence <> 'disputed' AND l.asserted_seq IS NOT NULL AND ${linkOpen(db.sql, "l")}
@@ -84,9 +105,7 @@ test("a building with no parcel, an address in no building, a home with no build
   expect(await keysOf(ADDRESS)).toContain(planted.address);
   expect(await keysOf(HOME)).toContain(planted.home);
   expect(await keysOf(disputedValue)).toContain(value!.stable_key);
-  const links = await keysOf(LINK);
-  expect(links.length).toBe(card.counts[LINK]!.count);
-  expect(links.every((k) => k.includes(" -> "))).toBe(true);
+  expect(await keysOf(LINK)).toEqual([`${link!.from_key} -> ${link!.to_key}`]);
 });
 
 test("a name the scorecard does not have is refused, and a list stops at its limit", async () => {
@@ -103,6 +122,8 @@ test("the packs can name an attribute to split a kind by, and the parts add up t
   const line = (await scorecard(db.sql, townId)).counts[ADDRESS]!;
   expect(line.by_kind).toBeDefined();
   expect(line.by_kind!.unknown).toBeGreaterThanOrEqual(1);
+  // Every value the attribute has is a key, even where none miss, so two runs have the same keys.
+  expect(Object.keys(line.by_kind!).length).toBeGreaterThan(1);
   expect(Object.values(line.by_kind!).reduce((a, b) => a + b, 0)).toBe(line.count);
   expect(formatScorecard(await scorecard(db.sql, townId))).toContain("unknown:");
 });
@@ -139,14 +160,13 @@ test("the JSON has the same keys on every run, and the same whole when nothing c
   expect(Object.keys(JSON.parse(a))).toEqual(["town", "totals", "counts"]);
 });
 
-test("a suppressed thing and a thing that no longer stands are not counted", async () => {
+test("a suppressed thing and a record its source dropped are not counted", async () => {
   const before = await scorecard(db.sql, townId);
   const [other] = await db.sql<{ id: string }[]>`
     SELECT id FROM entities WHERE town_id = ${townId} AND kind = 'building' AND stable_key <> ${planted.building}
     ORDER BY stable_key LIMIT 1`;
   await db.sql`UPDATE entities SET suppressed_by = ${other!.id} WHERE town_id = ${townId} AND stable_key = ${planted.building}`;
-  await db.sql`UPDATE entities SET valid_to_window = daterange('2020-01-01', '2020-01-01', '[]')
-    WHERE town_id = ${townId} AND stable_key = ${planted.address}`;
+  await dropRecord(planted.address);
   const after = await scorecard(db.sql, townId);
   expect(after.counts[BUILDING]!.count).toBe(before.counts[BUILDING]!.count - 1);
   expect(after.counts[ADDRESS]!.count).toBe(before.counts[ADDRESS]!.count - 1);

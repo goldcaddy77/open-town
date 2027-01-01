@@ -3,8 +3,9 @@
 // house keeps out of its shape, corrections a newer town record disagrees with, and corrections
 // the town has caught up with. Read-only: it edits nothing.
 import type { Sql } from "./db";
-import { linkCounts } from "./db/intervals";
+import { claimCounts, linkCounts } from "./db/intervals";
 import { reviewedHouses, spokenSources, townReview, townSettings } from "./resolve";
+import { SEEDER_DERIVED, SEEDER_ESTIMATES } from "./resolve/seeders";
 import { storedTrueDate } from "./true-date";
 
 export interface FlaggedOutline {
@@ -172,8 +173,23 @@ interface Unjoined {
 }
 
 const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-const standingEntity = (sql: Sql, e: string) =>
-  sql`${sql(e)}.valid_to_window IS NULL AND ${sql(e)}.suppressed_by IS NULL`;
+/**
+ * A thing stands when it is not ended, not suppressed, still has a current fact (an outline, or a current
+ * claim of a pack that is not a seeder, for a kind with no outline) and no resolved fact says it is gone.
+ * A record its source dropped keeps its row here with both columns null, but loses its outline and claims.
+ */
+const standingEntity = (
+  sql: Sql,
+  e: string,
+) => sql`(${sql(e)}.valid_to_window IS NULL AND ${sql(e)}.suppressed_by IS NULL
+  AND (EXISTS (SELECT 1 FROM resolved_geometry sg WHERE sg.entity_id = ${sql(e)}.id)
+    OR EXISTS (SELECT 1 FROM claims sc
+      JOIN pack_versions scv ON scv.id = sc.pack_version_id AND scv.status <> 'revoked'
+      JOIN packs sp ON sp.id = scv.pack_id AND sp.name <> ALL(${[SEEDER_DERIVED, SEEDER_ESTIMATES]}::text[])
+      JOIN town_packs stp ON stp.pack_id = scv.pack_id AND stp.town_id = ${sql(e)}.town_id AND stp.enabled
+      WHERE sc.entity_id = ${sql(e)}.id AND ${claimCounts(sql, "sc", "stp")}))
+  AND NOT EXISTS (SELECT 1 FROM resolved sr WHERE sr.entity_id = ${sql(e)}.id AND sr.value = 'false'::jsonb
+    AND sr.key IN ('thing.present', 'building.standing')))`;
 
 /** What the town's packs declare: the kinds of their layers, the links those layers make, the attributes they define. */
 async function declared(sql: Sql, townId: string) {
@@ -232,10 +248,11 @@ const unjoinedWhere = (sql: Sql, townId: string, u: Unjoined) => sql`
     WHERE ${u.end === "from" ? sql`l."from"` : sql`l."to"`} = e.id AND l.rel = ${u.rel})`;
 
 /**
- * One scorecard. Read-only. About one read of the town's things and links per declared link, run by hand:
- * the table sizes in the live town are not known here.
+ * One scorecard, or with `only` just the count of that name. Read-only. The standing links are read once for
+ * all the unjoined counts, and once more for the links; the live table sizes are not known here, and it is
+ * run by hand.
  */
-export async function scorecard(sql: Sql, townId: string): Promise<Scorecard> {
+export async function scorecard(sql: Sql, townId: string, only?: string): Promise<Scorecard> {
   const d = await declared(sql, townId);
   const settings = await townSettings(sql, townId);
   const splitBy = (settings["scorecard.split_by"] ?? {}) as Record<string, string>;
@@ -247,45 +264,67 @@ export async function scorecard(sql: Sql, townId: string): Promise<Scorecard> {
   for (const k of d.kinds) totals[k] = totalRows.find((r) => r.kind === k)?.n ?? 0;
 
   const counts: Record<string, ScoreLine> = {};
-  for (const u of d.unjoined) {
-    const split = splitBy[u.subject];
-    const rows = await sql<{ part: string | null; n: number }[]>`
-      WITH links AS (${standingLinks(sql, townId)})
-      SELECT ${
-        split
-          ? sql`(SELECT r.value #>> '{}' FROM resolved r WHERE r.entity_id = e.id AND r.key = ${split})`
-          : sql`NULL::text`
-      } AS part, count(*)::int AS n
-      FROM entities e WHERE ${unjoinedWhere(sql, townId, u)} GROUP BY 1`;
-    const line: ScoreLine = { count: rows.reduce((n, r) => n + r.n, 0), of: totals[u.subject] ?? 0 };
-    if (split) {
-      line.by_kind = {};
-      for (const r of [...rows].sort((a, b) => byText(a.part ?? "", b.part ?? "")))
-        line.by_kind[r.part ?? "unknown"] = (line.by_kind[r.part ?? "unknown"] ?? 0) + r.n;
+  const wanted = (prefix: string) => !only || only.startsWith(`${prefix}:`);
+  const unjoined = d.unjoined.filter((u) => !only || u.name === only);
+  if (unjoined.length) {
+    const parts = unjoined.map(
+      (u) =>
+        sql`SELECT ${u.name}::text AS name, ${
+          splitBy[u.subject]
+            ? sql`(SELECT r.value #>> '{}' FROM resolved r WHERE r.entity_id = e.id AND r.key = ${splitBy[u.subject]!})`
+            : sql`NULL::text`
+        } AS part, count(*)::int AS n FROM entities e WHERE ${unjoinedWhere(sql, townId, u)} GROUP BY 2`,
+    );
+    const union = parts.reduce((acc, p) => sql`${acc} UNION ALL ${p}`);
+    const rows = await sql<{ name: string; part: string | null; n: number }[]>`
+      WITH links AS MATERIALIZED (${standingLinks(sql, townId)}) ${union}`;
+    for (const u of unjoined) {
+      const mine = rows.filter((r) => r.name === u.name);
+      const line: ScoreLine = { count: mine.reduce((n, r) => n + r.n, 0), of: totals[u.subject] ?? 0 };
+      const split = splitBy[u.subject];
+      if (split) {
+        // Every value the attribute has among the kind's standing things, 0 where none miss, and always `unknown`.
+        const values = await sql<{ part: string | null }[]>`
+          SELECT DISTINCT r.value #>> '{}' AS part FROM resolved r
+          JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND e.kind = ${u.subject} AND ${standingEntity(sql, "e")}
+          WHERE r.key = ${split}`;
+        const by: Record<string, number> = { unknown: 0 };
+        for (const v of values) by[v.part ?? "unknown"] = 0;
+        for (const r of mine) by[r.part ?? "unknown"] = (by[r.part ?? "unknown"] ?? 0) + r.n;
+        line.by_kind = Object.fromEntries(Object.entries(by).sort(([a], [b]) => byText(a, b)));
+      }
+      counts[u.name] = line;
     }
-    counts[u.name] = line;
   }
 
-  const linkRows = await sql<{ rel: string; n: number; disputed: number }[]>`
-    WITH links AS (${standingLinks(sql, townId)})
-    SELECT rel, count(*)::int AS n, (count(*) FILTER (WHERE confidence = 'disputed'))::int AS disputed
-    FROM links GROUP BY rel`;
-  for (const rel of d.rels) {
-    const r = linkRows.find((x) => x.rel === rel);
-    counts[`disputed_link:${rel}`] = { count: r?.disputed ?? 0, of: r?.n ?? 0 };
+  if (wanted("disputed_link")) {
+    const linkRows = await sql<{ rel: string; n: number; disputed: number }[]>`
+      WITH links AS (${standingLinks(sql, townId)})
+      SELECT rel, count(*)::int AS n, (count(*) FILTER (WHERE confidence = 'disputed'))::int AS disputed
+      FROM links GROUP BY rel`;
+    for (const rel of d.rels) {
+      const r = linkRows.find((x) => x.rel === rel);
+      counts[`disputed_link:${rel}`] = { count: r?.disputed ?? 0, of: r?.n ?? 0 };
+    }
   }
 
-  const valueRows = await sql<{ key: string; n: number; disputed: number }[]>`
-    SELECT r.key, count(*)::int AS n, (count(*) FILTER (WHERE r.confidence = 'disputed'))::int AS disputed
-    FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${standingEntity(sql, "e")}
-    GROUP BY r.key`;
-  for (const key of [...new Set([...d.attributeKeys, ...valueRows.map((r) => r.key)])].sort(byText)) {
-    const r = valueRows.find((x) => x.key === key);
-    counts[`disputed_value:${key}`] = { count: r?.disputed ?? 0, of: r?.n ?? 0 };
+  if (wanted("disputed_value")) {
+    const valueRows = await sql<{ key: string; n: number; disputed: number }[]>`
+      SELECT r.key, count(*)::int AS n, (count(*) FILTER (WHERE r.confidence = 'disputed'))::int AS disputed
+      FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${standingEntity(sql, "e")}
+      GROUP BY r.key`;
+    for (const key of [...new Set([...d.attributeKeys, ...valueRows.map((r) => r.key)])].sort(byText)) {
+      const r = valueRows.find((x) => x.key === key);
+      counts[`disputed_value:${key}`] = { count: r?.disputed ?? 0, of: r?.n ?? 0 };
+    }
   }
   const sorted: Record<string, ScoreLine> = {};
   for (const k of Object.keys(counts).sort(byText)) sorted[k] = counts[k]!;
-  return { town: townId, totals, counts: sorted };
+  return {
+    town: townId,
+    totals,
+    counts: only ? Object.fromEntries(Object.entries(sorted).filter(([k]) => k === only)) : sorted,
+  };
 }
 
 /**
@@ -298,8 +337,7 @@ export async function scorecardKeys(
   name: string,
   limit: number,
 ): Promise<{ keys: string[]; count: number } | null> {
-  const card = await scorecard(sql, townId);
-  const line = card.counts[name];
+  const line = (await scorecard(sql, townId, name)).counts[name];
   if (!line) return null;
   const cut = name.indexOf(":");
   const kind = name.slice(0, cut);

@@ -309,6 +309,9 @@ async function main(argv: string[]) {
       const sql = connect(databaseUrl());
       try {
         const list = arg(all, "--list");
+        const usage = "usage: opentown scorecard [--town ID] [--json] [--list COUNT --town ID [--limit N]]";
+        if (all.includes("--list") && (!list || list.startsWith("--") || !arg(all, "--town")))
+          throw new Error(usage);
         const limit = Number(arg(all, "--limit") ?? 200);
         if (!Number.isInteger(limit) || limit < 1) throw new Error("--limit must be a whole number above 0");
         for (const t of await towns(sql, arg(all, "--town"))) {
