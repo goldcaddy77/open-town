@@ -113,7 +113,7 @@ import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
 import type { GroundAt } from "./roads";
 import {
-  apronAfterShift,
+  apronToPavementEdge,
   linesOf,
   type PublishedStreet,
   type RoadPair,
@@ -1112,14 +1112,23 @@ export async function publishTown(
   const roadKinds = [
     ...new Set(drawn.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
   ];
+  const roadSurfaceDefaultM = Number(settings["estimate.road_surface_m"]) || 7;
+  const halfWidthOf = new Map<string, number>();
+  for (const { props } of drawnStreets) {
+    const w = props["road.surface_width_m"];
+    halfWidthOf.set(String(props._id), (typeof w === "number" && w > 0 ? w : roadSurfaceDefaultM) / 2);
+  }
   const roadPairs: RoadPair[] = (
-    await sql<{ drawn: string; recorded: number[][][] | null }[]>`
-      SELECT ST_AsGeoJSON(rg.geom) AS drawn, rg.flags -> 'road_place' -> 'recorded' AS recorded
+    await sql<{ id: string; drawn: string; recorded: number[][][] | null }[]>`
+      SELECT rg.entity_id::text AS id, ST_AsGeoJSON(rg.geom) AS drawn, rg.flags -> 'road_place' -> 'recorded' AS recorded
       FROM resolved_geometry rg JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
       WHERE e.kind IN ${sql(roadKinds.length ? roadKinds : [""])}`
   ).map((x) => {
     const drawn = toLocalLines(JSON.parse(x.drawn));
-    return { drawn, recorded: x.recorded ? toLocalLines(x.recorded) : drawn };
+    // Half the pavement's width, as published for that street: the apron ends at the edge, not the centre line.
+    // A street no published area draws is still in the backdrop at the default width.
+    const halfWidthM = halfWidthOf.get(x.id) ?? roadSurfaceDefaultM / 2;
+    return { drawn, recorded: x.recorded ? toLocalLines(x.recorded) : drawn, half_width_m: halfWidthM };
   });
   // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
   const modelTris = new Map<string, Tri[]>();
@@ -1143,7 +1152,7 @@ export async function publishTown(
             e! - mid * Math.cos(b) + z * Math.sin(b),
             n! + mid * Math.sin(b) + z * Math.cos(b),
           ];
-          const apron = apronAfterShift(
+          const apron = apronToPavementEdge(
             rest.drive.apron_m,
             out(rest.drive.z[1] + rest.drive.apron_m),
             roadPairs,
@@ -1282,7 +1291,6 @@ export async function publishTown(
   const allEnds = [...walkEndsOf.values()]
     .flat()
     .map(([lon, lat]) => P.toLocal(lon, lat, 0).slice(0, 2) as [number, number]);
-  const defaultSurface = Number(settings["estimate.road_surface_m"]) || 7;
   // Where the trees, poles and hydrants of the release stand, to count any on a pavement.
   const thingLayers = new Set(drawn.filter((l) => isStreetThing(l.render)).map((l) => l.key));
   const thingPoints: [number, number][] = [];
@@ -1298,9 +1306,9 @@ export async function publishTown(
     lines: linesOf(geom).map((l) =>
       l.map(([lon, lat]) => P.toLocal(lon!, lat!, 0).slice(0, 2) as [number, number]),
     ),
-    reach_m: streetReach(props, defaultSurface),
+    reach_m: streetReach(props, roadSurfaceDefaultM),
     surface_m:
-      typeof props["road.surface_width_m"] === "number" ? props["road.surface_width_m"] : defaultSurface,
+      typeof props["road.surface_width_m"] === "number" ? props["road.surface_width_m"] : roadSurfaceDefaultM,
     walk_left_m: typeof props["road.sidewalk_left_m"] === "number" ? props["road.sidewalk_left_m"] : 0,
     walk_right_m: typeof props["road.sidewalk_right_m"] === "number" ? props["road.sidewalk_right_m"] : 0,
   }));

@@ -146,20 +146,26 @@ export function streetQuality(
   };
 }
 
-/** A road with its recorded lines and the lines it is drawn on (the same where it was not moved). */
+/** A road with its recorded lines, the lines it is drawn on (the same where it was not moved) and half its pavement's width. */
 export interface RoadPair {
   recorded: readonly Pt[][];
   drawn: readonly Pt[][];
+  half_width_m: number;
 }
 
+/** How far from the recorded pavement edge the model's own apron end may lie for it to count as reaching the street, metres. */
+const APRON_REACH_TOLERANCE_M = 1.5;
+
 /**
- * A finished house's apron after the road moved: it paves on to the street, so it grows by how much
- * farther the drawn road lies from the house than the recorded one did, and shrinks when it came nearer.
- * Only the one road the house stands on counts: the nearest by its recorded line, within `max_m`;
- * a road elsewhere in town that moved says nothing of this house. `at` is where the apron meets the street
- * (the drive's street end), `start` where its paving starts (default `at`), all in local metres.
+ * A finished house's apron paved on to the drawn pavement's edge. It is laid along the drive's own direction
+ * (from `start`, where the paving starts, through `at`, where the model's apron ends) and stops where it meets the
+ * edge: half the road's width short of the drawn line. The length the model held is not used (its error would
+ * stay); it only finds the street and tells whether the apron reaches one: the one road the house stands on is the
+ * nearest by its recorded line to `at`, within `max_m`, and an apron whose end lies more than
+ * `APRON_REACH_TOLERANCE_M` from that road's recorded edge does not reach it and keeps its length, as does a house
+ * with no such road. All in local metres.
  */
-export function apronAfterShift(
+export function apronToPavementEdge(
   apron_m: number,
   at: Pt,
   roads: readonly RoadPair[],
@@ -171,17 +177,39 @@ export function apronAfterShift(
       (d, l) => Math.min(d, nearOnLine(p, l)?.d ?? Number.POSITIVE_INFINITY),
       Number.POSITIVE_INFINITY,
     );
-  // The street is the one nearest the apron's street end (`at`); the change is measured from the paving's start.
   let own: { near: number; road: RoadPair } | null = null;
   for (const road of roads) {
     const near = nearest(at, road.recorded);
     if (near <= max_m && (!own || near < own.near)) own = { near, road };
   }
   if (!own) return apron_m;
-  const was = nearest(start, own.road.recorded);
-  const now = nearest(start, own.road.drawn);
-  if (!Number.isFinite(was) || !Number.isFinite(now)) return apron_m;
-  return Math.round(Math.max(0, Math.min(max_m, apron_m + (now - was))) * 100) / 100;
+  const { road } = own;
+  if (Math.abs(own.near - road.half_width_m) > APRON_REACH_TOLERANCE_M) return apron_m;
+  const len = Math.hypot(at[0] - start[0], at[1] - start[1]);
+  if (len === 0) return apron_m;
+  const dir: Pt = [(at[0] - start[0]) / len, (at[1] - start[1]) / len];
+  // How far into the pavement the point `t` metres out along the drive lies (above zero: on the road).
+  const into = (t: number) =>
+    road.half_width_m - nearest([start[0] + dir[0] * t, start[1] + dir[1] * t], road.drawn);
+  if (!Number.isFinite(into(0))) return apron_m;
+  if (into(0) >= 0) return 0;
+  const STEP_M = 0.05;
+  let lo = 0;
+  let hi = Number.NaN;
+  for (let t = STEP_M; t <= max_m + STEP_M; t += STEP_M) {
+    if (into(t) >= 0) {
+      hi = t;
+      break;
+    }
+    lo = t;
+  }
+  if (Number.isNaN(hi)) return apron_m;
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2;
+    if (into(mid) >= 0) hi = mid;
+    else lo = mid;
+  }
+  return Math.round(hi * 100) / 100;
 }
 
 /** The line strings of a published geometry, whatever the cut left: one line, several, or a collection. */

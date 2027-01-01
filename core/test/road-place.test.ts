@@ -15,7 +15,7 @@ import {
   placeTown,
   WALK_CLEARANCE_M,
 } from "../src/estimators/road-place";
-import { apronAfterShift, streetReach, walksWithoutStreet } from "../src/publish/street";
+import { apronToPavementEdge, streetReach, walksWithoutStreet } from "../src/publish/street";
 
 type Pt = [number, number];
 const W = 7.8;
@@ -300,8 +300,17 @@ test("front walks, aprons and sidewalks still meet the road after it shifts", ()
       [{ lines: [drawn], reach_m: streetReach({ "road.surface_width_m": W, "road.sidewalk_left_m": 1.8 }) }],
     ),
   ).toBe(0);
-  // The apron follows: the road came 1.5 m nearer the house, so it paves 1.5 m less.
-  expect(apronAfterShift(4, [0, -13], [{ recorded: [line], drawn: [drawn] }])).toBeCloseTo(2.5, 1);
+  // The apron ends at the drawn pavement's edge: W / 2 short of the drawn line, which lies this far from its start.
+  const gap = -13 - drawn[0]![1];
+  expect(
+    apronToPavementEdge(
+      4,
+      [0, 1.5 - W / 2],
+      [{ recorded: [line], drawn: [drawn], half_width_m: W / 2 }],
+      20,
+      [0, -13],
+    ),
+  ).toBeCloseTo(Math.abs(gap) - W / 2, 1);
 });
 
 test("a whole invented town: the road is drawn in the middle, its trees are clear, and none is left on the pavement", () => {

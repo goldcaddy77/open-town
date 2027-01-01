@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { nearOnLine } from "../src/estimators/entrances";
 import { onPavement, onSidewalk } from "../src/estimators/road-place";
 import {
-  apronAfterShift,
+  apronToPavementEdge,
   linesOf,
   STREET_SLACK_M,
   streetQuality,
@@ -163,65 +163,62 @@ test("the quality counts what stands on the pavement, what was moved and what wa
   ).toMatchObject({ on_pavement: 1, on_sidewalk: 1, unwired: 1, unwired_keys: ["h1"] });
 });
 
-test("an apron follows the road: longer when the road moves away, shorter when it comes nearer", () => {
+test("an apron ends at the drawn pavement's edge, whatever length the model held and whether or not the road moved", () => {
   const recorded: [number, number][][] = [
     [
       [-50, 10],
       [50, 10],
     ],
   ];
-  const away: [number, number][][] = [
+  const at = (y: number): [number, number][][] => [
     [
-      [-50, 11.5],
-      [50, 11.5],
+      [-50, y],
+      [50, y],
     ],
   ];
-  const near: [number, number][][] = [
-    [
-      [-50, 8.5],
-      [50, 8.5],
-    ],
-  ];
-  expect(apronAfterShift(3, [0, 0], [{ recorded, drawn: away }])).toBe(4.5);
-  expect(apronAfterShift(3, [0, 0], [{ recorded, drawn: near }])).toBe(1.5);
-  expect(apronAfterShift(1, [0, 0], [{ recorded, drawn: near }])).toBe(0);
-  expect(apronAfterShift(3, [0, 0], [])).toBe(3);
-  // A road moved elsewhere in town says nothing of a house on an unmoved road.
-  const far: [number, number][][] = [
-    [
-      [-50, 200],
-      [50, 200],
-    ],
-  ];
-  const farMoved: [number, number][][] = [
-    [
-      [-50, 202],
-      [50, 202],
-    ],
-  ];
-  expect(
-    apronAfterShift(
-      2,
-      [0, 0],
-      [
-        { recorded, drawn: recorded },
-        { recorded: far, drawn: farMoved },
-      ],
-    ),
-  ).toBe(2);
+  // Paving starts at y = 0; the pavement is 3 m wide, so its edge is 1.5 m before the line.
+  const pair = (drawn: [number, number][][]) => ({ recorded, drawn, half_width_m: 1.5 });
+  // Moved away, moved nearer, not moved: the model's apron meets the recorded edge (8.5 m out).
+  expect(apronToPavementEdge(8.5, [0, 8.5], [pair(at(11.5))], 20, [0, 0])).toBe(10);
+  expect(apronToPavementEdge(8.5, [0, 8.5], [pair(at(8.5))], 20, [0, 0])).toBe(7);
+  expect(apronToPavementEdge(8.5, [0, 8.5], [pair(recorded)], 20, [0, 0])).toBe(8.5);
+  // A model 0.3 m too long or too short ends at the same place, moved or not.
+  expect(apronToPavementEdge(8.8, [0, 8.8], [pair(at(11.5))], 20, [0, 0])).toBe(10);
+  expect(apronToPavementEdge(8.2, [0, 8.2], [pair(at(11.5))], 20, [0, 0])).toBe(10);
+  expect(apronToPavementEdge(8.8, [0, 8.8], [pair(recorded)], 20, [0, 0])).toBe(8.5);
+  expect(apronToPavementEdge(8.2, [0, 8.2], [pair(recorded)], 20, [0, 0])).toBe(8.5);
+  // A drive turned off square to the road is paved along its own direction, to the edge.
+  for (const deg of [10, 30]) {
+    const a = (deg * Math.PI) / 180;
+    const end: [number, number] = [8.5 * Math.tan(a), 8.5];
+    const along = 8.5 / Math.cos(a);
+    expect(
+      apronToPavementEdge(along + 0.3, [end[0] * 1.03, end[1] * 1.03], [pair(recorded)], 20, [0, 0]),
+    ).toBeCloseTo(along, 1);
+  }
+  // A road in the way of the paving's start leaves no apron.
+  expect(apronToPavementEdge(8.5, [0, 8.5], [pair(at(1))], 20, [0, 0])).toBe(0);
+  // No street near: the apron is left as it was.
+  expect(apronToPavementEdge(3, [0, 0], [])).toBe(3);
+  // An apron that stops well short of the street is left as it was.
+  expect(apronToPavementEdge(2, [0, 2], [pair(recorded)], 20, [0, 0])).toBe(2);
+  // A road elsewhere in town says nothing of a house on another road.
+  const far = { recorded: at(200), drawn: at(202), half_width_m: 1.5 };
+  expect(apronToPavementEdge(2, [0, 0], [far])).toBe(2);
+  expect(apronToPavementEdge(8.5, [0, 8.5], [pair(recorded), far])).toBe(8.5);
 });
 
 test("an apron follows the street at the drive's end, not the one nearest the house's origin", () => {
   const front: [number, number][][] = [
     [
-      [-50, 14],
-      [50, 14],
-    ],
-  ];
-  const frontMoved: [number, number][][] = [
-    [
       [-50, 16],
       [50, 16],
+    ],
+  ];
+  const frontWas: [number, number][][] = [
+    [
+      [-50, 14],
+      [50, 14],
     ],
   ];
   const side: [number, number][][] = [
@@ -231,36 +228,21 @@ test("an apron follows the street at the drive's end, not the one nearest the ho
     ],
   ];
   const roads = [
-    { recorded: front, drawn: frontMoved },
-    { recorded: side, drawn: side },
+    { recorded: frontWas, drawn: front, half_width_m: 2 },
+    { recorded: side, drawn: side, half_width_m: 2 },
   ];
-  // The drive ends at the front street (y = 14), though the side street is nearer the origin.
-  expect(apronAfterShift(2, [0, 14], roads, 20, [0, 12])).toBe(4);
+  // The drive ends at the front street (recorded edge y = 12, drawn edge y = 14), though the side street is nearer the origin.
+  expect(apronToPavementEdge(2, [0, 12], roads, 20, [0, 10])).toBe(4);
   // A deep set-back: the apron ends near the road though the origin is out of reach.
+  const deep: [number, number][][] = [
+    [
+      [-50, 22],
+      [50, 22],
+    ],
+  ];
   expect(
-    apronAfterShift(
-      3.1,
-      [0, 18.1],
-      [
-        {
-          recorded: [
-            [
-              [-50, 22],
-              [50, 22],
-            ],
-          ],
-          drawn: [
-            [
-              [-50, 22],
-              [50, 22],
-            ],
-          ],
-        },
-      ],
-      20,
-      [0, 15],
-    ),
-  ).toBe(3.1);
+    apronToPavementEdge(4.8, [0, 19.8], [{ recorded: deep, drawn: deep, half_width_m: 2 }], 20, [0, 15]),
+  ).toBe(5);
 });
 
 import { housesWithoutDrop } from "../src/publish/drops";
