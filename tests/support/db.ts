@@ -24,7 +24,13 @@ export function testDatabaseUrl(label: string): string {
 
 export async function freshDatabase(label: string): Promise<TestDb> {
   const url = testDatabaseUrl(label);
-  await provision(url);
+  try {
+    await provision(url);
+  } catch (e) {
+    // It may have been made before it failed. Why it failed matters more than a drop that fails too.
+    await dropTestDatabase(url).catch(() => {});
+    throw e;
+  }
   const sql = connect(url);
   return {
     url,

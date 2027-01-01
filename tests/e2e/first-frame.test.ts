@@ -6,40 +6,20 @@
 // request's check has both).
 // One site build and one browser serve every test in the file.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type Browser, chromium, type Page } from "playwright-core";
-import { serve } from "../../scripts/serve";
+import type { Page } from "playwright-core";
 import { onFourG, printTable } from "../../scripts/speed";
-import { buildSite } from "../../site/build";
-import { freshDatabase, type TestDb } from "../support/db";
-import { steadyIds } from "../support/picture";
+import { HOUSE_QUERY, PHONE, startTown, type TestTown, tapHouse, waitForReady } from "../support/site";
 
-const ROOT = join(import.meta.dir, "../..");
-const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
 const COUNTED = "/testville?perf=1&perfstable=1";
 
-let db: TestDb;
-let out: string;
-let server: ReturnType<typeof serve>;
-let browser: Browser;
+let town: TestTown;
 
 beforeAll(async () => {
-  db = await freshDatabase("first_frame");
-  await steadyIds(db.sql);
-  out = mkdtempSync(join(tmpdir(), "opentown-site-"));
-  process.env.DATABASE_URL = db.url;
-  await buildSite({ out, packs: PACKS });
-  server = serve(out, 0);
-  browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+  town = await startTown("first_frame");
 }, 180_000);
 
 afterAll(async () => {
-  await browser?.close();
-  server?.stop(true);
-  await db?.drop();
-  if (out) rmSync(out, { recursive: true, force: true });
+  await town?.close();
 }, 60_000);
 
 interface Opened {
@@ -69,11 +49,7 @@ interface Conditions {
 }
 
 async function open(path: string, c: Conditions = {}): Promise<Opened> {
-  const page = await browser.newPage({
-    viewport: { width: 390, height: 780 },
-    deviceScaleFactor: 1,
-    hasTouch: true,
-  });
+  const page = await town.browser.newPage(PHONE);
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.addInitScript((noWorkerApi: boolean) => {
@@ -108,11 +84,8 @@ async function open(path: string, c: Conditions = {}): Promise<Opened> {
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Emulation.setCPUThrottlingRate", { rate: c.cpu });
   }
-  await page.goto(`http://localhost:${server.port}${path}`);
-  if (c.wait !== false)
-    await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
-      timeout: 120_000,
-    });
+  await page.goto(`${town.url}${path}`);
+  if (c.wait !== false) await waitForReady(page, 120_000);
   const marks = await page.evaluate(() => ({
     first: performance.getEntriesByName("opentown:street-ready")[0]?.startTime ?? -1,
     built: performance.getEntriesByName("opentown:detail-built")[0]?.startTime ?? -1,
@@ -215,12 +188,9 @@ test("the page works with no worker: the same town, the same detail, and the far
 }, 180_000);
 
 test("a tap right after the page says it is ready opens the building and says where each fact came from", async () => {
-  const cam = { position: { e: -140, n: 2, u: 1.6 }, yaw_deg: 0, pitch_deg: 4, roll_deg: 0, vfov_deg: 60 };
-  const { page } = await open(`/testville?firstframems=0&camera=${encodeURIComponent(JSON.stringify(cam))}`);
+  const { page } = await open(`/testville?firstframems=0&${HOUSE_QUERY}`);
   try {
-    // One tap, no second try: the first real frame is drawn before ready, so it cannot miss.
-    await page.mouse.click(115, 409);
-    await page.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 10_000 });
+    await tapHouse(page);
     expect(await page.locator("#inspect").innerText()).toContain("Door and walk are estimated");
   } finally {
     await page.close();

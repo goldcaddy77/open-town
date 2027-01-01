@@ -7,11 +7,13 @@ on:
 permissions:
   contents: read
 
+# The jobs run side by side. Which tests each one runs is in tests/ci-parts.ts; `bun run check` runs them all.
+# `check` is last and is red unless every job passed. An anchor (&name) is a block a later job repeats (*name).
 jobs:
-  check:
+  smoke:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    services:
+    timeout-minutes: 10
+    services: &services
       postgres:
         image: postgis/postgis:17-3.5
         env:
@@ -21,21 +23,108 @@ jobs:
         ports: ["5432:5432"]
         options: >-
           --health-cmd "pg_isready -U opentown" --health-interval 5s --health-timeout 5s --health-retries 20
-    env:
+    env: &env
       OPENTOWN_TEST_DATABASE_URL: postgres://opentown:opentown@localhost:5432/opentown_ci_test
     steps:
-      - name: Refuse to run outside the Open Town repository
+      - &guard
+        name: Refuse to run outside the Open Town repository
         if: github.repository != 'goldcaddy77/open-town'
         run: |
           echo "This check only runs in goldcaddy77/open-town." && exit 1
-      - uses: actions/checkout@v4
+      - &checkout
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: oven-sh/setup-bun@v2
+      - &bun
+        uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .tool-versions
-      - run: bun install --frozen-lockfile
+      - &install
+        run: bun install --frozen-lockfile
       # Usually seconds. A stuck download once held a check for ten minutes, so it fails instead.
-      - run: cd site && bunx playwright-core install --with-deps chromium-headless-shell
+      - &browser-install
+        run: cd site && bunx playwright-core install --with-deps chromium-headless-shell
         timeout-minutes: 4
-      - run: bun run check
+      - run: bun run smoke
+
+  quick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services: *services
+    env: *env
+    steps:
+      - *guard
+      - *checkout
+      - *bun
+      - *install
+      - run: bun run lint
+      - run: bun run typecheck
+      # The pack check is a minute of waiting for git, so it runs beside the tests. `wait` gives its answer.
+      - run: |
+          bun run packs:versions & packs=$!
+          bun scripts/ci-tests.ts quick
+          wait "$packs"
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    services: *services
+    env: *env
+    steps:
+      - *guard
+      - *checkout
+      - *bun
+      - *install
+      - *browser-install
+      - run: bun scripts/ci-tests.ts browser ${{ matrix.part }}
+
+  picture-parts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    services: *services
+    env: *env
+    steps:
+      - *guard
+      - *checkout
+      - *bun
+      - *install
+      - *browser-install
+      - run: bun scripts/ci-tests.ts pictures ${{ matrix.part }}
+
+  # One name for the picture tests, however many parts run them.
+  pictures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [picture-parts]
+    if: always()
+    steps:
+      - *guard
+      - name: Every picture part passed
+        env:
+          PICTURE_PARTS: ${{ needs.picture-parts.result }}
+        run: test "$PICTURE_PARTS" = success
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [smoke, quick, browser, pictures]
+    if: always()
+    steps:
+      - *guard
+      - name: Every job passed
+        env:
+          SMOKE: ${{ needs.smoke.result }}
+          QUICK: ${{ needs.quick.result }}
+          BROWSER: ${{ needs.browser.result }}
+          PICTURES: ${{ needs.pictures.result }}
+        run: |
+          echo "smoke $SMOKE, quick $QUICK, browser $BROWSER, pictures $PICTURES"
+          for result in "$SMOKE" "$QUICK" "$BROWSER" "$PICTURES"; do test "$result" = success; done

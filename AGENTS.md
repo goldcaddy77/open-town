@@ -2,6 +2,14 @@
 > and `tests/`, described in `docs/ARCHITECTURE.md`. The rest of this file describes the legacy
 > Open Cambridge code, which is being removed.
 
+## Open Town checks
+
+`bun run check` runs everything: lint, typecheck, pack versions and every test. It needs `OPENTOWN_TEST_DATABASE_URL` (any database on a disposable Postgres server) and the headless browser (`cd site && bunx playwright-core install chromium-headless-shell`).
+
+`bun run smoke` needs the same two and answers only whether a visitor gets a usable town: the site builds with the invented town, the page says it is ready, a frame is drawn, a tap opens a house, walking moves and nothing is thrown. Run it before you ship a code change. The check is `tests/smoke/check.ts`.
+
+On GitHub the same tests run side by side as `smoke`, `quick`, `browser` and `pictures`; `check` passes only when all of them do. A new file in `tests/e2e` joins a part by itself; `tests/ci-parts.ts` keeps the parts even.
+
 # Working in Open Cambridge
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for the public workflow and [ROADMAP.md](ROADMAP.md) for priorities. These instructions apply to any coding or research assistant.
