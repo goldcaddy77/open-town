@@ -9,6 +9,11 @@
   --radius: 10px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-t: env(safe-area-inset-top, 0px);
+  /* The stick and the round map: one size, and each the same distance from its own edge and from the bottom. */
+  --round-size: 120px;
+  --round-in: 22px;
+  --round-up: 26px;
+  --rim: color-mix(in srgb, var(--card) 70%, transparent);
   color-scheme: light dark;
   font:
     16px / 1.4 system-ui,
@@ -27,6 +32,8 @@
     --accent: #7cc4a0;
     --est: #f0b65a;
     --line: #3b4044;
+    /* In the dark a thin light rim keeps the stick and the round map from fading into the road. */
+    --rim: rgb(255 255 255 / 0.5);
   }
 }
 * {
@@ -126,13 +133,13 @@ button {
   --x: 0%;
   --y: 0%;
   position: absolute;
-  left: 22px;
-  bottom: calc(var(--safe-b) + 26px);
-  width: 120px;
-  height: 120px;
+  left: var(--round-in);
+  bottom: calc(var(--safe-b) + var(--round-up));
+  width: var(--round-size);
+  height: var(--round-size);
   border-radius: 50%;
   background: color-mix(in srgb, var(--card) 35%, transparent);
-  outline: 2px solid color-mix(in srgb, var(--card) 70%, transparent);
+  outline: 2px solid var(--rim);
   touch-action: none;
 }
 .knob {
@@ -150,6 +157,52 @@ button {
 }
 .stick.held .knob {
   transition: none;
+}
+
+/* The round map: the stick's mirror, bottom right. Its picture is drawn on the canvas. */
+.round-map {
+  position: absolute;
+  right: var(--round-right, var(--round-in));
+  bottom: calc(var(--safe-b) + var(--round-up));
+  width: var(--round-size);
+  height: var(--round-size);
+  border-radius: 50%;
+  background: var(--card);
+  outline: 2px solid var(--rim);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  touch-action: none;
+  cursor: pointer;
+}
+.round-map:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+/* Overhead a touch on it goes through to the scene: a tap does nothing, a drag moves the map as anywhere else. */
+.round-map.over {
+  pointer-events: none;
+  cursor: default;
+}
+/* Beside a card that stands in the corner (a wide screen), it moves left of the card, clear of it. */
+@media (min-width: 720px) {
+  #town:has(#inspect:not([hidden])) {
+    --round-right: calc(14px + 380px + 14px);
+  }
+}
+/* A phone held sideways has no room beside an open card for the map and the Row button: the map waits until it is closed. */
+@media (max-height: 480px) and (min-width: 720px) {
+  #town:has(#inspect:not([hidden])) .round-map {
+    visibility: hidden;
+    pointer-events: none;
+  }
+}
+/* The round map takes the switch's place while walking; overhead the way back sits just left of it. */
+.has-round .view-switch:not(.map) {
+  display: none;
+}
+.has-round .view-switch.map {
+  left: auto;
+  right: calc(var(--round-right, var(--round-in)) + var(--round-size) + 14px);
+  bottom: calc(var(--safe-b) + var(--round-up) + (var(--round-size) - 44px) / 2);
 }
 
 .pads {

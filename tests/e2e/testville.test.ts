@@ -754,8 +754,9 @@ test("on a phone the map mode switch keeps each mode's place and never lets the 
   const stickShown = () => page.evaluate(() => !(document.getElementById("stick") as HTMLElement).hidden);
   const label = () => page.getAttribute("#view-switch", "aria-label");
   const dist = (a: number[], b: number[]) => Math.hypot(...a.map((v, i) => v - b[i]!));
+  // Walking, the round map is the way up: it takes the switch's place until the overhead view is open.
   const toMap = async () => {
-    await page.tap("#view-switch");
+    await page.tap("#round-map");
     await page.waitForFunction(
       () => document.getElementById("view-switch")?.classList.contains("map"),
       null,
@@ -878,9 +879,7 @@ test("on a phone the map mode switch keeps each mode's place and never lets the 
     // The lowest eave here is a shed's, 2.3 m up: over any footprint the camera is above that, never within walls.
     if (inside) expect(s.y).toBeGreaterThan(2.3 + 1.6 - 0.01);
   }
-  const mapPlace = await pos();
   const mapY = await camY();
-  const mapLook = await look();
 
   // One tap back to street level: the walker is where they were, facing the way they faced.
   await toStreet();
@@ -891,12 +890,16 @@ test("on a phone the map mode switch keeps each mode's place and never lets the 
   expect(back[1]).toBeCloseTo(street0[1], 3);
   expect(dist(await look(), streetLook)).toBeLessThan(0.01);
 
-  // And one tap forward: the map is where it was left.
+  // And one tap forward: the overhead view opens afresh above where the walker stands, facing the way they face,
+  // not where the last visit was left.
   await toMap();
   const again = await pos();
-  expect(again[0]).toBeCloseTo(mapPlace[0], 3);
-  expect(again[1]).toBeCloseTo(mapPlace[1], 3);
-  expect(await camY()).toBeCloseTo(mapY, 3);
-  expect(dist(await look(), mapLook)).toBeLessThan(0.01);
+  expect(again[0]).toBeCloseTo(street0[0], 3);
+  expect(again[1]).toBeCloseTo(street0[1], 3);
+  expect(await camY()).toBeGreaterThan(30);
+  expect(Math.abs((await camY()) - mapY)).toBeGreaterThan(0.5);
+  const heading = (v: number[]) => Math.atan2(v[0]!, v[2]!);
+  const turnedBy = Math.abs(heading(await look()) - heading(streetLook));
+  expect(Math.min(turnedBy, 2 * Math.PI - turnedBy)).toBeLessThan(0.01);
   await page.close();
 }, 180_000);

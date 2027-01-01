@@ -21,12 +21,17 @@ export const START_RADIUS_M = 12;
 /** The feature that is the base mode, loaded with the page; every other enabled feature starts from a start point. */
 export const BASE_FEATURE_ID = "walk";
 
+/** Features that are a panel on the page, not a mode: they run beside the base mode and are never entered from a start point. */
+export const PANEL_FEATURE_IDS: readonly string[] = ["minimap"];
+
 /**
  * The base mode among the enabled feature ids. The published list is in alphabetical order, so its first entry says
  * nothing: walk is the base when enabled, else the first listed.
  */
 export function baseFeatureId(enabled: readonly string[]): string | undefined {
-  return enabled.includes(BASE_FEATURE_ID) ? BASE_FEATURE_ID : enabled[0];
+  return enabled.includes(BASE_FEATURE_ID)
+    ? BASE_FEATURE_ID
+    : enabled.find((id) => !PANEL_FEATURE_IDS.includes(id));
 }
 
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);

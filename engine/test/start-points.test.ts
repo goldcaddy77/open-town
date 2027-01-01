@@ -50,6 +50,9 @@ test("the base mode is walk whatever order the published list is in, else the fi
   expect(baseFeatureId(["walk", "row"])).toBe("walk");
   expect(baseFeatureId(["row"])).toBe("row");
   expect(baseFeatureId([])).toBeUndefined();
+  // A panel (the round map) is never the base mode, even listed first or alone.
+  expect(baseFeatureId(["minimap", "row"])).toBe("row");
+  expect(baseFeatureId(["minimap"])).toBeUndefined();
 });
 
 test("a streamed area offers no start point, and the base mode never starts from one", () => {
