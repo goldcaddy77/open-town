@@ -22,8 +22,16 @@ export interface TestTown {
 /** Builds the invented town into a new database and folder. `label` names the database. A failed start leaves nothing. */
 export async function startTown(label: string, packs = PACKS): Promise<TestTown> {
   const undo: (() => unknown)[] = [];
+  /** Undoes every step, newest first, even when one of them fails; then the first failure is thrown. */
   const close = async () => {
-    for (let f = undo.pop(); f; f = undo.pop()) await f();
+    const failed: unknown[] = [];
+    for (let f = undo.pop(); f; f = undo.pop())
+      try {
+        await f();
+      } catch (e) {
+        failed.push(e);
+      }
+    if (failed.length) throw failed[0];
   };
   try {
     const db: TestDb = await freshDatabase(label);
@@ -41,7 +49,7 @@ export async function startTown(label: string, packs = PACKS): Promise<TestTown>
     undo.push(() => browser.close());
     return { url: `http://localhost:${server.port}`, browser, close };
   } catch (e) {
-    await close();
+    await close().catch((left) => console.error("the failed start was not all cleaned up:", left));
     throw e;
   }
 }

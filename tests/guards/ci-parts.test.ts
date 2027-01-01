@@ -1,7 +1,8 @@
 // The check on GitHub is split into jobs. Every test must still run, once, and `check` must be red unless
 // every job passed.
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   BROWSER_PARTS,
@@ -20,7 +21,7 @@ interface Job {
   if?: string;
   "continue-on-error"?: unknown;
   strategy?: { matrix: { part: number[] } };
-  steps: { run?: string; env?: Record<string, string>; "continue-on-error"?: unknown }[];
+  steps: { if?: string; run?: string; env?: Record<string, string>; "continue-on-error"?: unknown }[];
 }
 const workflow = Bun.YAML.parse(readFileSync(join(ROOT, ".github/workflows/check.yml"), "utf8")) as {
   jobs: Record<string, Job>;
@@ -99,6 +100,26 @@ test("check waits for every job, runs even when one of them failed, and no failu
   for (const [id, job] of Object.entries(jobs)) {
     if (job.needs) expect(job.if, id).toBe("always()");
     for (const part of [job, ...job.steps]) expect(part["continue-on-error"], id).toBeUndefined();
+    // Only the repository guard, always the first step, may be skipped.
+    for (const step of job.steps.slice(1)) expect(step.if, id).toBeUndefined();
+  }
+});
+
+test("quick is red when the tests fail and when the pack check beside them fails", async () => {
+  const step = jobs.quick!.steps.find((s) => s.run?.includes("packs:versions"))!;
+  const bin = mkdtempSync(join(tmpdir(), "opentown-quick-"));
+  try {
+    const stub = '#!/bin/sh\ncase "$*" in *packs:versions*) exit $PACKS;; *) exit $TESTS;; esac\n';
+    writeFileSync(join(bin, "bun"), stub, { mode: 0o755 });
+    const red = async (PACKS: string, TESTS: string) => {
+      const env = { PATH: `${bin}:${process.env.PATH}`, PACKS, TESTS };
+      return (await Bun.spawn(["bash", "-e", "-c", step.run!], { env }).exited) !== 0;
+    };
+    expect(await red("0", "0")).toBe(false);
+    expect(await red("3", "0")).toBe(true);
+    expect(await red("0", "4")).toBe(true);
+  } finally {
+    rmSync(bin, { recursive: true, force: true });
   }
 });
 
