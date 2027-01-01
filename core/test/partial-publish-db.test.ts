@@ -2,7 +2,7 @@
 // the same bytes in each, and sends only the files the store did not hold. Needs a database
 // (OPENTOWN_TEST_DATABASE_URL); the pull request's check runs it.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
@@ -43,8 +43,14 @@ test.skipIf(!hasDb)(
   "after one house changes, a partial publish lists the same files as a full publish, with the same bytes, and sends only the new ones",
   async () => {
     const live = localStore(join(dir, "live"));
+    // A plain publish sends everything and records the lookups a later partial one reuses from.
     const first = await publishTown(db.sql, TOWN, live, undefined, SAME);
     expect(first.written).toBe(first.files.length);
+    const [{ slug }] = (await db.sql`SELECT slug FROM towns WHERE id = ${TOWN}`) as unknown as [
+      { slug: string },
+    ];
+    expect(existsSync(join(dir, `live/data/${slug}/cache/backdrop.json`))).toBe(true);
+    expect(existsSync(join(dir, `live/data/${slug}/cache/rough.json`))).toBe(true);
 
     // One published building is measured to have a new wall colour, under the town pack's own version.
     const [home] = await db.sql`SELECT e.id, c.pack_version_id AS version FROM entities e
@@ -55,9 +61,27 @@ test.skipIf(!hasDb)(
     expect(home?.version).toBeDefined();
     await db.sql`INSERT INTO claims (entity_id, key, value, method, pack_version_id, confidence)
       VALUES (${home!.id}, 'wall.color', ${db.sql.json("#123456")}, 'measured', ${home!.version}, 'high')`;
-    await resolveTown(db.sql, TOWN);
+    const again = await resolveTown(db.sql, TOWN);
 
-    const partial = await publishTown(db.sql, TOWN, live, undefined, { ...SAME, partial: true });
+    // Resolving wrote only the rows whose value changed, and they are that building's alone.
+    const written = await db.sql`SELECT entity_id, key FROM resolved WHERE resolve_run_id = ${again.runId}`;
+    expect(written.length).toBe(again.written);
+    expect(written.length).toBeGreaterThan(0);
+    expect(new Set(written.map((r) => r.entity_id))).toEqual(new Set([home!.id]));
+    expect(again.removed).toBe(0);
+    // Nothing changed since: nothing is written.
+    const idle = await resolveTown(db.sql, TOWN);
+    expect([idle.written, idle.removed]).toEqual([0, 0]);
+
+    const lines: string[] = [];
+    const partial = await publishTown(db.sql, TOWN, live, (m) => lines.push(m), { ...SAME, partial: true });
+    // The partial run took files from the store instead of working them out: at least one background and
+    // one rough file. (It still matches a full build below, byte for byte.)
+    expect(lines.filter((l) => l.includes("background reused")).length).toBeGreaterThan(0);
+    const roughTaken = Number(
+      lines.find((l) => l.startsWith("step rough files"))?.match(/(\d+) reused/)?.[1],
+    );
+    expect(roughTaken).toBeGreaterThan(0);
     const full = await publishTown(db.sql, TOWN, localStore(join(dir, "full")), undefined, SAME);
 
     // The change reached the release, and the partial run sent only what the store did not hold.
@@ -71,8 +95,6 @@ test.skipIf(!hasDb)(
     // The same files, byte for byte.
     expect(partial.files).toEqual(full.files);
     expect(bytesOf("live", partial.files)).toEqual(bytesOf("full", full.files));
-    const [town] = await db.sql`SELECT slug FROM towns WHERE id = ${TOWN}`;
-    const slug = town!.slug;
     expect(readFileSync(join(dir, `live/data/${slug}/live.json`))).toEqual(
       readFileSync(join(dir, `full/data/${slug}/live.json`)),
     );

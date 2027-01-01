@@ -1,7 +1,7 @@
 // One publisher at a time, a live file that did not reach the store, and a hidden home's older files. Needs a
 // database (OPENTOWN_TEST_DATABASE_URL); the pull request's check runs it.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
@@ -155,8 +155,15 @@ test.skipIf(!hasDb)(
         existsSync(join(dir, "hide/data/blobs", `${n.blob_hash}.json`)) ||
           existsSync(join(dir, "hide/data/blobs", `${n.blob_hash}.bin`)),
       ).toBe(true);
+    // The lookups of reusable files sit in the store too, and name the home until it is hidden.
+    const lookups = () =>
+      readdirSync(join(dir, "hide/data/testville/cache"))
+        .map((f) => readFileSync(join(dir, "hide/data/testville/cache", f), "utf8"))
+        .join("\n");
+    expect(lookups()).toContain(home!.id);
     await db.sql`INSERT INTO entity_restrictions (entity_id, kind, source) VALUES (${home!.id}, 'hidden', 'test')`;
     await publishTown(db.sql, TOWN, store);
+    expect(lookups()).not.toContain(home!.id);
     for (const n of named)
       for (const ext of ["json", "bin"])
         expect(existsSync(join(dir, "hide/data/blobs", `${n.blob_hash}.${ext}`))).toBe(false);

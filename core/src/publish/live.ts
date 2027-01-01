@@ -8,6 +8,7 @@ import { blobHashesFor, canaryHits } from "../privacy/canary";
 import { loadPrivacyPolicy } from "../privacy/firewall";
 import { loadRedactor } from "../privacy/redactions";
 import { type Store, sha256Of } from "../store";
+import { pruneReuseIndexes } from "./reuse";
 
 export class PublishRefused extends Error {
   constructor(
@@ -276,9 +277,13 @@ export async function purgeHiddenFiles(
   hiddenIds: Iterable<string>,
   keep: ReadonlySet<string>,
   log?: (m: string) => void,
+  /** The town's slug: its stored lookups of reusable files lose every entry naming a hidden home too. */
+  slug?: string,
 ): Promise<number> {
+  const hidden = [...hiddenIds];
+  if (slug) await pruneReuseIndexes(store, slug, hidden);
   if (!store.delete) return 0;
-  const hashes = (await blobHashesFor(sql, [...hiddenIds])).filter((h) => !keep.has(h));
+  const hashes = (await blobHashesFor(sql, hidden)).filter((h) => !keep.has(h));
   const PER_BATCH = 32;
   for (let i = 0; i < hashes.length; i += PER_BATCH)
     await Promise.all(
