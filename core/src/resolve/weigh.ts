@@ -1,10 +1,12 @@
 // Weighs every claim of a town into one winner per (entity, key): the one evidence order, then the rules that
 // keep an old fact from hiding a newer one (`currency.ts`), and the parts of one whole that come from one source.
 // Pure: rows in, winners and their doubt flags out.
-import type { TrueDatePrecision } from "@opentown/contracts";
+import type { Method, TrueDatePrecision } from "@opentown/contracts";
 import {
+  contradicted,
   doubtOn,
   FOLLOWS,
+  isCorrection,
   madeBeforeBuilt,
   type PartClaim,
   pickTogether,
@@ -23,6 +25,10 @@ export interface WeighRow extends Candidate {
   precision?: TrueDatePrecision;
   /** The owner's own word: set by hand. */
   spoken?: boolean;
+  /** The kind of the pack the claim came in (`corrections`, `contribution`, ...). */
+  pack_kind?: string;
+  /** The method the claim was stored with, before a correction was weighed as `seen`. */
+  stated_method?: Method;
 }
 
 export interface WeighRules {
@@ -100,16 +106,24 @@ export function weighAll(
         won.set(key, withDoubt(w, list, old ? built : null));
       }
     }
-    // A word or direction that follows a value shows only from that value's own source.
+    // A word or direction that follows a value stays unless its own source says another value for it.
     for (const [dep, primary] of Object.entries(FOLLOWS)) {
       const p = won.get(primary);
       const d = won.get(dep);
       if (!p || !d || p.asserted_absent || d.pinned) continue;
       const src = sourceOf(p);
       if (src && sourceOf(d) === src) continue;
-      const own = src ? (keys.get(dep) ?? []).filter((c) => sourceOf(c) === src) : [];
-      const w = own.length ? pick(own) : null;
-      if (w) won.set(dep, w);
+      const claims = keys.get(dep) ?? [];
+      const primaries = keys.get(primary) ?? [];
+      const own = src ? claims.filter((c) => sourceOf(c) === src) : [];
+      const fit = own.length
+        ? own
+        : contradicted(d, p, primaries)
+          ? claims.filter((c) => c.id !== d.id && !c.pinned && !contradicted(c, p, primaries))
+          : null;
+      if (fit === null) continue;
+      const v = fit.length ? weighByEra(fit, built, reviewed) : null;
+      if (v?.winner) won.set(dep, withDoubt(v.winner, claims, v.flagged ? built : null));
       else won.delete(dep);
     }
     // A roof below its eave is never published: the top is replaced by an estimate no lower than the eave.
@@ -151,9 +165,18 @@ function withDoubt(w: Winner | EntriesWinner, list: WeighRow[], olderThanBuilt: 
  * of the parts would mix two houses. An estimate or an undated claim is never that later source. Without one, every
  * claim stays in, so the old source's parts stay together and are flagged.
  */
-function afterBuilt(claims: PartClaim[], built: number | null): PartClaim[] {
+function afterBuilt(all: PartClaim[], built: number | null): PartClaim[] {
+  // A standing correction is not a source: it is left in and applied to whichever set is chosen. One made before
+  // the house was built goes with the old house, so it stays only when the old source's set stays.
+  const claims = all.filter((c) => !isCorrection(c));
+  // A pre-build correction is dropped only when another claim that is not one gives its part; alone, it stays.
+  const given = new Set(
+    all.filter((c) => !(isCorrection(c) && madeBeforeBuilt(c, built))).map((c) => c.part),
+  );
+  const goesWithOld = (c: PartClaim) => isCorrection(c) && madeBeforeBuilt(c, built) && given.has(c.part);
+  const notBefore = all.filter((c) => !goesWithOld(c));
   const old = [...pickTogether(claims.filter((c) => !c.pinned))].filter(([, w]) => madeBeforeBuilt(w, built));
-  if (!old.length) return claims;
+  if (!old.length) return notBefore;
   const oldSource = sourceOf(old[0]![1]);
   const needed = new Set(claims.filter((c) => !c.pinned && sourceOf(c) === oldSource).map((c) => c.part));
   const later = claims.filter(
@@ -164,9 +187,13 @@ function afterBuilt(claims: PartClaim[], built: number | null): PartClaim[] {
       [...needed].every((part) => later.some((c) => c.part === part && sourceOf(c) === s)),
     ),
   );
-  if (!whole.size) return claims;
-  return claims.filter(
-    (c) => c.pinned || c.method === "estimated" || (later.includes(c) && whole.has(sourceOf(c))),
+  if (!whole.size) return all;
+  return all.filter(
+    (c) =>
+      (isCorrection(c) && !goesWithOld(c)) ||
+      c.pinned ||
+      c.method === "estimated" ||
+      (later.includes(c) && whole.has(sourceOf(c))),
   );
 }
 

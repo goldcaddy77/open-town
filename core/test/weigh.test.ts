@@ -110,6 +110,7 @@ test("a colour word and a ridge direction follow their value's source; a roof be
     row("wall.color", "#00ff00", { source_key: "B", as_of: "2020-01-01" }),
     row("wall.color_word", "GREEN", { source_key: "B", as_of: "2020-01-01" }),
     row("roof.form", "gable", { source_key: "A" }),
+    row("roof.form", "hip", { source_key: "B" }),
     row("roof.ridge_bearing_deg", 90, { source_key: "B" }),
     row("height.eave_elevation_m", 8, { source_key: "A" }),
     row("height.top_elevation_m", 6, { source_key: "A" }),
@@ -248,12 +249,161 @@ test("on a reviewed house the build year moves a source whole or not at all", ()
   expect([addr.get("address.number")?.value, addr.get("address.street")?.value]).toEqual(["12", "Elm"]);
 });
 
-test("a ridge direction follows the roof form: a weaker source's ridge is not shown beside another's form", () => {
+test("a ridge direction stays beside another source's form unless its own source says another form", () => {
+  const ridge = (method: WeighRow["method"], form?: string) =>
+    win([
+      row("roof.form", "gable", { source_key: "A", as_of: "2025-01-01" }),
+      row("roof.ridge_bearing_deg", 90, { source_key: "B", as_of: "2020-01-01", method }),
+      ...(form ? [row("roof.form", form, { source_key: "B", as_of: "2020-01-01" })] : []),
+    ]);
+  expect(ridge("measured").get("roof.ridge_bearing_deg")!.value).toBe(90);
+  expect(ridge("estimated").get("roof.ridge_bearing_deg")!.value).toBe(90);
+  expect(ridge("measured", "hip").has("roof.ridge_bearing_deg")).toBe(false);
+  expect(ridge("measured", "Gable").get("roof.ridge_bearing_deg")!.value).toBe(90);
+});
+
+test("a colour word stays when its source gives the winner's colour and is dropped when it gives another", () => {
+  const word = (color: string) =>
+    win([
+      row("wall.color", "#ffffff", { source_key: "A", as_of: "2025-01-01" }),
+      row("wall.color", color, { source_key: "B", as_of: "2020-01-01" }),
+      row("wall.color_word", "WHITE", { source_key: "B", as_of: "2020-01-01" }),
+    ]);
+  expect(word("#FFFFFF").get("wall.color_word")!.value).toBe("WHITE");
+  expect(word("#00ff00").has("wall.color_word")).toBe(false);
+});
+
+test("a later follower is tried when the first is contradicted", () => {
   const w = win([
     row("roof.form", "gable", { source_key: "A", as_of: "2025-01-01" }),
-    row("roof.ridge_bearing_deg", 90, { source_key: "B", as_of: "2020-01-01" }),
+    row("roof.form", "hip", { source_key: "B", as_of: "2020-01-01" }),
+    row("roof.ridge_bearing_deg", 10, { source_key: "B", as_of: "2024-01-01" }),
+    row("roof.ridge_bearing_deg", 20, { source_key: "C", as_of: "2019-01-01" }),
   ]);
-  expect(w.has("roof.ridge_bearing_deg")).toBe(false);
+  expect(w.get("roof.ridge_bearing_deg")!.value).toBe(20);
+});
+
+test("a correction of one height part replaces only that part when its stated method is as strong", () => {
+  const set = (over: Partial<WeighRow>) => [
+    row(H.base, 1, { method: "measured", source_key: "A" }),
+    row(H.eave, 7, { method: "measured", source_key: "A" }),
+    row(H.top, 12, { method: "measured", source_key: "A" }),
+    row(H.eave, 8.3, {
+      source_key: "fix",
+      pack: "fixes",
+      pack_kind: "corrections",
+      stated_method: "measured",
+      method: "seen",
+      ...over,
+    }),
+  ];
+  const heights = (rows: WeighRow[]) => {
+    const w = win(rows);
+    return [w.get(H.base)?.value, w.get(H.eave)?.value, w.get(H.top)?.value];
+  };
+  // the correction is weighed as seen, yet stated measured: it takes the eave, the rest stays
+  expect(heights(set({}))).toEqual([1, 8.3, 12]);
+  // stated estimated: the measured eave stays
+  expect(heights(set({ stated_method: "estimated", method: "estimated" }))).toEqual([1, 7, 12]);
+  // an eave set by hand still wins over the correction
+  const rows = set({});
+  const hand = win(rows, {}, new Map([["h1\u0000" + H.eave, rows[1]!.id]]));
+  expect(hand.get(H.eave)!.value).toBe(7);
+});
+
+test("a follower keeps its place, its flags and its era rank beside a form from another source", () => {
+  const R = "roof.ridge_bearing_deg";
+  const form = row("roof.form", "gable", { source_key: "A", as_of: "2015-01-01" });
+  // reviewed: the later ridge wins over one measured before the house, as it does without the form
+  const r1 = win(
+    [
+      row("built.year", 2005),
+      form,
+      row(R, 10, { method: "measured", as_of: "2000-01-01", source_key: "X" }),
+      row(R, 90, { as_of: "2015-01-01", source_key: "Y" }),
+    ],
+    { reviewed: () => true },
+  );
+  expect([r1.get(R)!.value, r1.get(R)!.source_key]).toEqual([90, "Y"]);
+  // not reviewed: the old ridge stays, flagged
+  const r2 = win([
+    row("built.year", 2005),
+    form,
+    row(R, 10, { method: "measured", as_of: "2000-01-01", source_key: "X" }),
+  ]);
+  expect(r2.get(R)!.flags).toEqual({ currency: "possibly_outdated", why: "before_built", built_year: 2005 });
+  // two equal claims that disagree stay disputed
+  const r3 = win([form, row(R, 10, { source_key: "X" }), row(R, 90, { source_key: "Y" })]);
+  expect(r3.get(R)!.disputed).toBe(true);
+  expect(r3.get(R)!.confidence).toBe("disputed");
+});
+
+test("a correction is applied to the source chosen on a reviewed house, and never is a source itself", () => {
+  const fix = (eave: number, asOf: string, part = H.eave) =>
+    row(part, eave, {
+      source_key: "fix",
+      pack: "fixes",
+      pack_kind: "corrections",
+      stated_method: "measured",
+      method: "seen",
+      as_of: asOf,
+    });
+  const a = (over: Partial<WeighRow>) => [
+    row("built.year", 2005),
+    row(H.base, 20, { method: "measured", as_of: "2000-01-01", source_key: "A", ...over }),
+    row(H.eave, 26, { method: "measured", as_of: "2000-01-01", source_key: "A", ...over }),
+    row(H.top, 29, { method: "measured", as_of: "2000-01-01", source_key: "A", ...over }),
+  ];
+  const n = (parts: string[]) =>
+    parts.map((p, i) => row(p, [15, 21, 24][i]!, { as_of: "2015-01-01", source_key: "N" }));
+  const heights = (rows: WeighRow[]) => {
+    const w = win(rows, { reviewed: () => true });
+    return [w.get(H.base)?.value, w.get(H.eave)?.value, w.get(H.top)?.value];
+  };
+  expect(heights([...a({}), ...n([H.base, H.eave, H.top]), fix(22.3, "2020-01-01")])).toEqual([15, 22.3, 24]);
+  const nb = row(H.base, 15, { method: "measured", as_of: "2015-01-01", source_key: "N" });
+  expect(heights([...a({}), nb, fix(20.5, "2001-01-01", H.base)])).toEqual([20.5, 26, 29]);
+  // a correction made before the house was built never overrides the later source, with or without an older source
+  const nAll = [row("built.year", 2005), ...n([H.base, H.eave, H.top])];
+  expect(heights([...nAll, fix(25, "2001-01-01")])).toEqual([15, 21, 24]);
+  expect(heights([...a({}), ...n([H.base, H.eave, H.top]), fix(25, "2001-01-01")])).toEqual([15, 21, 24]);
+  // a pre-build correction that is the only claim for its part stays, flagged
+  const only = win([row("built.year", 2005), fix(25, "2001-01-01")], { reviewed: () => true });
+  expect(only.get(H.eave)).toMatchObject({ value: 25, flags: { why: "before_built" } });
+  const addr = win(
+    [
+      row("built.year", 2005),
+      row("address.street", "Elm", { as_of: "2015-01-01", source_key: "N" }),
+      fix(12, "2001-01-01", "address.number"),
+    ],
+    { reviewed: () => true },
+  );
+  expect(addr.get("address.street")!.value).toBe("Elm");
+  expect(addr.get("address.number")).toMatchObject({ value: 12, flags: { why: "before_built" } });
+  // two estimates are equally strong: the newer one replaces; an undated correction does not replace a dated claim
+  const est = win([
+    row(H.eave, 5, { method: "estimated", as_of: "2010-01-01" }),
+    { ...fix(6, "2020-01-01"), stated_method: "estimated" },
+  ]);
+  expect(est.get(H.eave)!.value).toBe(6);
+  const undated = win([
+    row(H.eave, 8, { as_of: "2024-01-01" }),
+    { ...fix(7, "2010-01-01"), stated_method: "recorded", as_of: null },
+  ]);
+  expect(undated.get(H.eave)!.value).toBe(8);
+  // between equal strengths an older correction does not replace a newer town eave
+  const town = win([
+    row(H.eave, 8, { as_of: "2024-01-01" }),
+    { ...fix(7, "2010-01-01"), stated_method: "recorded" },
+  ]);
+  expect(town.get(H.eave)!.value).toBe(8);
+  // a correction that lifts the eave above the top raises the top to an estimate
+  const up = win([
+    row(H.eave, 7, { method: "measured", source_key: "A" }),
+    row(H.top, 27, { method: "measured", source_key: "A" }),
+    fix(28, "2020-01-01"),
+  ]);
+  expect(up.get(H.top)).toMatchObject({ value: 28, method: "estimated" });
 });
 
 test("a top below the eave comes out as an estimate at or above the eave, never missing", () => {
