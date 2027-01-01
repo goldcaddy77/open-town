@@ -34,6 +34,17 @@ export function meanDiff(a: PNG, b: PNG): number {
   return sum / ((a.data.length / 4) * 3);
 }
 
+/** A frame with no more colours than this is blank, or only sky. */
+export const BLANK_COLOURS = 40;
+
+/** How many colours a picture has, to 4 bits a channel, sampled at every 13th pixel. */
+export function colourCount(png: PNG): number {
+  const colours = new Set<number>();
+  for (let i = 0; i < png.data.length; i += 4 * 13)
+    colours.add((png.data[i]! >> 4) * 256 + (png.data[i + 1]! >> 4) * 16 + (png.data[i + 2]! >> 4));
+  return colours.size;
+}
+
 /** Side of the square blocks a picture is averaged over before it is compared with the committed one. */
 const BLOCK = 8;
 
@@ -161,10 +172,7 @@ export function pictureTest(
       const second = await render();
       expect(meanDiff(first, second)).toBe(0);
       // Not a blank frame: a scene, not only sky.
-      const colours = new Set<number>();
-      for (let i = 0; i < first.data.length; i += 4 * 13)
-        colours.add((first.data[i]! >> 4) * 256 + (first.data[i + 1]! >> 4) * 16 + (first.data[i + 2]! >> 4));
-      expect(colours.size).toBeGreaterThan(40);
+      expect(colourCount(first)).toBeGreaterThan(BLANK_COLOURS);
       comparePicture(join(GOLDEN_DIR, file), first, making(), tolerance);
     },
     timeout,

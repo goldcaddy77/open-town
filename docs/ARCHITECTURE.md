@@ -450,6 +450,10 @@ host that serves the folder with a fallback to `index.html` can host it.
 
 ## Tests
 
+- `bun run smoke`: the site builds with the invented town and a headless browser finds the page ready,
+  draws a frame, opens a house with a tap, walks and sees no error (`tests/smoke`).
+- GitHub runs the tests side by side (`.github/workflows/check.yml`); `tests/ci-parts.ts` says which job
+  runs which, and a guard test holds that every test runs once.
 - `bun run check`: lint, typecheck, unit tests, guards, and the end-to-end test (needs
   `OPENTOWN_TEST_DATABASE_URL` pointing at a disposable Postgres server; every test makes its own
   database named `*_test` and drops it).
