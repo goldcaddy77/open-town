@@ -330,7 +330,8 @@ async function openTown(slug: string) {
   let roundReady = false;
   const syncRound = () => {
     const round = $("round-map");
-    const show = !det && roundOn && roundReady && walking;
+    // A counted run repeats exactly (the disc is drawn only once the walker has moved enough to see it, so it would not).
+    const show = !det && params.get("perfstable") !== "1" && roundOn && roundReady && walking;
     round.hidden = !show;
     $("town").classList.toggle("has-round", show);
   };
