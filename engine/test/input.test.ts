@@ -66,8 +66,7 @@ test("turned off, held keys and the thumb stick are cleared and stay ignored", (
     addEventListener: win.addEventListener.bind(win),
     removeEventListener: win.removeEventListener.bind(win),
   });
-  const key = (type: string, k: string) =>
-    win.dispatchEvent(Object.assign(new Event(type), { key: k }));
+  const key = (type: string, k: string) => win.dispatchEvent(Object.assign(new Event(type), { key: k }));
   const classes = new Set<string>();
   const stick = new EventTarget() as unknown as HTMLElement;
   Object.assign(stick, {
@@ -171,4 +170,43 @@ test("pads: a thumb on a pad or one of its keys holds it, the stick is swapped o
   expect(stick.hidden).toBe(false);
   expect(root.hidden).toBe(true);
   input.dispose();
+});
+
+// The round map over the scene: a drag that starts on it looks around, a tap on it is its own tap.
+function fakeRound() {
+  const r = fakeCanvas();
+  return r;
+}
+
+test("a drag that starts on the round map looks around and is not a tap", () => {
+  const c = fakeCanvas();
+  const round = fakeRound();
+  const input = createInput(c, null, () => {}, null, round);
+  round.fire("pointerdown", 1, 300, 500);
+  round.fire("pointermove", 1, 340, 500);
+  round.fire("pointerup", 1, 340, 500);
+  expect(input.look()[0]).toBeGreaterThan(0);
+  expect(input.roundTaps()).toBe(0);
+  expect(input.taps()).toEqual([]);
+});
+
+test("a tap on the round map counts once, and never walks the scene", () => {
+  const c = fakeCanvas();
+  const round = fakeRound();
+  const input = createInput(c, null, () => {}, null, round);
+  round.fire("pointerdown", 1, 300, 500);
+  round.fire("pointerup", 1, 301, 500);
+  expect(input.taps()).toEqual([]);
+  expect(input.roundTaps()).toBe(1);
+  expect(input.roundTaps()).toBe(0);
+});
+
+test("turned off (overhead), the round map holds nothing", () => {
+  const c = fakeCanvas();
+  const round = fakeRound();
+  const input = createInput(c, null, () => {}, null, round);
+  input.enable(false);
+  round.fire("pointerdown", 1, 300, 500);
+  round.fire("pointerup", 1, 300, 500);
+  expect(input.roundTaps()).toBe(0);
 });

@@ -19,6 +19,7 @@ An address holds an id and never a house number, a street or a person. Opening o
 | The speed page | page | `?perf=1` |  |
 | Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
 | Rowing | mode | none | A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls. |
+| The round map | panel | none | It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map). |
 | Test switch render | test switch | `?render=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch phone | test switch | `?phone=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch showcase | test switch | `?showcase=…` | A switch for tests and proofs; a link the page writes never carries it. |

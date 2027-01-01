@@ -4,6 +4,7 @@
 import {
   type CameraSpec,
   CHUNK_M,
+  type ChunkFeature,
   projector,
   readSkySetting,
   type ViewPick,
@@ -18,7 +19,14 @@ import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
 import { confine, insideArea } from "./bounds";
 import type { HouseLod } from "./compiler/read";
 import { planDriveway } from "./driveway";
-import type { FeatureContext, FeatureDefinition, FeatureInstance, Hit, Inspection } from "./feature";
+import type {
+  FeatureContext,
+  FeatureDefinition,
+  FeatureInstance,
+  Hit,
+  Inspection,
+  MapShapes,
+} from "./feature";
 import { Ground } from "./ground";
 import { heightfield } from "./heightfield";
 import {
@@ -54,6 +62,7 @@ import {
   pickArea,
 } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
+import { addShapes, emptyShapes, mergeShapes } from "./map-shapes";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
@@ -83,7 +92,13 @@ import {
   textureMemory,
   walkRates,
 } from "./scene/detail";
-import { baseFeatureId, type StartPoint, startPointNear, startPointsFor } from "./start-points";
+import {
+  baseFeatureId,
+  PANEL_FEATURE_IDS,
+  type StartPoint,
+  startPointNear,
+  startPointsFor,
+} from "./start-points";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
@@ -137,6 +152,10 @@ export interface ViewerOptions {
   features: Record<string, () => Promise<FeatureDefinition>>;
   ui: Omit<FeatureContext["ui"], "setAction">;
   stick?: HTMLElement | null;
+  /** The round map's canvas, a corner of the page over the scene; without it the map panel does not run. A drag that starts on it looks around. */
+  round?: HTMLCanvasElement | null;
+  /** Told when the round map (not the page's own switch) changed the view. */
+  onView?: (view: "street" | "map") => void;
   /** Where held pads (oars) are drawn in place of the stick. */
   pads?: HTMLElement | null;
   /** The one action button: a mode's own ("Leave boat") or the start of another mode ("Row") near its start point; null clears it. */
@@ -766,8 +785,11 @@ export async function createViewer(opts: ViewerOptions) {
   const streetOwner = new Map<THREE.Object3D, Street["pickables"][number]>();
   const streetGround = new Set<THREE.Object3D>();
   let streetTrees: TreeLevels[] = [];
+  // Changes whenever the squares drawn as a full street change, so the round map knows to read its outlines again.
+  let mapRevision = 0;
   const useStreets = (list: Street[]) => {
     streets = list;
+    mapRevision++;
     streetTrees = [];
     for (const s of list)
       s.group.traverse((o) => {
@@ -819,7 +841,13 @@ export async function createViewer(opts: ViewerOptions) {
   const invalidate = () => {
     dirty = true;
   };
-  const input = createInput(opts.canvas, opts.stick ?? null, invalidate, opts.pads ?? null);
+  const input = createInput(
+    opts.canvas,
+    opts.stick ?? null,
+    invalidate,
+    opts.pads ?? null,
+    opts.round ?? null,
+  );
   let last = performance.now();
   let dt = 0;
 
@@ -926,16 +954,85 @@ export async function createViewer(opts: ViewerOptions) {
         opts.onAction?.(action);
       },
     },
+    map: {
+      surface: opts.round ?? null,
+      dark,
+      shapes: () => mapShapes(),
+      revision: () => mapRevision,
+      extent: () => ({ minE, maxE, minN, maxN }),
+      view: () => view,
+      focus: () => mapFocus(),
+      tapped: () => input.roundTaps(),
+      openOverhead() {
+        setView("map").then((now) => opts.onView?.(now), console.error);
+      },
+    },
     invalidate,
+  };
+  // The round map's outlines: read from the layers once for a whole area, and for each square of a streamed town once.
+  const toLocalPt = (lon: number, lat: number): [number, number] => {
+    const l = frame.toLocal(lon, lat, 0);
+    return [l[0], l[1]];
+  };
+  const squareShapes = new WeakMap<Street, MapShapes>();
+  let shapesMade: { revision: number; shapes: MapShapes } | null = null;
+  const mapShapes = (): MapShapes => {
+    if (shapesMade?.revision === mapRevision) return shapesMade.shapes;
+    let shapes: MapShapes;
+    if (loaded.streamed) {
+      shapes = mergeShapes(
+        streets.map((s) => {
+          let m = squareShapes.get(s);
+          if (!m) {
+            m = emptyShapes();
+            const byLayer = new Map<(typeof manifest.layers)[number], ChunkFeature[]>();
+            for (const { layer, feature } of s.byId.values()) {
+              const list = byLayer.get(layer);
+              if (list) list.push(feature);
+              else byLayer.set(layer, [feature]);
+            }
+            for (const [layer, list] of byLayer) addShapes(m, layer, list, toLocalPt);
+            squareShapes.set(s, m);
+          }
+          return m;
+        }),
+      );
+    } else {
+      shapes = emptyShapes();
+      for (const layer of manifest.layers)
+        addShapes(shapes, layer, loaded.layers.get(layer.key) ?? [], toLocalPt);
+    }
+    shapesMade = { revision: mapRevision, shapes };
+    return shapes;
+  };
+  // Where the walker stands and faces; overhead, the ground in the middle of the screen and the way the view faces.
+  const aim = new THREE.Vector3();
+  const mapFocus = () => {
+    const p = camera.position;
+    aim.set(0, 0, -1).applyQuaternion(camera.quaternion);
+    // Looking straight down, forward has no compass direction: the top of the screen gives it.
+    const flat = Math.hypot(aim.x, aim.z);
+    const headingRad =
+      flat < 0.05
+        ? (() => {
+            const up = new THREE.Vector3(0, 1, 0).applyQuaternion(camera.quaternion);
+            return Math.atan2(up.x, -up.z);
+          })()
+        : Math.atan2(aim.x, -aim.z);
+    if (view === "street" || aim.y > -0.02) return { e: p.x, n: -p.z, headingRad };
+    const reach = Math.min((p.y - groundAt(p.x, -p.z)) / -aim.y, radius * 2);
+    return { e: p.x + aim.x * Math.max(0, reach), n: -(p.z + aim.z * Math.max(0, reach)), headingRad };
   };
   // The start point whose button is showing, so the button is told only when it changes.
   let offered: StartPoint | null = null;
   let leaveMode: (to: CameraSpec) => void = () => {};
+  // Panel features running beside the base mode, updated every frame.
+  const panels: FeatureInstance[] = [];
 
   // The base mode is walk when the town enables it (the published list is in alphabetical order, so its first entry
   // is not the base), else the first enabled feature the town lists.
   const enabled = manifest.features.map((f) => f.id).filter((id) => opts.features[id]);
-  if (!enabled.length) throw new Error("this town enables no feature this site knows");
+  if (baseFeatureId(enabled) === undefined) throw new Error("this town enables no feature this site knows");
   const settingsOf = (d: FeatureDefinition) =>
     d.settings ? d.settings.parse(manifest.features.find((f) => f.id === d.id)?.settings ?? {}) : {};
   const baseId = baseFeatureId(enabled)!;
@@ -1342,6 +1439,7 @@ export async function createViewer(opts: ViewerOptions) {
     last = now;
     const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
     movingNow = moving;
+    for (const panel of panels) panel.update(dt);
     streamStep?.();
     offerStart();
     if (pickTiers()) {
@@ -1941,6 +2039,22 @@ export async function createViewer(opts: ViewerOptions) {
       gate.open();
     });
   if (!det) renderer.setAnimationLoop(frameOnce);
+  // Panels (the round map) start after the first picture and the far detail, so neither comes later or larger for them.
+  const startPanels = async () => {
+    if (det || !opts.round) return;
+    for (const id of enabled) {
+      if (!PANEL_FEATURE_IDS.includes(id)) continue;
+      const d = await opts.features[id]!();
+      if (disposed) return;
+      const panel = d.setup(ctx, settingsOf(d));
+      panel.enter(startCamera);
+      panels.push(panel);
+    }
+  };
+  void Promise.all([firstView, cellsBuilt])
+    .then(() => new Promise((r) => setTimeout(r, 0)))
+    .then(startPanels)
+    .catch((e) => console.warn("a panel could not start", e));
   // The town past the area, after the page has had its turn to say the street is ready; it changes nothing else.
   const backdrop = attachBackdrop({
     scene,
@@ -2187,6 +2301,7 @@ export async function createViewer(opts: ViewerOptions) {
       document.removeEventListener("visibilitychange", keepPlaceHidden);
       input.dispose();
       map?.dispose();
+      for (const panel of panels) panel.exit();
       mode.exit();
       renderer.dispose();
     },

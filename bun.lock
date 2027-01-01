@@ -50,6 +50,12 @@
         "@types/three": "0.188.0",
       },
     },
+    "features/minimap": {
+      "name": "@opentown/feature-minimap",
+      "dependencies": {
+        "@opentown/engine": "workspace:*",
+      },
+    },
     "features/row": {
       "name": "@opentown/feature-row",
       "dependencies": {
@@ -170,6 +176,8 @@
     "@opentown/core": ["@opentown/core@workspace:core"],
 
     "@opentown/engine": ["@opentown/engine@workspace:engine"],
+
+    "@opentown/feature-minimap": ["@opentown/feature-minimap@workspace:features/minimap"],
 
     "@opentown/feature-row": ["@opentown/feature-row@workspace:features/row"],
 

@@ -26,6 +26,8 @@ export interface Input {
   setPads(pads: Pad[] | null): void;
   axes(): [number, number];
   taps(): { x: number; y: number }[];
+  /** Taps on the round map since the last call; a drag that starts on it looks around like one on the scene and is not counted. */
+  roundTaps(): number;
   /** Off while another control (map mode) owns the canvas: no look, no taps, nothing held. */
   enable(on: boolean): void;
   /** True while anything is held, so the loop keeps rendering. */
@@ -38,6 +40,8 @@ export function createInput(
   stick: HTMLElement | null,
   onChange: () => void,
   padsRoot: HTMLElement | null = null,
+  /** The round map over the scene: a drag that starts on it looks around, a tap on it is counted apart from the scene's taps. */
+  round: HTMLElement | null = null,
 ): Input {
   let lookX = 0;
   let lookY = 0;
@@ -46,8 +50,9 @@ export function createInput(
   let stickAxes: [number, number] = [0, 0];
   const drags = new Map<
     number,
-    { x: number; y: number; t: number; sx: number; sy: number; moved: boolean }
+    { x: number; y: number; t: number; sx: number; sy: number; moved: boolean; round: boolean }
   >();
+  let roundTapped = 0;
   let enabled = true;
   // Latched when a second finger lands; cleared only once every finger is up, so lifting one finger of
   // a pinch never turns into a look.
@@ -55,8 +60,9 @@ export function createInput(
   const turn = () => Number(target.dataset.lookSpeed ?? 0.005);
 
   const down = (e: PointerEvent) => {
-    if (!enabled || e.target !== target) return;
-    target.setPointerCapture(e.pointerId);
+    const onRound = round !== null && e.target === round;
+    if (!enabled || (e.target !== target && !onRound)) return;
+    (onRound ? round : target).setPointerCapture(e.pointerId);
     // A second finger ends the look and the tap: it never spins the view.
     if (drags.size && !drags.has(e.pointerId)) {
       multi = true;
@@ -69,6 +75,7 @@ export function createInput(
       sy: e.clientY,
       t: performance.now(),
       moved: drags.size > 0,
+      round: onRound,
     });
   };
   const move = (e: PointerEvent) => {
@@ -90,6 +97,12 @@ export function createInput(
     drags.delete(e.pointerId);
     if (!drags.size) multi = false;
     if (d && !d.moved && performance.now() - d.t < TAP_MS) {
+      if (d.round) {
+        // A tap on the round map is not a tap on the scene: it must not walk there.
+        roundTapped++;
+        onChange();
+        return;
+      }
       const r = target.getBoundingClientRect();
       taps.push({ x: e.clientX - r.left, y: e.clientY - r.top });
       onChange();
@@ -99,6 +112,20 @@ export function createInput(
   target.addEventListener("pointermove", move);
   target.addEventListener("pointerup", up);
   target.addEventListener("pointercancel", up);
+  // Pointer capture sends the rest of a touch that began on the round map to it.
+  const roundKey = (e: KeyboardEvent) => {
+    if (!enabled || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    roundTapped++;
+    onChange();
+  };
+  if (round) {
+    round.addEventListener("pointerdown", down);
+    round.addEventListener("pointermove", move);
+    round.addEventListener("pointerup", up);
+    round.addEventListener("pointercancel", up);
+    round.addEventListener("keydown", roundKey);
+  }
 
   const keyOn = (e: KeyboardEvent) => {
     if (!enabled) return;
@@ -233,6 +260,11 @@ export function createInput(
     taps() {
       return taps.splice(0);
     },
+    roundTaps() {
+      const n = roundTapped;
+      roundTapped = 0;
+      return n;
+    },
     enable(on) {
       enabled = on;
       if (!on) {
@@ -243,6 +275,7 @@ export function createInput(
         touched.clear();
         for (const b of padButtons) b.classList.remove("held");
         taps.length = 0;
+        roundTapped = 0;
         lookX = lookY = 0;
       }
     },
@@ -255,6 +288,13 @@ export function createInput(
       target.removeEventListener("pointermove", move);
       target.removeEventListener("pointerup", up);
       target.removeEventListener("pointercancel", up);
+      if (round) {
+        round.removeEventListener("pointerdown", down);
+        round.removeEventListener("pointermove", move);
+        round.removeEventListener("pointerup", up);
+        round.removeEventListener("pointercancel", up);
+        round.removeEventListener("keydown", roundKey);
+      }
       removeEventListener("keydown", keyOn);
       removeEventListener("keyup", keyOff);
     },
