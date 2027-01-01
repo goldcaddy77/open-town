@@ -80,7 +80,7 @@ import { roadsNearWalkEnds } from "./front-walk";
 import { type BasePoint, cutGround, type GroundOut, packFolders, readPackGrids } from "./ground";
 import { roughHeights } from "./grounding";
 import { epochStartsOf } from "./history";
-import { compactHomes } from "./homes";
+import { compactHomes, compactHouse } from "./homes";
 import {
   assertNewerThanLive,
   assertPageCanRead,
@@ -778,6 +778,9 @@ export async function publishTown(
           props._p[v.key] = lead as never;
         }
         if (props.homes !== undefined) props.homes = compactHomes(props.homes);
+        // The quality report counts the building's whole house, not the shortened value the chunk carries.
+        const wholeHouse = props.house;
+        if (props.house !== undefined) props.house = compactHouse(props.house);
         // What a pack says about this one thing: where it stands, which way, and what it looks like.
         let spoken: ThingClaims | undefined;
         const thingValues = (byEntity.get(r.id) ?? []).filter(
@@ -949,7 +952,7 @@ export async function publishTown(
         const street = l.render?.recipe === "ribbon" ? { props, geom } : undefined;
         placed.set(placeKey, { feature, inside: r.inside, cid, area: a.slug as string, street, masks });
         if (l.render?.recipe === "building") {
-          drawnBuildings.push(props.house);
+          drawnBuildings.push(wholeHouse);
           drawnNames.push(r.stable_key);
           walkEndsOf.set(r.id, walkEnds(props));
         }
