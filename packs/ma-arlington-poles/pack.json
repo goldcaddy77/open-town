@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-poles",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "layer",
   "title": "Arlington street poles",
   "description": "Utility, light and signal poles from the town's street poles layer.",
@@ -48,7 +48,7 @@
       "render": { "recipe": "pole", "model": "kit:pole", "default_height_m": 9 },
       "inspect": {
         "title": "{pole.kind}",
-        "rows": ["pole.height_m", "pole.material", "pole.light_type", "pole.utility"]
+        "rows": ["pole.height_m", "pole.material", "pole.light_type", "pole.utility", "pole.arms", "pole.lamp", "pole.transformer"]
       }
     }
   ]

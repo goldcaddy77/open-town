@@ -42,6 +42,22 @@ strip yet, so today a thing in a walk goes to the lawn side.
 
 Every pack's things follow the same rule.
 
+## Which poles are utility poles, and a tap on a wire
+
+A pole is a utility pole when `pole.utility` is true, or when `pole.utility` is not stated and its kind says
+"utility". It is drawn as the wooden utility pole (crossarms, and a transformer when `pole.transformer` is
+true) whatever else its kind says, so "Utility Pole with Street Light" is a utility pole with a lamp: a
+utility pole whose kind names a street light gets the lamp when `pole.lamp` is not stated, and a stated
+`pole.lamp`, true or false, wins. Only a light pole that is not a utility pole ("Light Pole", "Street Light")
+is drawn as a lamp post, and it carries no wires. The wire estimate uses the same rule, and a stated
+`pole.utility` still wins there.
+
+A tap on one wire answers for that wire: its title says what it is (a high-voltage line, a service drop to a
+house and so on) and its sentence says "Estimated" or "Seen in a photo" from that span's own entry in the
+pole's `wire.spans` provenance; a span with no entry of its own follows the key's lead. The panel for a pole
+says its crossarm is estimated when `pole.arms` is not stated, and its lamp when the lamp came from the kind.
+Where two ring corners are exactly as near the pole, the drop goes to the one with the smaller coordinates.
+
 ## What follows the road
 
 Curbs, sidewalks and driveway aprons are drawn from the published line, so they move with it. The front

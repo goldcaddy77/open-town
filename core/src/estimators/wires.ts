@@ -78,12 +78,13 @@ export function spanHeight(fromH: number, toH: number, sag: number, t: number): 
   return fromH + (toH - fromH) * t - 4 * sag * t * (1 - t);
 }
 
-/** A pole carries utility lines unless it says it does not, or is a lamp post that does not say it does. */
+/** A pole carries utility lines unless it says it does not, or is a lamp post (a light pole that is not a utility pole) that does not say it does. */
 function carriesWires(p: WirePole): boolean {
   const u = p.values["pole.utility"];
   if (typeof u === "boolean") return u;
   const kind = p.values["pole.kind"];
-  return !(typeof kind === "string" && /light/i.test(kind));
+  // A utility pole with a street light on it still carries wires; a light pole that is not one does not.
+  return !(typeof kind === "string" && /light/i.test(kind) && !/utility/i.test(kind));
 }
 
 /** The nearest road segment to a point: its road, the position along the road, and the side (+1 left, -1 right). */
@@ -295,7 +296,8 @@ function nearestCorner(ring: [number, number][], to: Pt): Pt | null {
   let bd = Infinity;
   for (const p of ring) {
     const d = Math.hypot(p[0] - to[0], p[1] - to[1]);
-    if (d < bd) {
+    // An exact tie goes to the smaller coordinates, so where the ring starts never decides it.
+    if (d < bd || (d === bd && best && (p[0] < best[0] || (p[0] === best[0] && p[1] < best[1])))) {
       bd = d;
       best = p;
     }

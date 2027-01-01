@@ -193,8 +193,9 @@ test("each asymmetric kit keeps its facing feature on local +x, and heading turn
   expect(-cb.min.x).toBeGreaterThan(cb.max.x + 0.05);
 });
 
-import { wireNote } from "../src/inspect";
-import { spanHeight, wireTriangles } from "../src/recipes/prop";
+import type { ChunkFeature, ReleaseManifest } from "@opentown/contracts";
+import { inspectFeature, wireNote } from "../src/inspect";
+import { spanHeight, wirePart, wireTriangles } from "../src/recipes/prop";
 
 test("a wire is eight segments of a three-sided tube, lowest in the middle by its sag", () => {
   const span = { from_h_m: 8, to_h_m: 8, sag_m: 0.8 };
@@ -326,4 +327,139 @@ test("each kind of wire is drawn at its own width, in dark gray", () => {
   expect(Math.max(c.r, c.g, c.b) - Math.min(c.r, c.g, c.b)).toBeLessThan(0.05);
   expect(c.r).toBeGreaterThan(0.05);
   expect(c.r).toBeLessThan(0.3);
+});
+
+// Which kit a pole is drawn with, and what its hardware says (CAD-3354).
+const drawn = (props: Record<string, unknown>) => {
+  const b = pole.build([pt(props)], { recipe: "pole" } as never, ctx);
+  const tris = b.object.children.reduce(
+    (n, c) => n + (c as THREE.Mesh).geometry.attributes.position!.count / 3,
+    0,
+  );
+  return { box: spread(b), tris };
+};
+
+test("a utility pole with a street light is the wooden utility kit with a lamp, and hardware follows what is stated", () => {
+  const kind = "Utility Pole with Street Light";
+  const plain = drawn({ "pole.kind": kind, "pole.arms": 1 });
+  // The utility kit is 9 m with a crossarm on both sides of the post; the lamp post is 8 m with its arm on one side.
+  expect(plain.box.max.y).toBeCloseTo(9, 1);
+  expect(plain.box.min.x).toBeLessThan(-0.7);
+  // A lamp reaches out past the arm (0.8 m) with no `pole.lamp` stated.
+  expect(plain.box.max.x).toBeGreaterThan(1);
+  expect(drawn({ "pole.kind": kind, "pole.arms": 1, "pole.lamp": false }).box.max.x).toBeLessThan(0.9);
+  // A stated transformer and stated arms are drawn.
+  expect(drawn({ "pole.kind": kind, "pole.arms": 1, "pole.transformer": true }).tris).toBeGreaterThan(
+    plain.tris,
+  );
+  expect(drawn({ "pole.kind": kind, "pole.arms": 3 }).tris).toBeGreaterThan(plain.tris);
+  // A stated `pole.utility` wins over the kind in both directions.
+  expect(drawn({ "pole.kind": "Street Light", "pole.utility": true, "pole.arms": 1 }).box.max.y).toBeCloseTo(
+    9,
+    1,
+  );
+  expect(drawn({ "pole.kind": kind, "pole.utility": false }).box.max.y).toBeCloseTo(8, 1);
+});
+
+test("a light pole and a street light stay lamp posts", () => {
+  for (const kind of ["Light Pole", "Street Light"]) {
+    const b = drawn({ "pole.kind": kind });
+    expect(b.box.max.y).toBeCloseTo(8, 1);
+    expect(b.box.min.x).toBeGreaterThan(-0.2);
+  }
+});
+
+test("a tap on each wire answers for that wire: one seen, one estimated", () => {
+  const span = { to: [30, 0], from_h_m: 8, to_h_m: 8, sag_m: 0.5, n: 1 };
+  const seenKey = "pole:b:communication";
+  const guessKey = "pole:b:primary";
+  const built = pole.build(
+    [
+      pt({
+        "wire.spans": {
+          [guessKey]: { ...span, kind: "primary" },
+          [seenKey]: { ...span, kind: "communication" },
+        },
+        _p: { "wire.spans": ["estimated", "low", null] },
+        _pe: {
+          "wire.spans": {
+            [guessKey]: ["estimated", "low", null],
+            [seenKey]: ["seen", "high", "v", "2026-01-01"],
+          },
+        },
+      }),
+    ],
+    { recipe: "pole" } as never,
+    ctx,
+  );
+  const wires = built.pickables[0]!;
+  const last = wires.mesh.geometry.attributes.position!.count / 3 - 1;
+  const first = wires.part!(0)!;
+  const second = wires.part!(last)!;
+  expect(first).toEqual({ id: guessKey, title: "High-voltage line", how: "Estimated", estimated: true });
+  expect(second).toEqual({
+    id: seenKey,
+    title: "Cable or phone line",
+    how: "Seen in a photo",
+    estimated: false,
+  });
+  // A span with no entry of its own follows the key's lead.
+  expect(wirePart("x", "guy", ["seen", "high"]).how).toBe("Seen in a photo");
+  expect(wirePart("x", "guy", ["estimated", "low"]).how).toBe("Estimated");
+});
+
+test("the panel says a pole's crossarm and lamp are estimated when not stated, and a stated one names its source", () => {
+  const manifest = {
+    attribution: [],
+    attributes: {
+      "pole.arms": { label: "Pole arms" },
+      "pole.lamp": { label: "Pole lamp" },
+      "pole.transformer": { label: "Pole transformer" },
+    },
+    settings: {},
+    frame: { origin: { lon: 0, lat: 0, h_m: 0 } },
+  } as unknown as ReleaseManifest;
+  const layer = {
+    key: "poles",
+    title: "Poles",
+    render: { recipe: "pole", model: "kit:pole" },
+    inspect: { title: "{pole.kind}", rows: ["pole.arms", "pole.lamp", "pole.transformer"] },
+  };
+  const feature = (extra: object, prov: object = {}) =>
+    ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [0, 0] },
+      properties: {
+        _id: "p1",
+        _kind: "pole",
+        "pole.kind": "Utility Pole with Street Light",
+        _p: prov,
+        ...extra,
+      },
+    }) as unknown as ChunkFeature;
+  const bare = inspectFeature(manifest, layer as never, feature({}));
+  expect(bare.rows).toEqual([]);
+  expect(bare.notes).toContain("Crossarm is estimated: one is drawn.");
+  expect(bare.notes).toContain("Lamp is estimated from the pole's kind.");
+  const stated = inspectFeature(
+    manifest,
+    layer as never,
+    feature(
+      { "pole.arms": 2, "pole.lamp": true, "pole.transformer": true },
+      {
+        "pole.arms": ["seen", "high", null, "2026-01-01"],
+        "pole.lamp": ["seen", "high", null, "2026-01-01"],
+        "pole.transformer": ["seen", "high", null, "2026-01-01"],
+      },
+    ),
+  );
+  expect(stated.rows.map((r) => [r.key, r.provenance, r.estimated])).toEqual([
+    ["pole.arms", "Seen on site, 1 Jan 2026", false],
+    ["pole.lamp", "Seen on site, 1 Jan 2026", false],
+    ["pole.transformer", "Seen on site, 1 Jan 2026", false],
+  ]);
+  expect(stated.notes.some((n) => n.includes("estimated"))).toBe(false);
+  // A lamp post has no crossarm to estimate.
+  const lamp = inspectFeature(manifest, layer as never, feature({ "pole.kind": "Street Light" }));
+  expect(lamp.notes.some((n) => n.startsWith("Crossarm"))).toBe(false);
 });

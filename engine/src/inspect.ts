@@ -9,6 +9,7 @@ import {
   type ReleaseManifest,
 } from "@opentown/contracts";
 import type { InspectHome, Inspection, InspectRow } from "./feature";
+import { poleKitName, poleLamp } from "./recipes/prop";
 import { treeEstimated } from "./recipes/tree-habits";
 
 const METHOD_WORDS: Record<string, string> = {
@@ -285,6 +286,17 @@ export function inspectFeature(
   // A finished model has its own doors and walks, and a tap on one says how it is known.
   const entrance = p["house.model"] ? null : entranceNote(p._p);
   if (entrance) notes.push(entrance);
+  if (layer.render?.recipe === "pole") {
+    const kind = typeof p["pole.kind"] === "string" ? (p["pole.kind"] as string) : null;
+    const utility = typeof p["pole.utility"] === "boolean" ? (p["pole.utility"] as boolean) : null;
+    const stated = typeof layer.render.model === "string" ? layer.render.model : "kit:pole";
+    // Only the wooden pole kit has arms and a lamp; a default drawn there says so.
+    if (poleKitName(stated, kind, utility) === "kit:pole") {
+      if (p["pole.arms"] === undefined) notes.push("Crossarm is estimated: one is drawn.");
+      if (p["pole.lamp"] === undefined && poleLamp(null, utility, kind) === true)
+        notes.push("Lamp is estimated from the pole's kind.");
+    }
+  }
   const wires = wireNote(p._p, p._pe?.["wire.spans"]);
   if (wires) notes.push(wires);
   // The town's numbers for the homes inside never override what someone has seen on the house.
