@@ -1,6 +1,6 @@
 // The ground: one height function, lowered by local cuts. See docs/ground.md.
 // Pure geometry, no three.js: the viewer turns the arrays into meshes.
-import { insideSimple, ringCcw, triangulate } from "./driveway";
+import { insideSimple, ringCcw, triangulate, triangulateWithHoles } from "./driveway";
 import { Buckets } from "./spatial";
 import type { Way } from "./way";
 
@@ -30,6 +30,8 @@ export interface Water {
   polygon: readonly Pt[];
   /** The water's surface (before its own small lift), metres. */
   level: number;
+  /** Islands: outlines inside the polygon where the ground stays as the scan has it. */
+  holes?: readonly (readonly Pt[])[];
 }
 
 /** The ground at a shore lies this far below the water, metres. */
@@ -477,11 +479,14 @@ export class Ground {
   addWaters(waters: readonly Water[]): void {
     for (const w of waters) {
       const ring = ringCcw(w.polygon);
-      const item = { ...w, ring, ...boxOf(ring, WATER_BLEND_M) };
+      const holes = w.holes?.map((h) => ringCcw(h)).filter((h) => h.length >= 3);
+      const item = { ...w, ring, holes, ...boxOf(ring, WATER_BLEND_M) };
       this.waters.push(item);
       this.waterIndex.add(item, item.lo, item.hi);
       // A pond's outline in convex pieces: the ground is open inside it, and the water is drawn there.
-      for (const [a, b, c] of triangulate(ring)) this.addHole([ring[a]!, ring[b]!, ring[c]!]);
+      // An island keeps its ground: the opening is the pond less its islands.
+      if (holes?.length) for (const t of triangulateWithHoles(ring, holes)) this.addHole([...t] as Pt[]);
+      else for (const [a, b, c] of triangulate(ring)) this.addHole([ring[a]!, ring[b]!, ring[c]!]);
     }
   }
 
@@ -597,6 +602,7 @@ export class Ground {
       for (const w of this.waterIndex.at(e, n)) {
         this.work.candidates++;
         if (e < w.lo[0] || e > w.hi[0] || n < w.lo[1] || n > w.hi[1] || w.ring.length < 3) continue;
+        if (w.holes?.some((hole) => insideSimple(hole, e, n))) continue;
         const d = distanceOutside(w.ring, e, n);
         if (d < WATER_BLEND_M) mix.add(1 - d / WATER_BLEND_M, w.level - WATER_SINK_M, false);
       }

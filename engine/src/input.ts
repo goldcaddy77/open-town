@@ -161,12 +161,14 @@ export function createInput(
   // Touch pads: one button each, held while a finger is on it.
   let pads: Pad[] = [];
   const touched = new Map<string, Set<number>>();
+  let padButtons: HTMLElement[] = [];
   const setPads = (list: Pad[] | null) => {
     pads = list ?? [];
     touched.clear();
     if (stick) stick.hidden = pads.length > 0;
     if (!padsRoot) return;
     padsRoot.hidden = pads.length === 0;
+    padButtons = [];
     padsRoot.replaceChildren(
       ...pads.map((p) => {
         const b = padsRoot.ownerDocument.createElement("button");
@@ -189,6 +191,7 @@ export function createInput(
         });
         b.addEventListener("pointerup", release);
         b.addEventListener("pointercancel", release);
+        padButtons.push(b);
         return b;
       }),
     );
@@ -238,6 +241,7 @@ export function createInput(
         keys.clear();
         resetStick();
         touched.clear();
+        for (const b of padButtons) b.classList.remove("held");
         taps.length = 0;
         lookX = lookY = 0;
       }

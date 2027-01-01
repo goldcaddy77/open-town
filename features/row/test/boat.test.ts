@@ -29,7 +29,10 @@ test("with the oars up the boat glides on, slower each second, and never goes ba
   expect(a.speed).toBeLessThan(fast.speed);
   expect(b.speed).toBeLessThan(a.speed);
   expect(b.n).toBeGreaterThan(a.n);
-  expect(run(none, 60, fast).speed).toBeGreaterThanOrEqual(0);
+  // It comes to a stop: under the threshold the feature treats as no longer gliding.
+  const stopped = run(none, 60, fast).speed;
+  expect(stopped).toBeGreaterThanOrEqual(0);
+  expect(stopped).toBeLessThan(0.01);
 });
 
 test("a turn dies away on its own once the oar is up", () => {

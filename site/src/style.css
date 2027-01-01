@@ -187,7 +187,8 @@ button {
 .action {
   position: absolute;
   left: 50%;
-  bottom: calc(var(--safe-b) + 26px);
+  /* Above the thumb controls (stick and pads, 26px up and 120px tall), so it never covers either. */
+  bottom: calc(var(--safe-b) + 156px);
   transform: translateX(-50%);
   min-height: 44px;
   padding: 0 18px;

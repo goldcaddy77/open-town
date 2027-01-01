@@ -96,6 +96,8 @@ export interface FeatureContext {
     /** The drawn height of the water at a point (its level plus the ripple now), metres; null where there is no water. */
     waterHeightAt(e: number, n: number): number | null;
     inside(e: number, n: number): boolean;
+    /** Whether a point is inside the town's published area (a town with no outline is all area). */
+    inArea(e: number, n: number): boolean;
     nearestRoadPoint(
       e: number,
       n: number,

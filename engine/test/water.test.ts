@@ -3,6 +3,7 @@
 import { expect, test } from "bun:test";
 import { type ChunkFeature, projector, RECIPES, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
+import { Ground } from "../src/ground";
 import { recipes } from "../src/recipes";
 import { pavingsOf, surface, watersOf } from "../src/recipes/surface";
 import type { RecipeContext } from "../src/recipes/types";
@@ -195,4 +196,28 @@ test("at night the water has a night sky and no sun, and the shader holds fog, r
   // No reversed-edge smoothstep, and the fresnel base is clamped.
   expect(m.fragmentShader).not.toMatch(/smoothstep\(0\.14, 0\.0/);
   expect(m.fragmentShader).toContain("clamp(dot(n, view), 0.0, 1.0)");
+});
+
+test("an island in a pond is no water: the boat finds none there, and the ground keeps the scan under it", () => {
+  const ring = (r: number, cx: number, cy: number) =>
+    Array.from({ length: 13 }, (_, k) => {
+      const a = (2 * Math.PI * (k % 12)) / 12;
+      return at(cx + r * Math.cos(a), cy + r * Math.sin(a));
+    });
+  const island: ChunkFeature = {
+    type: "Feature",
+    geometry: { type: "Polygon", coordinates: [ring(40, 100, 100), ring(10, 100, 100)] },
+    properties: { _id: "island-pond" },
+  } as never;
+  const built = surface.build([island], spec, ctx());
+  expect(built.waterHeightAt!(100, 100)).toBeNull();
+  expect(built.waterHeightAt!(100 + 5, 100 - 5)).toBeNull();
+  expect(built.waterHeightAt!(100 + 25, 100)).not.toBeNull();
+  expect(built.waterHeightAt!(100, 100 - 35)).not.toBeNull();
+  // The ground is opened for the water around the island only.
+  const [w] = watersOf([island], spec, frame, land);
+  expect(w!.holes).toHaveLength(1);
+  const g = new Ground({ base: land, waters: [w!] });
+  expect(g.height(100, 100)).toBe(land(100, 100));
+  expect(g.height(100 + 25, 100)).toBeLessThan(land(100 + 25, 100));
 });

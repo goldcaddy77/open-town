@@ -49,9 +49,24 @@ test("no code outside a feature's own folder imports it, so none is in the openi
   expect(offenders).toEqual([]);
 });
 
-test("no package depends on the row feature, so it is never pulled into the bundle by an import", () => {
+// The base mode loads with the page; every other feature is lazy.
+const lazyIds = featureIds.filter((id) => id !== "walk");
+
+test("no package depends on a lazy feature, so it is never pulled into the bundle by an import", () => {
   for (const dir of ["contracts", "core", "engine", "site"]) {
     const pkg = readFileSync(join(ROOT, dir, "package.json"), "utf8");
-    expect(pkg).not.toContain("@opentown/feature-row");
+    for (const id of lazyIds) expect(pkg).not.toContain(`@opentown/feature-${id}`);
   }
+});
+
+test("a feature never imports another feature's folder, so a tap fetches only its own code", () => {
+  const offenders: string[] = [];
+  for (const id of featureIds)
+    for (const f of sources(join(ROOT, "features", id))) {
+      const text = readFileSync(f, "utf8").replace(/^\s*\/\/.*$/gm, "");
+      for (const other of featureIds)
+        if (other !== id && new RegExp(`@opentown/feature-${other}\\b|features/${other}/`).test(text))
+          offenders.push(`${f.slice(ROOT.length + 1)} names the ${other} feature`);
+    }
+  expect(offenders).toEqual([]);
 });

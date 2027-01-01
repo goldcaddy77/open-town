@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { START_RADIUS_M, startPointNear, startPointsOf } from "../src/start-points";
+import { baseFeatureId, START_RADIUS_M, startPointNear, startPointsOf } from "../src/start-points";
 
 const toLocal = (lon: number, lat: number): [number, number] => [lon * 100, lat * 100];
 
@@ -43,4 +43,11 @@ test("a walker is offered the nearest start point within its radius, and none ou
   expect(startPointNear(pts, 10.01, 0)).toBeNull();
   expect(startPointNear(pts, 25, 0)).toBe(pts[1]!);
   expect(startPointNear([], 0, 0)).toBeNull();
+});
+
+test("the base mode is walk whatever order the published list is in, else the first listed", () => {
+  expect(baseFeatureId(["row", "walk"])).toBe("walk");
+  expect(baseFeatureId(["walk", "row"])).toBe("walk");
+  expect(baseFeatureId(["row"])).toBe("row");
+  expect(baseFeatureId([])).toBeUndefined();
 });

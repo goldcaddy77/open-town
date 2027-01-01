@@ -115,7 +115,13 @@ test("pads: a thumb on a pad or one of its keys holds it, the stick is swapped o
         Object.assign(b, {
           dataset: {},
           setPointerCapture() {},
-          classList: { add() {}, toggle() {} },
+          classes: new Set<string>(),
+          classList: {
+            add: (c: string) => (b as unknown as { classes: Set<string> }).classes.add(c),
+            remove: (c: string) => (b as unknown as { classes: Set<string> }).classes.delete(c),
+            toggle: (c: string, on: boolean) =>
+              (b as unknown as { classes: Set<string> }).classes[on ? "add" : "delete"](c),
+          },
         });
         made.push(b);
         return b;
@@ -123,7 +129,11 @@ test("pads: a thumb on a pad or one of its keys holds it, the stick is swapped o
     },
     replaceChildren() {},
   } as unknown as HTMLElement;
-  const stick = Object.assign(new EventTarget(), { hidden: false }) as unknown as HTMLElement;
+  const stick = Object.assign(new EventTarget(), {
+    hidden: false,
+    style: { setProperty() {} },
+    classList: { add() {}, remove() {}, toggle() {} },
+  }) as unknown as HTMLElement;
   const input = createInput(fakeCanvas(), stick, () => {}, root);
   const pad = [
     { id: "left", label: "Left oar", keys: ["a", "arrowleft"] },
@@ -149,6 +159,14 @@ test("pads: a thumb on a pad or one of its keys holds it, the stick is swapped o
   key("keydown", "Escape");
   expect(input.held("escape")).toBe(true);
   key("keyup", "Escape");
+  // Input switched off mid-hold (the map took the canvas): nothing is held and no pad stays drawn pressed.
+  touch(made[0], "pointerdown", 3);
+  const classesOf = (b: HTMLElement | undefined) => (b as unknown as { classes: Set<string> }).classes;
+  expect(classesOf(made[0]).has("held")).toBe(true);
+  input.enable(false);
+  expect(classesOf(made[0]).has("held")).toBe(false);
+  expect(input.held("left")).toBe(false);
+  input.enable(true);
   input.setPads(null);
   expect(stick.hidden).toBe(false);
   expect(root.hidden).toBe(true);

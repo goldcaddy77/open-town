@@ -107,7 +107,7 @@ import {
   VersionTable,
   watchContext,
 } from "./streaming/tiles";
-import { type StartPoint, startPointNear, startPointsOf } from "./start-points";
+import { baseFeatureId, type StartPoint, startPointNear, startPointsOf } from "./start-points";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
@@ -865,6 +865,7 @@ export async function createViewer(opts: ViewerOptions) {
       move: (e, n, de, dn) =>
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
+      inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
       nearestRoadPoint(e, n) {
         if (!nav) return null;
         const at = nav.nearest(toEngine(e), toEngine(n));
@@ -931,12 +932,14 @@ export async function createViewer(opts: ViewerOptions) {
   let offered: StartPoint | null = null;
   let leaveMode: (to: CameraSpec) => void = () => {};
 
-  // The first enabled mode feature the town lists.
+  // The base mode is walk when the town enables it (the published list is in alphabetical order, so its first entry
+  // is not the base), else the first enabled feature the town lists.
   const enabled = manifest.features.map((f) => f.id).filter((id) => opts.features[id]);
   if (!enabled.length) throw new Error("this town enables no feature this site knows");
   const settingsOf = (d: FeatureDefinition) =>
     d.settings ? d.settings.parse(manifest.features.find((f) => f.id === d.id)?.settings ?? {}) : {};
-  const def = await opts.features[enabled[0]!]!();
+  const baseId = baseFeatureId(enabled)!;
+  const def = await opts.features[baseId]!();
   const baseMode: FeatureInstance = def.setup(ctx, settingsOf(def));
   let mode: FeatureInstance = baseMode;
   let modeId = def.id;
@@ -969,7 +972,7 @@ export async function createViewer(opts: ViewerOptions) {
 
   // Other enabled modes start where the town's data says (a dock): found from data alone, their code loads on the tap.
   const startPoints = enabled
-    .slice(1)
+    .filter((id) => id !== baseId)
     .flatMap((id) =>
       startPointsOf(
         id,
@@ -979,12 +982,12 @@ export async function createViewer(opts: ViewerOptions) {
     );
   let changing = false;
   const startMode = async (at: StartPoint) => {
-    if (changing || modeId !== def.id) return;
+    if (changing || switching || view !== "street" || modeId !== def.id) return;
     changing = true;
     try {
       const other = await opts.features[at.featureId]!();
       // The walker may have moved on or the viewer closed while the code loaded.
-      if (disposed || modeId !== def.id) return;
+      if (disposed || switching || view !== "street" || modeId !== def.id) return;
       const next = other.setup(ctx, settingsOf(other));
       baseMode.exit();
       mode = next;
@@ -1258,7 +1261,7 @@ export async function createViewer(opts: ViewerOptions) {
   const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
   const setView = async (to: "street" | "map") => {
     // The map suits walking only: a boat is left by its own button.
-    if (to === view || switching || modeId !== def.id) return view;
+    if (to === view || switching || changing || modeId !== def.id) return view;
     switching = true;
     pictureTriangles = null;
     try {

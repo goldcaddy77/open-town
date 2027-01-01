@@ -292,7 +292,7 @@ tiles lose per-value provenance. A 2D overview and far-field massing for whole-t
 
 Keys (pack `street-keys`): `tree.species` (the town's word), `tree.habit` (round, oval, vase, columnar, pyramidal, weeping, spreading, conifer, multi_stem, ornamental), `tree.height_m`, `tree.dbh_m`, `tree.crown_spread_m`, `tree.crown_base_m`, `tree.leaf`, `tree.in_leaf` (false: up close the tree draws no leaf cards and casts only its branches' shadow; unset means in leaf), `tree.standing`. Without a `tree.habit` claim the habit comes from the `tree.habit_table` setting (species word to habit; empty until a town's tree pack fills it) and falls back to `tree.default_habit`. The `tree` recipe draws summer leaf from three seeded crown variants per habit with `InstancedMesh`, scaled so the drawn height and spread equal the values; draw calls follow habits in use, not tree count. Past 150 m a four-sided cone per crown replaces them. A missing size is filled from the habit and is estimated. A tree with `tree.standing` false is not drawn. A stronger claim (`observed_photo`, `seen`) on any key overrides the town's value.
 
-Water look: a `surface` layer with `render.look: "water"` draws each level outline as one mesh with one shader material, so a pond or lake is one draw call and none when no water is in view. Ripples are a normal only (up to 3 cm), the sky and a simple shore are reflected from colours, and nothing is drawn twice, so a phone pays the same as a desktop but for the sun glint. It takes the scene's own sun: lower sun, calmer water. A proof render holds the clock at 0, so two runs give one picture. The surface keeps its level and shore skirt. The build returns `waterHeightAt(e, n)` (the level plus the ripple, or null off the water) for rowing. Test: `engine/test/water.test.ts`.
+Water look: a `surface` layer with `render.look: "water"` draws each level outline as one mesh with one shader material, so a pond or lake is one draw call and none when no water is in view. Ripples are a normal only (up to 3 cm), the sky and a simple shore are reflected from colours, and nothing is drawn twice, so a phone pays the same as a desktop but for the sun glint. It takes the scene's own sun: lower sun, calmer water. A proof render holds the clock at 0, so two runs give one picture. The surface keeps its level and shore skirt. A polygon's inner rings are islands: the water is cut around them and the ground keeps its scan there. The build returns `waterHeightAt(e, n)` (the level plus the ripple, or null off the water) for rowing. Test: `engine/test/water.test.ts`.
 
 ### Paint
 
@@ -385,7 +385,7 @@ Other modes start from walking. A town lists a feature in `town.features` and it
 setting `<id>.start_points` (`{ lon, lat, label?, yaw_deg?, radius_m? }`, radius 12 m unless given;
 `engine/src/start-points.ts`). Within the radius of one, the viewer shows its button ("Row"); the feature's code
 is fetched only on the tap (the glob is lazy, and `tests/guards/lazy-features.test.ts` holds that nothing else
-imports it). The contract grew for this: `input.held` and `input.setPads` (held touch pads that replace the
+imports it). The contract grew for this: `query.inArea`, `input.held` and `input.setPads` (held touch pads that replace the
 stick, each with the keys that do the same), `ui.setAction` (one button), and `modes.leave(to)` (back to walking
 at a point). The map switch is off while a non-walking mode runs.
 
