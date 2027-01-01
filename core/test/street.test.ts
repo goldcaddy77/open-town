@@ -4,6 +4,7 @@ import { nearOnLine } from "../src/estimators/entrances";
 import { onPavement, onSidewalk } from "../src/estimators/road-place";
 import {
   apronToPavementEdge,
+  halfWidthOf,
   linesOf,
   STREET_SLACK_M,
   streetQuality,
@@ -202,6 +203,10 @@ test("an apron ends at the drawn pavement's edge, whatever length the model held
   expect(apronToPavementEdge(3, [0, 0], [])).toBe(3);
   // An apron that stops well short of the street is left as it was.
   expect(apronToPavementEdge(2, [0, 2], [pair(recorded)], 20, [0, 0])).toBe(2);
+  // An apron that runs past the recorded edge reaches the street, however far past: 1.6 m over a wide road's edge.
+  const wide = { recorded, drawn: recorded, half_width_m: 3 };
+  expect(apronToPavementEdge(8.6, [0, 8.6], [wide], 20, [0, 0])).toBe(7);
+  expect(apronToPavementEdge(8.4, [0, 8.4], [wide], 20, [0, 0])).toBe(7);
   // A road elsewhere in town says nothing of a house on another road.
   const far = { recorded: at(200), drawn: at(202), half_width_m: 1.5 };
   expect(apronToPavementEdge(2, [0, 0], [far])).toBe(2);
@@ -295,4 +300,12 @@ test("a whole town's streets are looked up by place, with the same counts as ask
     (p) => !streets.some((s) => nearOnLine(p, s.lines[0]!)!.d <= s.reach_m + STREET_SLACK_M),
   );
   expect(walksWithoutStreet(points, streets)).toBe(unserved.length);
+});
+
+test("a road's half width is its recorded width, or the default when none is recorded", () => {
+  expect(halfWidthOf(9, 7)).toBe(4.5);
+  expect(halfWidthOf(undefined, 7)).toBe(3.5);
+  expect(halfWidthOf(null, 7)).toBe(3.5);
+  expect(halfWidthOf(0, 7)).toBe(3.5);
+  expect(halfWidthOf("9", 7)).toBe(3.5);
 });

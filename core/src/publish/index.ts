@@ -105,6 +105,7 @@ import {
   type PyramidFeature,
   type PyramidState,
   roughFileSize,
+  roughKeys,
 } from "./lod";
 import { lookOf } from "./look";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
@@ -112,9 +113,21 @@ import { blobUri, buildPyramidManifest, planPyramid, type WorldEventRow } from "
 import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
 import { choosePoles } from "./poles";
 import { confirmedDrops, confirmedDropsMessage, houseQuality } from "./quality";
+import {
+  backdropCodeHash,
+  backdropKeyOf,
+  loadRoughFiles,
+  type RoughEntry,
+  readBlob,
+  readReuseIndex,
+  roughCodeHash,
+  roughEntryOf,
+  writeReuseIndex,
+} from "./reuse";
 import type { GroundAt } from "./roads";
 import {
   apronToPavementEdge,
+  halfWidthOf,
   linesOf,
   type PublishedStreet,
   type RoadPair,
@@ -1103,6 +1116,16 @@ export async function publishTown(
     log?.(`count check ${describeCount(check)}${addsUp(check) ? "" : " (DOES NOT ADD UP)"}`);
   }
 
+  // A partial publish reuses what an earlier one made from the same inputs by the same code (see ./reuse).
+  // Every publish records its lookups (so the first partial one after it has something to read); only a partial
+  // one reads them. The code hashes are worked out once per run.
+  const reusing = opts.partial === true && Boolean(store.get);
+  const backdropCode = backdropCodeHash();
+  const roughCode = roughCodeHash();
+  const reused = {
+    backdrop: {} as Record<string, { hash: string; kept: string[] }>,
+    rough: {} as Record<string, RoughEntry>,
+  };
   let bytes = 0;
   // Nothing is written until every file has passed the canary scan: each goes through the firewall here
   // and waits in memory.
@@ -1144,21 +1167,17 @@ export async function publishTown(
     ...new Set(drawn.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind)),
   ];
   const roadSurfaceDefaultM = Number(settings["estimate.road_surface_m"]) || 7;
-  const halfWidthOf = new Map<string, number>();
-  for (const { props } of drawnStreets) {
-    const w = props["road.surface_width_m"];
-    halfWidthOf.set(String(props._id), (typeof w === "number" && w > 0 ? w : roadSurfaceDefaultM) / 2);
-  }
   const roadPairs: RoadPair[] = (
-    await sql<{ id: string; drawn: string; recorded: number[][][] | null }[]>`
-      SELECT rg.entity_id::text AS id, ST_AsGeoJSON(rg.geom) AS drawn, rg.flags -> 'road_place' -> 'recorded' AS recorded
+    await sql<{ id: string; drawn: string; recorded: number[][][] | null; width: unknown }[]>`
+      SELECT rg.entity_id::text AS id, ST_AsGeoJSON(rg.geom) AS drawn, rg.flags -> 'road_place' -> 'recorded' AS recorded,
+        (SELECT r.value FROM resolved r WHERE r.entity_id = rg.entity_id AND r.key = 'road.surface_width_m') AS width
       FROM resolved_geometry rg JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId}
       WHERE e.kind IN ${sql(roadKinds.length ? roadKinds : [""])}`
   ).map((x) => {
     const drawn = toLocalLines(JSON.parse(x.drawn));
     // Half the pavement's width, as published for that street: the apron ends at the edge, not the centre line.
-    // A street no published area draws is still in the backdrop at the default width.
-    const halfWidthM = halfWidthOf.get(x.id) ?? roadSurfaceDefaultM / 2;
+    // Every road is read at its own recorded width, a street no published area draws included: the backdrop draws it so.
+    const halfWidthM = halfWidthOf(x.width, roadSurfaceDefaultM);
     return { drawn, recorded: x.recorded ? toLocalLines(x.recorded) : drawn, half_width_m: halfWidthM };
   });
   // A finished house model's mesh is a file of its own, so the chunk that holds the building stays small.
@@ -1254,6 +1273,10 @@ export async function publishTown(
     fillBox: true,
   });
   assertGroundCut(grids.length, ground);
+  const backdropStartedAt = Date.now();
+  const backdropEntries = reusing
+    ? await readReuseIndex<{ hash: string; kept: string[] }>(store, town.slug, "backdrop", backdropCode)
+    : {};
   // The town past each area's edge: one small file an area, a failure leaves the area without one.
   for (const [i, a] of areaRows.entries()) {
     try {
@@ -1274,21 +1297,38 @@ export async function publishTown(
         policy.hidden,
       );
       if (!input.area.length) continue;
-      const { file, dropped, kept } = buildBackdrop({
+      const built = {
         ...input,
         ...(ground?.chunks.size ? { originH } : {}),
-      });
-      areas[i]!.backdrop = await put(file, "mesh", [
-        ...kept.buildings,
-        ...kept.trees,
-        ...kept.woods,
-        ...kept.roads,
-      ]);
+      };
+      // The same inputs made by the same code are the same file: read it back instead of working it out again.
+      const key = backdropKeyOf(backdropCode, built, policy);
+      const before = reusing ? backdropEntries[key] : undefined;
+      const text = before ? await readBlob(store, before.hash, false) : null;
+      if (before && text) {
+        const h = before.hash;
+        emitted.set(h, {
+          kind: "mesh",
+          hash: h,
+          text: new TextDecoder().decode(text),
+          entityIds: [...before.kept],
+        });
+        bytes += text.length;
+        areas[i]!.backdrop = { url: `blobs/${h}.json`, sha256: h, bytes: text.length };
+        reused.backdrop[key] = before;
+        log?.(`area ${a.slug}: background reused, ${text.length} bytes`);
+        continue;
+      }
+      const { file, dropped, kept } = buildBackdrop(built);
+      const keptIds = [...kept.buildings, ...kept.trees, ...kept.woods, ...kept.roads];
+      areas[i]!.backdrop = await put(file, "mesh", keptIds);
+      reused.backdrop[key] = { hash: areas[i]!.backdrop!.sha256, kept: keptIds };
       log?.(`area ${a.slug}: background ${areas[i]!.backdrop!.bytes} bytes, ${dropped} left out`);
     } catch (e) {
       log?.(`area ${a.slug}: no background (${e instanceof Error ? e.message : e})`);
     }
   }
+  log?.(`step backgrounds: ${((Date.now() - backdropStartedAt) / 1000).toFixed(1)} s`);
   const allIndex: ChunkIndex[] = [];
   for (const cid of [...new Set([...chunks.keys(), ...(ground?.chunks.keys() ?? [])])].sort((a, b) =>
     a.localeCompare(b),
@@ -1362,8 +1402,18 @@ export async function publishTown(
       ${envHighWaterSeq()}::bigint, ${releaseEventSeq}::bigint, 0)::text AS hw`) as unknown as [
     { hw: string },
   ];
+  const pyramidStartedAt = Date.now();
+  const reuseOfRough = {
+    store,
+    slug: town.slug as string,
+    entries: reused.rough,
+    read: reusing,
+    code: roughCode,
+    taken: 0,
+  };
   const pyramid = await compileTown({
     sql,
+    reuse: reuseOfRough,
     townId,
     forbidden,
     forbiddenIds: withheld.ids,
@@ -1395,6 +1445,9 @@ export async function publishTown(
     putBinary,
     log,
   });
+  log?.(
+    `step rough files: ${((Date.now() - pyramidStartedAt) / 1000).toFixed(1)} s, ${reuseOfRough.taken} reused`,
+  );
   const manifest = ReleaseManifest.parse({
     schema: RELEASE_SCHEMA,
     town: { id: town.id, slug: town.slug, name: town.name },
@@ -1474,6 +1527,9 @@ export async function publishTown(
     );
     written++;
   }
+  // The lookups are written only once the files they name are stored, so one never names a file that is missing.
+  await writeReuseIndex(store, town.slug, "backdrop", backdropCode, reused.backdrop, policy.hidden);
+  await writeReuseIndex(store, town.slug, "rough", roughCode, reused.rough, policy.hidden);
   const skipped = blobs.length - written;
   if (skipped) log?.(`${skipped} files already stored, not sent again`);
   // Every check a site deploy runs, before anything is flipped: the files read back, the packs still stand,
@@ -1510,7 +1566,14 @@ export async function publishTown(
   // A home hidden since an older release was published has no file left on the public site.
   if (!privateCopy) {
     await writeTownList(sql, store);
-    await purgeHiddenFiles(sql, store, policy.hidden, new Set(blobs.map((b) => b.hash)), log);
+    await purgeHiddenFiles(
+      sql,
+      store,
+      policy.hidden,
+      new Set(blobs.map((b) => b.hash)),
+      log,
+      town.slug as string,
+    );
   }
   return {
     seq,
@@ -1718,6 +1781,15 @@ const JSON_ROLES = { inspect: "inspect", land: "overview" } as const;
  */
 async function compileTown(a: {
   sql: Sql;
+  /** On a partial publish: where the rough files of an earlier one are read from, and where this run's are listed. */
+  reuse: {
+    store: Store;
+    slug: string;
+    entries: Record<string, RoughEntry>;
+    read: boolean;
+    code: string;
+    taken: number;
+  };
   townId: string;
   P: ReturnType<typeof projector>;
   chunks: Map<string, Map<string, ChunkFeature[]>>;
@@ -1978,7 +2050,7 @@ async function compileTown(a: {
   events.sort((x, y) => x.seq - y.seq);
 
   const ids = numericIds([...features.map((f) => f.id), ...past.keys(), ...lineage.map((l) => l.to)]);
-  const blobs = compilePyramid({
+  const pyramidInput = {
     features: features.sort((x, y) => x.id.localeCompare(y.id)),
     groundAt,
     ...(a.ground ? { land: { originH: a.originH } } : {}),
@@ -1986,7 +2058,13 @@ async function compileTown(a: {
     epochStarts: epochStartsOf(events),
     past: [...past.values()],
     lineage,
-  });
+  };
+  const roughCode = a.reuse.code;
+  const found = a.reuse.read
+    ? await loadRoughFiles(a.reuse.store, a.reuse.slug, roughKeys(pyramidInput, roughCode), roughCode)
+    : new Map<string, PyramidBlob>();
+  const blobs = compilePyramid(pyramidInput, { code: roughCode, found });
+  a.reuse.taken = blobs.filter((b) => b.reuse_key && found.has(b.reuse_key)).length;
   const refs = new Map<PyramidBlob, BlobRef>();
   for (const b of blobs)
     refs.set(
@@ -1995,6 +2073,7 @@ async function compileTown(a: {
         ? await a.put(JSON.parse(new TextDecoder().decode(b.bytes)), JSON_ROLES[b.role], b.entities)
         : await a.putBinary(b.bytes, KIND_OF_ROLE[b.role], b.entities),
     );
+  for (const b of blobs) if (b.reuse_key) a.reuse.entries[b.reuse_key] = roughEntryOf(b, refs.get(b)!.sha256);
   const plan = planPyramid(blobs, refs);
   const known = new Set([...refs.values()].map((r) => blobUri(r)));
   const problems = validateTileset(plan.tileset as Tileset, (uri) => known.has(uri));

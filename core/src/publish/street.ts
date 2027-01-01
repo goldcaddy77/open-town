@@ -146,6 +146,14 @@ export function streetQuality(
   };
 }
 
+/**
+ * Half a road's pavement width, metres: its own recorded width when it has a positive one, else the default. The
+ * backdrop draws a road outside every published area at this same width, so the apron meets what is drawn.
+ */
+export function halfWidthOf(recordedWidthM: unknown, defaultWidthM: number): number {
+  return (typeof recordedWidthM === "number" && recordedWidthM > 0 ? recordedWidthM : defaultWidthM) / 2;
+}
+
 /** A road with its recorded lines, the lines it is drawn on (the same where it was not moved) and half its pavement's width. */
 export interface RoadPair {
   recorded: readonly Pt[][];
@@ -153,7 +161,7 @@ export interface RoadPair {
   half_width_m: number;
 }
 
-/** How far from the recorded pavement edge the model's own apron end may lie for it to count as reaching the street, metres. */
+/** How far short of the recorded pavement edge the model's own apron end may stop for it to count as reaching the street, metres. */
 const APRON_REACH_TOLERANCE_M = 1.5;
 
 /**
@@ -161,8 +169,8 @@ const APRON_REACH_TOLERANCE_M = 1.5;
  * (from `start`, where the paving starts, through `at`, where the model's apron ends) and stops where it meets the
  * edge: half the road's width short of the drawn line. The length the model held is not used (its error would
  * stay); it only finds the street and tells whether the apron reaches one: the one road the house stands on is the
- * nearest by its recorded line to `at`, within `max_m`, and an apron whose end lies more than
- * `APRON_REACH_TOLERANCE_M` from that road's recorded edge does not reach it and keeps its length, as does a house
+ * nearest by its recorded line to `at`, within `max_m`, and an apron whose end stops more than
+ * `APRON_REACH_TOLERANCE_M` short of that road's recorded edge does not reach it and keeps its length, as does a house
  * with no such road. All in local metres.
  */
 export function apronToPavementEdge(
@@ -184,7 +192,8 @@ export function apronToPavementEdge(
   }
   if (!own) return apron_m;
   const { road } = own;
-  if (Math.abs(own.near - road.half_width_m) > APRON_REACH_TOLERANCE_M) return apron_m;
+  // Only an apron that stops short of the recorded edge is left alone; one that runs past the edge reaches the street.
+  if (own.near - road.half_width_m > APRON_REACH_TOLERANCE_M) return apron_m;
   const len = Math.hypot(at[0] - start[0], at[1] - start[1]);
   if (len === 0) return apron_m;
   const dir: Pt = [(at[0] - start[0]) / len, (at[1] - start[1]) / len];

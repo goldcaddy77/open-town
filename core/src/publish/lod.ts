@@ -2,6 +2,7 @@
 // file per 400 m square, LOD 2 one overview per 800 m superchunk. Pure: features in, blobs out. The whole town is
 // recompiled every time (no chunk halo to drift), and the blobs are named by content, so what did not change is
 // the same file as before.
+import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import {
   BinaryRangeError,
@@ -43,6 +44,7 @@ import {
   stripInspect,
 } from "../binary/encode";
 import { type HistoryState, statesForLod } from "./history";
+import { canonical } from "./reuse";
 import { drapeLine, type GroundAt, roadElevation } from "./roads";
 
 export type PyramidClass = "building" | "road" | "line" | "canopy" | "water";
@@ -99,6 +101,15 @@ export interface PyramidBlob {
   z: [number, number];
   /** [west, south, east, north] of what it draws, local metres. */
   bounds: [number, number, number, number];
+  /** Set on a rough file when reuse is on: the hash of what it is made from and the code that makes it. */
+  reuse_key?: string;
+}
+
+/** Rough files made by an earlier publish, by `roughKeys`: a group whose key is found is not worked out again. */
+export interface RoughReuse {
+  /** The hash of the code that makes rough files. */
+  code: string;
+  found: ReadonlyMap<string, PyramidBlob>;
 }
 
 /** A footprint smaller than this, square metres, stays a clean box at LOD 2. */
@@ -603,8 +614,90 @@ export function landOf(
   };
 }
 
+interface RoughGroup {
+  lod: 1 | 2;
+  key: number;
+  pieces: Piece[];
+  rk?: { code: string; key: string };
+}
+
+/**
+ * The pieces each rough file is made from, for every superchunk: each feature is cut once and its
+ * pieces dealt out by superchunk, in feature order, so a superchunk never walks every feature again.
+ * Lists come out as a LOD 1 run of squares in order, then the LOD 2 file.
+ */
+const roughMemo = new WeakMap<PyramidInput, Map<number, RoughGroup[]>>();
+function roughGroupsOf(input: PyramidInput): Map<number, RoughGroup[]> {
+  const memo = roughMemo.get(input);
+  if (memo) return memo;
+  const bySc = new Map<1 | 2, Map<number, Map<number, Piece[]>>>([
+    [1, new Map()],
+    [2, new Map()],
+  ]);
+  for (const lod of [1, 2] as const)
+    input.features.forEach((f, fi) => {
+      if (f.cls === "line") return;
+      for (const s of statesForLod(lod, f.states, input.epochStarts))
+        for (const p of piecesOf(
+          fi,
+          f,
+          s,
+          input.ids.get(f.id) ?? missingId(f.id),
+          input.groundAt,
+          true,
+          LOD2_DRAPE_TOL_M,
+        )) {
+          const sc = superchunkIdOfChunkId(p.chunk);
+          const key = lod === 1 ? squareIdOfChunkId(p.chunk) : sc;
+          // The rough town's tree is a simple crown: every other corner of a many-cornered one, at least three left.
+          const piece =
+            lod === 2 && f.cls === "canopy" && p.cm.length >= 6
+              ? { ...p, cm: p.cm.filter((_, i) => i % 2 === 0) }
+              : p;
+          const scMap = bySc.get(lod)!;
+          let squares = scMap.get(sc);
+          if (!squares) scMap.set(sc, (squares = new Map()));
+          const list = squares.get(key);
+          if (list) list.push(piece);
+          else squares.set(key, [piece]);
+        }
+    });
+  const out = new Map<number, RoughGroup[]>();
+  for (const sc of new Set([...bySc.get(1)!.keys(), ...bySc.get(2)!.keys()])) {
+    const groups: RoughGroup[] = [];
+    for (const lod of [1, 2] as const)
+      for (const [key, pieces] of [...(bySc.get(lod)!.get(sc) ?? [])].sort((a, b) => a[0] - b[0]))
+        groups.push({ lod, key, pieces });
+    out.set(sc, groups);
+  }
+  roughMemo.set(input, out);
+  return out;
+}
+
+const missingId = (id: string): never => {
+  throw new Error(`entity ${id} has no numeric id`);
+};
+
+/**
+ * A rough file's reuse key: what it is made from (its pieces, as cut and draped, and which file it is) and the code
+ * that makes it. The feature's place in the list is left out: it decides nothing in the file.
+ */
+function roughKeyOf(g: RoughGroup, code: string): string {
+  if (g.rk?.code === code) return g.rk.key;
+  const h = createHash("sha256").update(code).update(`${g.lod}:${g.key}:`);
+  for (const p of g.pieces) h.update(canonical({ ...p, fi: 0 }));
+  const key = h.digest("hex");
+  g.rk = { code, key };
+  return key;
+}
+
+/** The reuse key of every rough file the town's pyramid holds, for a caller to look up before compiling. */
+export function roughKeys(input: PyramidInput, code: string): string[] {
+  return [...roughGroupsOf(input).values()].flat().map((g) => roughKeyOf(g, code));
+}
+
 /** Compile every blob of the town. Pure and deterministic: the same features give the same bytes. */
-export function compilePyramid(input: PyramidInput): PyramidBlob[] {
+export function compilePyramid(input: PyramidInput, reuse?: RoughReuse): PyramidBlob[] {
   const idOf = new Map<number, string>();
   for (const [k, v] of input.ids) idOf.set(v, k);
   const numeric = (id: string) => {
@@ -674,22 +767,7 @@ export function compilePyramid(input: PyramidInput): PyramidBlob[] {
   // LOD 1 (per 400 m square) and LOD 2 (per superchunk) are made from the features whose owner chunk is in it.
   const supers = new Set<number>([...bySuper.keys()]);
   for (const s of input.past ?? []) supers.add(s.superchunk_id);
-  const gather = (lod: 1 | 2, sc: number): Piece[] => {
-    const out: Piece[] = [];
-    input.features.forEach((f, fi) => {
-      if (f.cls === "line") return;
-      for (const s of statesForLod(lod, f.states, input.epochStarts))
-        for (const p of piecesOf(fi, f, s, numeric(f.id), input.groundAt, true, LOD2_DRAPE_TOL_M))
-          if (superchunkIdOfChunkId(p.chunk) === sc)
-            // The rough town's tree is a simple crown: every other corner of a many-cornered one, at least three left.
-            out.push(
-              lod === 2 && f.cls === "canopy" && p.cm.length >= 6
-                ? { ...p, cm: p.cm.filter((_, i) => i % 2 === 0) }
-                : p,
-            );
-    });
-    return out;
-  };
+  const rough = roughGroupsOf(input);
   /** Shared-edge simplification, one group per interval, so a building's past outline is never fused with its present one. */
   const simplifyGroups = (pieces: Piece[], fn: (rings: Cm[][]) => Cm[][]): Piece[] => {
     const polys = pieces.filter(
@@ -711,52 +789,50 @@ export function compilePyramid(input: PyramidInput): PyramidBlob[] {
   };
   for (const sc of [...supers].sort((a, b) => a - b)) {
     const centre = superchunkCenterCm(sc);
-    for (const lod of [1, 2] as const) {
-      const all = gather(lod, sc);
+    for (const g of rough.get(sc) ?? []) {
+      const { lod, key } = g;
       // LOD 1 is one file per 400 m square (named by its south-west chunk), LOD 2 one for the whole superchunk.
-      const groups = new Map<number, Piece[]>();
-      for (const p of all) {
-        const key = lod === 1 ? squareIdOfChunkId(p.chunk) : sc;
-        const g = groups.get(key);
-        if (g) g.push(p);
-        else groups.set(key, [p]);
+      const rk = reuse ? roughKeyOf(g, reuse.code) : undefined;
+      const found = rk ? reuse!.found.get(rk) : undefined;
+      if (found) {
+        blobs.push({ ...found, reuse_key: rk });
+        continue;
       }
-      for (const key of [...groups.keys()].sort((a, b) => a - b)) {
-        const pieces = simplifyGroups(
-          groups.get(key)!,
-          lod === 1 ? (r) => simplifySharedEdges(r, LOD1_SIMPLIFY_M) : lod2Footprints,
-        );
-        const z = zRange(pieces, true);
-        blobs.push({
-          role: lod === 1 ? "lod1" : "lod2",
-          chunk_id: key,
-          superchunk_id: sc,
-          // The blob's ground is its lowest base; each feature's elevation is its roof, a foundation skirt below.
-          bytes: encodeLod(
-            lod,
-            key,
-            sc,
-            originFor(lod === 1 ? squareCenterCm(key) : centre, zRange(pieces, false)[0]),
-            pieces.map((p) => ({
-              ...p,
-              z: p.top ?? p.z,
-              // The walls reach from the roof down to the foundation: the skirt is measured from the elevation drawn.
-              ...(p.skirt_cm !== undefined
-                ? {
-                    skirt_cm: Math.min(
-                      65535,
-                      Math.max(1, p.skirt_cm + Math.round(((p.top ?? p.z) - p.z) * 100)),
-                    ),
-                  }
-                : {}),
-            })),
-            lod === 2 ? { obbs: true, presimplified: true } : {},
-          ),
-          entities: entitiesOf(pieces),
-          z,
-          bounds: boundsOf(pieces),
-        });
-      }
+      const pieces = simplifyGroups(
+        g.pieces,
+        lod === 1 ? (r) => simplifySharedEdges(r, LOD1_SIMPLIFY_M) : lod2Footprints,
+      );
+      const z = zRange(pieces, true);
+      blobs.push({
+        role: lod === 1 ? "lod1" : "lod2",
+        chunk_id: key,
+        superchunk_id: sc,
+        // The blob's ground is its lowest base; each feature's elevation is its roof, a foundation skirt below.
+        bytes: encodeLod(
+          lod,
+          key,
+          sc,
+          originFor(lod === 1 ? squareCenterCm(key) : centre, zRange(pieces, false)[0]),
+          pieces.map((p) => ({
+            ...p,
+            z: p.top ?? p.z,
+            // The walls reach from the roof down to the foundation: the skirt is measured from the elevation drawn.
+            ...(p.skirt_cm !== undefined
+              ? {
+                  skirt_cm: Math.min(
+                    65535,
+                    Math.max(1, p.skirt_cm + Math.round(((p.top ?? p.z) - p.z) * 100)),
+                  ),
+                }
+              : {}),
+          })),
+          lod === 2 ? { obbs: true, presimplified: true } : {},
+        ),
+        entities: entitiesOf(pieces),
+        z,
+        bounds: boundsOf(pieces),
+        ...(rk ? { reuse_key: rk } : {}),
+      });
     }
     if (input.land) {
       blobs.push({

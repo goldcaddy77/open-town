@@ -62,6 +62,9 @@ export interface ResolveResult {
   runId: string;
   entities: number;
   values: number;
+  /** Resolved rows written because their value changed, and rows deleted because nothing resolves them any more. */
+  written: number;
+  removed: number;
   flagged: number;
   /** Corrections the town has caught up with, left out of the values. */
   retired: number;
@@ -1031,24 +1034,47 @@ export async function resolveTown(
   const review = reviewCorrections(allRows, reviewOptions(pins, spoken));
   const winners = resolveAll(withoutRetired(allRows, review), pins, byEntry, weighRules);
   let values = 0;
+  let written = 0;
+  let removed = 0;
+  // Only the rows whose value changed are written: the new values wait in a temporary table, the rows that are no
+  // longer resolved are deleted, and the rest are written when they differ from what is stored. The town's
+  // resolved table holds hundreds of thousands of rows and one correction changes a handful of them.
   await sql.begin(async (tx) => {
-    await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}`;
+    await tx`CREATE TEMP TABLE stage_resolved (entity_id uuid NOT NULL, key text NOT NULL, claim_id uuid NOT NULL,
+      value jsonb NOT NULL, method text NOT NULL, confidence text NOT NULL, source_key text, entries jsonb, flags jsonb) ON COMMIT DROP`;
     const flat: { e: string; k: string; w: Winner }[] = [];
     // A winning "absent" claim settles the key as empty: nothing is resolved for it.
     for (const [e, m] of winners) for (const [k, w] of m) if (!w.asserted_absent) flat.push({ e, k, w });
     values = flat.length;
     for (let i = 0; i < flat.length; i += 5000) {
       const b = flat.slice(i, i + 5000);
-      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, entries, flags, resolve_run_id)
-        SELECT e, k, c, v::jsonb, m, cf, s, en::jsonb, fl::jsonb, ${run!.id}::uuid
+      await tx`INSERT INTO stage_resolved (entity_id, key, claim_id, value, method, confidence, source_key, entries, flags)
+        SELECT e, k, c, v::jsonb, m, cf, s, en::jsonb, fl::jsonb
         FROM unnest(${b.map((r) => r.e)}::uuid[], ${b.map((r) => r.k)}::text[], ${b.map((r) => r.w.id)}::uuid[],
           ${b.map((r) => JSON.stringify(r.w.value))}::text[], ${b.map((r) => r.w.method)}::text[],
           ${b.map((r) => r.w.confidence)}::text[], ${b.map((r) => r.w.source_key)}::text[],
           ${b.map((r) => ("entries" in r.w ? JSON.stringify(r.w.entries) : null))}::text[],
           ${b.map((r) => (r.w.flags ? JSON.stringify(r.w.flags) : null))}::text[]) AS t(e, k, c, v, m, cf, s, en, fl)`;
     }
+    await tx`CREATE UNIQUE INDEX ON stage_resolved (entity_id, key)`;
+    await tx`ANALYZE stage_resolved`;
+    const gone =
+      await tx`DELETE FROM resolved r USING entities e WHERE e.id = r.entity_id AND e.town_id = ${townId}
+      AND NOT EXISTS (SELECT 1 FROM stage_resolved s WHERE s.entity_id = r.entity_id AND s.key = r.key)`;
+    removed = gone.count;
+    // A row that did not change keeps the run that wrote it: nothing reads that run from a resolved row.
+    const changed =
+      await tx`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, source_key, entries, flags, resolve_run_id)
+      SELECT entity_id, key, claim_id, value, method, confidence, source_key, entries, flags, ${run!.id}::uuid FROM stage_resolved
+      ON CONFLICT (entity_id, key) DO UPDATE SET claim_id = EXCLUDED.claim_id, value = EXCLUDED.value,
+        method = EXCLUDED.method, confidence = EXCLUDED.confidence, source_key = EXCLUDED.source_key,
+        entries = EXCLUDED.entries, flags = EXCLUDED.flags, resolve_run_id = EXCLUDED.resolve_run_id
+      WHERE (resolved.claim_id, resolved.value, resolved.method, resolved.confidence, resolved.source_key, resolved.entries, resolved.flags)
+        IS DISTINCT FROM (EXCLUDED.claim_id, EXCLUDED.value, EXCLUDED.method, EXCLUDED.confidence, EXCLUDED.source_key, EXCLUDED.entries, EXCLUDED.flags)`;
+    written = changed.count;
     await dropReplacedEstimates(tx as unknown as Sql, replacedEstimateIds);
   });
+  log?.(`resolved: ${values} values, ${written} written, ${removed} removed`);
   const flagged = await currencyCheck(sql, townId);
   await cardPhotoCheck(sql, townId, log);
   await sql`UPDATE resolve_runs SET finished_at = now() WHERE id = ${run!.id}`;
@@ -1060,6 +1086,8 @@ export async function resolveTown(
     runId: run!.id,
     entities: winners.size,
     values,
+    written,
+    removed,
     flagged,
     retired: review.retired.length,
     conflicts: review.conflicts.length,
