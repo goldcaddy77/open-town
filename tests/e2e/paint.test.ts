@@ -67,11 +67,7 @@ async function render(cam: string, lift?: { u: number; pitch: number }): Promise
   return PNG.sync.read(buf);
 }
 
-let walking: PNG | undefined;
-pictureTest("paint-walking.png", async () => {
-  walking = await render(WALK);
-  return walking;
-});
+pictureTest("paint-walking.png", () => render(WALK));
 pictureTest("paint-above.png", () => render(ABOVE, UP));
 
 // Paint lies 3 cm above the road and is pulled toward the camera in depth. Stepping the camera a hand's width
@@ -104,8 +100,8 @@ function stillYellow(png: PNG, rows: Map<number, [number, number]>): number {
   return kept;
 }
 test("paint does not flicker when the camera moves a little", async () => {
-  const rest = await Promise.all([0.1, 0.2, 0.3].map((d) => render(camera(-145 + d, -1, 1.6, 2))));
-  const first = walking!;
+  const cameras = [WALK, ...[0.1, 0.2, 0.3].map((d) => camera(-145 + d, -1, 1.6, 2))];
+  const [first, ...rest] = (await Promise.all(cameras.map((c) => render(c)))) as [PNG, ...PNG[]];
   const rows = yellowRows(first);
   expect(rows.size).toBeGreaterThan(20);
   // The same frame with no paint in it keeps no yellow rows: the count really tells paint from road, kerb and wall.
