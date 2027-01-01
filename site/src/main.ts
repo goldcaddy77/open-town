@@ -261,6 +261,8 @@ async function openTown(slug: string) {
         compileMs: p?.compileMs ?? undefined,
         fpsMiddle: p?.fpsMiddle ?? undefined,
         fpsSlow: p?.fpsSlow ?? undefined,
+        longestFrameMs: p?.longestFrameMs ?? undefined,
+        longestFrameParts: p?.longestFrameParts ?? undefined,
         geometryMb: p?.geometryMb ?? undefined,
         textureMb: p?.textureMb ?? undefined,
         textureNote: p?.textureNote ?? undefined,

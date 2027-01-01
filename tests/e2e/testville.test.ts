@@ -380,6 +380,7 @@ const PERF_ROWS = [
   "first frame shader compile (ms)",
   "frame rate, middle (fps)",
   "frame rate, slowest 5% (fps)",
+  "longest frame while walking (ms)",
 ];
 
 const PHONE_TABLE_TOLERANCE = 1.5;
