@@ -152,6 +152,66 @@ button {
   transition: none;
 }
 
+.pads {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: calc(var(--safe-b) + 26px);
+  display: flex;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.pads[hidden] {
+  display: none;
+}
+.pad {
+  width: 112px;
+  height: 112px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: color-mix(in srgb, var(--card) 55%, transparent);
+  outline: 2px solid color-mix(in srgb, var(--card) 70%, transparent);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.pad.held {
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+}
+.action {
+  position: absolute;
+  left: 50%;
+  /* Above the thumb controls and the view switch (stick and pads, 26px up and 120px tall), so it covers none. */
+  bottom: calc(var(--safe-b) + 214px);
+  transform: translateX(-50%);
+  min-height: 44px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 22px;
+  font: inherit;
+  font-weight: 600;
+  color: inherit;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+/* A phone held sideways: the button sits in the gap between the two pads and beside the walking stick. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .action {
+    bottom: calc(var(--safe-b) + 60px);
+    max-width: calc(100% - 300px);
+  }
+}
+.action[hidden] {
+  display: none;
+}
+
 .view-switch {
   position: absolute;
   left: 60px;
@@ -306,11 +366,17 @@ button {
   display: flex;
   flex-direction: column;
   max-width: 460px;
-  max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 212px);
+  max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 270px);
   padding: 6px 8px;
   border-radius: 6px;
   background: rgb(0 0 0 / 0.6);
   color: #fff;
+}
+/* On a short screen the button is low, so the panel needs the height. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .perf {
+    max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 212px);
+  }
 }
 
 .perf pre {

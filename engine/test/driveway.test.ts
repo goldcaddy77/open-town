@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { type ChunkFeature, projector } from "@opentown/contracts";
 import type * as THREE from "three";
-import { planDriveway, splitCurb, triangulate } from "../src/driveway";
+import { planDriveway, splitCurb, triangulate, triangulateWithHoles } from "../src/driveway";
 import { Ground, type Pt } from "../src/ground";
 import { DROPPED_CURB_M, ribbon } from "../src/recipes/ribbon";
 import { SURFACE_LIFT_M, surface, surfaceTriangles } from "../src/recipes/surface";
@@ -259,6 +259,16 @@ test("ear clipping covers a concave outline once", () => {
   ];
   expect(triangulate(L)).toHaveLength(4);
   expect(triangulate(L)).toEqual(triangulate(L));
+  // An outline of fewer than three points has no area to cover.
+  expect(
+    triangulateWithHoles(
+      [
+        [0, 0],
+        [1, 0],
+      ],
+      [],
+    ),
+  ).toEqual([]);
 });
 
 test("curbs on both sides, dropped or not, face up", () => {

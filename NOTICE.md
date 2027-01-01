@@ -17,6 +17,10 @@ of its photos, film, soundtrack or building models are included.
 The walking ground (`engine/src/terrain.ts`, stepped from `engine/src/viewer.ts`) is cut into slices with `runSlices` from `engine/oc/slices.mjs`, carried from
 Open Cambridge (MIT License, the same credit as above) and not rewritten.
 
+The `row` feature (`features/row`) follows the approach of Open Cambridge's rowing (two oars, a boat that
+glides and slows), MIT License, the same credit as above. Its code is written here; none of Open Cambridge's
+code, photos, film, soundtrack or building models are included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.

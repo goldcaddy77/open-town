@@ -60,6 +60,7 @@ test("a switch of heights as a set, and a dropped colour word all show", () => {
       k("height.eave_elevation_m", "b-eave", "B", "2020-01-01"),
       k("height.top_elevation_m", "b-top", "B", "2020-01-01"),
       k("wall.color", "c1", "A", "2025-01-01"),
+      k("wall.color", "c2", "B", "2020-01-01", { value: "#00ff00" }),
       k("wall.color_word", "w1", "B", "2020-01-01"),
     ],
     new Map(),

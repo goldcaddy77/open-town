@@ -3,10 +3,10 @@
 // all flat paving too, split along the outline (`pavingsOf`); this recipe then draws water only. Same ring, same triangles.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
-import { planDriveway, triangulate } from "../driveway";
+import { planDriveway, ringCcw, triangulate, triangulateWithHoles } from "../driveway";
 import { polygonArea } from "../ground";
 import { featurePaint, lieOnRoad, PAINT_FIT_M, PAINT_HEX, PAINT_LIFT_M, roadHeight } from "./line";
-import { type Built, defineSteppedRecipe, type RecipeContext, ringsOf } from "./types";
+import { type Built, defineSteppedRecipe, polygonsOf, type RecipeContext, ringsOf } from "./types";
 import { buildWater, WATER_LOOK_NAME } from "./water";
 
 /** Paving sits this far above the ground so it never fights it, metres. */
@@ -104,13 +104,18 @@ export function surfaceTriangles(
   level = false,
   land?: (e: number, n: number) => number,
   onRoad = false,
+  holes: readonly (readonly [number, number][])[] = [],
 ) {
   const fit = onRoad ? ON_ROAD : LOOSE;
   const pos: number[] = [];
   const q = planDriveway(ring, {}).ring;
   const flatAt = level ? shoreLevel(q, ground) : 0;
-  for (const t of triangulate(q)) {
-    const tri = [q[t[0]]!, q[t[1]]!, q[t[2]]!] as const;
+  // A level body with islands is cut around them, so nothing floats on an island.
+  const tris: (readonly [P, P, P])[] =
+    level && holes.length
+      ? triangulateWithHoles(q, holes)
+      : triangulate(q).map((t) => [q[t[0]]!, q[t[1]]!, q[t[2]]!] as const);
+  for (const tri of tris) {
     if (level) {
       for (const v of tri) pos.push(v[0], flatAt + SURFACE_LIFT_M, -v[1]);
       continue;
@@ -126,22 +131,26 @@ export function surfaceTriangles(
       for (const d of WATER_LOOK_M) low = Math.min(low, land(v[0] + out[0] * d, v[1] + out[1] * d));
       return Math.min(top - WATER_SKIRT_M, low - 0.1);
     };
-    for (let i = 0; i < q.length; i++) {
-      const [a, b] = [q[i]!, q[(i + 1) % q.length]!];
-      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-      if (len < 1e-9) continue;
-      const out: P = [(b[1] - a[1]) / len, -(b[0] - a[0]) / len];
-      const [la, lb] = [hang(a, out), hang(b, out)];
-      for (const [v, y] of [
-        [a, la],
-        [b, lb],
-        [b, top],
-        [a, la],
-        [b, top],
-        [a, top],
-      ] as const)
-        pos.push(v[0], y, -v[1]);
-    }
+    // Each island ring is walked the other way round, so `out` points into the island.
+    const islands = holes.map((h) => ringCcw(h)).filter((h) => h.length >= 3);
+    const rings = [q, ...islands.map((h) => h.reverse() as P[])];
+    for (const ring of rings)
+      for (let i = 0; i < ring.length; i++) {
+        const [a, b] = [ring[i]!, ring[(i + 1) % ring.length]!];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len < 1e-9) continue;
+        const out: P = [(b[1] - a[1]) / len, -(b[0] - a[0]) / len];
+        const [la, lb] = [hang(a, out), hang(b, out)];
+        for (const [v, y] of [
+          [a, la],
+          [b, lb],
+          [b, top],
+          [a, la],
+          [b, top],
+          [a, top],
+        ] as const)
+          pos.push(v[0], y, -v[1]);
+      }
   }
   return pos;
 }
@@ -162,10 +171,10 @@ export function watersOf(
   spec: RenderSpec,
   frame: RecipeContext["frame"],
   scan: (e: number, n: number) => number,
-): { polygon: P[]; level: number }[] {
-  const out: { polygon: P[]; level: number }[] = [];
+): { polygon: P[]; level: number; holes?: [number, number][][] }[] {
+  const out: { polygon: P[]; level: number; holes?: [number, number][][] }[] = [];
   for (const f of features)
-    for (const ring of ringsOf(f, frame))
+    for (const { ring, holes } of polygonsOf(f, frame))
       if (
         !planDriveway(ring, {
           kind: f.properties["driveway.kind"],
@@ -173,7 +182,7 @@ export function watersOf(
         }).cut &&
         isWater(ring, spec)
       )
-        out.push(waterOf(ring, scan));
+        out.push({ ...waterOf(ring, scan), ...(holes.length ? { holes } : {}) });
   return out;
 }
 
@@ -197,7 +206,7 @@ export function pavingsOf(
   features.forEach((f, index) => {
     // A feature with its own paint is drawn by the recipe in that paint, not paved into the ground.
     if (featurePaint(f, spec)) return;
-    for (const ring of ringsOf(f, frame)) {
+    for (const { ring } of polygonsOf(f, frame)) {
       const plan = planDriveway(ring, {
         kind: f.properties["driveway.kind"],
         garage_drop_m: f.properties["driveway.garage_drop_m"],
@@ -226,7 +235,7 @@ export const surface = defineSteppedRecipe({
       const paint = featurePaint(f, spec);
       const into = paint ? (painted.get(paint) ?? { pos: [], owners: [] }) : { pos, owners };
       if (paint) painted.set(paint, into);
-      for (const ring of ringsOf(f, ctx.frame)) {
+      for (const { ring, holes } of polygonsOf(f, ctx.frame)) {
         // A cut that Ground takes is drawn by Ground; a cut with no usable drop or outline is flat paving.
         const plan = planDriveway(ring, {
           kind: f.properties["driveway.kind"],
@@ -239,7 +248,7 @@ export const surface = defineSteppedRecipe({
         // Water is level at its low shore on the scan, and its skirt hangs to the land the ground draws.
         const scan = ctx.scanHeight ?? ctx.groundHeight;
         const tri = level
-          ? surfaceTriangles(ring, scan, true, ctx.scanHeight ? ctx.groundHeight : undefined)
+          ? surfaceTriangles(ring, scan, true, ctx.scanHeight ? ctx.groundHeight : undefined, false, holes)
           : surfaceTriangles(ring, lifted ?? ctx.groundHeight, false, undefined, onRoad);
         // A loop, not `push(...tri)`: a spread of a long list overflows the call stack.
         for (const v of tri) into.pos.push(v);

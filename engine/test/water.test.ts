@@ -3,8 +3,9 @@
 import { expect, test } from "bun:test";
 import { type ChunkFeature, projector, RECIPES, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
+import { Ground } from "../src/ground";
 import { recipes } from "../src/recipes";
-import { pavingsOf, surface, watersOf } from "../src/recipes/surface";
+import { pavingsOf, surface, surfaceTriangles, watersOf } from "../src/recipes/surface";
 import type { RecipeContext } from "../src/recipes/types";
 import { RIPPLE_HEIGHT_M, rippleHeight, skyLook, windFor } from "../src/recipes/water";
 import { BUDGET, countScene } from "../src/scene";
@@ -195,4 +196,71 @@ test("at night the water has a night sky and no sun, and the shader holds fog, r
   // No reversed-edge smoothstep, and the fresnel base is clamped.
   expect(m.fragmentShader).not.toMatch(/smoothstep\(0\.14, 0\.0/);
   expect(m.fragmentShader).toContain("clamp(dot(n, view), 0.0, 1.0)");
+});
+
+test("an island in a pond is no water: the boat finds none there, and the ground keeps the scan under it", () => {
+  const ring = (r: number, cx: number, cy: number) =>
+    Array.from({ length: 13 }, (_, k) => {
+      const a = (2 * Math.PI * (k % 12)) / 12;
+      return at(cx + r * Math.cos(a), cy + r * Math.sin(a));
+    });
+  const island: ChunkFeature = {
+    type: "Feature",
+    geometry: { type: "Polygon", coordinates: [ring(40, 100, 100), ring(10, 100, 100)] },
+    properties: { _id: "island-pond" },
+  } as never;
+  const built = surface.build([island], spec, ctx());
+  expect(built.waterHeightAt!(100, 100)).toBeNull();
+  expect(built.waterHeightAt!(100 + 5, 100 - 5)).toBeNull();
+  expect(built.waterHeightAt!(100 + 25, 100)).not.toBeNull();
+  expect(built.waterHeightAt!(100, 100 - 35)).not.toBeNull();
+  // The ground is opened for the water around the island only.
+  const [w] = watersOf([island], spec, frame, land);
+  expect(w!.holes).toHaveLength(1);
+  const g = new Ground({ base: land, waters: [w!] });
+  expect(g.height(100, 100)).toBe(land(100, 100));
+  expect(g.height(100 + 25, 100)).toBeLessThan(land(100 + 25, 100));
+  // The same waters added after the ground is made (`addWaters`) keep the island's ground.
+  const late = new Ground({ base: land });
+  late.addWaters([w!]);
+  expect(late.height(100, 100)).toBe(land(100, 100));
+  expect(late.height(100 + 25, 100)).toBeLessThan(land(100 + 25, 100));
+});
+
+test("every side of an island meets the water at one height, and its shore has a skirt", () => {
+  const ring: [number, number][] = [
+    [0, 0],
+    [100, 0],
+    [100, 100],
+    [0, 100],
+  ];
+  const hole: [number, number][] = [
+    [40, 40],
+    [60, 40],
+    [60, 60],
+    [40, 60],
+  ];
+  const g = new Ground({ base: (e) => 10 + 0.02 * e, waters: [{ polygon: ring, level: 10, holes: [hole] }] });
+  for (const [e, n] of [
+    [40, 50],
+    [50, 40],
+    [60, 50],
+    [50, 60],
+  ] as const)
+    expect(g.height(e, n)).toBeCloseTo(9.95, 5);
+  // Inland it blends back up to the scan.
+  expect(g.height(50, 50)).toBeCloseTo(11, 5);
+  const skirt = (h: [number, number][][]) =>
+    surfaceTriangles(
+      ring,
+      (e) => 10 + 0.02 * e,
+      true,
+      (e) => 10 + 0.02 * e,
+      false,
+      h,
+    ).length;
+  // Four island edges, six vertices of three numbers each, beyond what the island's cut-out triangles add.
+  expect(skirt([hole])).toBeGreaterThan(skirt([]) + 4 * 18);
+  // A ring of fewer than three points is no island: it adds no sheet.
+  expect(skirt([[[50, 50], [55, 50]]])).toBe(skirt([]));
 });

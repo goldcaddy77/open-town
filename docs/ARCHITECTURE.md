@@ -42,7 +42,7 @@ engine/      the renderer: loader, recipes, viewer, input, inspect, sun
 engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
 engine/pascal/ Pascal's part code (walls, openings, roofs, fences, plants), copied from one pinned commit; see docs/pascal-parts.md
 engine/src/house/model.ts  a finished mesh drawn in place of a building's estimated shape; see docs/house-models.md
-features/    code features, one folder each (walk)
+features/    code features, one folder each (walk, row)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site
 tests/       guards, the invented test town, end-to-end and golden-image tests
@@ -187,9 +187,12 @@ The rules beside it are pure (`core/src/resolve/currency.ts`) and resolve applie
   has every part any source has, chosen among claims that are not estimates (an estimate fills only a part no
   source gives). Once a house is reviewed, a source made before it was built gives way only whole: to one later,
   dated, non-estimated source that covers every part it gives; otherwise its set stays together, flagged. A part
-  set by hand overrides only that part. A colour's word, a siding word and a roof's ridge direction follow their
-  value (`wall.color`, `wall.material`, `roof.form`): when the winner's own source gives none, a weaker
-  source's is not shown. A roof below its eave is never published.
+  set by hand overrides only that part. A standing correction replaces only its own part, when its stated
+  method is at least as strong as the claim it replaces (between equal strengths an undated or older one does not
+  replace a dated claim; on a reviewed house one made before the build goes with the old house, unless no other
+  claim gives its part). A colour's word, a siding word and a roof's ridge
+  direction follow their value (`wall.color`, `wall.material`, `roof.form`): one from another source stays
+  unless its own source gives a different value for it. A roof below its eave is never published.
 - **Hand and voice.** A pin sets a fact by hand. A source named in `corrections.spoken_sources` is the owner's
   own word: its claims are set by hand and stay until the owner changes them. Any other correction or
   contribution is weighed as `seen`. A pack claim with `unchecked: true` and method `observed_photo` is a photo
@@ -315,7 +318,7 @@ tiles lose per-value provenance. A 2D overview and far-field massing for whole-t
 
 Keys (pack `street-keys`): `tree.species` (the town's word), `tree.habit` (round, oval, vase, columnar, pyramidal, weeping, spreading, conifer, multi_stem, ornamental), `tree.height_m`, `tree.dbh_m`, `tree.crown_spread_m`, `tree.crown_base_m`, `tree.leaf`, `tree.in_leaf` (false: up close the tree draws no leaf cards and casts only its branches' shadow; unset means in leaf), `tree.standing`. Without a `tree.habit` claim the habit comes from the `tree.habit_table` setting (species word to habit; empty until a town's tree pack fills it) and falls back to `tree.default_habit`. The `tree` recipe draws summer leaf from three seeded crown variants per habit with `InstancedMesh`, scaled so the drawn height and spread equal the values; draw calls follow habits in use, not tree count. Past 150 m a four-sided cone per crown replaces them. A missing size is filled from the habit and is estimated. A tree with `tree.standing` false is not drawn. A stronger claim (`observed_photo`, `seen`) on any key overrides the town's value.
 
-Water look: a `surface` layer with `render.look: "water"` draws each level outline as one mesh with one shader material, so a pond or lake is one draw call and none when no water is in view. Ripples are a normal only (up to 3 cm), the sky and a simple shore are reflected from colours, and nothing is drawn twice, so a phone pays the same as a desktop but for the sun glint. It takes the scene's own sun: lower sun, calmer water. A proof render holds the clock at 0, so two runs give one picture. The surface keeps its level and shore skirt. The build returns `waterHeightAt(e, n)` (the level plus the ripple, or null off the water) for rowing. Test: `engine/test/water.test.ts`.
+Water look: a `surface` layer with `render.look: "water"` draws each level outline as one mesh with one shader material, so a pond or lake is one draw call and none when no water is in view. Ripples are a normal only (up to 3 cm), the sky and a simple shore are reflected from colours, and nothing is drawn twice, so a phone pays the same as a desktop but for the sun glint. It takes the scene's own sun: lower sun, calmer water. A proof render holds the clock at 0, so two runs give one picture. The surface keeps its level and shore skirt. A polygon's inner rings are islands: the water is cut around them and the ground keeps its scan there. The build returns `waterHeightAt(e, n)` (the level plus the ripple, or null off the water) for rowing. Test: `engine/test/water.test.ts`.
 
 ### Paint
 
@@ -334,8 +337,8 @@ The `line` recipe draws each line feature as a thin flat strip on the road: lane
 ## Renderer
 
 `engine/` loads a town's live release, builds each layer with the recipe it names, lights it with
-the sun for the town's place and time (daylight and shadows), and runs the first mode feature the
-town enables. The carried modules (`engine/oc/`) work in feet and positional records; one adapter
+the sun for the town's place and time (daylight and shadows), and runs the walk feature when the town enables it (else the first
+feature listed); other modes start from a start point. The carried modules (`engine/oc/`) work in feet and positional records; one adapter
 (`engine/src/adapters/frame.ts`) converts at the boundary. Building solids use measured eave and top
 heights with the carried roof clipper, so a ridge never bridges a notch.
 
@@ -403,6 +406,24 @@ no scheduler, cache or picker of its own.
   drawing, and starts again on the restore. The pixel ratio is capped at 2. A browser with no WebGL2
   calls `onNoWebGL2` and the open fails with `WebGL2Unavailable`, for the page to show its 2D map. The
   camera and the moment of the town are kept per tab and a reload resumes there; a camera in the address wins over the kept camera and moment.
+
+Other modes start from walking. A town lists a feature in `town.features` and its start points in the
+setting `<id>.start_points` (`{ lon, lat, label?, yaw_deg?, radius_m? }`, radius 12 m unless given;
+`engine/src/start-points.ts`). Within the radius of one, the viewer shows its button ("Row"); the feature's code
+is fetched only on the tap (the glob is lazy, and `tests/guards/lazy-features.test.ts` holds that nothing else
+imports it). The contract grew for this: `query.inArea`, `input.held` and `input.setPads` (held touch pads that replace the
+stick, each with the keys that do the same), `ui.setAction` (one button), and `modes.leave(to)` (back to walking
+at a point). The map switch is off while a non-walking mode runs.
+
+Row mode (`features/row`): the boat floats only where the drawn water is (`query.waterHeightAt`; an island is a
+hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):
+both drive it straight, one swings it away from that oar, and with the oars up it glides and slows
+(`features/row/src/boat.ts`). It launches on the nearest water to the start point, and Leave boat (or Escape)
+puts the walker on the nearest dry spot, an island's included, clear of buildings. Rowing needs an area that
+loads whole (the published area does, before the first picture): a streamed area builds only the squares near the
+walker, so it offers no start point. A new pond needs a `row.start_points` entry and
+its `surface` layer drawn with `render.look` water (only that look answers how high the water is), in a town
+whose pack lists `row` in `town.features`.
 
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
