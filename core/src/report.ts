@@ -3,6 +3,7 @@
 // house keeps out of its shape, corrections a newer town record disagrees with, and corrections
 // the town has caught up with. Read-only: it edits nothing.
 import type { Sql } from "./db";
+import { linkCounts } from "./db/intervals";
 import { reviewedHouses, spokenSources, townReview, townSettings } from "./resolve";
 import { storedTrueDate } from "./true-date";
 
@@ -125,4 +126,224 @@ export async function flaggedReport(sql: Sql, townId: string): Promise<FlaggedRe
     conflicts: review.conflicts.map((c) => line(c, { town_value: c.record_value })).sort(byKey),
     retired: review.retired.map((c) => line(c, { note: c.note })).sort(byKey),
   };
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scorecard: how clean the joined town is
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * The links whose absence is a miss, and which end must have one. `from`: every from-thing needs a link
+ * of the relation (a building on a parcel). `to`: every to-thing needs one pointing at it (an address
+ * some building contains). `same_as` is left out: a thing with no twin is not a miss.
+ */
+const NEEDS_LINK: Record<string, "from" | "to"> = {
+  on_parcel: "from",
+  address_of: "from",
+  part_of: "from",
+  contains: "to",
+  has_record: "to",
+};
+
+export interface ScoreLine {
+  /** How many miss or are in dispute. */
+  count: number;
+  /** Out of how many: the total of the kind, of the links of the relation, or of the values of the key. */
+  of: number;
+  /** Only when the town's packs name an attribute to split this kind by (`scorecard.split_by`): count per value. */
+  by_kind?: Record<string, number>;
+}
+
+export interface Scorecard {
+  town: string;
+  /** Things that stand now and are not suppressed, by kind of thing, for every kind the town's layers declare. */
+  totals: Record<string, number>;
+  /** Every count under its name: `unjoined:SUBJECT:REL:OTHER`, `disputed_link:REL`, `disputed_value:KEY`. */
+  counts: Record<string, ScoreLine>;
+}
+
+interface Unjoined {
+  name: string;
+  subject: string;
+  rel: string;
+  other: string;
+  /** The subject is the from-end of the link (`on_parcel`), or the to-end (`contains`). */
+  end: "from" | "to";
+}
+
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const standingEntity = (sql: Sql, e: string) =>
+  sql`${sql(e)}.valid_to_window IS NULL AND ${sql(e)}.suppressed_by IS NULL`;
+
+/** What the town's packs declare: the kinds of their layers, the links those layers make, the attributes they define. */
+async function declared(sql: Sql, townId: string) {
+  const layers = await sql<{ entity_kind: string; links: { rel: string; to_kind: string }[] | null }[]>`
+    SELECT DISTINCT l.entity_kind, l.mapping->'links' AS links
+    FROM layers l JOIN town_packs tp ON tp.active_version_id = l.pack_version_id AND tp.town_id = ${townId} AND tp.enabled
+    JOIN pack_versions v ON v.id = l.pack_version_id AND v.status <> 'revoked'`;
+  const kinds = new Set<string>();
+  const unjoined = new Map<string, Unjoined>();
+  const rels = new Set<string>();
+  for (const l of layers) {
+    kinds.add(l.entity_kind);
+    for (const link of l.links ?? []) {
+      kinds.add(link.to_kind);
+      rels.add(link.rel);
+      const end = NEEDS_LINK[link.rel];
+      if (!end) continue;
+      const subject = end === "from" ? l.entity_kind : link.to_kind;
+      const other = end === "from" ? link.to_kind : l.entity_kind;
+      const name = `unjoined:${subject}:${link.rel}:${other}`;
+      unjoined.set(name, { name, subject, rel: link.rel, other, end });
+    }
+  }
+  const keys = await sql<{ key: string }[]>`
+    SELECT DISTINCT d.key FROM attribute_defs d JOIN town_packs tp ON tp.pack_id = d.defined_by_pack_id
+    AND tp.town_id = ${townId} AND tp.enabled`;
+  return {
+    kinds: [...kinds].sort(byText),
+    unjoined: [...unjoined.values()].sort((a, b) => byText(a.name, b.name)),
+    rels: [...rels].sort(byText),
+    attributeKeys: keys.map((k) => k.key).sort(byText),
+  };
+}
+
+/**
+ * The links that count now, the same test the resolver uses (`currentLinks` in resolve): an active, enabled
+ * pack version, not retracted, and a `contains` only while the resolved outlines still hold the target.
+ * Kept here, not shared, so the resolver's own file (and its code fingerprint) stays as it is.
+ */
+const standingLinks = (sql: Sql, townId: string) => sql`
+  SELECT l.from_entity_id AS "from", l.to_entity_id AS "to", l.rel, l.confidence FROM entity_links l
+  JOIN pack_versions lv ON lv.id = l.pack_version_id AND lv.status <> 'revoked'
+  JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = lv.pack_id AND tp.enabled AND ${linkCounts(sql, "l", "tp")}
+  JOIN entities fe ON fe.id = l.from_entity_id AND fe.town_id = ${townId} AND ${standingEntity(sql, "fe")}
+  JOIN entities te ON te.id = l.to_entity_id AND te.town_id = ${townId} AND ${standingEntity(sql, "te")}
+  WHERE l.rel <> 'contains' OR EXISTS (
+    SELECT 1 FROM resolved_geometry ga JOIN resolved_geometry gb ON ST_Contains(ga.geom, gb.geom)
+    WHERE ga.entity_id = l.from_entity_id AND gb.entity_id = l.to_entity_id)`;
+
+/** The subject things with no standing link of the relation to or from a standing thing of the other kind. */
+const unjoinedWhere = (sql: Sql, townId: string, u: Unjoined) => sql`
+  e.town_id = ${townId} AND e.kind = ${u.subject} AND ${standingEntity(sql, "e")}
+  AND NOT EXISTS (
+    SELECT 1 FROM links l JOIN entities o ON o.id = ${u.end === "from" ? sql`l."to"` : sql`l."from"`}
+      AND o.kind = ${u.other}
+    WHERE ${u.end === "from" ? sql`l."from"` : sql`l."to"`} = e.id AND l.rel = ${u.rel})`;
+
+/**
+ * One scorecard. Read-only. About one read of the town's things and links per declared link, run by hand:
+ * the table sizes in the live town are not known here.
+ */
+export async function scorecard(sql: Sql, townId: string): Promise<Scorecard> {
+  const d = await declared(sql, townId);
+  const settings = await townSettings(sql, townId);
+  const splitBy = (settings["scorecard.split_by"] ?? {}) as Record<string, string>;
+  const totalRows = await sql<{ kind: string; n: number }[]>`
+    SELECT e.kind, count(*)::int AS n FROM entities e
+    WHERE e.town_id = ${townId} AND ${standingEntity(sql, "e")} AND e.kind IN ${sql(d.kinds.length ? d.kinds : [""])}
+    GROUP BY e.kind`;
+  const totals: Record<string, number> = {};
+  for (const k of d.kinds) totals[k] = totalRows.find((r) => r.kind === k)?.n ?? 0;
+
+  const counts: Record<string, ScoreLine> = {};
+  for (const u of d.unjoined) {
+    const split = splitBy[u.subject];
+    const rows = await sql<{ part: string | null; n: number }[]>`
+      WITH links AS (${standingLinks(sql, townId)})
+      SELECT ${
+        split
+          ? sql`(SELECT r.value #>> '{}' FROM resolved r WHERE r.entity_id = e.id AND r.key = ${split})`
+          : sql`NULL::text`
+      } AS part, count(*)::int AS n
+      FROM entities e WHERE ${unjoinedWhere(sql, townId, u)} GROUP BY 1`;
+    const line: ScoreLine = { count: rows.reduce((n, r) => n + r.n, 0), of: totals[u.subject] ?? 0 };
+    if (split) {
+      line.by_kind = {};
+      for (const r of [...rows].sort((a, b) => byText(a.part ?? "", b.part ?? "")))
+        line.by_kind[r.part ?? "unknown"] = (line.by_kind[r.part ?? "unknown"] ?? 0) + r.n;
+    }
+    counts[u.name] = line;
+  }
+
+  const linkRows = await sql<{ rel: string; n: number; disputed: number }[]>`
+    WITH links AS (${standingLinks(sql, townId)})
+    SELECT rel, count(*)::int AS n, (count(*) FILTER (WHERE confidence = 'disputed'))::int AS disputed
+    FROM links GROUP BY rel`;
+  for (const rel of d.rels) {
+    const r = linkRows.find((x) => x.rel === rel);
+    counts[`disputed_link:${rel}`] = { count: r?.disputed ?? 0, of: r?.n ?? 0 };
+  }
+
+  const valueRows = await sql<{ key: string; n: number; disputed: number }[]>`
+    SELECT r.key, count(*)::int AS n, (count(*) FILTER (WHERE r.confidence = 'disputed'))::int AS disputed
+    FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${standingEntity(sql, "e")}
+    GROUP BY r.key`;
+  for (const key of [...new Set([...d.attributeKeys, ...valueRows.map((r) => r.key)])].sort(byText)) {
+    const r = valueRows.find((x) => x.key === key);
+    counts[`disputed_value:${key}`] = { count: r?.disputed ?? 0, of: r?.n ?? 0 };
+  }
+  const sorted: Record<string, ScoreLine> = {};
+  for (const k of Object.keys(counts).sort(byText)) sorted[k] = counts[k]!;
+  return { town: townId, totals, counts: sorted };
+}
+
+/**
+ * The stable keys behind one count, in order, at most `limit`. A disputed link reads `FROM -> TO`. Null when
+ * the town's scorecard has no count of that name. Read-only.
+ */
+export async function scorecardKeys(
+  sql: Sql,
+  townId: string,
+  name: string,
+  limit: number,
+): Promise<{ keys: string[]; count: number } | null> {
+  const card = await scorecard(sql, townId);
+  const line = card.counts[name];
+  if (!line) return null;
+  const cut = name.indexOf(":");
+  const kind = name.slice(0, cut);
+  // What follows the first ":" (a relation, or an attribute key that may hold ":" itself).
+  const rest = name.slice(cut + 1);
+  let keys: string[] = [];
+  if (kind === "unjoined") {
+    const u = (await declared(sql, townId)).unjoined.find((x) => x.name === name)!;
+    keys = (
+      await sql<{ stable_key: string }[]>`
+        WITH links AS (${standingLinks(sql, townId)})
+        SELECT e.stable_key FROM entities e WHERE ${unjoinedWhere(sql, townId, u)}
+        ORDER BY e.stable_key LIMIT ${limit}`
+    ).map((r) => r.stable_key);
+  } else if (kind === "disputed_link") {
+    keys = (
+      await sql<{ from_key: string; to_key: string }[]>`
+        WITH links AS (${standingLinks(sql, townId)})
+        SELECT f.stable_key AS from_key, t.stable_key AS to_key FROM links l
+        JOIN entities f ON f.id = l."from" JOIN entities t ON t.id = l."to"
+        WHERE l.rel = ${rest} AND l.confidence = 'disputed' ORDER BY f.stable_key, t.stable_key LIMIT ${limit}`
+    ).map((r) => `${r.from_key} -> ${r.to_key}`);
+  } else {
+    keys = (
+      await sql<{ stable_key: string }[]>`
+        SELECT e.stable_key FROM resolved r
+        JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${standingEntity(sql, "e")}
+        WHERE r.key = ${rest} AND r.confidence = 'disputed' ORDER BY e.stable_key LIMIT ${limit}`
+    ).map((r) => r.stable_key);
+  }
+  return { keys, count: line.count };
+}
+
+/** The scorecard as a short table for a person. */
+export function formatScorecard(card: Scorecard): string {
+  const names = Object.keys(card.counts);
+  const w = Math.max(...names.map((n) => n.length), 5);
+  const out = [`scorecard for ${card.town}`, "", "things that stand:"];
+  for (const [k, n] of Object.entries(card.totals)) out.push(`  ${k}  ${n}`);
+  out.push("", `${"count".padEnd(w)}  miss  of  share`);
+  for (const [name, l] of Object.entries(card.counts)) {
+    const share = l.of ? `${((100 * l.count) / l.of).toFixed(1)}%` : "-";
+    out.push(`${name.padEnd(w)}  ${l.count}  ${l.of}  ${share}`);
+    for (const [k, n] of Object.entries(l.by_kind ?? {})) out.push(`${"".padEnd(w)}    ${k}: ${n}`);
+  }
+  return `${out.join("\n")}\n`;
 }
