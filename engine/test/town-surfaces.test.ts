@@ -6,6 +6,7 @@ import * as THREE from "three";
 import { SPECS, type TilePattern } from "../src/materials";
 import { building } from "../src/recipes/building";
 import type { HouseLevels } from "../src/recipes/house-levels";
+import { ShellLevels } from "../src/recipes/shell-levels";
 import { surfaceMaterial, surfaceUVs, wallPattern } from "../src/surface";
 import { drained } from "./drain";
 
@@ -112,7 +113,7 @@ const build = (features: ChunkFeature[]) =>
 const tileMeshes = (root: THREE.Object3D) => {
   const out = new Map<string, THREE.Mesh>();
   root.traverse((o) => {
-    if (o instanceof THREE.Mesh && o.userData.pattern) out.set(o.userData.pattern, o);
+    if (o instanceof THREE.Mesh && o.userData.pattern && !o.userData.far) out.set(o.userData.pattern, o);
   });
   return out;
 };
@@ -391,4 +392,63 @@ test("a confirmed white wall finish on a brick house stays white on the shell an
     expect(Math.abs(r - g)).toBeLessThan(0.02);
     expect(Math.abs(g - b)).toBeLessThan(0.02);
   }
+});
+
+/** The triangles of a mesh. */
+const trianglesOf = (m: THREE.Mesh) => attr(m, "position").count / 3;
+
+test("the farthest level of a house is under 200 triangles: walls are one face beyond 150 m, with no part drawn", () => {
+  const built = build([feature("h", "clapboard", 90)]);
+  const levels = built.object.getObjectByName("house-parts") as HouseLevels;
+  const [near, middle, far] = levels.worstHome();
+  // The phone's worst home was 500 a level out; the shell alone, cut at each shaded band, is most of it.
+  expect(far).toBeLessThan(200);
+  expect(far).toBeLessThan(near);
+  expect(middle).toBeGreaterThan(far);
+  // The count is what the far meshes hold: the walls flat, the roof as it was.
+  let farOnly = 0;
+  let nearOnly = 0;
+  built.object.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && m.userData.pattern)
+      m.userData.far ? (farOnly += trianglesOf(m)) : (nearOnly += trianglesOf(m));
+  });
+  expect(farOnly).toBeGreaterThan(0);
+  const roof = trianglesOf(tileMeshes(built.object).get("asphalt_shingle")!);
+  expect(far).toBe(farOnly + roof);
+  expect(nearOnly).toBeGreaterThan(farOnly + roof);
+});
+
+test("a cell is drawn with flat walls only once all of it is beyond 150 m, and is not changed within 60 m", () => {
+  const built = build([feature("h", "clapboard", 90), feature("g", "clapboard", 90, 300)]);
+  const shells: ShellLevels[] = [];
+  built.object.traverse((o) => o instanceof ShellLevels && shells.push(o));
+  const [s] = shells;
+  expect(s).toBeDefined();
+  const drawnFar = (x: number) => (s!.partition([x, 4]), s!.drawnFar());
+  // Two cells, 0 to 50 m and 300 to 350 m, a wall each.
+  expect(drawnFar(0)).toEqual([false, true]);
+  expect(drawnFar(325)).toEqual([true, false]);
+  // Hysteresis as for a house: out at 155 m from the cell's edge, back in at 145 m.
+  expect(drawnFar(-100)).toEqual([false, true]);
+  expect(drawnFar(-154)).toEqual([false, true]);
+  expect(drawnFar(-156)).toEqual([true, true]);
+  expect(drawnFar(-146)).toEqual([true, true]);
+  expect(drawnFar(-144)).toEqual([false, true]);
+  // Near, exactly one of each pair draws, the near mesh at the near cell.
+  s!.partition(null);
+  expect(s!.drawnFar()).toEqual([false, false]);
+  // After a reset the next choice has no hysteresis: a cell 152 m off is flat at once, as a house of that distance is.
+  s!.partition([-100, 4]);
+  s!.reset();
+  s!.partition([-152, 4]);
+  expect(s!.drawnFar()).toEqual([true, true]);
+});
+
+test("colours and normals of the tile meshes are bytes, and the shell keeps its shape", () => {
+  const wall = tileMeshes(build([feature("h", "clapboard", 90)]).object).get("clapboard")!;
+  expect(attr(wall, "color").array).toBeInstanceOf(Uint8Array);
+  expect(attr(wall, "normal").array).toBeInstanceOf(Int8Array);
+  expect(attr(wall, "position").array).toBeInstanceOf(Float32Array);
+  expect(attr(wall, "uv").array).toBeInstanceOf(Float32Array);
 });

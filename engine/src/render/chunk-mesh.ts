@@ -1,8 +1,10 @@
-// One merged BufferGeometry per pass for a chunk's buildings. Each vertex carries a uint32 version index
-// (bound with vertexAttribIPointer, flat) into the time and colour textures, a uint32 facade layer and a wall shade.
+// One merged BufferGeometry per pass for a chunk's buildings. Each vertex carries an unsigned integer version index
+// (bound with vertexAttribIPointer, flat) into the time and colour textures, an unsigned integer facade layer (both the
+// narrowest of 8, 16 or 32 bits that holds them) and a wall shade as a normalized byte.
 // Lights, fog and shadows come from three's MeshLambertMaterial; only the colour and the time test are patched in.
 import * as THREE from "three";
 import { ATLAS_GLSL, ROOF_LAYER } from "./atlas";
+import { narrowest, unitBytes } from "./compact";
 import { ERA_GLSL } from "./eras";
 import { addShaderPatch, type SharedUniforms } from "./shared";
 import { PRECISION_GLSL, TIME_FILTER_GLSL, VERTEX_TIME_TEST } from "./time-texture";
@@ -23,17 +25,21 @@ export function chunkGeometry(a: ChunkArrays): THREE.BufferGeometry {
     ["aVersionIdx", a.aVersionIdx],
     ["aLayer", a.aLayer],
   ] as const) {
-    const attr = new THREE.BufferAttribute(arr, 1);
-    attr.gpuType = THREE.IntType; // makes three bind it with vertexAttribIPointer
+    const attr = new THREE.BufferAttribute(narrowest(arr), 1);
+    attr.gpuType = THREE.IntType; // makes three bind it with vertexAttribIPointer, whatever the width
     g.setAttribute(name, attr);
   }
-  g.setAttribute("aShade", new THREE.BufferAttribute(a.aShade, 1));
+  g.setAttribute("aShade", unitBytes(a.aShade, 1));
   return g;
 }
 
-/** three's own rule for choosing vertexAttribIPointer over vertexAttribPointer. */
+/** three's own rule for choosing vertexAttribIPointer over vertexAttribPointer: the attribute says it is an integer. */
 export const bindsAsInteger = (attr: THREE.BufferAttribute) =>
-  (attr.array instanceof Uint32Array || attr.array instanceof Int32Array) && attr.gpuType === THREE.IntType;
+  (attr.array instanceof Uint32Array ||
+    attr.array instanceof Int32Array ||
+    attr.array instanceof Uint16Array ||
+    attr.array instanceof Uint8Array) &&
+  attr.gpuType === THREE.IntType;
 
 export const VERTEX_DECL = /* glsl */ `
 ${TIME_FILTER_GLSL}

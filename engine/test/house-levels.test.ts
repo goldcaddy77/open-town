@@ -64,6 +64,8 @@ test("a house is drawn at one level, by distance, with hysteresis", () => {
   const l = levels();
   l.partition(null);
   expect(l.drawnLevels()).toEqual([0]);
+  // Level 2 draws no parts, so it has no mesh at all: the meshes are levels 0 and 1.
+  expect(l.pickables().map((p) => p.mesh.name.slice(0, 14))).toEqual(["house-parts-L0", "house-parts-L1"]);
   expect(drawn(l)[0]).toBeGreaterThan(0);
   expect(drawn(l)[1]).toBe(0);
   const centre = (l as unknown as { centres: [number, number][] }).centres[0]!;
@@ -77,7 +79,21 @@ test("a house is drawn at one level, by distance, with hysteresis", () => {
   expect(l.drawnLevels()).toEqual([1]);
   l.partition(eye(200));
   expect(l.drawnLevels()).toEqual([2]);
-  expect(drawn(l)[2]).toBe(0);
+  expect(drawn(l)).toEqual([0, 0]);
+});
+
+test("beyond 60 m the part meshes are bytes and 16-bit indices; within 60 m they keep their floats", () => {
+  const [l0, l1] = levels()
+    .pickables()
+    .map((p) => p.mesh.geometry);
+  expect(l0!.getAttribute("color").array).toBeInstanceOf(Float32Array);
+  expect(l0!.getAttribute("normal").array).toBeInstanceOf(Float32Array);
+  expect(l1!.getAttribute("color").array).toBeInstanceOf(Uint8Array);
+  expect(l1!.getAttribute("normal").array).toBeInstanceOf(Int8Array);
+  for (const g of [l0!, l1!]) {
+    expect(g.index!.array).toBeInstanceOf(Uint16Array);
+    expect(g.getAttribute("position").array).toBeInstanceOf(Float32Array);
+  }
 });
 
 test("picking answers for the house at the level drawn", () => {
