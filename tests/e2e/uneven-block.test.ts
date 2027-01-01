@@ -406,11 +406,16 @@ afterAll(async () => {
   for (const d of [out, work]) if (d) rmSync(d, { recursive: true, force: true });
 }, 60_000);
 
-async function open(view: string, light: "light" | "dark"): Promise<{ page: Page; errors: string[] }> {
+/** Opens a view. `picture` is the page the picture tests shoot: it draws no buttons, so a test that taps turns it off. */
+async function open(
+  view: string,
+  light: "light" | "dark",
+  picture = true,
+): Promise<{ page: Page; errors: string[] }> {
   const page: Page = await browser.newPage({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const q = `render=1&time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(views[view]!)}`;
+  const q = `${picture ? "render=1&" : ""}time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(views[view]!)}`;
   await page.goto(`http://localhost:${server.port}/testville/block?${q}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 90_000,
@@ -467,7 +472,7 @@ for (const view of ["street", "house", "pond", "shore", "bank", "drop", "paving"
 // The whole way: the town's data lists a start point, its button shows there, Row puts the oars on the screen, and
 // Leave boat puts the walker back on the shore with the Row button offered again.
 test("at the start point Row shows the oars, and Leave boat puts the walker back on the shore", async () => {
-  const { page, errors } = await open("dock", "light");
+  const { page, errors } = await open("dock", "light", false);
   const action = page.locator("#action");
   await action.waitFor({ state: "visible", timeout: 30_000 });
   expect(await action.textContent()).toBe("Row");
@@ -475,6 +480,37 @@ test("at the start point Row shows the oars, and Leave boat puts the walker back
   await page.locator("#pads").waitFor({ state: "visible", timeout: 30_000 });
   expect(await page.locator("#pads .pad").count()).toBe(2);
   expect(await action.textContent()).toBe("Leave boat");
+  // On a phone held sideways the button must not cover the only words on how to row.
+  for (const size of [
+    { width: 800, height: 360 },
+    { width: 812, height: 375 },
+  ]) {
+    await page.setViewportSize(size);
+    const hint = await page.locator("#hint").boundingBox();
+    const button = await action.boundingBox();
+    expect(hint).not.toBeNull();
+    expect(button!.y).toBeGreaterThanOrEqual(hint!.y + hint!.height);
+    // Nor either pad: it sits in the gap between them.
+    for (const pad of await page.locator("#pads .pad").all()) {
+      const p = (await pad.boundingBox())!;
+      expect(button!.x + button!.width <= p.x || button!.x >= p.x + p.width).toBe(true);
+    }
+  }
+  // A held pad moves the boat: the two parts joined on the page.
+  const where = () => page.evaluate(() => window.__opentownWhere!());
+  const before = await where();
+  const padBox = (await page.locator("#pads .pad").first().boundingBox())!;
+  await page.mouse.move(padBox.x + padBox.width / 2, padBox.y + padBox.height / 2);
+  await page.mouse.down();
+  await page.waitForFunction(
+    (from) => {
+      const [x, y] = window.__opentownWhere!();
+      return Math.hypot(x - from[0]!, y - from[1]!) > 0.05;
+    },
+    before,
+    { timeout: 30_000 },
+  );
+  await page.mouse.up();
   await action.click();
   await page.locator("#pads").waitFor({ state: "hidden", timeout: 30_000 });
   await page.waitForFunction(() => document.getElementById("action")?.textContent === "Row", null, {

@@ -122,13 +122,13 @@ export default defineFeature({
         const gliding = boat.speed > 0.01 || Math.abs(boat.turn) > 0.01;
         const looked = lx !== 0 || ly !== 0;
         if (looked) {
-          // A drag turns the rower's head, as in walk, within a half turn either side of the bow.
+          // A drag turns the rower's head, as in walk, within a little under a quarter turn either side of the bow.
           head = Math.max(-HEAD_LIMIT, Math.min(HEAD_LIMIT, head - lx));
           pitch = Math.max(-0.7, Math.min(0.7, pitch + ly));
         }
         if ((oars.left || oars.right) && hinting) hint(null);
         if (oars.left || oars.right || gliding) {
-          boat = stepOnWater(boat, stepBoat(boat, oars, dt, BOAT), floats);
+          boat = stepOnWater(boat, stepBoat(boat, oars, dt, BOAT), floats, dt);
         }
         place();
         return looked || gliding || oars.left || oars.right;

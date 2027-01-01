@@ -67,22 +67,25 @@ export function stepBoat(b: BoatState, oars: Oars, dt: number, t: BoatTuning = B
   };
 }
 
-/** What the shore does to a move: the boat slides along it, loses its speed against it, and never leaves the water. */
+/** How fast the shore takes the boat's speed while they touch, per second. */
+const SHORE_DRAG_PER_S = 6;
+
+/**
+ * What the shore does to a move of `dt` seconds: the boat slides along it, loses its speed against it, and never leaves
+ * the water. It never takes the turn: the hull is a circle, so turning on the spot is always possible, and with no
+ * back stroke it is the only way off a bank.
+ */
 export function stepOnWater(
   from: BoatState,
   to: BoatState,
   floats: (e: number, n: number) => boolean,
+  dt: number,
 ): BoatState {
   if (floats(to.e, to.n)) return to;
-  // Slide along whichever axis is free; the bump takes most of the speed.
-  const bump = (e: number, n: number): BoatState => ({
-    ...to,
-    e,
-    n,
-    speed: to.speed * 0.3,
-    turn: to.turn * 0.5,
-  });
+  // Slide along whichever axis is free. The loss is by time, not by frame, so every screen rows the same.
+  const speed = to.speed * Math.exp(-SHORE_DRAG_PER_S * dt);
+  const bump = (e: number, n: number): BoatState => ({ ...to, e, n, speed });
   if (floats(to.e, from.n)) return bump(to.e, from.n);
   if (floats(from.e, to.n)) return bump(from.e, to.n);
-  return { ...from, yaw: to.yaw, speed: 0, turn: 0 };
+  return { ...to, e: from.e, n: from.n, speed: 0 };
 }

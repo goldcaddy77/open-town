@@ -220,6 +220,11 @@ test("an island in a pond is no water: the boat finds none there, and the ground
   const g = new Ground({ base: land, waters: [w!] });
   expect(g.height(100, 100)).toBe(land(100, 100));
   expect(g.height(100 + 25, 100)).toBeLessThan(land(100 + 25, 100));
+  // The same waters added after the ground is made (`addWaters`) keep the island's ground.
+  const late = new Ground({ base: land });
+  late.addWaters([w!]);
+  expect(late.height(100, 100)).toBe(land(100, 100));
+  expect(late.height(100 + 25, 100)).toBeLessThan(land(100 + 25, 100));
 });
 
 test("every side of an island meets the water at one height, and its shore has a skirt", () => {
