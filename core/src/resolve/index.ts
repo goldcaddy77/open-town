@@ -56,7 +56,7 @@ import { joinLabels, sameStreet } from "./join";
 import { compare, type Winner } from "./pick";
 import { buildRoadGrid, nearRoads, type RoadRow } from "./roads";
 import { isSeederPack, mergeSettings, SEEDER_DERIVED, SEEDER_ESTIMATES } from "./seeders";
-import { type WeighRules, weighAll } from "./weigh";
+import { type WeighRow, type WeighRules, weighAll } from "./weigh";
 
 export interface ResolveResult {
   runId: string;
@@ -340,7 +340,7 @@ function overlay(own: Winner | undefined, copy: Winner): Winner {
 }
 
 function resolveAll(
-  rows: ClaimRow[],
+  rows: WeighRow[],
   pins: Map<string, string>,
   byEntry: ReadonlySet<string> = new Set(),
   rules: WeighRules = {},
@@ -349,29 +349,28 @@ function resolveAll(
 }
 
 /**
- * Lays the kept seen values and corrections over the town-only base values. A home with one is weighed again,
- * all its claims, by the function the final pass uses, so the estimates read what the final pass settles on.
+ * Lays the kept seen values and corrections over the town-only base values. A home with one is weighed again, all
+ * its claims (the derived copies too), by the function the final pass uses, and its whole map is replaced by the
+ * result: the estimates read what the final pass settles on, keys it dropped included. Returns those homes.
  */
 export function layerSeen(
   base: Map<string, Map<string, Winner | EntriesWinner>>,
-  kept: ClaimRow[],
+  kept: WeighRow[],
+  derived: WeighRow[],
   pins: Map<string, string>,
   byEntry: ReadonlySet<string>,
   rules: WeighRules,
-): void {
+): Set<string> {
   const entities = new Set(kept.filter((r) => r.method === "seen").map((r) => r.entity_id));
-  if (!entities.size) return;
+  if (!entities.size) return entities;
   const settled = resolveAll(
-    kept.filter((r) => entities.has(r.entity_id)),
+    [...kept, ...derived].filter((r) => entities.has(r.entity_id)),
     pins,
     byEntry,
     rules,
   );
-  for (const [entity, won] of settled) {
-    let m = base.get(entity);
-    if (!m) base.set(entity, (m = new Map()));
-    for (const [key, w] of won) m.set(key, w);
-  }
+  for (const entity of entities) base.set(entity, settled.get(entity) ?? new Map());
+  return entities;
 }
 
 /** The sources a town names as the owner's own word: what they say stays until they change it. */
@@ -920,8 +919,32 @@ export async function resolveTown(
         as_of: r.as_of ?? null,
       }));
       const review = reviewCorrections([...rows, ...derivedRows], reviewOptions(pins, spoken));
-      layerSeen(base, withoutRetired(rows, review), pins, byEntry, weighRules);
+      // The derived copies as the final pass loads them: the source they came from is named by its key.
+      const keyOfSource = new Map<string, string>();
+      for (const r of rows) if (r.source_id && r.source_key) keyOfSource.set(r.source_id, r.source_key);
+      const derivedClaims: ClaimRow[] = d.map((r, i) => ({
+        ...r,
+        id: dIds[i] ?? "",
+        as_of: r.as_of ?? null,
+        precedence: 0,
+        source_key: (r.source_id && keyOfSource.get(r.source_id)) || null,
+        source_id: r.source_id ?? null,
+        pack: SEEDER_DERIVED,
+        pack_kind: "core",
+        stated_method: r.method,
+        asserted_absent: false,
+      }));
+      const reweighed = layerSeen(
+        base,
+        withoutRetired(rows, review),
+        derivedClaims,
+        pins,
+        byEntry,
+        weighRules,
+      );
       for (const [di, r] of d.entries()) {
+        // A home weighed again above already holds its derived copies, ranked as the final pass ranks them.
+        if (reweighed.has(r.entity_id)) continue;
         let m = base.get(r.entity_id);
         if (!m) base.set(r.entity_id, (m = new Map()));
         const copy: Winner = {

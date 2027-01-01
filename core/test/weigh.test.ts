@@ -492,33 +492,64 @@ test("on a reviewed house an old source's set stays together against a later sou
   ).toEqual([20, 26, 29]);
 });
 
+/** What the estimates read for the home `h1`: the town-only base, with the kept rows and derived copies laid over. */
+function estimatesRead(all: WeighRow[], derived: WeighRow[] = []) {
+  const base = weighAll(
+    all.filter((r) => r.method !== "seen"),
+    new Map(),
+  ) as Map<string, Map<string, Winner | EntriesWinner>>;
+  layerSeen(base, all, derived, new Map(), new Set(), {});
+  return base.get("h1")!;
+}
+/** Both directions: the same keys, each with the same value. */
+const sameAsFinal = (read: Map<string, Winner | EntriesWinner>, all: WeighRow[]) => {
+  const settled = win(all);
+  expect([...read.keys()].sort()).toEqual([...settled.keys()].sort());
+  for (const [key, w] of settled) expect(read.get(key)!.value).toEqual(w.value);
+};
+const correction = (key: string, value: unknown, stated: "measured" | "estimated"): WeighRow =>
+  row(key, value, {
+    source_key: "fix",
+    pack: "fixes",
+    pack_kind: "corrections",
+    stated_method: stated,
+    method: "seen",
+  });
+
 test("the value the estimates read for a corrected key is the one the final pass settles on", () => {
-  const rows = (stated: "measured" | "estimated"): WeighRow[] => [
-    row(H.base, 1, { method: "measured", source_key: "A" }),
-    row(H.eave, 7, { method: "measured", source_key: "A" }),
-    row(H.top, 12, { method: "measured", source_key: "A" }),
-    row(H.eave, 8.3, {
-      source_key: "fix",
-      pack: "fixes",
-      pack_kind: "corrections",
-      stated_method: stated,
-      method: "seen",
-    }),
-  ];
   for (const [stated, eave] of [
     ["measured", 8.3],
     ["estimated", 7],
   ] as const) {
-    const all = rows(stated);
-    // the base the estimates start from leaves the seen rows out, then the kept ones are laid over it
-    const base = weighAll(
-      all.filter((r) => r.method !== "seen"),
-      new Map(),
-    ) as Map<string, Map<string, Winner | EntriesWinner>>;
-    layerSeen(base, all as never, new Map(), new Set(), {});
-    const settled = win(all);
-    for (const [key, w] of settled) expect(base.get("h1")!.get(key)!.value).toBe(w.value);
-    expect(base.get("h1")!.get(H.eave)!.value).toBe(eave);
-    expect(settled.get(H.eave)!.value).toBe(eave);
+    const all = [
+      row(H.base, 1, { method: "measured", source_key: "A" }),
+      row(H.eave, 7, { method: "measured", source_key: "A" }),
+      row(H.top, 12, { method: "measured", source_key: "A" }),
+      correction(H.eave, 8.3, stated),
+    ];
+    const read = estimatesRead(all);
+    sameAsFinal(read, all);
+    expect(read.get(H.eave)!.value).toBe(eave);
   }
+});
+
+test("a key the weighing drops is not left in what the estimates read", () => {
+  const same = { source_key: "A", as_of: "2001-01-01" };
+  const all = [
+    row("roof.form", "gable", same),
+    row("roof.ridge_bearing_deg", 90, same),
+    correction("roof.form", "hip", "measured"),
+  ];
+  sameAsFinal(estimatesRead(all), all);
+});
+
+test("a corrected eave above a scanned top is clamped in what the estimates read, derived copies included", () => {
+  const all = [row(H.base, 1, { source_key: "A" }), correction(H.eave, 10, "measured")];
+  const derived = [
+    row(H.eave, 7, { source_key: "A", pack: "derived", pack_kind: "core", precedence: 0 }),
+    row(H.top, 9, { source_key: "A", pack: "derived", pack_kind: "core", precedence: 0 }),
+  ];
+  const read = estimatesRead(all, derived);
+  sameAsFinal(read, [...all, ...derived]);
+  expect(read.get(H.eave)!.value).toBe(10);
 });
