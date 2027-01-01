@@ -491,3 +491,35 @@ test("the published outline matches rounding the database longitude and latitude
         });
       }
 });
+
+test("a front window a door would cover slides clear of it, so a two-door house keeps its front windows", () => {
+  const ring: Pt[] = [
+    [0, 0],
+    [12, 0],
+    [12, 10],
+    [0, 10],
+    [0, 0],
+  ];
+  const f = buildingFrame(ring, BEARING);
+  const homes = pairOf(f.W);
+  for (let n = 0; n < 40; n++) {
+    const look = { year: 1900 + n * 2, style: n % 2 ? "COLONIAL" : null, key: `k${n}` };
+    const built = estimateParts({
+      ...base,
+      look,
+      ids: ["a", "b"],
+      frames: homes as never,
+      width_m: f.W,
+      depth_m: f.D,
+      footprint: f,
+    });
+    for (const home of ["a", "b"])
+      for (const storey of [0, 3]) {
+        const own = Object.entries((built[0]?.value ?? {}) as Record<string, Part>).filter(
+          ([k, p]) =>
+            k.startsWith(`${home}/`) && p.kind === "window" && p.side === "front" && p.v === storey + 0.9,
+        );
+        expect(own.length).toBeGreaterThan(0);
+      }
+  }
+});

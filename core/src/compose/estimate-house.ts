@@ -14,6 +14,7 @@ import {
 } from "@opentown/contracts";
 import { MAX_STEP_RISE_M, MIN_STEP_RISE_M } from "../estimators/entrances";
 import { describedSides, estimateParts, type SeenParts } from "../estimators/parts";
+import type { WindowLook } from "../estimators/window-rules";
 import { type Candidate, pick } from "../resolve/pick";
 import { buildingFrame, wallAt } from "./frame";
 import { type Box, composeBuilding, issueOrder, type MirrorClaim, type PlanIn, type PlanRef } from "./house";
@@ -174,6 +175,8 @@ export interface HouseStepInput {
     /** Wall height above the first floor; estimated windows stay under it. */
     above_floor_m?: number;
     bay_m: number;
+    /** Age, style and key for the window rules; without it every estimated window is the plain one. */
+    look?: WindowLook;
     door: { width_m: number; height_m: number };
   };
 }

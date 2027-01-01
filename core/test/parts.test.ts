@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { House, projector } from "@opentown/contracts";
 import { estimate } from "../src/estimators";
 import { describedSides, estimateParts } from "../src/estimators/parts";
+import { barsOf } from "../src/estimators/window-rules";
 
 type Pt = [number, number];
 const box = (x0: number, y0: number, x1: number, y1: number): Pt[] => [
@@ -34,10 +35,9 @@ test("a window per bay per storey on every exposed side, one door, all as estima
   expect(c[0]).toMatchObject({ origin: "estimator", method: "estimated", confidence: "low" });
   const e = entries(c);
   expect(e.filter((p) => p.kind === "door")).toHaveLength(1);
-  // Front: 12 m is 5 bays, over two storeys, minus the windows the door covers on the ground floor.
+  // Front: 12 m is 5 bays over two storeys; a window the door would cover slides clear of it, so none is dropped.
   const front = e.filter((p) => p.kind === "window" && p.side === "front");
-  expect(front.length).toBeLessThan(10);
-  expect(front.length).toBeGreaterThanOrEqual(8);
+  expect(front).toHaveLength(10);
   expect(new Set(e.map((p) => p.side))).toEqual(new Set(all));
   expect(new Set(e.filter((p) => p.kind === "window").map((p) => p.v))).toEqual(new Set([0.9, 3.9]));
 });
@@ -301,4 +301,85 @@ test("a confirmed plan removal outranks a weaker own part under the same key", (
     const own = { id: "o", method, confidence: "high", precedence: 0, value: { "7/x": w } };
     expect([...describedSides([own] as never, ["7"], { "7": [planned] as never }).get("7")!]).toEqual([]);
   }
+});
+
+// Window rules: age and style pick size, pairs, spacing and sash; the house's key picks between choices.
+const windowsOf = (look: { year: number | null; style: string | null; key: string }, over = {}) =>
+  entries(estimateParts(input({ look, ...over }))).filter((p) => p.kind === "window");
+const pattern = (ws: Record<string, unknown>[]) =>
+  JSON.stringify(ws.map((w) => [w.side, w.u, w.w, w.units, w.lites]));
+
+test("neighbouring plain houses of different ages get different window patterns, and a rebuild gives the same", () => {
+  const ages = [1800, 1850, 1875, 1900, 1930, 1985].map((year) =>
+    pattern(windowsOf({ year, style: null, key: `house-${year}` })),
+  );
+  expect(new Set(ages).size).toBe(ages.length);
+  const again = pattern(windowsOf({ year: 1900, style: null, key: "house-1900" }));
+  expect(again).toBe(ages[3]!);
+});
+
+test("the house's own key decides between the choices of one period", () => {
+  const sashes = new Set(
+    Array.from(
+      { length: 12 },
+      (_, i) => windowsOf({ year: 1930, style: null, key: `k${i}` }, { width_m: 8, storeys: 1 })[0]!.lites,
+    ),
+  );
+  expect(sashes.size).toBeGreaterThan(1);
+  for (const s of sashes) expect(["6/1", "6/6", "4/1", "1/1"]).toContain(s as string);
+});
+
+test("a wide wall of a pairing period holds paired windows, a narrow one and a modern one of another key do not", () => {
+  const wide = windowsOf({ year: 1930, style: null, key: "a" }).filter((w) => w.side === "front");
+  expect(wide.length).toBeGreaterThan(0);
+  expect(wide.every((w) => w.units === 2)).toBe(true);
+  const narrow = windowsOf(
+    { year: 1930, style: null, key: "a" },
+    { width_m: 6, frames: { "7": { u0_m: 0, width_m: 6, first_floor_m: 0.6, exposed: [...all] } } },
+  ).filter((w) => w.side === "front");
+  expect(narrow.some((w) => w.units !== undefined)).toBe(false);
+  const modern = new Set(
+    Array.from({ length: 30 }, (_, i) =>
+      windowsOf({ year: 1985, style: null, key: `m${i}` }).some((w) => w.units === 2),
+    ),
+  );
+  expect(modern).toEqual(new Set([true, false]));
+});
+
+test("a home has one sash on every window; a big one gets a lighter sash or none, never a mix", () => {
+  const sashesOf = (ws: Record<string, unknown>[]) => new Set(ws.map((w) => w.lites));
+  const small = windowsOf({ year: 1850, style: null, key: "a" }, { width_m: 8, storeys: 1 });
+  expect(sashesOf(small).size).toBe(1);
+  expect([...sashesOf(small)][0]).toBeDefined();
+  for (const year of [1800, 1850, 1930])
+    for (const opts of [{ storeys: 6, width_m: 24 }, { storeys: 3, width_m: 18 }, {}])
+      for (let i = 0; i < 20; i++) {
+        const ws = windowsOf({ year, style: null, key: `k${i}` }, opts);
+        expect(sashesOf(ws).size, `${year} k${i} ${JSON.stringify(opts)}`).toBe(1);
+        const bars = ws.reduce(
+          (n, w) => n + barsOf(w.lites as string | undefined, (w.units as number) ?? 1),
+          0,
+        );
+        if (ws[0]!.lites) expect(bars).toBeLessThanOrEqual(60);
+      }
+  const huge = windowsOf({ year: 1800, style: null, key: "a" }, { storeys: 6, width_m: 24 });
+  expect(huge.length).toBeGreaterThan(60);
+  expect(huge.every((w) => w.lites === undefined)).toBe(true);
+});
+
+test("every window the rules write is an estimated claim, and a described side keeps none of them", () => {
+  const look = { year: 1900, style: null, key: "a" };
+  const c = estimateParts(input({ look }));
+  expect(c[0]).toMatchObject({ method: "estimated", origin: "estimator" });
+  const described = new Map([["7", new Set(["front" as const])]]);
+  const e = entries(estimateParts(input({ look, described }))).filter((p) => p.kind === "window");
+  expect(e.some((p) => p.side === "front")).toBe(false);
+  expect(e.some((p) => p.side === "back" && p.lites !== undefined)).toBe(true);
+});
+
+test("with no look every estimated window is the plain one: 12 m is 5 bays 0.6 of a bay wide, one unit, no sash", () => {
+  const ws = entries(estimateParts(input())).filter((p) => p.kind === "window" && p.side === "back");
+  expect(ws).toHaveLength(10);
+  expect(ws.every((w) => w.w === 1 && w.units === undefined && w.lites === undefined)).toBe(true);
+  expect(new Set(ws.map((w) => w.u))).toEqual(new Set([0.7, 3.1, 5.5, 7.9, 10.3]));
 });
