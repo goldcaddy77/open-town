@@ -20,8 +20,8 @@ import {
   NEAR_MAX,
   NEAR_MAX_LOW_POWER,
   TreeLevels,
-  tree,
   TURN_EVERY_MS,
+  tree,
   VIEW_HALF_DEG,
 } from "../src/recipes/tree";
 import {
@@ -149,15 +149,16 @@ const callsFor = (n: number, camera?: THREE.Vector3) => {
     cam.updateMatrixWorld(true);
     layer.update(cam);
   }
-  const drawn = built.pickables.filter((p) => (p.mesh as THREE.InstancedMesh).visible).length;
+  const drawn = layer.children.filter((m) => (m as THREE.InstancedMesh).isInstancedMesh && m.visible).length;
   return { built, drawn, meshes: built.pickables.length };
 };
 
 test("draw calls do not grow with tree count or spread, and instances map back to features", () => {
   const habitsUsed = TREE_HABITS.length * NEAR_VARIANTS;
+  // Plus the two shared shadow crowns.
   const small = callsFor(60, new THREE.Vector3(0, 1.6, 0));
   const big = callsFor(2000, new THREE.Vector3(0, 1.6, 0));
-  expect(big.drawn).toBeLessThanOrEqual(1 + 1 + 2 * habitsUsed + TREE_HABITS.length + 2);
+  expect(big.drawn).toBeLessThanOrEqual(1 + 1 + 2 * habitsUsed + TREE_HABITS.length + 2 + 2);
   expect(big.drawn).toBeLessThanOrEqual(small.drawn + 2 * habitsUsed + TREE_HABITS.length);
   for (const p of big.built.pickables)
     if ((p.mesh as THREE.InstancedMesh).count > 0) expect(p.owner(0)).toBeGreaterThanOrEqual(0);
@@ -509,9 +510,10 @@ test("4,000 seeded trees stay inside the triangle and draw-call budgets in any v
     layer.update(camera);
     let tris = 0;
     let calls = 0;
-    for (const p of built.pickables) {
-      const mesh = p.mesh as THREE.InstancedMesh;
-      if (!mesh.visible) continue;
+    // Every drawn mesh counts, the invisible shadow crowns too: they are not pickable but they cost a call.
+    for (const child of layer.children) {
+      const mesh = child as THREE.InstancedMesh;
+      if (!mesh.isInstancedMesh || !mesh.visible) continue;
       calls += shadows && mesh.castShadow ? 2 : 1;
       tris += triangleCount(mesh.geometry) * mesh.count * (shadows && mesh.castShadow ? 2 : 1);
     }
@@ -530,4 +532,71 @@ test("4,000 seeded trees stay inside the triangle and draw-call budgets in any v
   const r = measure(dense, new THREE.Vector3(0, 1.6, 0), true);
   expect(r.tris).toBeLessThanOrEqual(budget.tris);
   expect(r.calls).toBeLessThanOrEqual(budget.calls);
+});
+
+test("a tree in leaf casts a crown shadow that covers its crown, a bare one casts none, and it adds at most 10%", () => {
+  const near = new THREE.Vector3(0, 1.6, 0);
+  const build = (props: Record<string, unknown>[], lowPower = false) => {
+    const feats = props.map((p, i) =>
+      feat(i, { "tree.habit": "round", "tree.height_m": 12, "tree.crown_spread_m": 8, ...p }),
+    );
+    const built = tree.build(feats, { recipe: "tree" }, { ...ctx, lowPower });
+    const layer = built.object as THREE.LOD;
+    const cam = new THREE.PerspectiveCamera();
+    cam.position.copy(near);
+    cam.updateMatrixWorld(true);
+    layer.update(cam);
+    const drawn = layer.children.filter(
+      (m): m is THREE.InstancedMesh => (m as THREE.InstancedMesh).isInstancedMesh && m.visible,
+    );
+    const casters = drawn.filter((m) => m.castShadow);
+    const shadowTris = casters.reduce((a, m) => a + triangleCount(m.geometry) * m.count, 0);
+    const veils = casters.filter((m) => !built.pickables.some((p) => p.mesh === m));
+    return { built, drawn, casters, veils, shadowTris };
+  };
+  const leafy = build([{}]);
+  const bare = build([{ "tree.in_leaf": false }]);
+  const boxes = (ms: THREE.InstancedMesh[]) =>
+    ms.flatMap((m) =>
+      Array.from({ length: m.count }, (_, k) => {
+        const mat = new THREE.Matrix4();
+        m.getMatrixAt(k, mat);
+        return new THREE.Box3()
+          .setFromBufferAttribute(m.geometry.getAttribute("position") as THREE.BufferAttribute)
+          .applyMatrix4(mat);
+      }),
+    );
+  // The shadow crown is the one caster that is not pickable: one mesh, as wide as the spread both ways.
+  expect(leafy.veils.length).toBe(1);
+  const [crown] = boxes(leafy.veils);
+  expect(crown!.max.x - crown!.min.x).toBeGreaterThanOrEqual(8 * 0.95);
+  expect(crown!.max.z - crown!.min.z).toBeGreaterThanOrEqual(8 * 0.8);
+  expect(crown!.max.y).toBeGreaterThanOrEqual(12 * 0.95);
+  expect(crown!.min.y).toBeGreaterThan(1);
+  expect(crown!.min.y).toBeLessThanOrEqual(4);
+  // It writes neither colour nor depth, is not pickable, and a ray passes through it.
+  const veil = leafy.veils[0]!.material as THREE.MeshBasicMaterial;
+  expect(veil.colorWrite).toBe(false);
+  expect(veil.depthWrite).toBe(false);
+  expect(leafy.built.pickables.some((p) => p.mesh === leafy.veils[0])).toBe(false);
+  const hits: THREE.Intersection[] = [];
+  leafy.veils[0]!.raycast(
+    new THREE.Raycaster(new THREE.Vector3(0, 5, -20), new THREE.Vector3(0, 0, 1)),
+    hits,
+  );
+  expect(hits.length).toBe(0);
+  // A bare tree has no crown caster and no leaf cards, and still casts its branches.
+  expect(bare.veils.length).toBe(0);
+  expect(bare.shadowTris).toBeGreaterThan(0);
+  const leafCards = (d: THREE.InstancedMesh[]) =>
+    d.filter((m) => (m.material as THREE.MeshLambertMaterial).alphaTest > 0 && m.geometry.getAttribute("uv"));
+  expect(leafCards(leafy.drawn).length).toBeGreaterThan(0);
+  expect(leafCards(bare.drawn).length).toBe(0);
+  expect(leafy.shadowTris).toBeLessThanOrEqual(bare.shadowTris * 1.1);
+  // Low power casts nothing, so builds no crown.
+  expect(build([{}], true).veils.length).toBe(0);
+  // Mixed, and a pointed habit: still one shared mesh per shape, only for the leafy trees.
+  const mixed = build([{}, { "tree.in_leaf": false }, { "tree.habit": "conifer" }, { "tree.habit": "vase" }]);
+  expect(mixed.veils.length).toBe(2);
+  expect(mixed.veils.map((m) => m.count).sort()).toEqual([1, 2]);
 });

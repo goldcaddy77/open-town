@@ -241,7 +241,7 @@ export function radiusAt(habit: TreeHabit, y: number): number {
 
 export const MID_SIDES = 12;
 const MID_HEIGHTS = [0, 0.3, 0.6, 0.8, 0.93, 0.99];
-const POINTED: ReadonlySet<TreeHabit> = new Set(["conifer", "pyramidal"]);
+export const POINTED: ReadonlySet<TreeHabit> = new Set(["conifer", "pyramidal"]);
 
 /**
  * The middle level: the habit's outline smoothed and drawn with shared vertices, so it shades as a

@@ -1,6 +1,6 @@
 {
   "name": "street-keys",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "kind": "core",
   "applies_to": { "towns": "*" },
   "title": "Street furniture, tree and driveway attributes",
@@ -13,6 +13,7 @@
     { "key": "tree.crown_spread_m", "type": "number", "unit": "m", "label": "Crown spread", "contributable": true },
     { "key": "tree.crown_base_m", "type": "number", "unit": "m", "label": "Height of lowest branches", "contributable": true },
     { "key": "tree.leaf", "type": "string", "label": "Leaf" },
+    { "key": "tree.in_leaf", "type": "boolean", "label": "In leaf", "description": "False for a tree with no leaves: up close it draws no leaf cards and casts only its branches' shadow. Unset means in leaf.", "contributable": true },
     { "key": "tree.standing", "type": "boolean", "label": "Still standing", "contributable": true },
     { "key": "driveway.kind", "type": "string", "label": "Kind", "description": "`flat` is paving at street level; `cut` slopes down to a garage under the house.", "contributable": true },
     { "key": "driveway.garage_drop_m", "type": "number", "unit": "m", "label": "Garage drop", "description": "How far the garage floor sits below street level at the house end of the drive. A `cut` driveway without it is drawn flat.", "contributable": true },

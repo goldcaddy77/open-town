@@ -14,6 +14,7 @@ import {
   habitFor,
   midCrownGeometry,
   midTrunkGeometry,
+  POINTED,
   treeColor,
   treeInputs,
   treeSize,
@@ -86,6 +87,31 @@ export function chooseTiers(
 
 const BARK = "#5b4636";
 
+/**
+ * The shadow-only crown: a six-sided double cone, 12 triangles, one unit up like every crown and one
+ * across at its widest corner (six sides, so 0.87 across the other way). `widest` is the height of the
+ * widest ring: a pointed habit is widest at its base, any other near the middle. It stays this coarse so
+ * the extra shadow triangles are a small share of the near skeleton's.
+ */
+function shadowCrown(widest: number): THREE.BufferGeometry {
+  const sides = 6;
+  const pos: number[] = [0, 0, 0, 0, 1, 0];
+  for (let k = 0; k < sides; k++) {
+    const a = (k / sides) * Math.PI * 2;
+    pos.push(Math.cos(a) * 0.5, widest, Math.sin(a) * 0.5);
+  }
+  const idx: number[] = [];
+  for (let k = 0; k < sides; k++) {
+    const a = 2 + k;
+    const b = 2 + ((k + 1) % sides);
+    idx.push(0, a, b, 1, b, a);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+
 type Put = {
   owner: number;
   at: [number, number];
@@ -94,6 +120,8 @@ type Put = {
   seed: number;
   variant: number;
   color: THREE.Color;
+  /** In leaf: a crown that casts a shadow. Only a claim of `tree.in_leaf: false` makes a tree bare. */
+  leafy: boolean;
 };
 
 type Level = {
@@ -260,6 +288,7 @@ export const tree = defineSteppedRecipe({
         seed,
         variant: seed % NEAR_VARIANTS,
         color: treeColor(seed, habit === "conifer"),
+        leafy: f.properties["tree.in_leaf"] !== false,
       });
       yield 1;
     }
@@ -332,7 +361,7 @@ export const tree = defineSteppedRecipe({
     ) => {
       if (!members.length) return;
       const mesh = new THREE.InstancedMesh(geometry, material, members.length);
-      // Only the near trunk and branches cast shadows: the leaf cards would double the triangles.
+      // Only the near trunk, branches and the shadow crown cast shadows: the leaf cards would double the triangles.
       mesh.castShadow = shadow && !ctx.lowPower;
       // Allocate the colour buffer now, so the shader variant with instance colours is compiled up front.
       if (tinted) mesh.setColorAt(0, colors[members[0]!] as THREE.Color);
@@ -363,8 +392,40 @@ export const tree = defineSteppedRecipe({
         if (!members.length) continue;
         const model = nearModel(habit, v);
         add(model.branches, branchMat, members, nearM, 0, true);
-        add(model.leaves, cardMat, members, nearM, 0, false, true);
+        // A tree not in leaf draws no leaf cards, so what it shows matches the shadow it casts.
+        add(
+          model.leaves,
+          cardMat,
+          members.filter((i) => all[i]!.leafy),
+          nearM,
+          0,
+          false,
+          true,
+        );
       }
+    }
+    // A tree in leaf casts the shadow of a simple crown beside its branches; the leaf cards cast none. The
+    // crown writes neither colour nor depth, so it only darkens the ground. Not pickable, and not built in
+    // low power, where nothing casts.
+    if (!ctx.lowPower) {
+      const veil = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+      const shadowMesh = (widest: number, members: number[]) => {
+        if (!members.length) return;
+        const mesh = new THREE.InstancedMesh(shadowCrown(widest), veil, members.length);
+        mesh.castShadow = true;
+        // Invisible, so a ray passes through it.
+        mesh.raycast = () => {};
+        layer.addMesh(mesh, members, crownM, 0, (i) => all[i]!.owner);
+      };
+      const leafy = every.filter((i) => all[i]!.leafy);
+      shadowMesh(
+        0.55,
+        leafy.filter((i) => !POINTED.has(all[i]!.habit)),
+      );
+      shadowMesh(
+        0.05,
+        leafy.filter((i) => POINTED.has(all[i]!.habit)),
+      );
     }
     add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
     layer.partition(null);
