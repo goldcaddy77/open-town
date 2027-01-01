@@ -3,7 +3,23 @@
 import * as THREE from "three";
 import { addShaderPatch } from "./shared";
 
-export const WIRE_RADIUS_M = 0.03;
+/** Thickness each kind of wire is drawn at up close, metres: power lines and house drops thin, the communication cable a little thicker. */
+export const WIRE_WIDTH_M = { power: 0.02, drop: 0.02, communication: 0.04 } as const;
+
+/** The colour every wire is drawn in: a dark gray, not black. */
+export const WIRE_COLOR = "#56585c";
+
+/** The width group a span belongs to; an unknown or missing kind draws as a power line. */
+export function wireWidthM(kind: unknown): number {
+  if (kind === "communication") return WIRE_WIDTH_M.communication;
+  if (kind === "service_drop") return WIRE_WIDTH_M.drop;
+  return WIRE_WIDTH_M.power;
+}
+
+/** Radius of the three-sided tube whose thinnest view, 1.5 radii, is `widthM`. */
+export function wireRadiusM(widthM: number): number {
+  return widthM / 1.5;
+}
 
 /** Metres one canvas pixel spans at `distance`, for a canvas `heightPx` high and a vertical view of `fovDeg`. */
 export function pixelSpanM(distance: number, heightPx: number, fovDeg: number): number {
@@ -22,14 +38,14 @@ export function setWireView(heightPx: number, fovDeg: number): void {
 
 /** A wire material that thickens each vertex to one pixel and fades its alpha by the share of a pixel it covers (the width maths is in recipes/prop.ts). */
 export function wireMaterial(): THREE.MeshLambertMaterial {
-  const m = new THREE.MeshLambertMaterial({ color: "#1d1d1f", transparent: true, depthWrite: false });
+  const m = new THREE.MeshLambertMaterial({ color: WIRE_COLOR, transparent: true, depthWrite: false });
   return addShaderPatch(m, "wire", (sh) => {
     sh.uniforms.wirePx = wireView.pixelPerM;
     sh.vertexShader = sh.vertexShader
       .replace(
         "#include <common>",
         `#include <common>
-attribute vec3 wireEdge;
+attribute vec3 wireEdge; // the radial from the centreline, as long as the wire's radius
 uniform float wirePx;
 varying float vWireStrength;`,
       )
@@ -37,11 +53,11 @@ varying float vWireStrength;`,
         "#include <begin_vertex>",
         `#include <begin_vertex>
 {
-  float r = ${WIRE_RADIUS_M.toFixed(4)};
-  vec3 centre = position - wireEdge * r;
+  float r = length(wireEdge);
+  vec3 centre = position - wireEdge;
   float px = distance(cameraPosition, (modelMatrix * vec4(centre, 1.0)).xyz) * wirePx;
   float scale = max(1.0, px / (1.5 * r));
-  transformed += wireEdge * r * (scale - 1.0);
+  transformed += wireEdge * (scale - 1.0);
   vWireStrength = 1.0 / scale;
 }`,
       );
