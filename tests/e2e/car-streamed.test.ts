@@ -94,6 +94,8 @@ function packs(dir: string): string[] {
     settings: { "publish.chunk_size_m": SIZE },
     precedence: 200,
   });
+  // The area is the union of a buffer round each house, so the buffer is wide enough that the houses' circles meet
+  // along the whole street: the car is stopped at the area's edge, and must not meet it between two houses.
   const area = join(dir, "zz-row-area");
   mkdirSync(area, { recursive: true });
   writeFileSync(
@@ -108,7 +110,7 @@ function packs(dir: string): string[] {
         {
           slug: "row",
           title: "Row",
-          select: { layer: "structures", where: {}, buffer_m: 30 },
+          select: { layer: "structures", where: {}, buffer_m: 60 },
           published: true,
         },
       ],
