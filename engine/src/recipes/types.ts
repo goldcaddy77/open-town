@@ -40,7 +40,7 @@ export interface RecipeContext {
   /** In a streamed town: the square's hold on the page's bodies of water, so a lake in several squares is drawn once. */
   waters?: WaterHolder;
   daylight?: { sunDir: readonly [number, number, number]; elevationDeg: number };
-  /** Where trees are known, local metres (east, north): the water look reflects them at its shore. */
+  /** Where trees are known, local metres (east, north): the water look reflects them at its shore; parked cars keep clear of them. */
   trees?: readonly (readonly [number, number])[];
   /** Finished house models by feature id: each is drawn instead of its building's estimated shape. */
   models?: ReadonlyMap<string, LoadedModel>;
@@ -218,5 +218,43 @@ export function standingTreePoints(
           return at ? [at] : [];
         })
       : [],
+  );
+}
+
+/** The poles and street furniture a layer list knows of, as points in local metres: what a parked car must not be drawn through. */
+export function standingPostPoints(
+  layers: readonly { key: string; render?: { recipe?: string } | null }[],
+  featuresOf: (key: string) => readonly ChunkFeature[],
+  frame: Projector,
+): [number, number][] {
+  return layers.flatMap((layer) =>
+    layer.render?.recipe === "pole" || layer.render?.recipe === "prop"
+      ? featuresOf(layer.key).flatMap((f) => {
+          const at = pointOf(f, frame);
+          return at ? [at] : [];
+        })
+      : [],
+  );
+}
+
+/** The outlines of the buildings a layer list knows of, in local metres: what a parked car must not be drawn through. */
+export function standingFootprints(
+  layers: readonly { key: string; render?: { recipe?: string } | null }[],
+  featuresOf: (key: string) => readonly ChunkFeature[],
+  frame: Projector,
+): [number, number][][] {
+  return layers.flatMap((layer) =>
+    layer.render?.recipe === "building" ? featuresOf(layer.key).flatMap((f) => ringsOf(f, frame)) : [],
+  );
+}
+
+/** The outlines of the driveways a layer list knows of, in local metres: where a parked car may stand, and the mouth it must not block. */
+export function standingDrivewayRings(
+  layers: readonly { key: string; entity_kind?: string }[],
+  featuresOf: (key: string) => readonly ChunkFeature[],
+  frame: Projector,
+): [number, number][][] {
+  return layers.flatMap((layer) =>
+    layer.entity_kind === "driveway" ? featuresOf(layer.key).flatMap((f) => ringsOf(f, frame)) : [],
   );
 }

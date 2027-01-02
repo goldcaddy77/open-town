@@ -21,13 +21,18 @@ import {
   type RecipeContext,
   recipes,
   type Solid,
+  standingDrivewayRings,
+  standingFootprints,
+  standingPostPoints,
   standingTreePoints,
   type Walkway,
 } from "../recipes";
 import { fnv } from "../recipes/hash";
+import { parkedPlanOf, wantsParked } from "../recipes/parked";
 import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps, straightenFeature } from "../recipes/ribbon";
 import { LAYER_INSTANCES_STEP_MAX, LAYER_MERGE_STEP_MAX, LAYER_TRIANGLES_STEP_MAX } from "../recipes/slices";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "../recipes/surface";
+import type { ParkedFleet } from "../render/parked-cars";
 import { healSeams } from "../seams";
 import type { Way } from "../way";
 import type { ChunkWorker } from "../worker/chunk-client";
@@ -60,6 +65,8 @@ export interface StreetLook {
   chunkWorker?(): ChunkWorker | null;
   /** The page's bodies of water: a lake in several squares is drawn once, by its id. Without it each street draws its own. */
   waters?: WaterBodies;
+  /** The page's parked cars, drawn as one for every square. Without it a square draws none. */
+  cars?: ParkedFleet;
   /** Told of every step of the build that ran on the main thread, with the work it did: what a test or a report reads. */
   onStep?(step: StreetStep): void;
 }
@@ -272,9 +279,17 @@ export function streetFileUrls(
   cell: readonly [number, number],
 ): { layers: { key: string; url: string; own: boolean }[]; ground: string[] } {
   const at = (u: string) => new URL(u, files.base).href;
+  const manifestLayers = files.manifest.layers;
+  // A town with parked cars also reads, from the nine squares, what the cars keep clear of: houses, trees, poles and props.
+  const withCars = manifestLayers.some((l) => l.render?.recipe === "ribbon" && wantsParked(l.render));
   const reaching = new Set(
-    files.manifest.layers
-      .filter((l) => l.render?.recipe === "ribbon" || l.render?.recipe === "surface")
+    manifestLayers
+      .filter(
+        (l) =>
+          l.render?.recipe === "ribbon" ||
+          l.render?.recipe === "surface" ||
+          (withCars && ["building", "tree", "pole", "prop"].includes(l.render?.recipe ?? "")),
+      )
       .map((l) => l.key),
   );
   const layers: { key: string; url: string; own: boolean }[] = [];
@@ -608,10 +623,31 @@ export async function buildStreet(
   const pickables: Street["pickables"] = [...paved];
   const solids: Solid[] = [];
   const walkways: Walkway[] = [];
+  const carHolds: { release(): void }[] = [];
   const byId: Street["byId"] = new Map();
+  /** Made-up cars along the whole roads of a layer that asks for them, those standing in this square only, clear of what the square and the eight round it hold. */
+  const holdCars = (layer: (typeof manifest.layers)[number]) => {
+    if (!look.cars || layer.render?.recipe !== "ribbon" || !wantsParked(layer.render)) return;
+    const both = (key: string) => [...(byLayer.get(key) ?? []), ...(reachingPaving.get(key) ?? [])];
+    const plan = parkedPlanOf(
+      wholeRoads.get(layer.key) ?? [],
+      layer.render,
+      ctx,
+      {
+        footprints: standingFootprints(manifest.layers, both, frame),
+        driveways: standingDrivewayRings(manifest.layers, both, frame),
+        trees: standingTreePoints(manifest.layers, both, frame),
+        posts: standingPostPoints(manifest.layers, both, frame),
+      },
+      box,
+    );
+    if (plan) carHolds.push(look.cars.hold(group, plan.rows, plan.fill, look.lowPower, plan.heightAt, box));
+  };
   try {
     for (const layer of manifest.layers) {
       const features = byLayer.get(layer.key) ?? [];
+      // A square with no piece of a road layer in it may still hold a driveway whose car the layer owns.
+      if (!features.length) holdCars(layer);
       if (!layer.render || !features.length) continue;
       const recipe = recipes[layer.render.recipe];
       if (!recipe) continue;
@@ -629,6 +665,7 @@ export async function buildStreet(
         : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));
       group.add(result.object);
       built.push(result);
+      holdCars(layer);
       solids.push(...(result.solids ?? []));
       walkways.push(...(result.walkways ?? []));
       for (const p of result.pickables) pickables.push({ ...p, layer, features: result.features });
@@ -650,6 +687,7 @@ export async function buildStreet(
   } catch (e) {
     // A street that fails lets go of the water it held, so nothing keeps a body no street shows.
     holder?.release();
+    for (const h of carHolds) h.release();
     throw e;
   }
   return {
@@ -665,6 +703,7 @@ export async function buildStreet(
     dispose() {
       // A body of water other squares still hold leaves this group first, so it is not freed with it.
       holder?.release();
+      for (const h of carHolds) h.release();
       // What the street made for itself goes with it. What every street shares stays: the finishes and lawn, and
       // anything built once for the page and marked `shared` (a near tree's shapes, a paint).
       const shared = new Set<unknown>([

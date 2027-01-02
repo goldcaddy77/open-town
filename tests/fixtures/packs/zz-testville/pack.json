@@ -114,7 +114,7 @@
         "road.sidewalk_right_m": { "from": "footpath_r" }
       },
       "method": "recorded",
-      "render": { "recipe": "ribbon", "walkable": true },
+      "render": { "recipe": "ribbon", "walkable": true, "parked": true },
       "inspect": { "title": "{road.name}", "rows": ["road.surface_width_m", "road.row_width_m"] }
     }
   ],
@@ -133,6 +133,7 @@
   ],
   "settings": {
     "publish.chunk_size_m": 120,
+    "parked.fill": 0,
     "estimate.palette": [
       { "wall_material": "stucco", "wall_color": "#f2e3c8", "trim_color": "#ffffff", "roof_color": "#8a4b38", "weight": 2 },
       { "wall_material": "brick", "wall_color": "#ffffff", "trim_color": "#f0ece4", "roof_color": "#3b3d42", "weight": 1 },

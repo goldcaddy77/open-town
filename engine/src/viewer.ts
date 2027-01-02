@@ -70,11 +70,20 @@ import { indexObstacles, type ObstacleIndex } from "./obstacles";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
+import { parkedPlanOf, wantsParked } from "./recipes/parked";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
 import { ShellLevels } from "./recipes/shell-levels";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
-import { linesOf, ringsOf, type Solid, standingTreePoints, type Walkway } from "./recipes/types";
+import {
+  linesOf,
+  ringsOf,
+  type Solid,
+  standingFootprints,
+  standingPostPoints,
+  standingTreePoints,
+  type Walkway,
+} from "./recipes/types";
 import { attachBackdrop, farRoadOutlines } from "./render/backdrop";
 import { chunkMaterial } from "./render/chunk-mesh";
 import { ERA_MAX, precompile } from "./render/eras";
@@ -82,6 +91,7 @@ import { facadeTextures } from "./render/facade-atlas";
 import { renderFrame } from "./render/frame";
 import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { installNearShadow } from "./render/near-shadow";
+import { ParkedFleet } from "./render/parked-cars";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
 import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH, WAVE_FULL } from "./render/time-texture";
@@ -772,6 +782,9 @@ export async function createViewer(opts: ViewerOptions) {
 
   // Every published layer, drawn by the recipe it names.
   const built: { layer: (typeof manifest.layers)[number]; result: Built }[] = [];
+  /** The made-up cars of every layer and square, drawn as one (22 on a phone, 50 elsewhere, one draw for each kind of body). */
+  const parkedFleet = new ParkedFleet();
+  scene.add(parkedFleet.root);
   const solids: Solid[] = [];
   const walkways: Walkway[] = [];
   const ctxR = {
@@ -810,6 +823,16 @@ export async function createViewer(opts: ViewerOptions) {
     built.push({ layer, result });
     solids.push(...(result.solids ?? []));
     walkways.push(...(result.walkways ?? []));
+    // Made-up cars along the roads of a layer that asks for them, clear of what the town has put by them.
+    if (layer.render.recipe === "ribbon" && wantsParked(layer.render)) {
+      const plan = parkedPlanOf(features, layer.render, ctxR, {
+        footprints: standingFootprints(manifest.layers, (key) => loaded.layers.get(key) ?? [], frame),
+        driveways: ctxR.driveways,
+        trees: ctxR.trees,
+        posts: standingPostPoints(manifest.layers, (key) => loaded.layers.get(key) ?? [], frame),
+      });
+      if (plan) parkedFleet.hold(scene, plan.rows, plan.fill, lowPower, plan.heightAt);
+    }
   }
   // Compiled houses, each standing on the ground where it is put.
   const standing = (opts.showcase ?? []).map((s) => {
@@ -1514,7 +1537,11 @@ export async function createViewer(opts: ViewerOptions) {
   const settleWater = async () => {
     camera.updateMatrixWorld(true);
     const all = [...built.map((b) => b.result), ...streets.flatMap((s) => s.built)];
-    await Promise.all([...all.map((r) => r.settle?.(camera)), streetWaters.settle(camera, shownIn)]);
+    await Promise.all([
+      ...all.map((r) => r.settle?.(camera)),
+      streetWaters.settle(camera, shownIn),
+      parkedFleet.settle(camera, shownIn),
+    ]);
   };
   const drawFrame = (afterFirstRender?: () => void) => {
     draws++;
@@ -1706,6 +1733,11 @@ export async function createViewer(opts: ViewerOptions) {
       for (const result of street.built) if (result.animate?.(now / 1000, camera)) dirty = true;
     if (streetWaters.sync(shownIn)) dirty = true;
     if (streetWaters.animate(now / 1000, camera)) dirty = true;
+    if (parkedFleet.sync(shownIn)) dirty = true;
+    if (parkedFleet.refresh(camera)) {
+      dirty = true;
+      renderer.shadowMap.needsUpdate = true;
+    }
     for (const lv of streetTrees) {
       if (lv.refresh(camera)) {
         dirty = true;
@@ -2188,6 +2220,7 @@ export async function createViewer(opts: ViewerOptions) {
       yieldTurn: nextTurn,
       chunkWorker: () => chunkWorker,
       waters: streetWaters,
+      cars: parkedFleet,
     };
     const pastNow = () =>
       !!timeLapse?.state.open &&

@@ -77,6 +77,26 @@ the grain tile of Open Cambridge's `viewer/paving-grain.mjs`, the road's stones,
 `fca54b05` (MIT License, the same credit as above). The road's weathering there is adapted from Boston Drive, MIT License,
 Copyright (c) 2026 acoh64 and Boston Drive contributors; its license is `viewer/BOSTON-DRIVE-LICENSE`. Its avenue lane layout, drains, grates, street paint and leaf
 litter, and all of its data, are not included.
+The `parked` look (made-up cars along the curbs) draws with Open Cambridge's own cars, MIT License, the same credit as
+The parked cars (made-up cars along the curbs and in the driveways, on a `ribbon` layer that says `parked: true`) are drawn with Open Cambridge's own cars, MIT License, the same credit as
+above, at their own paths as of commit `fca54b05363205497a44dc854a9fa12e75c84433`: `viewer/vehicles.js` (the bodies;
+brought up to that commit, byte for byte, with `viewer/coachwork.mjs`, `viewer/coachwork.json` (their reduced CC0 car bodies),
+`viewer/portrait.mjs`, `viewer/portrait.json` and `viewer/portrait-small.json` (CC0 heads), which it imports) and
+`viewer/parked-cars.mjs` (fills the spaces, picks the near cars, one instanced draw for each kind of body). Their file
+`parked-cars.mjs` has three small edits marked `OPEN TOWN EDIT`: no import of `curb-clearance.json` (it is Cambridge
+data), a street may carry its own fill (the town's setting `parked.fill`; 0 draws none), and the table of spaces comes in
+with the makers. The spaces are made by rule here from the town's own roads, driveways, houses, trees and poles
+(`engine/src/parked.ts`), and the adapter (`engine/src/render/parked-cars.ts`, with `engine/src/recipes/parked.ts`)
+turns our metres into their unit and supplies the paint, body and shade makers their traffic module keeps inside
+`viewer/walk-traffic.js`. Every car drawn is an illustration and none is a car anyone saw.
+
+Not used from these, and why: `curb-clearance.json` and the inventory of Cambridge's curb spaces (Cambridge data; ours are
+made by rule); `RESIDENTIAL_FILL` and `OTHER_FILL` (the town's `parked.fill` replaces them); `reserved` and the `traffic`
+fades in `parkingLayer` (they serve their Drive and simulated traffic, which this town has none of); from `vehicles.js`
+everything but `bodyGeometry`, `vehicleRandom` and `PAINT_MARK` (people, bikes, trucks, fleets and finishes of moving
+traffic); and `viewer/walk-traffic.js` itself (it needs their traffic data), whose paint, wheel-spin, lamp and damage
+shading is not carried: the adapter's paint only takes each car's colour and fades a far car out. The heads in
+`portrait*.json` load with `vehicles.js` and are never drawn.
 
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
