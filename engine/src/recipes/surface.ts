@@ -241,6 +241,8 @@ export const surface = defineSteppedRecipe({
       : null;
     const pos: number[] = [];
     const owners: number[] = [];
+    // The outlines of the bodies of water, for the shore the water look reflects.
+    const waters: { ring: [number, number][]; holes: [number, number][][] }[] = [];
     // A layer that names `color_from` draws each paint as its own mesh; one that does not draws one, as always.
     const painted = new Map<string, { pos: number[]; owners: number[] }>();
     for (const [i, f] of features.entries()) {
@@ -255,6 +257,7 @@ export const surface = defineSteppedRecipe({
         });
         if (plan.cut) continue;
         const level = isWater(ring, spec);
+        if (level) waters.push({ ring, holes });
         // On real ground the ground draws flat paving, split along the outline, so nothing here can lie above it.
         if (ctx.groundPaves && !level && !onRoad && !paint) continue;
         // Water is level at its low shore on the scan, and its skirt hangs to the land the ground draws.
@@ -272,13 +275,14 @@ export const surface = defineSteppedRecipe({
     group.name = "surface";
     if (pos.length && spec.look === WATER_LOOK_NAME) {
       const made = yield* geometrySteps({ position: { values: pos, size: 3 } }, pos.length / 9, "sphere");
-      const water = buildWater(pos, ctx, made);
+      const water = buildWater(pos, ctx, made, waters);
       group.add(water.mesh);
       return {
         object: group,
         pickables: [{ mesh: water.mesh, owner: (face) => owners[face] ?? -1 }],
         features,
         animate: water.animate,
+        settle: water.settle,
         waterHeightAt: water.heightAt,
       };
     }

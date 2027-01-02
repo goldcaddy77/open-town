@@ -69,7 +69,7 @@ import { CROWN_M, roadWays } from "./recipes/ribbon";
 import { ShellLevels } from "./recipes/shell-levels";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "./recipes/surface";
 import { TreeLevels } from "./recipes/tree";
-import { linesOf, ringsOf, type Solid, type Walkway } from "./recipes/types";
+import { linesOf, ringsOf, type Solid, standingTreePoints, type Walkway } from "./recipes/types";
 import { attachBackdrop, farRoadOutlines } from "./render/backdrop";
 import { chunkMaterial } from "./render/chunk-mesh";
 import { ERA_MAX, precompile } from "./render/eras";
@@ -741,6 +741,7 @@ export async function createViewer(opts: ViewerOptions) {
     driveways: [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)],
     models,
     dark,
+    trees: standingTreePoints(manifest.layers, (key) => loaded.layers.get(key) ?? [], frame),
     daylight: {
       sunDir: [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)] as [
         number,
@@ -1349,6 +1350,12 @@ export async function createViewer(opts: ViewerOptions) {
   const panelTime = { ms: 0, frames: 0 };
   /** How long each slice of far detail took on this thread, for the printed table: how many, the longest and how many passed their budget. */
   const sliceLog = { count: 0, maxMs: 0, overBudget: 0 };
+  /** A proof render runs no frame loop: the water in view takes their material, clock at 0, before a picture is drawn. */
+  const settleWater = async () => {
+    camera.updateMatrixWorld(true);
+    const all = [...built.map((b) => b.result), ...streets.flatMap((s) => s.built)];
+    await Promise.all(all.map((r) => r.settle?.(camera)));
+  };
   const drawFrame = (afterFirstRender?: () => void) => {
     draws++;
     skyDome.position.copy(camera.position);
@@ -1710,6 +1717,7 @@ export async function createViewer(opts: ViewerOptions) {
   // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.
   const compileFrom = performance.now();
   await precompile(renderer, scene, camera);
+  if (det) await settleWater();
   drawFrame(() => {
     if (perf) compileMs = performance.now() - compileFrom;
     stats.buildMs = performance.now() - t0;
@@ -1823,7 +1831,7 @@ export async function createViewer(opts: ViewerOptions) {
       renderer.shadowMap.needsUpdate = true;
       invalidate();
       if (!det && !disposed) renderer.setAnimationLoop(frameOnce);
-      else if (det) drawFrame();
+      else if (det) void settleWater().then(() => drawFrame());
     },
   });
   // The whole-town area is drawn from its tile pyramid: the land and the rough town first, then what is in view, then
@@ -2127,7 +2135,8 @@ export async function createViewer(opts: ViewerOptions) {
           streamStep?.();
           if (dirty) {
             dirty = false;
-            drawFrame();
+            // Streets built since the last draw may hold water: it takes their material before the picture is drawn.
+            void settleWater().then(() => drawFrame());
           }
         }, 16)
       : null;
@@ -2337,7 +2346,8 @@ export async function createViewer(opts: ViewerOptions) {
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,
     /** Draws once and publishes the counts, so a test that moved the camera reads the new view's numbers. */
-    render() {
+    async render() {
+      if (det) await settleWater();
       drawFrame();
       publish();
     },

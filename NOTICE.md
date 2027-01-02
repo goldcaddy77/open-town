@@ -10,9 +10,12 @@ copied from [Pascal](https://github.com/pascalorg/editor), MIT License, Copyrigh
 Group Inc., at the commit named in `engine/pascal/PINNED.json`. Its licences are kept beside it. None
 of Pascal's textures or models are included.
 
-The `water` look (`engine/src/recipes/water.ts`, `engine/src/render/water-material.ts`) follows the approach of
-Open Cambridge's water (ripples with the sky and shore reflected), MIT License, the same credit as above. None
-of its photos, film, soundtrack or building models are included.
+The `water` look is drawn with Open Cambridge's river water, `viewer/memorial-water.mjs` (with `viewer/river-haze.mjs` and `viewer/charles.mjs`),
+carried at their own paths from commit `fca54b05` (MIT License, the same credit as above): the waves driven by wind
+and gusts, foam, the shore and trees reflected from a mask of outlines, and the sun and moon glint. It is their code
+with six small edits marked `OPEN TOWN EDIT` in the file (no Cambridge data imported, no river current, the shore mask's
+box worked out from the water, feet scaled in the shader). The adapter is `engine/src/render/water-material.ts` and the
+recipe `engine/src/recipes/water.ts`. None of its data, photos, film, soundtrack or building models are included.
 
 The walking ground (`engine/src/terrain.ts`, stepped from `engine/src/viewer.ts`) is cut into slices with `runSlices` from `engine/oc/slices.mjs`, carried from
 Open Cambridge (MIT License, the same credit as above) and not rewritten.

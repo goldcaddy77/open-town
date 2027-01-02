@@ -266,6 +266,62 @@ describe("a near square", () => {
     street.dispose();
   });
 
+  test("a pond in a near square reflects the trees round it, as the same pond in a small area does", async () => {
+    const { files, index } = world([]);
+    const ring = Array.from({ length: 25 }, (_, k) => {
+      const a = (2 * Math.PI * (k % 24)) / 24;
+      return at(90 + 40 * Math.cos(a), 100 + 40 * Math.sin(a));
+    });
+    const pond = feature("p1", { type: "Polygon", coordinates: [ring] }, {});
+    const felled = feature(
+      "t2",
+      { type: "Point", coordinates: at(90, 150) },
+      { "tree.species": "Maple", "tree.standing": false },
+    );
+    index.get("0_0")![0]!.layers.ponds = ref("p");
+    const json = files.json;
+    const withPonds: StreetFiles = {
+      ...files,
+      manifest: {
+        ...manifest,
+        layers: [
+          ...manifest.layers,
+          {
+            key: "ponds",
+            title: "P",
+            entity_kind: "pond",
+            geometry: "polygon",
+            render: { recipe: "surface", level: true, look: "water" },
+            inspect: null,
+          },
+        ],
+      } as unknown as ReleaseManifest,
+      json: async (u) => (u.endsWith("/p.json") ? { features: [pond] } : json(u)),
+    };
+    // The tree of the world stands at (120, 120), inside the pond; add one 10 m off its east shore, and a felled one.
+    const near = feature("t3", { type: "Point", coordinates: at(140, 100) }, { "tree.standing": true });
+    const w = world([], [tree, near, felled]);
+    const allFiles: StreetFiles = {
+      ...withPonds,
+      json: async (u) => (u.endsWith("/p.json") ? { features: [pond] } : w.files.json(u)),
+    };
+    const street = await headless(() => buildStreet(allFiles, look(), [0, 0]));
+    const water = street.built.find((b) => b.settle)!;
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.5, 2000);
+    camera.position.set(90, 3, -20);
+    camera.lookAt(90, 0, -100);
+    camera.updateMatrixWorld(true);
+    await water.settle!(camera);
+    const mesh = water.object.children[0] as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    expect(mesh.material).toBeInstanceOf(THREE.ShaderMaterial);
+    const mask = mesh.material.uniforms.shore!.value as THREE.DataTexture;
+    let treeCells = 0;
+    for (let k = 1; k < (mask.image.data as Uint8Array).length; k += 2)
+      if ((mask.image.data as Uint8Array)[k]! > 0) treeCells++;
+    expect(treeCells).toBeGreaterThan(0);
+    street.dispose();
+  });
+
   test("a road that a neighbouring chunk owns is read, so this square's ground is cut for it too", async () => {
     const { files, index } = world([]);
     // The road is listed under the square to the west only; its houses and trees are not wanted here.
@@ -645,7 +701,10 @@ describe("a square is built in small steps and appears whole", () => {
   describe("no step compares more than a fixed number of road pairs, whatever the layout", () => {
     const land = (e: number, n: number) => 3 + Math.sin(e / 40) + Math.cos(n / 50);
     const spec = { recipe: "ribbon", default_width_m: 7 } as never;
-    const named = (f: ChunkFeature): ChunkFeature => ({ ...f, properties: { ...f.properties, "road.name": "Test Street" } });
+    const named = (f: ChunkFeature): ChunkFeature => ({
+      ...f,
+      properties: { ...f.properties, "road.name": "Test Street" },
+    });
     const layouts: [string, ChunkFeature[]][] = [
       [
         "200 roads crossing in the middle",
@@ -677,7 +736,9 @@ describe("a square is built in small steps and appears whole", () => {
       const gen = roadWaysSteps(roads, spec, frame, land, 0.06, 8, false);
       for (let r = gen.next(); !r.done; r = gen.next()) steps.push(r.value);
       const compares = steps.filter((s) => s.pairs !== undefined);
-      const kinds = roads.some((f) => f.properties["road.name"]) ? ["join streets"] : ["road joins", "road crossings"];
+      const kinds = roads.some((f) => f.properties["road.name"])
+        ? ["join streets"]
+        : ["road joins", "road crossings"];
       for (const name of kinds) expect(compares.some((s) => s.name === name)).toBe(true);
       expect(compares.filter((s) => s.pairs! > ROAD_PAIRS_STEP_MAX)).toEqual([]);
       expect(steps.filter((s) => s.units > STEP_UNITS_MAX)).toEqual([]);
@@ -687,8 +748,19 @@ describe("a square is built in small steps and appears whole", () => {
   test("a big road among the roads does not change which road a side street follows", () => {
     // Road B's box is over 400 buckets wide: the roads are looked up in the order they were made, so side street C
     // follows A (first) as it did before the buckets. 3.2869 m is its start height from the every-road loop.
-    const roads = [road("A", [250, 150], [250, 350]), road("B", [50, 50], [450, 450]), road("C", [250, 250], [300, 230])];
-    const ways = roadWays(roads, { recipe: "ribbon", default_width_m: 7 } as never, frame, (e, n) => 3 + Math.sin(e / 40) + Math.cos(n / 50), 0.06, false);
+    const roads = [
+      road("A", [250, 150], [250, 350]),
+      road("B", [50, 50], [450, 450]),
+      road("C", [250, 250], [300, 230]),
+    ];
+    const ways = roadWays(
+      roads,
+      { recipe: "ribbon", default_width_m: 7 } as never,
+      frame,
+      (e, n) => 3 + Math.sin(e / 40) + Math.cos(n / 50),
+      0.06,
+      false,
+    );
     expect(ways.get("C#0")!.surface(0, 0)).toBeCloseTo(3.2869, 3);
   });
 
@@ -701,7 +773,9 @@ describe("a square is built in small steps and appears whole", () => {
     await headless(() => buildStreet(files, { ...look(), onStep: (s) => steps.push(s) }, [0, 0]));
     const names = new Set(steps.map((s) => s.name));
     expect(names.has("road ways")).toBe(true);
-    expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual([]);
+    expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual(
+      [],
+    );
     expect(steps.filter((s) => s.units > STEP_LIMITS[s.name]!)).toEqual([]);
   }, 30_000); // builds a whole square: more than the 5 s default on a busy box
 
