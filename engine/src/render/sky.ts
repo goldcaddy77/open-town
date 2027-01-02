@@ -225,3 +225,101 @@ export async function loadSky(
     },
   };
 }
+
+/** Above this sun height (degrees) the photographed sky fits the hour: it is a midday picture. */
+export const PHOTO_FROM_ELEVATION_DEG = 25;
+/** Within this many hours of solar noon the photograph stays whatever the sun's height, so a winter midday is not given an evening sky. */
+export const PHOTO_HOURS_FROM_NOON = 2.5;
+/** The lowest the light is set for a drawn sky, degrees: lower and the shadows run past the shadow map. */
+export const DRAWN_LIGHT_MIN_ELEVATION_DEG = 8;
+
+/** Which sky an hour gets: the photograph, or a sky drawn in code with the look of the morning or of the evening. */
+export type HourSky = { kind: "photo" } | { kind: "drawn"; look: "morning" | "golden" };
+
+/**
+ * Hours from solar noon at a longitude for a moment, negative in the morning: mean solar time, which is within a
+ * quarter of an hour of the sun's own.
+ */
+export function hoursFromSolarNoon(when: Date, lonDeg: number): number {
+  const solar =
+    (when.getUTCHours() + when.getUTCMinutes() / 60 + when.getUTCSeconds() / 3600 + lonDeg / 15) % 24;
+  return ((((solar - 12) % 24) + 36) % 24) - 12;
+}
+
+/**
+ * The sky for the hour. The photograph is kept when the sun is `PHOTO_FROM_ELEVATION_DEG` or more up, within
+ * `PHOTO_HOURS_FROM_NOON` of solar noon, or below the horizon (no sun in the sky to follow: the fixed light stays as
+ * before, and the night look is the town's `dark` lighting). Otherwise the drawn sky, with its morning look before
+ * solar noon and its golden look after it.
+ */
+export function skyForSun(sun: { elevation_deg: number }, hoursFromNoon: number): HourSky {
+  if (
+    sun.elevation_deg >= PHOTO_FROM_ELEVATION_DEG ||
+    sun.elevation_deg < 0 ||
+    Math.abs(hoursFromNoon) <= PHOTO_HOURS_FROM_NOON
+  )
+    return { kind: "photo" };
+  return { kind: "drawn", look: hoursFromNoon < 0 ? "morning" : "golden" };
+}
+
+/** The direction toward a sun (x east, y up, z south, as the scene is laid out), a unit vector. */
+export function towardSun(sun: { azimuth_deg: number; elevation_deg: number }): [number, number, number] {
+  const az = (sun.azimuth_deg * Math.PI) / 180;
+  const el = (sun.elevation_deg * Math.PI) / 180;
+  return [Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)];
+}
+
+/** The light a drawn sky sets: the sun's colour and strength, and the sky and ground light, for each look. */
+export const DRAWN_LIGHT = {
+  morning: { sun: "#ffe0bd", sunIntensity: 3, sky: "#cfddf5", ground: "#a08c74", skyIntensity: 1.05 },
+  golden: { sun: "#ffc590", sunIntensity: 2.8, sky: "#dccfe4", ground: "#9a8270", skyIntensity: 0.95 },
+} as const;
+
+/** What the adapter uses of their module. */
+interface TheirDaylight {
+  riverDaylight(
+    sun: THREE.Vector3,
+    airColor?: THREE.Color,
+  ): { material: THREE.ShaderMaterial; set(name: string, lite?: boolean): boolean };
+}
+
+export interface DrawnSky {
+  mesh: THREE.Mesh;
+  /** Low edge of the sky and the fog. */
+  horizon: string;
+  dispose(): void;
+}
+
+/** The dome's radius, metres: inside the camera's far plane, and the shader draws it at the far plane anyway. */
+const DRAWN_RADIUS_M = 900;
+
+/**
+ * Their sky (`viewer/river-daylight.mjs`: colour, clouds and a sun disc drawn in code for the hour), on a sphere that
+ * rides with the camera. Loaded as its own chunk, so a visit in the photograph's hours never downloads it. Their
+ * scene is in their unit and ours in metres; the shader works on directions, so nothing is converted, except that it also reads the
+ * camera's height and place divided by 6800 for the drift of the clouds, which in metres is about 3.3 times weaker (not
+ * visible at street level). The cloud texture (512 x 512) is built on first use, about 35 ms, after the street is drawn.
+ */
+export async function loadDrawnSky(
+  look: "morning" | "golden",
+  toward: readonly [number, number, number],
+  lowPower = false,
+): Promise<DrawnSky> {
+  const theirs = (await import("../../../viewer/river-daylight.mjs")) as unknown as TheirDaylight;
+  const sun = new THREE.Vector3(...toward).normalize();
+  const daylight = theirs.riverDaylight(sun);
+  daylight.set(look, lowPower);
+  const material = daylight.material;
+  const low = (material.uniforms.low?.value as THREE.Color).clone();
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(DRAWN_RADIUS_M, 32, 16), material);
+  mesh.renderOrder = -10;
+  mesh.frustumCulled = false;
+  return {
+    mesh,
+    horizon: `#${low.getHexString()}`,
+    dispose() {
+      mesh.geometry.dispose();
+      material.dispose();
+    },
+  };
+}

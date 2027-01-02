@@ -13,4 +13,8 @@ The walk view draws a photographed sky when the town has a `sky` setting, and th
 - The fog and the scene background take the picture's horizon color, so land fades into sky with no line. The sun comes from the picture's brightest side.
 - Once drawn, the credit line is added to the credits list.
 
+## Morning and evening
+
+The photograph is a midday picture. It stays when the sun is 25 degrees or more up, within two and a half hours of solar noon, or below the horizon. Between the horizon and that, before or after midday, the walk view draws Open Cambridge's sky in code instead (`viewer/river-daylight.mjs`, its own chunk, loaded only then), with its morning look before solar noon and its golden look after. The light stands where the drawn sun does: the sun's real azimuth, and at least 8 degrees up. The town needs no `sky` setting for this, and the drawn sky has no credit line. Night keeps the photograph and the fixed light unless `lighting=dark` is asked for.
+
 Turning it on for a live town means adding the setting to that town's private pack.

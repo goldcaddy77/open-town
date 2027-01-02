@@ -3,12 +3,17 @@ import { readSkySetting } from "@opentown/contracts";
 import * as THREE from "three";
 import {
   brightAzimuth,
+  DRAWN_LIGHT_MIN_ELEVATION_DEG,
   horizonColor,
+  hoursFromSolarNoon,
+  loadDrawnSky,
   loadSky,
   PHONE_SKY_WIDTH,
   type Pixels,
+  skyForSun,
   skyGeometry,
   skySize,
+  towardSun,
 } from "../src/render/sky";
 
 /** A small generated sky: blue above, a pale band at the horizon, a bright patch at a chosen column. */
@@ -121,4 +126,55 @@ test("the sky loader is told when the page is a phone", async () => {
     true,
   );
   expect(seen).toBe(true);
+});
+
+test("the hour picks the sky: the photograph at midday and in the dark, a drawn sky between", () => {
+  const at = (elevation_deg: number, hours: number) => skyForSun({ elevation_deg }, hours);
+  expect(at(60, 0)).toEqual({ kind: "photo" });
+  expect(at(25, -4)).toEqual({ kind: "photo" });
+  expect(at(24.9, -4)).toEqual({ kind: "drawn", look: "morning" });
+  expect(at(10, 5)).toEqual({ kind: "drawn", look: "golden" });
+  expect(at(0, -6)).toEqual({ kind: "drawn", look: "morning" });
+  expect(at(-0.1, 6)).toEqual({ kind: "photo" });
+  expect(at(-30, 6)).toEqual({ kind: "photo" });
+  // Winter midday: the sun stays low, and just after noon is still the photograph, not the evening.
+  expect(at(24.8, 0.5)).toEqual({ kind: "photo" });
+  expect(at(14.2, 0.5)).toEqual({ kind: "photo" });
+  expect(at(14.2, 2.5)).toEqual({ kind: "photo" });
+  expect(at(14.2, 2.6)).toEqual({ kind: "drawn", look: "golden" });
+  expect(at(14.2, -2.6)).toEqual({ kind: "drawn", look: "morning" });
+});
+
+test("hours from solar noon follow the longitude and wrap round midnight", () => {
+  expect(hoursFromSolarNoon(new Date("2026-06-21T12:00:00Z"), 0)).toBeCloseTo(0, 6);
+  expect(hoursFromSolarNoon(new Date("2026-06-21T17:30:00Z"), -75)).toBeCloseTo(0.5, 6);
+  expect(hoursFromSolarNoon(new Date("2026-06-21T07:00:00Z"), 0)).toBeCloseTo(-5, 6);
+  expect(hoursFromSolarNoon(new Date("2026-06-21T23:00:00Z"), 15)).toBeCloseTo(-12, 6);
+  expect(hoursFromSolarNoon(new Date("2026-06-21T22:00:00Z"), 15)).toBeCloseTo(11, 6);
+});
+
+test("the direction toward the sun is a unit vector: east up to the right, north is -z", () => {
+  const near = (a: number[], b: number[]) => {
+    for (let i = 0; i < 3; i++) expect(a[i]).toBeCloseTo(b[i]!, 6);
+  };
+  near(towardSun({ azimuth_deg: 0, elevation_deg: 0 }), [0, 0, -1]);
+  near(towardSun({ azimuth_deg: 90, elevation_deg: 0 }), [1, 0, 0]);
+  near(towardSun({ azimuth_deg: 123, elevation_deg: 90 }), [0, 1, 0]);
+  const v = towardSun({ azimuth_deg: 250, elevation_deg: 17 });
+  expect(Math.hypot(...v)).toBeCloseTo(1, 6);
+});
+
+test("their sky is built with the sun where the light is, and its look sets the fog color", async () => {
+  const toward = towardSun({ azimuth_deg: 80, elevation_deg: DRAWN_LIGHT_MIN_ELEVATION_DEG });
+  const morning = await loadDrawnSky("morning", toward);
+  const golden = await loadDrawnSky("golden", toward);
+  const uniforms = (morning.mesh.material as THREE.ShaderMaterial).uniforms;
+  expect((uniforms.towardSun?.value as THREE.Vector3).toArray()).toEqual(
+    new THREE.Vector3(...toward).normalize().toArray(),
+  );
+  expect(morning.horizon).toBe("#ffebd4");
+  expect(golden.horizon).toBe("#ffcea0");
+  expect(morning.mesh.renderOrder).toBeLessThan(0);
+  morning.dispose();
+  golden.dispose();
 });
