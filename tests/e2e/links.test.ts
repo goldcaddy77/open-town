@@ -597,7 +597,8 @@ test("picking a saved place during the wait for a far house ends the wait: the v
     await route.continue().catch(() => {});
   });
   await page.goto(`${base}/testville/wide?stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`);
-  await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 60_000 });
+  await page.waitForFunction(() => !!window.__opentownWhere, null, { timeout: 60_000 });
+  // `ready` is not waited for: the far square is the one the page opens in, its files are held, and ready says all are in.
   // The walker has been moved towards the far house, and its card is not open.
   await page.waitForFunction(
     (s) => {
