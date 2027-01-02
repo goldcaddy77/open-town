@@ -73,6 +73,11 @@ const YEAR_WRITE_MS = 300;
 const STREAM_WAIT_MS = 60000;
 /** How often a linked building is looked for while the squares round it come in. */
 const LINK_POLL_MS = 100;
+/** A test sets the wait with ?stream_wait=<ms>; a missing or bad value keeps the limit above. */
+const streamWaitMs = () => {
+  const set = Number(params.get("stream_wait"));
+  return set > 0 ? set : STREAM_WAIT_MS;
+};
 const MISSING_THING = "This place isn't available right now.";
 
 declare global {
@@ -689,7 +694,7 @@ async function openTown(slug: string) {
   let thingAsk = 0;
   const openLinkedThing = async (id: string, stand: boolean) => {
     const mine = ++thingAsk;
-    const until = performance.now() + STREAM_WAIT_MS;
+    const until = performance.now() + streamWaitMs();
     // A link that moves the walker does so only while the visitor has neither walked nor opened a card of their own
     // since the page opened: a building that comes in late never pulls them away from where they are.
     let placed = standKey();
@@ -697,7 +702,7 @@ async function openTown(slug: string) {
     // The walker goes in front of the house only when the squares round it are built: the street it faces and the
     // neighbours it must keep clear of may lie in a square that comes after the house's own. The card does not wait.
     const standWhenIn = async () => {
-      const limit = performance.now() + STREAM_WAIT_MS;
+      const limit = performance.now() + streamWaitMs();
       for (;;) {
         if (mine !== thingAsk || !mayMove()) return;
         const placedNow = viewer.standBefore(id, performance.now() >= limit);
@@ -724,7 +729,6 @@ async function openTown(slug: string) {
       if (settled || performance.now() >= until) break;
       await new Promise((r) => setTimeout(r, LINK_POLL_MS));
     }
-    if (mine !== thingAsk) return;
     if (viewer.openThing(id, false)) {
       rebaseWalk();
       return void (await standWhenIn());
@@ -736,17 +740,18 @@ async function openTown(slug: string) {
     if (spot && mayMove() && viewer.standAt(spot[0], spot[1])) {
       rebaseWalk();
       placed = standKey();
-      const limit = performance.now() + STREAM_WAIT_MS;
-      while (performance.now() < limit) {
+      const limit = performance.now() + streamWaitMs();
+      // The check comes before the limit, so a pick made during the last sleep still ends the wait.
+      for (;;) {
         if (mine !== thingAsk) return;
         if (viewer.openThing(id, false)) {
           rebaseWalk();
           return void (await standWhenIn());
         }
+        if (performance.now() >= limit) break;
         await new Promise((r) => setTimeout(r, LINK_POLL_MS));
       }
     }
-    if (mine !== thingAsk) return;
     shownThing = null;
     hint.hidden = false;
     hint.textContent = MISSING_THING;

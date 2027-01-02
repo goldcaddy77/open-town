@@ -604,7 +604,21 @@ test("a link with only a far building's id opens on the street in front of it, i
   expect(await visible(unknown, "inspect")).toBe(false);
 }, 480_000);
 
-test("picking a saved place during the wait for a far house ends the wait: the visitor stays, with no missing-place sentence and no other card", async () => {
+/**
+ * Opens the far house's link with a saved place waiting in the list. The files the page asks for are held as the
+ * test says, so the wait for the far house is in the state the test wants when it picks the place.
+ */
+async function openFarLink(opts: {
+  /** The page's wait for the far house, in milliseconds (its own is 60 s). */
+  waitMs: number;
+  place: (far: { e: number; n: number }, start: { e: number; n: number }) => CameraSpec;
+  /** The first read of the file that says where the house stands fails, so the page opens at the usual spot and asks again. */
+  failFirstSpotRead?: boolean;
+  /** The second read of that file is held. */
+  holdSecondSpotRead?: boolean;
+  /** Every street file asked for after the read that counts is held: the far square's files are slow. */
+  holdAfterSpot?: boolean;
+}) {
   const data = (url: string) => JSON.parse(readFileSync(join(out, "data", url), "utf8"));
   const release = data(data("testville/live.json").manifest.url);
   const { spots } = data(release.pyramid.url) as { spots: { shards: Record<string, { url: string }> } };
@@ -612,7 +626,7 @@ test("picking a saved place during the wait for a far house ends the wait: the v
   const all: Record<string, [number, number]> = {};
   for (const ref of Object.values(spots.shards)) Object.assign(all, data(ref.url));
   const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
-  const far = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]![0];
+  const [far, [fe, fn]] = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]!;
   const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
   const wideArea = release.areas.find((a: { slug: string }) => a.slug === "wide");
   const streetFiles = (
@@ -623,67 +637,187 @@ test("picking a saved place during the wait for a far house ends the wait: the v
   ).flatMap((c) => [...Object.values(c.layers).map((l) => l.url), ...(c.ground ? [c.ground.url] : [])]);
   const isStreetFile = (u: string) => streetFiles.some((f) => u.endsWith(f));
 
-  // Place B: the page's own opening spot, out of reach of the far house's square.
-  const opening = { ...SPEC, position: { ...SPEC.position, e: start.e, n: start.n } };
-  const list = { places: [{ id: "b", name: "B", camera: opening, view: "street" }], openId: null };
+  const picked = opts.place({ e: fe, n: fn }, start);
+  const list = { places: [{ id: "b", name: "B", camera: picked, view: "street" }], openId: null };
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
   await page.addInitScript(
     (l) => localStorage.setItem("opentown.saved-places.testville", JSON.stringify(l)),
     list,
   );
-  // Every street file asked for after the spot file is held until the test lets it go: the far square's files are slow.
-  let spotSeen = false;
+  // The street files are held from the read of the spot file that the page acts on: the second when the first fails.
+  const holdFromRead = opts.failFirstSpotRead ? 2 : 1;
+  let spotReads = 0;
   let letGo!: () => void;
   const gate = new Promise<void>((r) => (letGo = r));
+  let asked!: () => void;
+  const secondSpotRead = new Promise<void>((r) => (asked = r));
   let held = 0;
   await page.route("**/data/**", async (route) => {
     const url = route.request().url();
-    if (isSpotFile(url)) spotSeen = true;
-    else if (spotSeen && isStreetFile(url)) {
+    if (isSpotFile(url)) {
+      spotReads++;
+      if (spotReads === 2) asked();
+      if (spotReads === 1 && opts.failFirstSpotRead) return void (await route.abort().catch(() => {}));
+      if (spotReads === 2 && opts.holdSecondSpotRead) await gate;
+    } else if (spotReads >= holdFromRead && opts.holdAfterSpot && isStreetFile(url)) {
       held++;
       await gate;
     }
     await route.continue().catch(() => {});
   });
-  await page.goto(
-    `${base}/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
-  );
-  await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 60_000 });
-  // The walker has been moved towards the far house, and its card is not open.
-  await page.waitForFunction(
+  const url = `${base}/testville/wide?stream_over=1&stream_reach=${REACH_M}&stream_wait=${opts.waitMs}&thing=${encodeURIComponent(far)}`;
+  try {
+    await page.goto(url);
+    await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 60_000 });
+  } catch (e) {
+    letGo();
+    await page.close();
+    throw e;
+  }
+  return {
+    page,
+    far,
+    start,
+    fe,
+    fn,
+    picked,
+    letGo,
+    secondSpotRead,
+    held: () => held,
+    spotLoaded: () => page.waitForResponse((r) => isSpotFile(r.url())),
+  };
+}
+
+type FarLink = Awaited<ReturnType<typeof openFarLink>>;
+
+/** Waits until the walker is away from the usual spot, at the far house, and its far square's files are asked for (and held). */
+async function walkerAtHouseAndFilesHeld(f: FarLink) {
+  await f.page.waitForFunction(
     (s) => {
       const [e, n] = window.__opentownWhere!();
       return Math.hypot(e! - s.e, n! - s.n) > 50;
     },
-    start,
+    f.start,
     { timeout: 60_000 },
   );
   // The far square's files are asked for a few frames after the walker has moved.
-  for (let waited = 0; held === 0 && waited < 30_000; waited += 50)
+  for (let waited = 0; f.held() === 0 && waited < 30_000; waited += 50)
     await new Promise((r) => setTimeout(r, 50));
-  expect(held).toBeGreaterThan(0);
-  expect(await visible(page, "inspect")).toBe(false);
+  expect(f.held()).toBeGreaterThan(0);
+  expect(await visible(f.page, "inspect")).toBe(false);
+}
 
+const sayingOf = (page: Page) => page.evaluate(() => document.getElementById("hint")!.textContent);
+
+/** Picks the saved place from the list, as a visitor does. */
+async function pickSavedPlace(page: Page) {
   await page.locator("#place-open").click();
   await page.locator(".places li .go").first().click();
-  await page.waitForFunction(
-    (s) => {
-      const [e, n] = window.__opentownWhere!();
-      return Math.hypot(e! - s.e, n! - s.n) < 1;
-    },
-    start,
+  await page.waitForFunction(() => document.getElementById("places-list")!.hidden, null, {
+    timeout: 10_000,
+  });
+}
+
+/** The page's own opening spot. */
+const atOpeningSpot = (_far: { e: number; n: number }, s: { e: number; n: number }): CameraSpec => ({
+  ...SPEC,
+  position: { ...SPEC.position, e: s.e, n: s.n },
+});
+
+/** A place 10 m west of the house, looking at it: its square is within reach of the house's own. */
+const nextToHouse = (f: { e: number; n: number }): CameraSpec => ({
+  ...SPEC,
+  position: { ...SPEC.position, e: f.e - 10, n: f.n },
+  yaw_deg: 90,
+});
+
+/** The house is among the things the page holds and in view: its square is in. */
+const houseIsIn = (page: Page, id: string) =>
+  page.waitForFunction(
+    (want) => window.__opentown!.report!().things.some((t: { id: string }) => t.id === want),
+    id,
     { timeout: 30_000 },
   );
-  letGo();
-  // The far square's files come; the old wait has a few of its 200 ms turns to act on them, and must not.
-  await page.evaluate(() => new Promise((r) => setTimeout(r, 2000)));
-  const [e, n] = await page.evaluate(() => window.__opentownWhere!());
-  expect(Math.hypot(e! - start.e, n! - start.n)).toBeLessThan(1);
-  expect(await visible(page, "inspect")).toBe(false);
-  // The page's own walking hint may show; the sentence for a house that is not there must not.
-  expect(await page.evaluate(() => document.getElementById("hint")!.textContent)).not.toBe(SAID_NOTHING_HERE);
-  await page.close();
-}, 240_000);
+
+const walkerAt = async (f: FarLink, at: { e: number; n: number }) => {
+  const [e, n] = await f.page.evaluate(() => window.__opentownWhere!());
+  return Math.hypot(e! - at.e, n! - at.n);
+};
+
+// Each `mine !== thingAsk` line of openLinkedThing in site/src/main.ts that a pick must reach has a test that fails
+// without it: the loop that waits for the house (the first), the one after the second read of the spot file (the
+// second), the loop that waits for the far square (the third). The wait is short where the test lets it run out, and
+// long where it must not. A place out of reach of the house is not tested: the missing-place sentence the old wait
+// would write is soon overwritten by the walking hint, so no test can see the difference.
+const SHORT_WAIT_MS = 2500;
+const LONG_WAIT_MS = 10_000;
+
+test("picking a saved place within reach of the far house during the wait for the house ends it: no card opens when the house comes", async () => {
+  const f = await openFarLink({ waitMs: LONG_WAIT_MS, holdAfterSpot: true, place: nextToHouse });
+  try {
+    await walkerAtHouseAndFilesHeld(f);
+    expect(await sayingOf(f.page)).not.toBe(SAID_NOTHING_HERE);
+    // The picked place is within reach of the house's square, or its files would never come.
+    const cell: [number, number] = [Math.floor(f.fe / SQUARE_M), Math.floor(f.fn / SQUARE_M)];
+    expect(distanceToCell(f.picked.position.e, f.picked.position.n, cell, SQUARE_M)).toBeLessThan(REACH_M);
+    await pickSavedPlace(f.page);
+    f.letGo();
+    await houseIsIn(f.page, f.far);
+    // The old wait looks again every 100 ms: give it a turn with the house loaded.
+    await f.page.evaluate(() => new Promise((r) => setTimeout(r, 400)));
+    expect(await visible(f.page, "inspect")).toBe(false);
+    expect(await sayingOf(f.page)).not.toBe(SAID_NOTHING_HERE);
+  } finally {
+    f.letGo();
+    await f.page.close();
+  }
+}, 120_000);
+
+test("picking a saved place while the file that says where the house stands is read again and held, the walker does not go to the house", async () => {
+  const f = await openFarLink({
+    waitMs: SHORT_WAIT_MS,
+    failFirstSpotRead: true,
+    holdSecondSpotRead: true,
+    place: atOpeningSpot,
+  });
+  try {
+    // The page opened at the usual spot, gave up the first wait and asks again for where the house stands.
+    await f.secondSpotRead;
+    expect(await sayingOf(f.page)).not.toBe(SAID_NOTHING_HERE);
+    await pickSavedPlace(f.page);
+    const loaded = f.spotLoaded();
+    f.letGo();
+    await loaded;
+    // Two frames on: the page has had its turn with the answer.
+    await f.page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    expect(await walkerAt(f, f.start)).toBeLessThan(1);
+    expect(await visible(f.page, "inspect")).toBe(false);
+  } finally {
+    f.letGo();
+    await f.page.close();
+  }
+}, 120_000);
+
+test("picking a saved place within reach of the far house during the wait for its square ends it: no card opens when the square comes", async () => {
+  const f = await openFarLink({
+    waitMs: LONG_WAIT_MS,
+    failFirstSpotRead: true,
+    holdAfterSpot: true,
+    place: nextToHouse,
+  });
+  try {
+    // The page went to the house once the file said where it stands, and waits for the square's files.
+    await walkerAtHouseAndFilesHeld(f);
+    await pickSavedPlace(f.page);
+    f.letGo();
+    await houseIsIn(f.page, f.far);
+    await f.page.evaluate(() => new Promise((r) => setTimeout(r, 400)));
+    expect(await visible(f.page, "inspect")).toBe(false);
+  } finally {
+    f.letGo();
+    await f.page.close();
+  }
+}, 120_000);
 
 type Seen = { name: string; props: Record<string, number>; coverGone: boolean; later: boolean };
 const usageSeen = (page: Page) => page.evaluate(() => (window as unknown as { __usage: Seen[] }).__usage);
