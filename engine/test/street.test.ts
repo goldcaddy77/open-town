@@ -645,6 +645,7 @@ describe("a square is built in small steps and appears whole", () => {
   describe("no step compares more than a fixed number of road pairs, whatever the layout", () => {
     const land = (e: number, n: number) => 3 + Math.sin(e / 40) + Math.cos(n / 50);
     const spec = { recipe: "ribbon", default_width_m: 7 } as never;
+    const named = (f: ChunkFeature): ChunkFeature => ({ ...f, properties: { ...f.properties, "road.name": "Test Street" } });
     const layouts: [string, ChunkFeature[]][] = [
       [
         "200 roads crossing in the middle",
@@ -657,13 +658,27 @@ describe("a square is built in small steps and appears whole", () => {
           road("Z", [30, 1], [32, 199]),
         ],
       ],
+      // One street in many pieces: "join streets" compares the ends of one name, so it is cut inside the street.
+      [
+        "200 one-metre pieces of one street",
+        Array.from({ length: 200 }, (_, k) => named(road(`s${k}`, [10 + k, 20], [11 + k, 20]))),
+      ],
+      [
+        "200 parallel roads of one street",
+        Array.from({ length: 200 }, (_, k) => named(road(`q${k}`, [10, 1 + 0.9 * k], [60, 1 + 0.9 * k]))),
+      ],
+      [
+        "40 five-metre pieces of one street",
+        Array.from({ length: 40 }, (_, k) => named(road(`t${k}`, [10 + 5 * k, 20], [15 + 5 * k, 20]))),
+      ],
     ];
     test.each(layouts)("%s", (_name, roads) => {
       const steps: { name: string; units: number; pairs?: number }[] = [];
       const gen = roadWaysSteps(roads, spec, frame, land, 0.06, 8, false);
       for (let r = gen.next(); !r.done; r = gen.next()) steps.push(r.value);
       const compares = steps.filter((s) => s.pairs !== undefined);
-      for (const name of ["road joins", "road crossings"]) expect(compares.some((s) => s.name === name)).toBe(true);
+      const kinds = roads.some((f) => f.properties["road.name"]) ? ["join streets"] : ["road joins", "road crossings"];
+      for (const name of kinds) expect(compares.some((s) => s.name === name)).toBe(true);
       expect(compares.filter((s) => s.pairs! > ROAD_PAIRS_STEP_MAX)).toEqual([]);
       expect(steps.filter((s) => s.units > STEP_UNITS_MAX)).toEqual([]);
     });

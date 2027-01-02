@@ -188,10 +188,15 @@ function* joinStreets(entries: Entry[]): Generator<
       const [px, py] = endOf(x);
       nearEnds.add(x, [px - JOIN_GAP_M, py - JOIN_GAP_M], [px + JOIN_GAP_M, py + JOIN_GAP_M]);
     }
+    // A step ends inside the street once it has compared `ROAD_PAIRS_STEP` ends, however many pieces the street has.
     let compared = 0;
     for (let a = 0; a < ends.length; a++)
       for (const y of nearEnds.at(...endOf(ends[a]!))) {
         if (place.get(y)! <= a) continue;
+        if (compared >= ROAD_PAIRS_STEP) {
+          yield { name: "join streets", units: 1, pairs: compared };
+          compared = 0;
+        }
         compared++;
         const x = ends[a]!;
         if (x.e === y.e) continue;
@@ -200,7 +205,9 @@ function* joinStreets(entries: Entry[]): Generator<
       }
     pairs.sort((p, q) => p.d - q.d);
     const used = new Set<string>();
+    let joining = 0;
     for (const { x, y } of pairs) {
+      if (++joining % ROAD_PAIRS_STEP === 0) yield { name: "join streets", units: 1, pairs: ROAD_PAIRS_STEP };
       const [kx, ky] = [`${x.e.key}:${x.at}`, `${y.e.key}:${y.at}`];
       if (used.has(kx) || used.has(ky)) continue;
       const [px, py] = [endOf(x), endOf(y)];
