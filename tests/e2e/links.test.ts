@@ -64,6 +64,8 @@ beforeAll(async () => {
           title: "Wide",
           select: { layer: "addresses", where: { "address.number": { between: [1, 99] } }, buffer_m: 30 },
           published: true,
+          // Its page opens at the west end, so the buildings at the east end stand in squares that spot does not load.
+          start_camera: SPEC,
         },
       ],
     }),
