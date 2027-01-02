@@ -83,16 +83,15 @@ export function startPointNear(points: readonly StartPoint[], e: number, n: numb
 }
 
 /**
- * Every start point of the other enabled modes. A streamed area builds only the squares near the walker, so it has no
- * whole pond to row on: it offers none.
+ * Every start point of the other enabled modes, in an area that loads whole and in a streamed one alike. A streamed
+ * area builds only the squares near the walker, so a mode that needs the whole pond (`FeatureDefinition.water`) reads
+ * it on the tap, not here.
  */
 export function startPointsFor(
-  streamed: boolean,
   enabled: readonly string[],
   baseId: string | undefined,
   settings: Record<string, unknown>,
   toLocal: (lon: number, lat: number) => [number, number],
 ): StartPoint[] {
-  if (streamed) return [];
   return enabled.filter((id) => id !== baseId).flatMap((id) => startPointsOf(id, settings, toLocal));
 }

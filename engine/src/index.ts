@@ -19,6 +19,7 @@ export {
   startPointNear,
   startPointsOf,
 } from "./start-points";
+export { type Pond, readPond } from "./streaming/pond";
 export {
   patternOf,
   shellColours,

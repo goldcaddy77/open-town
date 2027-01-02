@@ -176,6 +176,11 @@ export interface FeatureDefinition<S extends z.ZodTypeAny = z.ZodTypeAny> {
   kind: "mode" | "panel";
   title: string;
   settings?: S;
+  /**
+   * The mode moves on water. In a streamed town the viewer then reads the whole outline of the pond round the start
+   * point when the button is tapped, before `enter`, and `query.waterHeightAt` answers only where that outline is known.
+   */
+  water?: boolean;
   setup(ctx: FeatureContext, settings: z.infer<S>): FeatureInstance;
 }
 

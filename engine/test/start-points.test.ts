@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { baseFeatureId, START_RADIUS_M, startPointNear, startPointsFor, startPointsOf } from "../src/start-points";
+import {
+  baseFeatureId,
+  START_RADIUS_M,
+  startPointNear,
+  startPointsFor,
+  startPointsOf,
+} from "../src/start-points";
 
 const toLocal = (lon: number, lat: number): [number, number] => [lon * 100, lat * 100];
 
@@ -24,18 +30,27 @@ test("nothing listed, a wrong shape, or an entry with no position gives no start
   expect(startPointsOf("row", {}, toLocal)).toEqual([]);
   expect(startPointsOf("row", { "row.start_points": "dock" }, toLocal)).toEqual([]);
   expect(
-    startPointsOf("row", { "row.start_points": [null, 4, { lon: 1 }, { lon: "1", lat: 2 }, { lon: NaN, lat: 1 }] }, toLocal),
+    startPointsOf(
+      "row",
+      { "row.start_points": [null, 4, { lon: 1 }, { lon: "1", lat: 2 }, { lon: NaN, lat: 1 }] },
+      toLocal,
+    ),
   ).toEqual([]);
   expect(startPointsOf("row", { "other.start_points": [{ lon: 1, lat: 2 }] }, toLocal)).toEqual([]);
-  expect(startPointsOf("row", { "row.start_points": [{ lon: 1, lat: 2, radius_m: -3 }] }, toLocal)[0]?.radius_m).toBe(
-    START_RADIUS_M,
-  );
+  expect(
+    startPointsOf("row", { "row.start_points": [{ lon: 1, lat: 2, radius_m: -3 }] }, toLocal)[0]?.radius_m,
+  ).toBe(START_RADIUS_M);
 });
 
 test("a walker is offered the nearest start point within its radius, and none outside", () => {
   const pts = startPointsOf(
     "row",
-    { "row.start_points": [{ lon: 0, lat: 0, radius_m: 10 }, { lon: 0.3, lat: 0, radius_m: 10 }] },
+    {
+      "row.start_points": [
+        { lon: 0, lat: 0, radius_m: 10 },
+        { lon: 0.3, lat: 0, radius_m: 10 },
+      ],
+    },
     toLocal,
   );
   expect(startPointNear(pts, 0, 0)).toBe(pts[0]!);
@@ -55,9 +70,9 @@ test("the base mode is walk whatever order the published list is in, else the fi
   expect(baseFeatureId(["minimap"])).toBeUndefined();
 });
 
-test("a streamed area offers no start point, and the base mode never starts from one", () => {
+test("the base mode never starts from a start point, and a town with none lists none", () => {
   const settings = { "row.start_points": [{ lon: 1, lat: 2 }], "walk.start_points": [{ lon: 3, lat: 4 }] };
-  expect(startPointsFor(true, ["walk", "row"], "walk", settings, toLocal)).toEqual([]);
-  const whole = startPointsFor(false, ["walk", "row"], "walk", settings, toLocal);
-  expect(whole.map((p) => p.featureId)).toEqual(["row"]);
+  const listed = startPointsFor(["walk", "row"], "walk", settings, toLocal);
+  expect(listed.map((p) => p.featureId)).toEqual(["row"]);
+  expect(startPointsFor(["walk", "row", "minimap"], "walk", {}, toLocal)).toEqual([]);
 });

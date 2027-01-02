@@ -1,6 +1,6 @@
 {
   "name": "us-ma-arlington",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "kind": "town",
   "title": "Arlington, Massachusetts",
   "licenses": [
@@ -41,7 +41,7 @@
       { "pack": "ma-arlington-trees", "precedence": 60 },
       { "pack": "ma-arlington-poles", "precedence": 60 }
     ],
-    "features": ["walk", "minimap"]
+    "features": ["walk", "row", "minimap"]
   },
   "projections": {
     "EPSG:26986": {
