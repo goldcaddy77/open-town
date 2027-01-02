@@ -38,6 +38,7 @@ import {
 } from "./house/model";
 import { createInput, TAP_MS, TAP_PX } from "./input";
 import { inspectFeature } from "./inspect";
+import { latestRun } from "./latest-run";
 import {
   FAR_BOX_M,
   FAR_MAP_SIZE,
@@ -86,6 +87,8 @@ import {
   FPS_WINDOW_MS,
   type FrameSample,
   geometryMemory,
+  longestFrame,
+  partsText,
   splitTriangles,
   type TextureDesc,
   textureMemory,
@@ -230,6 +233,9 @@ export interface ViewerPerf {
   textureNote: string | null;
   geometryMb: number | null;
   homeTriangles: [number, number, number] | null;
+  /** The longest frame of the last walk, milliseconds, and what ran in it; null before a walk. */
+  longestFrameMs: number | null;
+  longestFrameParts: string | null;
 }
 
 /** Bytes a pixel of a texture as three.js uploads it, from its format and type. */
@@ -1170,6 +1176,17 @@ export async function createViewer(opts: ViewerOptions) {
     });
   const samples: FrameSample[] = [];
   let lastRates: { middle: number; slow: number } | null = null;
+  let lastLongest: ReturnType<typeof longestFrame> = null;
+  // What each part of the tick ran for, so a long frame says what was in it. Only with `perf`.
+  let tickParts: [string, number][] = [];
+  let partsBefore: [string, number][] | undefined;
+  let lapAt = 0;
+  const lap = (name: string) => {
+    if (!perf) return;
+    const t = performance.now();
+    tickParts.push([name, t - lapAt]);
+    lapAt = t;
+  };
   let lastDrawMs: number | null = null;
   let wasMoving = false;
   let pictureTriangles: number | null = null;
@@ -1186,6 +1203,8 @@ export async function createViewer(opts: ViewerOptions) {
     // The window ends at the last frame walked, so stopping freezes the walk's numbers instead of sliding them away.
     lastRates = walkRates(samples, performance.now(), lastRates);
     const rates = lastRates;
+    // Like the rates, the last walk's longest frame stays until a walk with frames replaces it.
+    lastLongest = longestFrame(samples) ?? lastLongest;
     const tex = textureMemory(textureDescs(scene, renderer, nearLight ? [light, nearLight] : [light]));
     return {
       pictureTriangles,
@@ -1193,6 +1212,8 @@ export async function createViewer(opts: ViewerOptions) {
       compileMs,
       fpsMiddle: rates?.middle ?? null,
       fpsSlow: rates?.slow ?? null,
+      longestFrameMs: lastLongest?.ms ?? null,
+      longestFrameParts: lastLongest ? partsText(lastLongest.parts) : null,
       textureMb: tex?.mb ?? null,
       textureNote: tex?.note ?? null,
       geometryMb: geometryMemory(bufferDescs(scene)),
@@ -1414,12 +1435,12 @@ export async function createViewer(opts: ViewerOptions) {
   };
   // A walking step of the ground runs in slices of at most 5 ms between frames; the drawn ground is swapped when the
   // new one is complete. A newer step stops the one running, which leaves its pieces made and healed for the next.
-  let terrainRun = 0;
+  const terrainRun = latestRun();
   const walkTerrain = (t: Terrain, e: number, n: number) => {
     const steps = t.steps(e, n);
     if (!steps) return;
-    const mine = ++terrainRun;
-    runSlices(steps, () => mine === terrainRun && !disposed, undefined, TERRAIN_SLICE_MS).then(
+    const isCurrent = terrainRun.begin();
+    runSlices(steps, () => isCurrent() && !disposed, undefined, TERRAIN_SLICE_MS).then(
       (changed) => {
         if (changed && !disposed) invalidate();
       },
@@ -1428,6 +1449,10 @@ export async function createViewer(opts: ViewerOptions) {
   };
   const frameOnce = () => {
     const now = performance.now();
+    if (perf) {
+      tickParts = [];
+      lapAt = now;
+    }
     dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     const moving = view === "map" ? map?.update(dt) === true : mode.update(dt) === true || input.active();
@@ -1444,6 +1469,7 @@ export async function createViewer(opts: ViewerOptions) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
     }
+    lap("moving and streaming");
     // Trees in view take the leaves first, so a turn re-sorts them; the shadow map follows who casts.
     for (const lv of treeLevels) {
       if (lv.refresh(camera)) {
@@ -1451,8 +1477,10 @@ export async function createViewer(opts: ViewerOptions) {
         renderer.shadowMap.needsUpdate = true;
       }
     }
+    lap("trees");
     // A water in view ripples with the clock; one out of view does nothing. A proof render holds the clock at 0.
     for (const { result } of built) if (result.animate?.(now / 1000, camera)) dirty = true;
+    lap("water");
     if (terrain) walkTerrain(terrain, camera.position.x, -camera.position.z);
     // After the first build is settled nothing else slices the far ground: it comes a few ms a frame.
     if (
@@ -1461,6 +1489,7 @@ export async function createViewer(opts: ViewerOptions) {
       terrain.buildWaiting(4, [camera.position.x, -camera.position.z])
     )
       dirty = true;
+    lap("ground");
     for (const street of streets)
       for (const result of street.built) if (result.animate?.(now / 1000, camera)) dirty = true;
     for (const lv of streetTrees) {
@@ -1469,6 +1498,7 @@ export async function createViewer(opts: ViewerOptions) {
         renderer.shadowMap.needsUpdate = true;
       }
     }
+    lap("street trees and water");
     if (eraMoving(now)) {
       stepEra(now);
       dirty = true;
@@ -1481,12 +1511,14 @@ export async function createViewer(opts: ViewerOptions) {
       dirty = true;
     }
     if (shadowPending && mayRedraw(lastFollowMs, now)) dirty = true;
+    lap("era and shadow");
     if (dirty || moving) {
       followShadow();
       drawingWhileMoving = moving;
       drawFrame();
       drawingWhileMoving = false;
       dirty = false;
+      lap("draw");
       afterFrame?.();
       frames++;
       if (perf) {
@@ -1494,14 +1526,17 @@ export async function createViewer(opts: ViewerOptions) {
         // A sample needs the tick before to have been drawn while moving too, so a stop or a start never counts.
         // `now` was taken before this draw, so a frame that ran two draws shows up as the next tick's gap: skip that one.
         if (moving && wasMoving && lastDrawMs !== null) {
-          samples.push({ at: now, ms: now - lastDrawMs });
+          samples.push({ at: now, ms: now - lastDrawMs, parts: partsBefore });
           // Old samples go only when a new one arrives, so a stop leaves the whole last window to read.
           while (samples.length && samples[0]!.at < now - FPS_WINDOW_MS) samples.shift();
         }
         lastDrawMs = drewTwice ? null : now;
       }
     }
-    if (perf) wasMoving = moving;
+    if (perf) {
+      wasMoving = moving;
+      partsBefore = tickParts;
+    }
     if (now - fpsT > 1000) {
       stats.fps = (frames * 1000) / (now - fpsT);
       frames = 0;
@@ -2120,7 +2155,7 @@ export async function createViewer(opts: ViewerOptions) {
         outlines.map((polygon) => ({ polygon, rank: PAVING_RANK_OTHER + 1, group, tag: -1, keep: true })),
       );
       // A walking step still running would resume against the pieces dropped here.
-      terrainRun++;
+      terrainRun.cancelAll();
       terrain.reset();
       terrain.update(camera.position.x, -camera.position.z, true);
     },
@@ -2271,7 +2306,7 @@ export async function createViewer(opts: ViewerOptions) {
       }
       pickTiers();
       // A walking step still running would swap the old pose's ground in after this.
-      terrainRun++;
+      terrainRun.cancelAll();
       terrain?.update(camera.position.x, -camera.position.z, true);
       renderer.shadowMap.needsUpdate = true;
       shadowFollowDirty();

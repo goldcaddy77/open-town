@@ -12,6 +12,8 @@ import {
   HYSTERESIS_M,
   houseGroups,
   levelAt,
+  longestFrame,
+  partsText,
   perfText,
   SMALL,
   splitTriangles,
@@ -85,6 +87,7 @@ test("budgetRows lists every row of the table, phone and desktop limits, min and
     "first frame shader compile (ms)",
     "frame rate, middle (fps)",
     "frame rate, slowest 5% (fps)",
+    "longest frame while walking (ms)",
   ]);
   const limit = (rows: ReturnType<typeof budgetRows>, name: string) => rows.find((r) => r.row === name)!;
   expect(limit(budgetRows({}, false), "draw calls, desktop").limit).toBe(250);
@@ -410,4 +413,44 @@ test("texture memory of the invented town at phone size is under half of what it
   expect(after).toBeLessThan(before / 2);
   // The held figure for a phone now; the limit in BUDGET is 24 and what is left is named in docs/detail.md.
   expect(after).toBeLessThan(50);
+});
+
+test("the longest frame of a walk names what ran in it, and the time no part accounts for", () => {
+  const walk = [
+    { at: 100, ms: 16, parts: [["draw", 10]] as const },
+    {
+      at: 350,
+      ms: 250,
+      parts: [
+        ["ground", 180],
+        ["trees", 30],
+        ["draw", 10],
+      ] as const,
+    },
+    { at: 370, ms: 20 },
+  ];
+  const worst = longestFrame(walk)!;
+  expect(worst.ms).toBe(250);
+  expect(worst.parts).toEqual([
+    ["ground", 180],
+    ["trees", 30],
+    ["outside the frame", 30],
+    ["draw", 10],
+  ]);
+  expect(partsText([...worst.parts, ["moving", 0.4]])).toBe(
+    "ground 180, trees 30, outside the frame 30, draw 10",
+  );
+  // A frame whose parts were not timed is all outside; no frames, or an unreadable one, gives nothing.
+  expect(longestFrame([{ at: 1, ms: 40 }])).toEqual({ ms: 40, parts: [["outside the frame", 40]] });
+  expect(longestFrame([])).toBeNull();
+  expect(longestFrame([{ at: 1, ms: Number.NaN }])).toBeNull();
+});
+
+test("the longest frame row is reported with its parts, and a stable table drops the parts that change", () => {
+  const rows = budgetRows({ longestFrameMs: 250, longestFrameParts: "ground 180" }, true);
+  const row = rows.find((r) => r.row === "longest frame while walking (ms)")!;
+  expect(row).toMatchObject({ value: 250, limit: null, ok: null, note: "ground 180" });
+  const device = { name: "Test phone", pixelRatio: 3 };
+  expect(perfText(rows, device)).toContain("longest frame while walking (ms): 250 (ground 180)");
+  expect(perfText(rows, device, true)).toContain("longest frame while walking (ms): measured");
 });
