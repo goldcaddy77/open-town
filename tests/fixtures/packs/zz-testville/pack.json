@@ -114,7 +114,7 @@
         "road.sidewalk_right_m": { "from": "footpath_r" }
       },
       "method": "recorded",
-      "render": { "recipe": "ribbon", "walkable": true },
+      "render": { "recipe": "ribbon", "walkable": true, "parked": true },
       "inspect": { "title": "{road.name}", "rows": ["road.surface_width_m", "road.row_width_m"] }
     }
   ],

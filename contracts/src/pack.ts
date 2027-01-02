@@ -163,6 +163,11 @@ export const LinkSpec = z
   });
 export type LinkSpec = z.infer<typeof LinkSpec>;
 
+/**
+ * How a layer is drawn: the recipe it names, and whatever that recipe reads from the rest. A `ribbon` layer with `parked: true`
+ * also has made-up cars along its curbs and in the driveways, and takes two settings of the town: `parked.fill` (0 to 1, the
+ * share of spaces taken; 0 draws none) and `parked.drives_on` (`right` or `left`).
+ */
 export const RenderSpec = z
   .object({
     recipe: z.enum(RECIPES),

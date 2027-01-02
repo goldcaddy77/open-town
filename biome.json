@@ -44,6 +44,10 @@
       "!viewer/walk-bikes.test.mjs",
       "!viewer/walker.mjs",
       "!viewer/walker-gait.mjs",
+      "!viewer/vehicles.js",
+      "!viewer/parked-cars.mjs",
+      "!viewer/coachwork.mjs",
+      "!viewer/portrait.mjs",
       "!dist",
       "!**/*.json"
     ]
