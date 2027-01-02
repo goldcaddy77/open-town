@@ -5,6 +5,7 @@ import type { ChunkFeature, Projector, RenderSpec } from "@opentown/contracts";
 import type * as THREE from "three";
 import type { PickedPart } from "../feature";
 import type { LoadedModel } from "../house/model";
+import type { WaterHolder } from "../streaming/waters";
 import type { Way } from "../way";
 import type { BuiltChunk, Triangles } from "../worker/chunk-builder";
 
@@ -36,6 +37,8 @@ export interface RecipeContext {
   /** The scene's own sun, as it lights the town: a look that reflects the sky follows it. Unit vector in scene axes. */
   /** The scene is drawn at night: water shows a night sky and no sun. */
   dark?: boolean;
+  /** In a streamed town: the square's hold on the page's bodies of water, so a lake in several squares is drawn once. */
+  waters?: WaterHolder;
   daylight?: { sunDir: readonly [number, number, number]; elevationDeg: number };
   /** Where trees are known, local metres (east, north): the water look reflects them at its shore. */
   trees?: readonly (readonly [number, number])[];

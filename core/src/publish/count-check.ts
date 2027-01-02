@@ -96,6 +96,8 @@ export async function sourceEntities(
   versionIds: readonly string[],
   /** A building is marked gone by its own key only; any other kind also by a joined duplicate. */
   isBuilding = false,
+  /** A water outline is inside an area it touches, not only one that holds a point on it. */
+  touching = false,
 ): Promise<SourceEntity[]> {
   const rows = await sql<
     {
@@ -120,6 +122,7 @@ export async function sourceEntities(
           THEN ST_CoveredBy(rg.geom, ca.area)
             OR (ST_Intersects(rg.geom, ca.area) AND NOT ST_IsEmpty(ST_Intersection(rg.geom, ca.area))
               AND ST_Dimension(ST_Intersection(rg.geom, ca.area)) = 1)
+          WHEN ${touching} THEN ST_Intersects(rg.geom, ca.area)
           ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside,
       EXISTS (SELECT 1 FROM resolved r WHERE r.entity_id = e.id AND r.value = 'false'::jsonb
         AND r.key IN ('thing.present', 'building.standing'))

@@ -31,6 +31,7 @@ import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "../recipes/
 import { healSeams } from "../seams";
 import type { Way } from "../way";
 import type { ChunkWorker } from "../worker/chunk-client";
+import type { WaterBodies } from "./waters";
 
 /** Where the street's files come from: the pinned release's index and a fetch that refuses anything outside it. */
 export interface StreetFiles {
@@ -57,6 +58,8 @@ export interface StreetLook {
   yieldTurn(): Promise<void>;
   /** The worker that builds far detail off the main thread, when the page has one running. */
   chunkWorker?(): ChunkWorker | null;
+  /** The page's bodies of water: a lake in several squares is drawn once, by its id. Without it each street draws its own. */
+  waters?: WaterBodies;
   /** Told of every step of the build that ran on the main thread, with the work it did: what a test or a report reads. */
   onStep?(step: StreetStep): void;
 }
@@ -532,6 +535,8 @@ export async function buildStreet(
     });
   }
   await look.yieldTurn();
+  // This square's hold on the page's bodies of water: its own group carries a body it was first to make.
+  const holder = look.waters?.holder(group);
   const ctx: RecipeContext = {
     frame,
     settings: manifest.settings,
@@ -539,6 +544,7 @@ export async function buildStreet(
     hash: fnv,
     lowPower: look.lowPower,
     groundHeight: (e, n) => ground.height(e, n),
+    ...(holder ? { waters: holder } : {}),
     groundPaves: field !== null,
     baseHeight: (e, n) => ground.landHeight(e, n),
     ...(field ? { scanHeight: (e: number, n: number) => ground.baseHeight(e, n) } : {}),
@@ -558,42 +564,48 @@ export async function buildStreet(
   const solids: Solid[] = [];
   const walkways: Walkway[] = [];
   const byId: Street["byId"] = new Map();
-  for (const layer of manifest.layers) {
-    const features = byLayer.get(layer.key) ?? [];
-    if (!layer.render || !features.length) continue;
-    const recipe = recipes[layer.render.recipe];
-    if (!recipe) continue;
-    // A recipe that can pause between features does: one feature a step, and then inside the loops that make its meshes.
-    const result = recipe.steps
-      ? await (async () => {
-          const it = recipe.steps!(features, layer.render!, ctx);
-          for (;;) {
-            const r = it.next();
-            if (r.done) return r.value;
-            if (typeof r.value === "number") await tick("layer build", r.value);
-            else await tick(r.value.name, r.value.units, r.value.pairs);
-          }
-        })()
-      : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));
-    group.add(result.object);
-    built.push(result);
-    solids.push(...(result.solids ?? []));
-    walkways.push(...(result.walkways ?? []));
-    for (const p of result.pickables) pickables.push({ ...p, layer, features: result.features });
-    // Far detail the recipe left for later (a described house, a foundation) is built here, a few ms at a time.
-    const focus: [number, number] = [(box[0] + box[2]) / 2, -(box[1] + box[3]) / 2];
-    while (result.deferred?.remaining()) {
-      const job = result.deferred.next(focus)!;
-      const worker = job.chunk ? (look.chunkWorker?.() ?? null) : null;
-      let made: Awaited<ReturnType<ChunkWorker["build"]>> | undefined;
-      // Off the main thread where the worker can; a worker that fails leaves the job to be made here.
-      if (job.chunk && worker)
-        made = await worker.build(job.chunk.tris, job.chunk.eye).catch(() => undefined);
-      for (const p of await step("far detail", 1, () => job.finish(made)))
-        pickables.push({ ...p, layer, features: result.features });
+  try {
+    for (const layer of manifest.layers) {
+      const features = byLayer.get(layer.key) ?? [];
+      if (!layer.render || !features.length) continue;
+      const recipe = recipes[layer.render.recipe];
+      if (!recipe) continue;
+      // A recipe that can pause between features does: one feature a step, and then inside the loops that make its meshes.
+      const result = recipe.steps
+        ? await (async () => {
+            const it = recipe.steps!(features, layer.render!, ctx);
+            for (;;) {
+              const r = it.next();
+              if (r.done) return r.value;
+              if (typeof r.value === "number") await tick("layer build", r.value);
+              else await tick(r.value.name, r.value.units, r.value.pairs);
+            }
+          })()
+        : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));
+      group.add(result.object);
+      built.push(result);
+      solids.push(...(result.solids ?? []));
+      walkways.push(...(result.walkways ?? []));
+      for (const p of result.pickables) pickables.push({ ...p, layer, features: result.features });
+      // Far detail the recipe left for later (a described house, a foundation) is built here, a few ms at a time.
+      const focus: [number, number] = [(box[0] + box[2]) / 2, -(box[1] + box[3]) / 2];
+      while (result.deferred?.remaining()) {
+        const job = result.deferred.next(focus)!;
+        const worker = job.chunk ? (look.chunkWorker?.() ?? null) : null;
+        let made: Awaited<ReturnType<ChunkWorker["build"]>> | undefined;
+        // Off the main thread where the worker can; a worker that fails leaves the job to be made here.
+        if (job.chunk && worker)
+          made = await worker.build(job.chunk.tris, job.chunk.eye).catch(() => undefined);
+        for (const p of await step("far detail", 1, () => job.finish(made)))
+          pickables.push({ ...p, layer, features: result.features });
+      }
+      for (const f of result.features) byId.set(f.properties._id, { layer, feature: f });
+      await look.yieldTurn();
     }
-    for (const f of result.features) byId.set(f.properties._id, { layer, feature: f });
-    await look.yieldTurn();
+  } catch (e) {
+    // A street that fails lets go of the water it held, so nothing keeps a body no street shows.
+    holder?.release();
+    throw e;
   }
   return {
     cell: [cell[0], cell[1]],
@@ -606,6 +618,8 @@ export async function buildStreet(
     built,
     byId,
     dispose() {
+      // A body of water other squares still hold leaves this group first, so it is not freed with it.
+      holder?.release();
       // What the street made for itself goes with it. What every street shares stays: the finishes and lawn, and
       // anything built once for the page and marked `shared` (a near tree's shapes, a paint).
       const shared = new Set<unknown>([

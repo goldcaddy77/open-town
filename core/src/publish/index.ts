@@ -31,6 +31,7 @@ import {
   superchunkIdOfChunkId,
   type Where,
 } from "@opentown/contracts";
+import { shoreLevel, WATER_LEVEL_KEY } from "../../../engine/src/recipes/surface";
 import { type AreaRow, cutArea, picksEntities, resolvedCandidates } from "../areas";
 import { round7 } from "../compose/published";
 import type { Sql } from "../db";
@@ -138,6 +139,7 @@ import {
   walkEnds,
 } from "./street";
 import { type Tileset, validateTileset } from "./tileset";
+import { cellsTouched, isWaterLayer } from "./water";
 
 export interface PublishResult {
   seq: number;
@@ -462,8 +464,13 @@ export async function publishTown(
       street?: (typeof drawnStreets)[number];
       /** The areas and zone polygons that cut this line, so a later area re-cuts it once from the whole road. */
       masks: { areas: string[]; zones: string[] };
+      /** A water outline: every chunk it was filed in, so a later area that reaches it lists them all. */
+      waterChunks?: string[];
     }
   >();
+  /** The water outlines published, and their copies filed in the other squares they touch (by square, then layer). */
+  const waterOutlines: ChunkFeature[] = [];
+  const waterCopies = new Map<string, Map<string, ChunkFeature[]>>();
   /** Fuller copies of boundary poles a wider area placed in its own chunks, kept so wires are checked on them too. */
   const fullerPoles: { layer: string; feature: ChunkFeature }[] = [];
   /** Trees, poles and hydrants moved off the pavement, and those left out of the release (by layer and stable key). */
@@ -534,7 +541,9 @@ export async function publishTown(
         }
       }
       // Whole polygons and points, by a point on their surface; lines are cut at the area edge,
-      // so a walk ends where the published area ends.
+      // so a walk ends where the published area ends. A water outline is whole too, and published when it touches
+      // the area: a lake whose middle is past the edge still lies in it.
+      const touches = isWaterLayer(l.render);
       const found = await sql<
         {
           id: string;
@@ -554,12 +563,12 @@ export async function publishTown(
           ST_AsGeoJSON(CASE WHEN ${l.geometry_type} = 'line'
             THEN CASE WHEN ST_CoveredBy(rg.geom, ca.area) THEN rg.geom ELSE ST_Intersection(rg.geom, ca.area) END
             ELSE rg.geom END) AS geom,
-          (CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
+          (CASE WHEN ${l.geometry_type} = 'line' OR ${touches} THEN ST_Intersects(rg.geom, ca.area)
             ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END) AS inside
         FROM resolved_geometry rg
         JOIN entities e ON e.id = rg.entity_id AND e.town_id = ${townId} AND e.kind = ${l.entity_kind}
         JOIN coverage_areas ca ON ca.id = ${a.id}
-        WHERE CASE WHEN ${l.geometry_type} = 'line' THEN ST_Intersects(rg.geom, ca.area)
+        WHERE CASE WHEN ${l.geometry_type} = 'line' OR ${touches} THEN ST_Intersects(rg.geom, ca.area)
           ELSE ST_Within(ST_PointOnSurface(rg.geom), ca.area) END
           OR e.id::text = ANY(${zoneIds}::text[])
           OR (${isPole} AND EXISTS (
@@ -899,6 +908,8 @@ export async function publishTown(
         const prev = placed.get(placeKey);
         const cid = prev ? prev.cid : cellFor(a.slug as string, chunkOf(geom, P, chunkSize));
         areaIds.add(cid);
+        // A lake an earlier area filed in several squares: this area draws it whole too, so it lists them all.
+        for (const wc of prev?.waterChunks ?? []) areaIds.add(wc);
         if (prev && prev.area !== a.slug) {
           // Placed by an earlier area: its feature and its chunk stay untouched. This area's own cut of a road
           // that reaches further goes to a chunk of this area; the tile pyramid joins the two by entity.
@@ -1004,6 +1015,23 @@ export async function publishTown(
         let list = c.get(l.key);
         if (!list) c.set(l.key, (list = []));
         list.push(feature);
+        if (touches) {
+          // Filed whole in every other square it touches too; counted, drawn far off and listed once, from its own.
+          waterOutlines.push(feature);
+          const filedIn = [cid];
+          placed.get(placeKey)!.waterChunks = filedIn;
+          for (const cell of cellsTouched(outerRings(geom, P), chunkSize)) {
+            const extra = cellFor(a.slug as string, cell);
+            if (extra === cid) continue;
+            areaIds.add(extra);
+            filedIn.push(extra);
+            let more = waterCopies.get(extra);
+            if (!more) waterCopies.set(extra, (more = new Map()));
+            let copies = more.get(l.key);
+            if (!copies) more.set(l.key, (copies = []));
+            copies.push(feature);
+          }
+        }
       }
     }
     counts.push({ slug: a.slug, entities: perLayer });
@@ -1110,6 +1138,7 @@ export async function publishTown(
         forbidden,
         versionIds,
         l.render?.recipe === "building",
+        isWaterLayer(l.render),
       ),
       published,
     );
@@ -1266,7 +1295,7 @@ export async function publishTown(
       }
   const ground = cutGround({
     chunkSize,
-    ids: [...new Set([...chunks.keys()].map(baseCell))],
+    ids: [...new Set([...chunks.keys(), ...waterCopies.keys()].map(baseCell))],
     P,
     originH,
     grids,
@@ -1274,6 +1303,15 @@ export async function publishTown(
     fillBox: true,
   });
   assertGroundCut(grids.length, ground);
+  // One level for each water outline, worked out once from the ground along its own shore, so every square agrees.
+  if (ground) {
+    const groundAt = groundSampler(ground, chunkSize, originH);
+    for (const f of waterOutlines) {
+      const shore = outerRings(f.geometry, P).flat();
+      if (shore.length)
+        f.properties[WATER_LEVEL_KEY] = round2(shoreLevel(shore, (e, n) => groundAt(e, n) - originH));
+    }
+  }
   const backdropStartedAt = Date.now();
   const backdropEntries = reusing
     ? await readReuseIndex<{ hash: string; kept: string[] }>(store, town.slug, "backdrop", backdropCode)
@@ -1331,11 +1369,13 @@ export async function publishTown(
   }
   log?.(`step backgrounds: ${((Date.now() - backdropStartedAt) / 1000).toFixed(1)} s`);
   const allIndex: ChunkIndex[] = [];
-  for (const cid of [...new Set([...chunks.keys(), ...(ground?.chunks.keys() ?? [])])].sort((a, b) =>
-    a.localeCompare(b),
-  )) {
+  for (const cid of [
+    ...new Set([...chunks.keys(), ...waterCopies.keys(), ...(ground?.chunks.keys() ?? [])]),
+  ].sort((a, b) => a.localeCompare(b))) {
     const entry: ChunkIndex = { id: cid, bounds: chunkBounds(baseCell(cid), P, chunkSize), layers: {} };
-    for (const [lk, features] of [...(chunks.get(cid) ?? [])].sort(([a], [b]) => a.localeCompare(b))) {
+    const here = new Map(chunks.get(cid));
+    for (const [lk, copies] of waterCopies.get(cid) ?? []) here.set(lk, [...(here.get(lk) ?? []), ...copies]);
+    for (const [lk, features] of [...here].sort(([a], [b]) => a.localeCompare(b))) {
       const chunk = applyPrivacyFirewall(policy, { type: "FeatureCollection", layer: lk, features } as Chunk);
       entry.layers[lk] = { ...(await put(chunk, "live")), count: chunk.features.length };
     }
@@ -1650,6 +1690,11 @@ export function chunkOf(
   return `${Math.floor(e / size)}_${Math.floor(n / size)}`;
 }
 
+/** How far under its published level the far view's lake is put: its 0.10 m lift and a little more, so near water is on top. */
+const FAR_WATER_BELOW_M = 0.15;
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
+
 /** The grid cell of a chunk id: `i_j`, or `i_j@area` for what a later area adds to a cell. */
 const baseCell = (id: string) => id.split("@")[0]!;
 
@@ -1895,7 +1940,11 @@ async function compileTown(a: {
           groundAt(fe, fn),
           cls === "building" && a.ground !== null,
         );
-        const { base, eave, top } = heights;
+        const { eave, top } = heights;
+        // A lake with a published level is drawn far off at that level too, a little under where the near water
+        // stands (the far sheet is lifted 0.10 m when it is drawn), so the near water lies over it and no seam shows.
+        const level = cls === "water" ? num(props[WATER_LEVEL_KEY]) : undefined;
+        const base = level === undefined ? heights.base : level + a.originH - FAR_WATER_BELOW_M;
         const roof =
           cls === "building"
             ? eave !== undefined && top !== undefined

@@ -128,6 +128,7 @@ import {
   VersionTable,
   watchContext,
 } from "./streaming/tiles";
+import { WaterBodies } from "./streaming/waters";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
 import { MAP_NORMAL, type MapSettings } from "./ui/map-settings";
@@ -810,6 +811,18 @@ export async function createViewer(opts: ViewerOptions) {
     const [i, j] = cellOf(e, n, size);
     return streets.find((s) => s.cell[0] === i && s.cell[1] === j);
   };
+  /** The bodies of water the streets draw, each once however many squares hold it. */
+  const streetWaters = new WaterBodies();
+  scene.add(streetWaters.root);
+  /** Whether a tile's group is in the scene and visible: the library takes a hidden tile out and keeps it. */
+  const shownIn = (o: THREE.Object3D): boolean => {
+    let top = o;
+    for (let n: THREE.Object3D | null = o; n; n = n.parent) {
+      if (!n.visible) return false;
+      top = n;
+    }
+    return top === scene;
+  };
   const streetOwner = new Map<THREE.Object3D, Street["pickables"][number]>();
   const streetGround = new Set<THREE.Object3D>();
   let streetTrees: TreeLevels[] = [];
@@ -914,7 +927,9 @@ export async function createViewer(opts: ViewerOptions) {
           const h = result.waterHeightAt?.(e, n);
           if (h != null) return h;
         }
-        // A streamed town's squares draw only the ponds they own: the boat floats on the outlines read for it.
+        const street = streetWaters.heightAt(e, n);
+        if (street !== null) return street;
+        // A pond read for a water mode answers where no square holds its outline.
         for (const pond of ponds) {
           const h = pond.heightAt(e, n);
           if (h !== null) return h;
@@ -1354,10 +1369,12 @@ export async function createViewer(opts: ViewerOptions) {
   const settleWater = async () => {
     camera.updateMatrixWorld(true);
     const all = [...built.map((b) => b.result), ...streets.flatMap((s) => s.built)];
-    await Promise.all(all.map((r) => r.settle?.(camera)));
+    await Promise.all([...all.map((r) => r.settle?.(camera)), streetWaters.settle(camera, shownIn)]);
   };
   const drawFrame = (afterFirstRender?: () => void) => {
     draws++;
+    // A still frame (a test's, a picture's) shows the lakes its squares hold as they stand now, loop or no loop.
+    streetWaters.sync(shownIn);
     skyDome.position.copy(camera.position);
     const redrewShadow = renderer.shadowMap.needsUpdate;
     drawPasses++;
@@ -1542,6 +1559,8 @@ export async function createViewer(opts: ViewerOptions) {
     lap("ground");
     for (const street of streets)
       for (const result of street.built) if (result.animate?.(now / 1000, camera)) dirty = true;
+    if (streetWaters.sync(shownIn)) dirty = true;
+    if (streetWaters.animate(now / 1000, camera)) dirty = true;
     for (const lv of streetTrees) {
       if (lv.refresh(camera)) {
         dirty = true;
@@ -1840,15 +1859,6 @@ export async function createViewer(opts: ViewerOptions) {
   let pyramidRelease = "";
   /** The streets of each release's tiles: each renderer's own, so two releases never mix. */
   const nearOf = new Map<TownTiles, NearStreets>();
-  /** Whether a tile's group is in the scene and visible: the library takes a hidden tile out and keeps it. */
-  const shownIn = (o: THREE.Object3D): boolean => {
-    let top = o;
-    for (let n: THREE.Object3D | null = o; n; n = n.parent) {
-      if (!n.visible) return false;
-      top = n;
-    }
-    return top === scene;
-  };
   let usedStreets = "";
   const chunkM = manifest.chunk_size_m;
   const streamCache = createStreamCache();
@@ -1996,6 +2006,7 @@ export async function createViewer(opts: ViewerOptions) {
       daylight: ctxR.daylight,
       yieldTurn: nextTurn,
       chunkWorker: () => chunkWorker,
+      waters: streetWaters,
     };
     const makeTiles = (q: NonNullable<Awaited<typeof pyramidAsked>>): TownTiles => {
       const t = createTownTiles({
