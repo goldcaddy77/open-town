@@ -812,18 +812,23 @@ export async function createViewer(opts: ViewerOptions) {
   const streetOwner = new Map<THREE.Object3D, Street["pickables"][number]>();
   const streetGround = new Set<THREE.Object3D>();
   let streetTrees: TreeLevels[] = [];
-  const useStreets = (list: Street[]) => {
+  const useStreets = (list: Street[], buildingsGone = false) => {
     streets = list;
     streetTrees = [];
     for (const s of list)
       s.group.traverse((o) => {
         if (o instanceof TreeLevels) streetTrees.push(o);
       });
-    walls = wallsOf(list.flatMap((s) => s.solids));
+    // Buildings put away for a calendar year are neither walls nor tappable: the tile's buildings stand in for them.
+    const gone = (s: Street) => (buildingsGone ? new Set(s.buildingSolids ?? []) : null);
+    walls = wallsOf(
+      list.flatMap((s) => (buildingsGone ? s.solids.filter((x) => !gone(s)?.has(x)) : s.solids)),
+    );
     streetOwner.clear();
     streetGround.clear();
     for (const s of list) {
-      for (const p of s.pickables) streetOwner.set(p.mesh, p);
+      for (const p of s.pickables)
+        if (!buildingsGone || p.layer.render?.recipe !== "building") streetOwner.set(p.mesh, p);
       for (const g of s.groundMeshes) streetGround.add(g);
     }
   };
@@ -2098,10 +2103,12 @@ export async function createViewer(opts: ViewerOptions) {
       }
       // What walking uses follows the squares drawn as a full street now, and the land leaves them.
       const near = nearOf.get(s.current);
-      const now = near ? `${releaseOf(s.current)}:${near.covered().sort().join(",")}` : "";
+      const now = near
+        ? `${releaseOf(s.current)}:${near.buildingsGone() ? "y" : "n"}:${near.covered().sort().join(",")}`
+        : "";
       if (now !== usedStreets) {
         usedStreets = now;
-        useStreets(near?.streets() ?? []);
+        useStreets(near?.streets() ?? [], near?.buildingsGone() ?? false);
         townLand.cover(near?.covered() ?? []);
         renderer.shadowMap.needsUpdate = true;
         invalidate();

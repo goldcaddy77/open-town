@@ -74,6 +74,11 @@ export class NearStreets {
     return out;
   }
 
+  /** Whether the streets' buildings are put away now (a calendar year is shown): they must not be tapped or walked into. */
+  buildingsGone(): boolean {
+    return this.buildingsAway;
+  }
+
   /** The grid cells whose street is drawn: the coarse land gives them up. */
   covered(): string[] {
     return this.streets().map((s) => `${s.cell[0]}_${s.cell[1]}`);

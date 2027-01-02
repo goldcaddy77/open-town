@@ -995,8 +995,11 @@ describe("a near square's street rides in its tile", () => {
       expect(only(site)).toBe(1);
     }
     expect(near.streets().length).toBe(built.length);
+    // The page leaves the hidden buildings out of taps and walls while this holds, and takes them back after.
+    expect(near.buildingsGone()).toBe(true);
     year = false;
     near.update(350, 350);
+    expect(near.buildingsGone()).toBe(false);
     for (const site of built) {
       expect(site.street!.group.children.every((o) => o.visible)).toBe(true);
       expect(site.box.geometry.drawRange.count).toBe(0);

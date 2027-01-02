@@ -121,6 +121,8 @@ export interface Street {
   built: Built[];
   /** The drawn layers that are buildings: put away while a calendar year is shown, when the tile draws the buildings. */
   buildingObjects?: THREE.Object3D[];
+  /** The walls those building layers made: left out of walking while the buildings are put away. */
+  buildingSolids?: Solid[];
   /** Every feature drawn, by id. */
   byId: Map<string, { layer: ReleaseManifest["layers"][number]; feature: ChunkFeature }>;
   dispose(): void;
@@ -544,6 +546,7 @@ export async function buildStreet(
   const walkways: Walkway[] = [];
   const byId: Street["byId"] = new Map();
   const buildingObjects: THREE.Object3D[] = [];
+  const buildingSolids: Solid[] = [];
   for (const layer of manifest.layers) {
     const features = byLayer.get(layer.key) ?? [];
     if (!layer.render || !features.length) continue;
@@ -562,7 +565,10 @@ export async function buildStreet(
         })()
       : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));
     group.add(result.object);
-    if (layer.render.recipe === "building") buildingObjects.push(result.object);
+    if (layer.render.recipe === "building") {
+      buildingObjects.push(result.object);
+      buildingSolids.push(...(result.solids ?? []));
+    }
     built.push(result);
     solids.push(...(result.solids ?? []));
     walkways.push(...(result.walkways ?? []));
@@ -592,6 +598,7 @@ export async function buildStreet(
     groundMeshes,
     built,
     buildingObjects,
+    buildingSolids,
     byId,
     dispose() {
       // What the street made for itself goes with it. What every street shares stays: the finishes and lawn, and
