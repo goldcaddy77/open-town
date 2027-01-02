@@ -239,12 +239,13 @@ test("in the streamed town the house holds while the time-lapse plays and while 
     { width: 1000, height: 560 },
     false,
   );
-  await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 120_000 });
+  // The page has no Time-lapse button: wait for the town's release, then open the panel the way a link would.
+  await page.waitForFunction(() => !!window.__opentownOpenTimeLapse, null, { timeout: 120_000 });
   const house = await houseAhead(page);
   expect(Number.isNaN(house.south)).toBe(false);
   await startFlight(page, false);
   // The time-lapse plays (Play shows on the build clock): the houses still hold.
-  await page.getByRole("button", { name: "Time-lapse", exact: true }).click();
+  await page.evaluate(() => window.__opentownOpenTimeLapse!());
   await page.getByRole("button", { name: "Play", exact: true }).click();
   // Forward at the height of take-off, straight at the wall: let go 6 m short of it and it runs on into the wall.
   await page.evaluate(() => {
