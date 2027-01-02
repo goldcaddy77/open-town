@@ -12,8 +12,23 @@ export const toMetres = (feet: number): number => feet * METRES_PER_FOOT;
 
 /** How far above the ground a square whose roofs are not known yet is treated as solid, metres: the drone flies over it, never into it. */
 export const UNKNOWN_HEIGHT_M = 20;
+/** How fast a drone below its clearance is lifted to it, metres a second. */
+const LIFT_TO_CLEARANCE_MPS = 5;
 /** The most the drone may be asked to move in one step, seconds: a long frame never jumps a wall. */
 export const MAX_STEP_S = 0.1;
+
+/** How far the drone keeps from the houses, metres: a town sets both in the drone's settings; these are what it flies with when it sets none. */
+export interface Clearance {
+  /** The least height above a roof while the drone is over it or within `wallM` of it. */
+  roofM: number;
+  /** The least distance from a house wall, while lower than `roofM` above its roof. */
+  wallM: number;
+}
+export const DEFAULT_CLEARANCE: Clearance = { roofM: 6, wallM: 8 };
+/** How far from where it took off counts as the same spot, metres: there alone it may be lower than its clearance (taking off, landing). */
+export const SPOT_M = 2;
+/** The slack when a height is compared with a limit, metres. */
+const LIMIT_SLACK_M = 0.05;
 
 /** What the drone needs to know of the town, metres. */
 export interface TownSurface {
@@ -24,6 +39,8 @@ export interface TownSurface {
   known(e: number, n: number): boolean;
   /** The drawn height of the water, or null where there is none. */
   waterLevel(e: number, n: number): number | null;
+  /** The highest roof of a house whose outline is within `radiusM` of the point, or null where none is. */
+  buildingTop(e: number, n: number, radiusM: number): number | null;
   /** Whether a point is inside a house footprint. */
   inside(e: number, n: number): boolean;
   /** Whether a point is inside the town's area. */
@@ -65,9 +82,35 @@ export function surveyOf(town: TownSurface) {
   };
 }
 
-/** Takes off from a spot on the ground, facing `yawRad` (clockwise from north). */
-export function takeOff(town: TownSurface, e: number, n: number, yawRad: number): Craft {
-  return launch(toFeet(e), toFeet(n), toFeet(town.ground(e, n)), yawRad) as unknown as Craft;
+/**
+ * The height, metres above the datum, under which the point is off limits to the drone: the top of the highest roof
+ * within `wallM` of the point plus `roofM`. Null where no house is that near, or where the town's houses are not known yet
+ * (the unknown height of `surveyOf` holds there).
+ */
+export function lowestAllowed(town: TownSurface, e: number, n: number, clear: Clearance): number | null {
+  if (!town.known(e, n)) return null;
+  const top = town.buildingTop(e, n, clear.wallM);
+  return top === null ? null : top + clear.roofM;
+}
+
+/**
+ * Takes off from a spot, facing `yawRad` (clockwise from north). From open ground it starts on the ground; at a spot that
+ * is too close to a house it starts in the air at the lowest height allowed there, so it never gets a closer look than flying does.
+ */
+export function takeOff(
+  town: TownSurface,
+  e: number,
+  n: number,
+  yawRad: number,
+  clear: Clearance = DEFAULT_CLEARANCE,
+): Craft {
+  const ground = town.ground(e, n);
+  const craft = launch(toFeet(e), toFeet(n), toFeet(ground), yawRad) as unknown as Craft;
+  const least = lowestAllowed(town, e, n, clear);
+  // A spot whose houses are not known yet is not settled: the unknown height holds the drone, and once the houses are known
+  // the clearance is applied before the take-off spot's exemption counts (`stepFlight`).
+  const settled = town.known(e, n);
+  return least === null ? { ...craft, settled } : { ...craft, settled, z: Math.max(craft.z, toFeet(least)) };
 }
 
 export interface Held {
@@ -100,16 +143,23 @@ export interface Step {
   atEdge: boolean;
   /** The drone is low in a square whose houses are not known yet: it climbs but does not fly sideways. */
   loading: boolean;
-  /** The drone is below the top of a roof or crown it stands in: it climbs but does not fly sideways. */
+  /** The drone is below the top of a roof or crown it stands in, or lower than its clearance from a house: it climbs but does not fly sideways. */
   covered: boolean;
+  /** A house's clearance stopped it this step: it was held back from a wall, or kept above a roof. */
+  keptOff: boolean;
 }
 
-/** One step of their flight over the town's surface. The area's edge holds it where it is; their code does the rest. */
+/**
+ * One step of their flight over the town's surface. The area's edge holds it where it is, and so does the clearance from the
+ * houses: it never goes lower than `roofM` above a roof within `wallM` of a wall, except over the spot it took off from. Their
+ * code does the rest.
+ */
 export function stepFlight(
   craft: Craft,
   stick: ReturnType<typeof sticksFrom>,
   dt: number,
   town: TownSurface,
+  clear: Clearance = DEFAULT_CLEARANCE,
 ): Step {
   // Standing in an unbuilt square, the drone is inside the solid it is treated as: their wall check is skipped there, so
   // sideways flight waits until it is above that height (or the square is built).
@@ -119,12 +169,60 @@ export function stepFlight(
   // The same under a crown or a roof that is known: their wall check is skipped while the drone's own spot is solid, so
   // it climbs clear first and only then flies sideways.
   const top = town.known(e0, n0) ? town.solidTop(e0, n0) : null;
-  const covered = top !== null && toMetres(craft.z) < top;
+  // A drone that took off before its houses were known is settled once it is at the clearance there; until then the
+  // spot's exemption does not count.
+  const atHome = (c: Craft) => Math.hypot(c.x - c.home[0], c.y - c.home[1]) <= toFeet(SPOT_M);
+  let settled = craft.settled !== false;
+  if (!settled && atHome(craft) && town.known(e0, n0)) {
+    const floor = lowestAllowed(town, e0, n0, clear);
+    settled = floor === null || toMetres(craft.z) >= floor - LIMIT_SLACK_M;
+  }
+  const lowHere = (c: Craft): number | null => {
+    const at = atHome(c) && settled ? null : lowestAllowed(town, toMetres(c.x), toMetres(c.y), clear);
+    return at !== null && toMetres(c.z) < at - LIMIT_SLACK_M ? at : null;
+  };
+  // Over its own spot it may be lower than its clearance (taking off, landing), and there alone: it holds that spot until clear.
+  const near = lowestAllowed(town, e0, n0, clear);
+  const low = near !== null && toMetres(craft.z) < near - LIMIT_SLACK_M;
+  const covered = (top !== null && toMetres(craft.z) < top) || low;
   const asked = loading || covered ? { ...stick, ahead: 0, side: 0 } : stick;
-  const next = flyDrone(craft, asked, Math.min(dt, MAX_STEP_S), surveyOf(town)) as Craft;
+  const dtStep = Math.min(dt, MAX_STEP_S);
+  let next = flyDrone(craft, asked, dtStep, surveyOf(town)) as Craft;
+  // Not lower than the clearance. A drone with its motors out is not held: it falls and crashes, and is put back. The drop
+  // alone is stopped at the floor when the old height is legal at the new place; otherwise each axis of the move is tried
+  // alone, so it slides along the clearance as their code slides along a wall.
+  let keptOff = false;
+  if (!next.failed && lowHere(next) !== null) {
+    keptOff = true;
+    const lifted = (c: Craft): Craft => {
+      const least = lowHere(c);
+      if (least === null) return c;
+      const z = Math.min(toFeet(least), Math.max(c.z, craft.z) + toFeet(LIFT_TO_CLEARANCE_MPS) * dtStep);
+      return { ...c, z, vz: Math.max(0, c.vz) };
+    };
+    const sameHeight = { ...next, z: craft.z, vz: Math.max(0, next.vz) };
+    if (lowHere(sameHeight) === null) next = sameHeight;
+    else {
+      let held: Craft = { ...next, x: craft.x, y: craft.y };
+      const tryX = { ...held, x: next.x };
+      if (lowHere(tryX) === null) held = tryX;
+      else held = { ...held, vx: 0 };
+      const tryY = { ...held, y: next.y };
+      if (lowHere(tryY) === null) held = tryY;
+      else held = { ...held, vy: 0 };
+      next = lifted(held);
+    }
+  }
+  next = { ...next, settled };
   const stays = town.inArea(toMetres(next.x), toMetres(next.y));
-  if (stays || !town.inArea(e0, n0)) return { craft: next, atEdge: false, loading, covered };
-  return { craft: { ...next, x: craft.x, y: craft.y, vx: 0, vy: 0 }, atEdge: true, loading, covered };
+  if (stays || !town.inArea(e0, n0)) return { craft: next, atEdge: false, loading, covered, keptOff };
+  return {
+    craft: { ...next, x: craft.x, y: craft.y, vx: 0, vy: 0 },
+    atEdge: true,
+    loading,
+    covered,
+    keptOff,
+  };
 }
 
 /** Where a landed drone can put a walker down, metres, or null where it may not (on a roof, on water, in a house). */
@@ -138,7 +236,7 @@ export function walkingSpot(craft: Craft, town: TownSurface): [number, number] |
   return spot && [toMetres(spot[0]), toMetres(spot[1])];
 }
 
-/** Where it goes when it crashes into the water: where it took off, metres, and the way it faced. */
+/** Where it goes when it crashes or goes into the water: where it took off, metres, and the way it faced. */
 export function homeOf(craft: Craft): { e: number; n: number; yaw: number } {
   const [home, yaw] = droneExit({
     craft: { ...craft, splash: true },

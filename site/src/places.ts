@@ -169,7 +169,7 @@ export function linksDoc(): string {
     "- An unknown town or area says so and links to the list of towns.",
     "- A link with its own camera, house, area or map view wins over the saved place the town opens on.",
     "- A link the page writes keeps `time` and `light` and drops the test switches and `perf`.",
-    "- `?go=<mode>` opens in that way of getting around when the town lists it and the page has it, and is ignored when not; walking is how every page opens, so the page writes no `go` for it. A boat starts at the nearest start point in the town's data; leaving it puts the walker on the shore. `?year=` opens the time-lapse on that year (the page has no button for it); leaving the controls drops it.",
+    "- `?go=<mode>` opens in that way of getting around when the town lists it and the page has it, and is ignored when not; walking is how every page opens, so the page writes no `go` for it. A boat starts at the nearest start point in the town's data; leaving it puts the walker on the shore. A drone starts at the spot, and at the town's set height above roofs and set distance from house walls when the spot is closer to a house than that, so a link never gets a closer look than flying does; landing puts the walker down and takes `go` out of the address. `?year=` opens the time-lapse on that year (the page has no button for it); leaving the controls drops it.",
     "",
   ].join("\n");
 }

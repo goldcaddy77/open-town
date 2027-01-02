@@ -3,6 +3,10 @@ import { expect, test } from "bun:test";
 import { flyDrone, launch, sticks } from "../../../viewer/drone.mjs";
 import { walkingLanding } from "../../../viewer/drone-landing.mjs";
 import {
+  type Clearance,
+  DEFAULT_CLEARANCE,
+  homeOf,
+  lowestAllowed,
   MAX_STEP_S,
   stepFlight,
   sticksFrom,
@@ -25,6 +29,8 @@ function town(over: Partial<TownSurface> = {}): TownSurface {
     solidTop: (e, n) => (houseAt(e, n) ? 19 : treeAt(e, n) ? 24 : null),
     known: () => true,
     waterLevel: () => null,
+    buildingTop: (e, n, r) =>
+      Math.hypot(Math.max(20 - e, 0, e - 30), Math.max(-5 - n, 0, n - 5)) <= r ? 19 : null,
     inside: (e, n) => houseAt(e, n),
     inArea: () => true,
     ...over,
@@ -235,4 +241,143 @@ test("taking off under a crown that reaches a house: it holds and climbs, and ne
   expect(stepFlight(takeOff(surface, 0, 0, Math.PI / 2), { ...none, ahead: 1 }, FRAME, surface).craft.x).toBe(
     0,
   );
+});
+
+/** The house of `town()` has its roof at 19 m, its west wall at 20 m, and the ground is 10 m. */
+const WEST_WALL_M = 20;
+const ROOF_M = 19;
+const still = (craft: ReturnType<typeof takeOff>, e: number, n: number, z: number) =>
+  ({ ...craft, x: toFeet(e), y: toFeet(n), z: toFeet(z), rise: null }) as never as ReturnType<typeof takeOff>;
+
+test("flying low at a house, it stops the town's wall distance short of the wall, and a town's own distance moves where", () => {
+  const surface = town();
+  for (const wallM of [DEFAULT_CLEARANCE.wallM, 3]) {
+    const clear: Clearance = { roofM: 6, wallM };
+    let craft = still(takeOff(surface, 0, 0, Math.PI / 2, clear), 0, 0, 14);
+    let kept = false;
+    for (let i = 0; i < 60 * 10; i++) {
+      const s = stepFlight(craft, { ...none, ahead: 1 }, FRAME, surface, clear);
+      craft = s.craft;
+      kept ||= s.keptOff;
+    }
+    expect(kept).toBe(true);
+    expect(toMetres(craft.x)).toBeLessThanOrEqual(WEST_WALL_M - wallM);
+    expect(toMetres(craft.x)).toBeGreaterThan(WEST_WALL_M - wallM - 1.5);
+  }
+});
+
+test("it keeps the town's height above a roof: held at it going down over the roof, and it crosses above it, with a town's own height moving the floor", () => {
+  const surface = town();
+  for (const roofM of [DEFAULT_CLEARANCE.roofM, 2]) {
+    const clear: Clearance = { roofM, wallM: 8 };
+    // Over the middle of the roof, pushed down for ten seconds: it stops at the roof plus the height.
+    let down = still(takeOff(surface, 0, 0, 0, clear), 25, 0, ROOF_M + 10);
+    for (let i = 0; i < 600; i++)
+      down = stepFlight(down, { ...none, climb: -1 }, FRAME, surface, clear).craft;
+    expect(toMetres(down.z)).toBeGreaterThanOrEqual(ROOF_M + roofM - 0.06);
+    expect(toMetres(down.z)).toBeLessThan(ROOF_M + roofM + 0.5);
+    // Flying across at that height, it passes over the house and out the far side.
+    let across = still(takeOff(surface, 0, 0, Math.PI / 2, clear), 5, 0, ROOF_M + roofM + 0.5);
+    for (let i = 0; i < 60 * 8; i++)
+      across = stepFlight(across, { ...none, ahead: 1 }, FRAME, surface, clear).craft;
+    expect(toMetres(across.x)).toBeGreaterThan(38);
+  }
+});
+
+test("it is lower than the clearance only over the spot it took off from: up and down there, and it lands there", () => {
+  const surface = town();
+  // A spot 2 m from the west wall: the drone starts in the air at the lowest height allowed there.
+  const start = takeOff(surface, 18, 0, 0);
+  expect(toMetres(start.z)).toBeCloseTo(lowestAllowed(surface, 18, 0, DEFAULT_CLEARANCE)!, 6);
+  expect(toMetres(start.z)).toBeCloseTo(ROOF_M + DEFAULT_CLEARANCE.roofM, 6);
+  // Open ground takes off from the ground, as it did.
+  expect(toMetres(takeOff(surface, -40, 0, 0).z)).toBeCloseTo(10 + toMetres(0.4), 6);
+  // Down over that spot it lands, and the walker is put down there.
+  const landed = fly({ ...none, climb: -1 }, 15, surface, start);
+  expect(landed.landed).toBe(true);
+  expect(walkingSpot(landed, surface)).toEqual([expect.closeTo(18, 6), expect.closeTo(0, 6)]);
+  // Low over it, it does not fly sideways; it is told to climb.
+  const low = stepFlight({ ...landed, landed: false, z: toFeet(12) }, { ...none, ahead: 1 }, FRAME, surface);
+  expect(low.covered).toBe(true);
+  expect(low.craft.x).toBe(landed.x);
+  // Flown away above the clearance and brought back down elsewhere near the house, it cannot go lower there.
+  let away = still(start, 14, 0, ROOF_M + 7);
+  for (let i = 0; i < 600; i++) away = stepFlight(away, { ...none, climb: -1 }, FRAME, surface).craft;
+  expect(away.landed).toBe(false);
+  expect(toMetres(away.z)).toBeGreaterThanOrEqual(ROOF_M + DEFAULT_CLEARANCE.roofM - 0.06);
+});
+
+test("a link near a house in a square not known yet starts held at the unknown height, and is lifted to the set limits once the houses are known", () => {
+  let known = false;
+  const surface = town({ known: () => known });
+  expect(lowestAllowed(surface, 17, 0, DEFAULT_CLEARANCE)).toBeNull();
+  let craft = takeOff(surface, 17, 0, 0);
+  expect(toMetres(craft.z)).toBeLessThan(10 + 1);
+  // Unknown: it holds its place and climbs no further than it is asked.
+  for (let i = 0; i < 120; i++) craft = stepFlight(craft, none, FRAME, surface).craft;
+  expect(toMetres(craft.x)).toBeCloseTo(17, 6);
+  // Known: the clearance counts before the spot's exemption does, and it rises to the limit, not in one jump.
+  known = true;
+  const one = stepFlight(craft, none, FRAME, surface).craft;
+  expect(toMetres(one.z) - toMetres(craft.z)).toBeLessThan(0.5);
+  for (let i = 0; i < 60 * 10; i++) craft = stepFlight(craft, none, FRAME, surface).craft;
+  expect(toMetres(craft.z)).toBeCloseTo(ROOF_M + DEFAULT_CLEARANCE.roofM, 1);
+  // Then over its own spot it may land again.
+  const landed = fly({ ...none, climb: -1 }, 15, surface, craft);
+  expect(landed.landed).toBe(true);
+});
+
+test("sinking to the floor over a roof while flying out, it slides on at speed and is not held back", () => {
+  const surface = town();
+  const over = still(takeOff(surface, 0, 0, Math.PI / 2), 25, 0, ROOF_M + DEFAULT_CLEARANCE.roofM + 0.1);
+  const withDrop = fly({ ...none, ahead: 1, climb: -1 }, 1, surface, over);
+  const without = fly({ ...none, ahead: 1 }, 1, surface, over);
+  expect(toMetres(withDrop.x) - 25).toBeGreaterThan(0.9 * (toMetres(without.x) - 25));
+  expect(toMetres(withDrop.z)).toBeGreaterThanOrEqual(ROOF_M + DEFAULT_CLEARANCE.roofM - 0.06);
+});
+
+test("a diagonal run into the clearance slides along it instead of stopping dead", () => {
+  const surface = town();
+  // North-east toward the west wall (x = 20, wall distance 8): east is stopped at 12, north carries on along the face.
+  let craft = still(takeOff(surface, 0, 0, Math.PI / 4), 5, -4, 14);
+  for (let i = 0; i < 60 * 6; i++) craft = stepFlight(craft, { ...none, ahead: 1 }, FRAME, surface).craft;
+  const [e, n] = [toMetres(craft.x), toMetres(craft.y)];
+  // Never nearer than the wall distance to the house (x 20 to 30, y -5 to 5), and it went on past the corner.
+  expect(Math.hypot(Math.max(20 - e, 0), Math.max(-5 - n, 0, n - 5))).toBeGreaterThanOrEqual(7.99);
+  expect(n).toBeGreaterThan(10);
+});
+
+test("a drone with its motors out near a house falls and crashes, and is put back where it took off", () => {
+  const surface = town();
+  const home = takeOff(surface, 5, 0, 0.5);
+  const failed = { ...still(home, 15, 0, ROOF_M + 7), failed: true } as never as ReturnType<typeof takeOff>;
+  let craft = failed;
+  for (let i = 0; i < 60 * 30 && !craft.crashed; i++) craft = stepFlight(craft, none, FRAME, surface).craft;
+  expect(craft.crashed).toBe(true);
+  const back = homeOf(craft);
+  expect(back.e).toBeCloseTo(5, 6);
+  expect(back.n).toBeCloseTo(0, 6);
+  expect(back.yaw).toBeCloseTo(0.5, 6);
+});
+
+test("a crash puts it back where it took off, facing the way it faced, and not where it fell", () => {
+  const surface = town();
+  const yaw = 1.2;
+  const from = {
+    ...takeOff(surface, -40, 7, yaw),
+    failed: true,
+    z: toFeet(10 + 60),
+    rise: null,
+    vx: toFeet(20),
+  };
+  let craft = from as never as ReturnType<typeof takeOff>;
+  for (let i = 0; i < 60 * 20 && !craft.crashed; i++) craft = stepFlight(craft, none, FRAME, surface).craft;
+  expect(craft.crashed).toBe(true);
+  // It fell well away from where it took off...
+  expect(Math.abs(toMetres(craft.x) + 40)).toBeGreaterThan(5);
+  // ...and the walker is put down at the spot it took off from.
+  const home = homeOf(craft);
+  expect(home.e).toBeCloseTo(-40, 6);
+  expect(home.n).toBeCloseTo(7, 6);
+  expect(home.yaw).toBeCloseTo(yaw, 6);
 });
