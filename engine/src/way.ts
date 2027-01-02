@@ -4,7 +4,7 @@
 // Pure geometry, no three.js.
 
 import type { Corner } from "./corner";
-import { MIN_SEGMENT_M, vertexNormals } from "./driveway";
+import { insideSimple, MIN_SEGMENT_M, vertexNormals } from "./driveway";
 import { type Pt, segDistance } from "./ground";
 import { Buckets } from "./spatial";
 
@@ -632,6 +632,17 @@ export class Way {
     const hit = ({ lo, hi }: { lo: Pt; hi: Pt }) =>
       !(max[0] < lo[0] || min[0] > hi[0] || max[1] < lo[1] || min[1] > hi[1]);
     return this.quads().some(hit) || this.corners.some((c) => c.touches(min, max));
+  }
+
+  /** Whether a point lies in the way's mitered strip in plan view, a straight way (a bridge deck) as well. */
+  covers(e: number, n: number): boolean {
+    if (this.line.length < 2) return false;
+    return this.quads().some(({ q, lo, hi }) => {
+      const pad = WAY_BLEND_M;
+      return (
+        e >= lo[0] + pad && e <= hi[0] - pad && n >= lo[1] + pad && n <= hi[1] - pad && insideSimple(q, e, n)
+      );
+    });
   }
 
   /** Convex pieces of the strip's outline, from the same mitered quads the strips are drawn in. */

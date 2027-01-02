@@ -427,6 +427,8 @@ export class Ground {
   private readonly holes = new Buckets<{ poly: Pt[]; lo: Pt; hi: Pt }>();
   /** Which ways, lots, ponds and cuts lie near a point: a height looks at those only, however many there are. */
   private readonly wayIndex = new Buckets<Way>();
+  /** Bridge decks and roads over roads: left out of `wayIndex` (the ground under them is the scan's), found here for `onWay`. */
+  private readonly deckIndex = new Buckets<Way>();
   private readonly lotIndex = new Buckets<Ground["lots"][number]>();
   private readonly waterIndex = new Buckets<Ground["waters"][number]>();
   private cutIndex: Buckets<{ ring: Pt[]; c: Cut }> | null = null;
@@ -470,6 +472,7 @@ export class Ground {
     for (const w of ways) {
       this.ways.push(w);
       if (!w.straight && w.line.length >= 2) this.wayIndex.add(w, w.lo, w.hi);
+      else if (w.line.length >= 2) this.deckIndex.add(w, w.lo, w.hi);
       // The ground is open under every way's strip: the outline is found here, in the step that adds the way, not in the first mesh.
       for (const poly of w.footprint()) this.addHole(poly);
     }
@@ -630,13 +633,13 @@ export class Ground {
     return top ?? this.height(e, n);
   }
 
-  /** Whether a point lies on a way's strip (a road, a walk or a bridge deck), where a person stands on the way. */
+  /** Whether a point lies on a way's strip (a road, a sidewalk or a bridge deck), where a person stands on the way. A walk drawn as flat paving is not a way. */
   onWay(e: number, n: number): boolean {
     for (const way of this.wayIndex.at(e, n)) {
       const s = way.sample(e, n);
       if (s && s.w >= 1) return true;
     }
-    return false;
+    return this.deckIndex.at(e, n).some((w) => w.covers(e, n));
   }
 
   /** Whether anything shapes the land in a square: a cut, a way or a lot, so it is not a plain piece of the scan. */

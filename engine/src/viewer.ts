@@ -139,6 +139,7 @@ import { Terrain } from "./terrain";
 import { MAP_NORMAL, type MapSettings } from "./ui/map-settings";
 import { beatsOf, TimeLapse } from "./ui/timeline";
 import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
+import { stepAshore } from "./water-edge";
 import { WAY_SINK_M, type Way } from "./way";
 import { type ChunkWorker, startChunkWorker } from "./worker/chunk-client";
 
@@ -956,12 +957,6 @@ export async function createViewer(opts: ViewerOptions) {
     loaded.streamed ? (streetAt(e, n)?.ground.onWay(e, n) ?? false) : groundModel.onWay(e, n);
   /** Water for a walker: drawn water that no way crosses. */
   const isWater = (e: number, n: number): boolean => ctx.query.waterHeightAt(e, n) != null && !onWay(e, n);
-  /** The end of a step, or null when it goes from land onto water. A step from water is free. */
-  const ashore = (e: number, n: number, to: [number, number]): [number, number] | null => {
-    if (to[0] === e && to[1] === n) return to;
-    return isWater(to[0], to[1]) && !isWater(e, n) ? null : to;
-  };
-
   const ctx: FeatureContext = {
     scene,
     camera,
@@ -985,18 +980,15 @@ export async function createViewer(opts: ViewerOptions) {
         }
         return null;
       },
-      move: (e, n, de, dn) => {
-        const step = (sde: number, sdn: number) =>
-          ashore(
-            e,
-            n,
-            confine(areaRings, [e, n], moveFree(e, n, sde, sdn), (a, b) => moveFree(e, n, a, b)),
-          );
-        const to = step(de, dn);
-        if (to !== null) return to;
-        // A step into the water slides along the shore, as along a wall.
-        return (de !== 0 ? step(de, 0) : null) ?? (dn !== 0 ? step(0, dn) : null) ?? [e, n];
-      },
+      move: (e, n, de, dn) =>
+        stepAshore(
+          isWater,
+          (sde, sdn) => confine(areaRings, [e, n], moveFree(e, n, sde, sdn), (a, b) => moveFree(e, n, a, b)),
+          e,
+          n,
+          de,
+          dn,
+        ),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
       obstacleTop: (e, n, radiusM, kind) => obstaclesNow().topWithin(e, n, radiusM, kind),

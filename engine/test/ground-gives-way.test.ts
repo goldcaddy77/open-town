@@ -453,3 +453,31 @@ test("onWay is true on the road and its sidewalk and false well off them, so wat
   expect(g.onWay(0, 2 + 4.5)).toBe(true);
   expect(g.onWay(0, 2 + 40)).toBe(false);
 });
+
+test("onWay is true on a bridge deck (a straight way) as on a plain road, but the deck does not shape the land", () => {
+  const mk = (straight: boolean) =>
+    new Way(
+      {
+        line: [
+          [-50, 0],
+          [50, 0],
+        ],
+        half: 3.5,
+        left: 5,
+        right: 5,
+        crown_m: 0,
+        straight,
+      },
+      () => 0,
+    );
+  for (const straight of [false, true]) {
+    const g = new Ground({ ways: [mk(straight)] });
+    expect([g.onWay(0, 0), g.onWay(0, 4.5), g.onWay(-45, 0), g.onWay(0, 9), g.onWay(60, 0)]).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+    ]);
+  }
+});
