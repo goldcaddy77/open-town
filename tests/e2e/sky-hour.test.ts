@@ -175,7 +175,7 @@ test("their sky is its own chunk: the opening script does not hold it", () => {
   expect(entry.length).toBeGreaterThan(0);
   const all = readdirSync(join(out, "assets")).filter((f) => f.endsWith(".js"));
   const holder = all.filter((f) =>
-    readFileSync(join(out, "assets", f), "utf8").includes("USE_CAMBRIDGE_SKY"),
+    readFileSync(join(out, "assets", f), "utf8").includes("uniform vec3 towardSun"),
   );
   expect(holder.length).toBe(1);
   expect(entry).not.toContain(holder[0]!);

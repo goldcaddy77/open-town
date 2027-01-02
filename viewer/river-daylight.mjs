@@ -52,6 +52,8 @@ export function cloudTile() {
   return tile;
 }
 
+// OPEN TOWN EDIT 1 of 1: the street-sky branch (`#ifdef USE_CAMBRIDGE_SKY ... clearSky(...)`) is taken out of the shader. Nothing here
+// defines it, so it never ran, and its name would put a place into the built page.
 const fragmentShader = `
 varying vec3 ray;
 uniform sampler2D field;
@@ -79,9 +81,6 @@ void main(){
   vec3 zenith=high*(1.-.2*back);
   vec3 horizon=mix(low,vec3(.691,.783,.856),.17+.34*back);
   vec3 col=mix(zenith,horizon,exp(-4.6*pow(h,.82)));
-  #ifdef USE_CAMBRIDGE_SKY
-    col=clearSky(col,dir,towardSun,.72*(1.-.55*warmth));
-  #endif
   col=mix(col,horizon,.19*humidity);
   float air=1.-exp(-8.6*h);
   float forward=pow(mu,5.);
