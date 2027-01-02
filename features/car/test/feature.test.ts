@@ -14,6 +14,7 @@ function rig(solid: (e: number, n: number) => boolean = () => false) {
   const left: Spec[] = [];
   const hints: (string | null)[] = [];
   const needs: { e: number; n: number; radiusM: number }[] = [];
+  const riders: ({ e: number; n: number; headingRad: number; speedMps: number } | null)[] = [];
   const children = new Set<unknown>();
   let pads: unknown = null;
   let action: { label: string; run(): void } | null = null;
@@ -61,6 +62,7 @@ function rig(solid: (e: number, n: number) => boolean = () => false) {
       revision: () => 0,
       shapes: () => ({ roads, buildings: [], water: [] }),
       need: (p: never) => needs.push(p),
+      lookAhead: (r: never) => riders.push(r),
     },
     ui: {
       setHint: (t: string | null) => hints.push(t),
@@ -78,7 +80,19 @@ function rig(solid: (e: number, n: number) => boolean = () => false) {
     for (let i = 0; i < Math.round(seconds * 60); i++) inst.update(1 / 60);
     held.clear();
   };
-  return { inst, held, left, hints, needs, children, camera, run, pads: () => pads, action: () => action };
+  return {
+    inst,
+    held,
+    left,
+    hints,
+    needs,
+    riders,
+    children,
+    camera,
+    run,
+    pads: () => pads,
+    action: () => action,
+  };
 }
 
 test("entering shows the four pads with their keys and a Get out button, and puts the car and the view there", () => {
@@ -141,6 +155,19 @@ test("at its top speed the streets a full look-ahead away are asked for, every f
   expect(top * LOOK_AHEAD_S).toBeLessThanOrEqual(last.radiusM + 0.5);
   // A car stopped at a corner still has a street's length of reach.
   expect(reachM(0)).toBeGreaterThanOrEqual(150);
+});
+
+test("the car says where it is, which way it faces and how fast it goes, every frame, and that it is gone on getting out", () => {
+  const r = rig();
+  r.inst.enter({ ...start, yaw_deg: 90 });
+  expect(r.riders.at(-1)).toMatchObject({ headingRad: Math.PI / 2, speedMps: 0 });
+  r.run(5, "w");
+  const last = r.riders.at(-1)!;
+  expect(last.speedMps).toBeGreaterThan(5);
+  expect(last.headingRad).toBeCloseTo(Math.PI / 2, 1);
+  expect(last.e).toBeGreaterThan(20);
+  r.inst.exit();
+  expect(r.riders.at(-1)).toBeNull();
 });
 
 test("getting out while moving is refused with a reason; stopped, it puts the walker beside the car", () => {

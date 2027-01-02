@@ -48,7 +48,14 @@ export function distanceToCell(e: number, n: number, cell: readonly [number, num
   return Math.hypot(Math.max(w - e, 0, e - (w + size)), Math.max(s - n, 0, n - (s + size)));
 }
 
+/** How far from a point on a rider's reach a square still counts as on it, metres: a street on a square's edge is in both. */
+export const AHEAD_MARGIN_M = 30;
+/** The most squares drawn as a full street for a rider's reach, besides those round the camera. */
+export const MAX_AHEAD = 16;
+
 export class NearStreets {
+  /** The squares on a rider's reach, by cell, with the place on the reach where each first comes (nearest the rider first). */
+  private ahead = new Map<string, { cell: readonly [number, number]; order: number }>();
   /** Squares whose build failed: they keep their simple form and are not tried again while their tile is held. */
   private failed = new WeakSet<StreetSite>();
   private building: StreetSite | null = null;
@@ -79,15 +86,56 @@ export class NearStreets {
     return this.streets().map((s) => `${s.cell[0]}_${s.cell[1]}`);
   }
 
-  /** The squares that should show their street at this point: within reach, nearest first, at most `max`. */
+  /**
+   * Says which squares a fast rider reaches in the next seconds: the points of their reach, nearest the rider first
+   * (the look-ahead's own). Those squares are wanted as a full street too, besides the ones round the camera, so the
+   * street and its walls are in before the rider gets there. An empty list ends it.
+   */
+  setAhead(points: readonly (readonly [number, number])[]): void {
+    const size = this.o.size;
+    const next = new Map<string, { cell: readonly [number, number]; order: number }>();
+    points.forEach((p, order) => {
+      const [i0, j0] = [
+        Math.floor((p[0] - AHEAD_MARGIN_M) / size),
+        Math.floor((p[1] - AHEAD_MARGIN_M) / size),
+      ];
+      const [i1, j1] = [
+        Math.floor((p[0] + AHEAD_MARGIN_M) / size),
+        Math.floor((p[1] + AHEAD_MARGIN_M) / size),
+      ];
+      for (let i = i0; i <= i1; i++)
+        for (let j = j0; j <= j1; j++) {
+          const key = `${i}_${j}`;
+          if (!next.has(key)) next.set(key, { cell: [i, j], order });
+        }
+    });
+    this.ahead = next;
+  }
+
+  /**
+   * The squares that should show their street at this point: within reach, nearest first, at most `max`; then the
+   * squares on the rider's reach (`setAhead`), the nearest on it first, at most `MAX_AHEAD` more.
+   */
   wanted(e: number, n: number): StreetSite[] {
     const reach = this.o.reach ?? STREET_REACH_M;
-    return [...this.o.sites()]
+    const sites = [...this.o.sites()];
+    const round = sites
       .map((site) => ({ site, d: distanceToCell(e, n, site.cell, this.o.size) }))
       .filter((x) => x.d <= reach)
       .sort((a, b) => a.d - b.d || a.site.chunkId - b.site.chunkId)
       .slice(0, this.o.max ?? MAX_STREETS)
       .map((x) => x.site);
+    if (!this.ahead.size) return round;
+    const have = new Set(round);
+    const along = sites
+      .filter((site) => !have.has(site) && this.ahead.has(`${site.cell[0]}_${site.cell[1]}`))
+      .sort(
+        (a, b) =>
+          this.ahead.get(`${a.cell[0]}_${a.cell[1]}`)!.order -
+            this.ahead.get(`${b.cell[0]}_${b.cell[1]}`)!.order || a.chunkId - b.chunkId,
+      )
+      .slice(0, MAX_AHEAD);
+    return [...round, ...along];
   }
 
   /**
@@ -98,14 +146,26 @@ export class NearStreets {
     const size = this.o.size;
     const rank = (site: StreetSite): number => {
       if (distanceToCell(e, n, site.cell, size) === 0) return 0;
+      if (this.ahead.has(`${site.cell[0]}_${site.cell[1]}`)) return 1;
       if (!heading) return 1;
       const [ce, cn] = [(site.cell[0] + 0.5) * size - e, (site.cell[1] + 0.5) * size - n];
       return ce * heading[0] + cn * heading[1] > IN_VIEW_COS * Math.hypot(ce, cn) ? 1 : 2;
     };
     return this.wanted(e, n)
       .map((site) => ({ site, rank: rank(site), d: distanceToCell(e, n, site.cell, size) }))
-      .sort((a, b) => a.rank - b.rank || a.d - b.d || a.site.chunkId - b.site.chunkId)
+      .sort(
+        (a, b) =>
+          a.rank - b.rank ||
+          (a.rank === 1 ? this.order(a.site) - this.order(b.site) : 0) ||
+          a.d - b.d ||
+          a.site.chunkId - b.site.chunkId,
+      )
       .map((x) => x.site);
+  }
+
+  /** Where on the rider's reach a square first comes; squares not on it come last. */
+  private order(site: StreetSite): number {
+    return this.ahead.get(`${site.cell[0]}_${site.cell[1]}`)?.order ?? Number.POSITIVE_INFINITY;
   }
 
   /** Whether every square that should show its street has it, or cannot have it: nothing more is coming. */

@@ -130,6 +130,7 @@ export default defineFeature({
         ctx.ui.setAction({ label: "Get out", run: leave });
         hint("Hold Gas to go and Brake to stop. Steer with Left and Right, or W, S, A and D.");
         ctx.map.need({ e, n, radiusM: reachM(0) });
+        ctx.map.lookAhead({ e, n, headingRad: yaw, speedMps: 0 });
         place();
       },
       update(dt) {
@@ -155,11 +156,14 @@ export default defineFeature({
         pose = stepCar(car, held, dt, their);
         // The streets the car reaches in the next seconds are asked for now, at the speed it goes.
         ctx.map.need({ e: pose.e, n: pose.n, radiusM: reachM(pose.speedMps) });
+        // And the squares it can reach along the streets are drawn as full streets, with their walls, before it gets there.
+        ctx.map.lookAhead({ e: pose.e, n: pose.n, headingRad: pose.yaw, speedMps: pose.speedMps });
         view = rideHeading(view, pose.yaw, dt);
         place();
         return pressing || Math.abs(pose.speedMps) > 0.01;
       },
       exit() {
+        ctx.map.lookAhead(null);
         if (body) {
           ctx.scene.remove(body.object);
           body.dispose();

@@ -118,7 +118,7 @@ const solids = (e: number, n: number) =>
   (e >= HOUSE.e[0] && e <= HOUSE.e[1] && n >= HOUSE.n[0] && n <= HOUSE.n[1]) ||
   Math.hypot(e - TREE.e, n - TREE.n) <= TREE.radius;
 
-test("the car stops at a tree and at a house in its way, and never has a corner inside either", () => {
+test("the car stops at a tree and at a house in its way, and its middle is never inside either", () => {
   const car = startCar(0, 0, 0);
   const w = theirWorld({ ...open, blocked: solids });
   let inside = 0;

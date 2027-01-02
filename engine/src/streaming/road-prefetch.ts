@@ -5,7 +5,8 @@
 // stretch of that reach. The library still decides what to fetch, queues it and holds the bytes.
 //
 // Walking has no look-ahead: `lookAheadFor("walk")` is zero seconds and the reach is empty, so nothing extra is
-// asked for. Nothing in the viewer calls this yet, and collision does not read `collisionFootprints` yet.
+// asked for. The viewer calls this for a rider who has said where they are (`map.lookAhead`); collision does not read
+// `collisionFootprints` yet.
 import { LoadRegionPlugin, SphereRegion } from "3d-tiles-renderer/plugins";
 import * as THREE from "three";
 
@@ -234,7 +235,8 @@ export class RoadLookAhead {
     return this.active;
   }
   constructor(
-    private graph: RoadGraph,
+    /** The roads the reach runs along: replaced when more of the town's outlines have come in. */
+    public graph: RoadGraph,
     private radiusM: number,
   ) {}
 

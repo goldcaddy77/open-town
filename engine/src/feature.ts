@@ -70,6 +70,15 @@ export interface MapShapes {
 }
 
 /** Everything a feature may touch. */
+/** A rider going fast enough that the street ahead must be asked for before they get there: a car or a bike. */
+export interface Rider {
+  e: number;
+  n: number;
+  /** The way the rider faces, radians clockwise from north. */
+  headingRad: number;
+  speedMps: number;
+}
+
 export interface FeatureContext {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
@@ -165,6 +174,13 @@ export interface FeatureContext {
     overview(): { shapes: MapShapes; revision: number };
     /** The town's outline in local metres (east, north): one ring for each part; empty for a town with none. */
     outline(): [number, number][][];
+    /**
+     * Says where a fast rider is, at their speed and heading, or null when they are walking. A streamed town then asks
+     * for the tiles of the squares they can reach in the next seconds along its roads, and draws each of them as a full
+     * street (with its walls) before they arrive. The roads are the outlines `need` has read. Cheap to call every frame;
+     * a town loaded whole ignores it.
+     */
+    lookAhead(rider: Rider | null): void;
     /** The area's extent in local metres. */
     extent(): { minE: number; maxE: number; minN: number; maxN: number };
     /** The view now: street level, or the overhead map. */

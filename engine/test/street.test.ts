@@ -244,9 +244,10 @@ describe("a near square", () => {
     // What the building leaves for later is built too: the street is whole when it is handed over.
     const later: unknown[] = [];
     while (direct.building.deferred?.remaining()) later.push(...direct.building.deferred.step(1000, [0, 0]));
-    // Every feature is drawn, by the layer's own recipe, and the walker's solids are the building's.
+    // Every feature is drawn, by the layer's own recipe, and the walker's solids are the building's and the tree's trunk.
     expect([...street.byId.keys()].sort()).toEqual(["h1", "r1", "t1"]);
-    expect(street.solids).toEqual(direct.building.solids ?? []);
+    expect(street.solids).toEqual([...(direct.building.solids ?? []), ...(direct.tree.solids ?? [])]);
+    expect(direct.tree.solids?.map((s) => s.id)).toEqual(["t1#trunk"]);
     expect(street.walkways.map((w) => w.line)).toEqual(direct.ribbon.walkways?.map((w) => w.line) ?? []);
     expect(street.pickables.length).toBe(
       direct.building.pickables.length +

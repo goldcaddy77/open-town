@@ -26,6 +26,7 @@ import type {
   Inspection,
   MapShapes,
   ModeInfo,
+  Rider,
 } from "./feature";
 import { Ground } from "./ground";
 import { heightfield } from "./heightfield";
@@ -112,6 +113,7 @@ import { type Heading, NearStreets, nextTurn } from "./streaming/near";
 import { TownOutlines } from "./streaming/outlines";
 import { type Pond, readPond } from "./streaming/pond";
 import { RoughOutlines } from "./streaming/rough-outlines";
+import { RoadGraph, RoadLookAhead } from "./streaming/road-prefetch";
 import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
 import {
   createStreamCache,
@@ -392,6 +394,9 @@ const EVERYTHING_FIRST_MS = 100_000;
 const CELL_SLICE_MS = 8;
 /** The most a slice of a walking ground step may take, milliseconds. */
 const TERRAIN_SLICE_MS = 5;
+
+/** How far round each point of a rider's reach its tiles are asked for, metres: past the next point and a street's own width. */
+const AHEAD_SPHERE_M = 60;
 
 /** Which way the camera faces on the map: a unit step east and north, or undefined when it looks straight up or down. */
 export function headingOf(camera: THREE.Camera): Heading | undefined {
@@ -1064,6 +1069,7 @@ export async function createViewer(opts: ViewerOptions) {
         revision: loaded.streamed ? (rough?.revision ?? 0) : 0,
       }),
       outline: () => areaRings,
+      lookAhead: (rider) => lookAheadOf?.(rider),
       extent: () => ({ minE, maxE, minN, maxN }),
       view: () => view,
       focus: () => mapFocus(),
@@ -1965,6 +1971,33 @@ export async function createViewer(opts: ViewerOptions) {
   let pyramidRelease = "";
   /** The streets of each release's tiles: each renderer's own, so two releases never mix. */
   const nearOf = new Map<TownTiles, NearStreets>();
+  // The reach of a rider who has said where they are (`map.lookAhead`): each release's tiles are asked for the squares on
+  // it, and its near streets build them, so the street and its walls are there before the rider is.
+  const aheadOf = new Map<TownTiles, RoadLookAhead>();
+  let lookAheadOf: ((rider: Rider | null) => void) | null = null;
+  let aheadKey = "";
+  let tilesMade = 0;
+  let tilesOriginH = 0;
+  // The roads of the outlines read so far, as a graph made again only when more came in.
+  let graphRevision = -1;
+  let graphOfRoads = new RoadGraph([]);
+  const roadGraph = (): RoadGraph => {
+    const revision = outlines?.revision ?? 0;
+    if (revision !== graphRevision) {
+      graphRevision = revision;
+      graphOfRoads = new RoadGraph(mapShapes().roads.map((r) => r.line));
+    }
+    return graphOfRoads;
+  };
+  /** Whether a tile's group is in the scene and visible: the library takes a hidden tile out and keeps it. */
+  const shownIn = (o: THREE.Object3D): boolean => {
+    let top = o;
+    for (let n: THREE.Object3D | null = o; n; n = n.parent) {
+      if (!n.visible) return false;
+      top = n;
+    }
+    return top === scene;
+  };
   let usedStreets = "";
   const chunkM = manifest.chunk_size_m;
   const streamCache = createStreamCache();
@@ -2162,9 +2195,52 @@ export async function createViewer(opts: ViewerOptions) {
               console.warn(`the street of square ${cell.join("_")} could not be built`, e),
           }),
         );
+      // A rider's reach is asked of each release's tiles too; a tile set made after the rider spoke is asked at once.
+      const look = new RoadLookAhead(roadGraph(), AHEAD_SPHERE_M);
+      t.renderer.registerPlugin(look.plugin);
+      aheadOf.set(t, look);
+      tilesOriginH = q.manifest.origin_enu_f64[2];
+      tilesMade++;
       return t;
     };
     pyramidRelease = p.release;
+    lookAheadOf = (rider) => {
+      // The same moment (to a few metres, a few degrees and a metre a second) asks for the same squares.
+      const key = rider
+        ? [
+            outlines?.revision ?? 0,
+            tilesMade,
+            Math.round(rider.e / 8),
+            Math.round(rider.n / 8),
+            Math.round(rider.headingRad * 8),
+            Math.round(rider.speedMps),
+          ].join("|")
+        : `off|${tilesMade}`;
+      if (key === aheadKey) return;
+      aheadKey = key;
+      for (const [t, look] of aheadOf) {
+        look.graph = roadGraph();
+        const reach = rider
+          ? look.update(
+              "drive",
+              [rider.e, rider.n],
+              [Math.sin(rider.headingRad), Math.cos(rider.headingRad)],
+              Math.abs(rider.speedMps),
+              tilesOriginH + groundAt(rider.e, rider.n),
+            )
+          : look.update("walk", [0, 0], undefined, 0, 0);
+        // The squares on the reach, the nearest the rider first.
+        const from = rider ?? { e: 0, n: 0 };
+        nearOf
+          .get(t)
+          ?.setAhead(
+            [...reach].sort(
+              (a, b) => Math.hypot(a[0] - from.e, a[1] - from.n) - Math.hypot(b[0] - from.e, b[1] - from.n),
+            ),
+          );
+      }
+      invalidate();
+    };
     const first = makeTiles(p);
     session = new TileSession(
       first,
@@ -2178,6 +2254,7 @@ export async function createViewer(opts: ViewerOptions) {
       (t) => {
         nearOf.get(t)?.dispose();
         nearOf.delete(t);
+        aheadOf.delete(t);
         scene.remove(t.renderer.group);
         t.renderer.dispose();
         invalidate();
@@ -2277,6 +2354,8 @@ export async function createViewer(opts: ViewerOptions) {
       for (const t of [session?.current, session?.next]) if (t) t.renderer.dispose();
       for (const near of nearOf.values()) near.dispose();
       nearOf.clear();
+      aheadOf.clear();
+      lookAheadOf = null;
       townLand.dispose();
       session = null;
       time.dispose();
