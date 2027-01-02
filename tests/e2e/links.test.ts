@@ -468,6 +468,9 @@ test("picking a saved place during the wait for a far house ends the wait: the v
     start,
     { timeout: 60_000 },
   );
+  // The far square's files are asked for a few frames after the walker has moved.
+  for (let waited = 0; held === 0 && waited < 30_000; waited += 50)
+    await new Promise((r) => setTimeout(r, 50));
   expect(held).toBeGreaterThan(0);
   expect(await visible(page, "inspect")).toBe(false);
 

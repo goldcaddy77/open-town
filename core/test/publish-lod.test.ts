@@ -16,6 +16,7 @@ import {
   LIVE_SEQ,
   nodesOf,
   PyramidManifest,
+  packCellId,
   packLook,
   packNodes,
   ReleaseManifest,
@@ -751,6 +752,29 @@ test("the tile index links every file, its errors shrink from parent to child, a
   expect(files[0]).toBe("tileset.json");
   expect(files.length).toBeGreaterThanOrEqual(4);
   expect(files.length).toBeLessThanOrEqual(3 + 4);
+});
+
+test("a square's box holds its whole ground, not only the houses in it: a walker beside them keeps the lawn", () => {
+  // One house in the north-east corner of the square 2 east, 1 north (400 to 600 m, 200 to 400 m).
+  const id = packCellId(2, 1);
+  const house = { uri: "h.bin", bounds: [560, 370, 575, 382] as [number, number, number, number] };
+  const sc = {
+    id: packCellId(0, 0),
+    bounds: [0, 0, 800, 800] as [number, number, number, number],
+    z: [3, 30] as [number, number],
+    lod2: null,
+    lod1: [{ ...house, id: squareIdOfChunkId(id), z: [20, 29] as [number, number] }],
+    chunks: [{ ...house, id, z: [20, 29] as [number, number] }],
+  };
+  const ts = buildTileset([sc]);
+  const leaf = ts.root.children![0]!.children![0]!.children![0]!;
+  const b = leaf.boundingVolume.box;
+  expect([b[0]! - b[3]!, b[1]! - b[7]!, b[0]! + b[3]!, b[1]! + b[7]!]).toEqual([400, 200, 600, 400]);
+  // Down to the lowest thing nearby, up to the roof.
+  expect([b[2]! - b[11]!, b[2]! + b[11]!]).toEqual([3, 29]);
+  // Every parent still holds it, and what the first street view fetches is told by the houses, as before.
+  expect(validateTileset(ts, () => true)).toEqual([]);
+  expect(firstViewFiles({ uri: "t.json" }, [sc], [100, 100])).not.toContain("h.bin");
 });
 
 test("the rough file holds roofs, colors, land and water, marks a guessed color, and prints its size", () => {
