@@ -1560,9 +1560,15 @@ async function placeOnRoads(
 }
 
 /** Entity kinds drawn as roads. */
-function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
+export function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
   const layers = versions.flatMap((v) => v.manifest.layers ?? []);
-  return [...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind))];
+  const ribbons = layers.filter((l) => l.render?.recipe === "ribbon");
+  // A layer drawn only past the town line is no road to a walk, a wire or a home's street, unless another layer draws its kind.
+  const farOnly = (l: (typeof ribbons)[number]) => l.clip_to_town === false && !l.render?.walkable;
+  const near = new Set(ribbons.filter((l) => !farOnly(l)).map((l) => l.entity_kind));
+  return [
+    ...new Set(ribbons.filter((l) => !farOnly(l) || near.has(l.entity_kind)).map((l) => l.entity_kind)),
+  ];
 }
 
 /**

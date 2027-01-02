@@ -272,7 +272,8 @@ test("a whole view at the town line, its near square's ground counted, rises by 
   // drawn, that square's ground, in the phone's coarser cells. Its houses, curbs and trees are left out, so a real view rises by less than this.
   const ground = new Ground({ base: drawn });
   const near = ground.mesh([-200, -200], [0, 0], STREET_GROUND_STEP_LOW_M).ground.length / 9;
-  const base = trianglesIn(false) + near;
+  const [without, withFar] = [trianglesIn(false), trianglesIn(true)];
+  const base = without + near;
   for (const [name, make] of Object.entries(SCENES)) {
     const { far, landAt } = make();
     const pl = plugin(landAt);
@@ -281,7 +282,7 @@ test("a whole view at the town line, its near square's ground counted, rises by 
     pl.seatFar(new Map([["-1_-1", (e, n) => drawn(e, n)]]));
     const seated = drawnTriangles(root).length;
     // The far stretch of the town's own levels, this square's part of it drawn on the near ground.
-    const rise = (trianglesIn(true) - trianglesIn(false) + seated - coarse) / base;
+    const rise = (withFar - without + seated - coarse) / base;
     console.log(
       `view at the line, ${name}: ${base} triangles (${near} near ground), strip ${coarse} coarse, ${seated} seated, +${(rise * 100).toFixed(2)}%`,
     );

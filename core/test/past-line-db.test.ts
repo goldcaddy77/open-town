@@ -180,7 +180,7 @@ test.skipIf(!hasDb)(
     for (const part of partsOf(lod0, crossing))
       expect(Math.max(...part.map(([x]) => x))).toBeLessThanOrEqual(eastCm(EAST_LINE, CROSSING[2]![1]!) + 10);
 
-    // No chunk's layer file holds the far road: a walk, a wire or a home's street is chosen from those files.
+    // No chunk's layer file holds the far road. (Walks, fronts and wires are chosen earlier, in the resolver: see past-line-resolve.test.ts.)
     const layerFiles = m.chunks.flatMap((c) => Object.values(c.layers).map((l) => l.url));
     for (const url of layerFiles) expect(read(url).includes(ids.far_road!)).toBe(false);
   },
