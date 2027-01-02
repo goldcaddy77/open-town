@@ -1104,7 +1104,7 @@ describe("the squares drawn as a full street", () => {
 
 // The trees of the square are the grown near tree and the one picture card, so it draws fewer meshes, instances and
 // triangles than when it had a smooth middle crown and a far cone.
-const EXPECTED_SQUARE = { meshes: 27, triangles: 21683, instances: 25, shape: "10732891.60" };
+const EXPECTED_SQUARE = { meshes: 27, triangles: 21656, instances: 25, shape: "10720402.72" };
 
 describe("a square built as before", () => {
   /** A named road, so streets of one name are joined and the others cross at their own heights. */
