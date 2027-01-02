@@ -284,12 +284,12 @@ button {
   /* On the smallest the bar leaves little over the i button: both kinds of button stand just above it, with no more gap than they need. */
   #controls {
     flex-direction: row;
-    bottom: calc(var(--safe-b) + max(26px, var(--timelapse-height, 0px) + 10px));
+    bottom: calc(var(--safe-b) + max(26px, var(--timelapse-height, 0px) + 6px));
   }
   .has-round #modes {
     bottom: calc(
       var(--safe-b) +
-      max(var(--round-up) + var(--round-size) + 14px, var(--timelapse-height, 0px) + 10px)
+      max(var(--round-up) + var(--round-size) + 14px, var(--timelapse-height, 0px) + 6px)
     );
   }
 }
@@ -306,6 +306,12 @@ button {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+/* On that smallest height the buttons are 44px tall (still a full touch target), so the row also clears the i button above it. */
+@media (max-height: 480px) and (min-width: 480px) {
+  .actions button {
+    height: 44px;
+  }
 }
 .actions button.held {
   background: var(--accent);
