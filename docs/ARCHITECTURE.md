@@ -427,6 +427,8 @@ picking the person comes back to walking. `?go=<mode>` opens in a mode (`site/sr
 the page writes `go` while a mode other than walking runs. Bike, car, drone and paddle are listed in the Arlington pack
 and appear when their code (`features/<id>` with a `mode.ts`) is built.
 
+On foot, by bike or by car the walker stops at the water's edge: `query.move` (`engine/src/viewer.ts`), after the walls and the area's edge, refuses a step from land onto water (`query.waterHeightAt`) and slides along the shore when a step east-west or north-south alone stays on land. A step from water is free, and water under a way (a road, a walk or a bridge deck, `Ground.onWay`) is not water for this. A boat does not move through `query.move`, so rowing is unchanged.
+
 Row mode (`features/row`): the boat floats only where the drawn water is (`query.waterHeightAt`; an island is a
 hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):
 both drive it straight, one swings it away from that oar, and with the oars up it glides and slows

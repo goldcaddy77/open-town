@@ -951,6 +951,16 @@ export async function createViewer(opts: ViewerOptions) {
     const [i, j] = cellOf(e, n, manifest.chunk_size_m);
     return obstacleStreets.some((s) => s.cell[0] === i && s.cell[1] === j);
   };
+  /** Whether a point is on a way (a road, a walk or a bridge deck), which water under it does not make water. */
+  const onWay = (e: number, n: number): boolean =>
+    loaded.streamed ? (streetAt(e, n)?.ground.onWay(e, n) ?? false) : groundModel.onWay(e, n);
+  /** Water for a walker: drawn water that no way crosses. */
+  const isWater = (e: number, n: number): boolean => ctx.query.waterHeightAt(e, n) != null && !onWay(e, n);
+  /** The end of a step, or null when it goes from land onto water. A step from water is free. */
+  const ashore = (e: number, n: number, to: [number, number]): [number, number] | null => {
+    if (to[0] === e && to[1] === n) return to;
+    return isWater(to[0], to[1]) && !isWater(e, n) ? null : to;
+  };
 
   const ctx: FeatureContext = {
     scene,
@@ -975,8 +985,18 @@ export async function createViewer(opts: ViewerOptions) {
         }
         return null;
       },
-      move: (e, n, de, dn) =>
-        confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
+      move: (e, n, de, dn) => {
+        const step = (sde: number, sdn: number) =>
+          ashore(
+            e,
+            n,
+            confine(areaRings, [e, n], moveFree(e, n, sde, sdn), (a, b) => moveFree(e, n, a, b)),
+          );
+        const to = step(de, dn);
+        if (to !== null) return to;
+        // A step into the water slides along the shore, as along a wall.
+        return (de !== 0 ? step(de, 0) : null) ?? (dn !== 0 ? step(0, dn) : null) ?? [e, n];
+      },
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
       obstacleTop: (e, n, radiusM, kind) => obstaclesNow().topWithin(e, n, radiusM, kind),

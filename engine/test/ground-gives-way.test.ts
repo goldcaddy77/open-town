@@ -445,3 +445,11 @@ test("a long bent way touches only the squares near its segments, and a straight
   );
   expect(bridge.touches([95, -5], [105, 5])).toBe(false);
 });
+
+test("onWay is true on the road and its sidewalk and false well off them, so water under a way does not stop a walker", () => {
+  const ways = roadWays([road()], { recipe: "ribbon" } as never, frame, land, 0);
+  const g = new Ground({ base: land, ways: [...ways.values()] });
+  expect(g.onWay(0, 2)).toBe(true);
+  expect(g.onWay(0, 2 + 4.5)).toBe(true);
+  expect(g.onWay(0, 2 + 40)).toBe(false);
+});

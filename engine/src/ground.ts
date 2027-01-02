@@ -630,6 +630,15 @@ export class Ground {
     return top ?? this.height(e, n);
   }
 
+  /** Whether a point lies on a way's strip (a road, a walk or a bridge deck), where a person stands on the way. */
+  onWay(e: number, n: number): boolean {
+    for (const way of this.wayIndex.at(e, n)) {
+      const s = way.sample(e, n);
+      if (s && s.w >= 1) return true;
+    }
+    return false;
+  }
+
   /** Whether anything shapes the land in a square: a cut, a way or a lot, so it is not a plain piece of the scan. */
   touches(min: Pt, max: Pt): boolean {
     if (!this.boxes || this.boxesCuts !== this.cuts.length) {
