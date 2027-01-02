@@ -1,5 +1,4 @@
-// The invented town on its invented hill, opened as a streamed area (the size at which an area streams is set to
-// one chunk): the land rises and falls under the rough town and the near squares' full street, waited on until the
+// The invented town on its invented hill, opened as a streamed area: the land rises and falls under the rough town and the near squares' full street, waited on until the
 // town is at rest, from the street and from above. Needs a database and a browser (the pull request's check has both).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -73,8 +72,8 @@ async function render(camera: string, requests?: string[]): Promise<PNG> {
     if (m.text().includes("could not be built")) errors.push(m.text());
   });
   page.on("request", (r) => requests?.push(r.url()));
-  // `stream_over=1`: an area of more than one chunk streams, so this small town takes the whole town's path.
-  const q = `render=1&stream_over=1&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`;
+  // Every area of a release with a tile pyramid streams, so this small town takes the whole town's path.
+  const q = `render=1&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`;
   await page.goto(`http://localhost:${server.port}/testville?${q}`);
   // Ready means at rest: the land, the rough town and every near square's street are in.
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {

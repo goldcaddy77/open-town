@@ -1,25 +1,39 @@
-// The street appears before its far detail is built, the page works with no worker, and the page says ready only
-// after a frame drew the last far detail. Which files are asked for before the first picture is held to a list, and a
-// walk through the build draws at most once each animation frame. The first picture on a simulated 4G phone, the
-// longest frame and the far detail's slice times are printed, not gated (a headless frame time says nothing about a
-// phone). Needs a database and a browser (the pull
-// request's check has both).
+// The first picture is drawn before the page says ready, the page works with no worker, and the page keeps its loading
+// picture however long the first houses' files take (and says so when they cannot be read). Which files are asked for
+// before the first picture is held to a list, and a walk draws at most once each animation frame. The first picture on
+// a simulated 4G phone and the longest frame are printed, not gated (a headless frame time says nothing about a phone).
+// Needs a database and a browser (the pull request's check has both).
 // One site build and one browser serve every test in the file.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Page } from "playwright-core";
 import { onFourG, printTable } from "../../scripts/speed";
-import { HOUSE_QUERY, PHONE, startTown, type TestTown, tapHouse, waitForReady } from "../support/site";
+import {
+  HOUSE_QUERY,
+  PACKS,
+  PHONE,
+  startTown,
+  type TestTown,
+  tapHouse,
+  waitForReady,
+  writeSquaresPack,
+} from "../support/site";
 
 const COUNTED = "/testville?perf=1&perfstable=1";
 
+let squares = "";
 let town: TestTown;
 
 beforeAll(async () => {
-  town = await startTown("first_frame");
+  squares = mkdtempSync(join(tmpdir(), "opentown-first-frame-squares-"));
+  town = await startTown("first_frame", [...PACKS, writeSquaresPack(squares)]);
 }, 180_000);
 
 afterAll(async () => {
   await town?.close();
+  if (squares) rmSync(squares, { recursive: true, force: true });
 }, 60_000);
 
 interface Opened {
@@ -113,6 +127,25 @@ async function open(path: string, c: Conditions = {}): Promise<Opened> {
   };
 }
 
+/** The paths (on this site) of every file the live release names: its manifest, its pyramid manifest and all they list. */
+async function releaseFiles(): Promise<Set<string>> {
+  const get = async (url: string) => (await fetch(`${town.url}${url}`)).json() as Promise<unknown>;
+  const urlsIn = (x: unknown, out: string[] = []): string[] => {
+    if (Array.isArray(x)) for (const v of x) urlsIn(v, out);
+    else if (x && typeof x === "object")
+      for (const [k, v] of Object.entries(x)) {
+        if (k === "url" && typeof v === "string") out.push(v);
+        else urlsIn(v, out);
+      }
+    return out;
+  };
+  const live = (await get("/data/testville/live.json")) as { manifest: { url: string } };
+  const manifest = (await get(`/data/${live.manifest.url}`)) as { pyramid?: { url: string } };
+  const files = [live.manifest.url, ...urlsIn(manifest)];
+  if (manifest.pyramid) files.push(...urlsIn(await get(`/data/${manifest.pyramid.url}`)));
+  return new Set(files.map((u) => `/data/${u}`));
+}
+
 /** What the page counted once everything was built: triangles, calls and the worst home at each level. */
 const counted = (page: Page) =>
   page.evaluate(() => {
@@ -124,22 +157,17 @@ const counted = (page: Page) =>
     return { triangles: s.triangles, drawCalls: s.drawCalls, homeTriangles: s.perf?.homeTriangles ?? null };
   });
 
-test("the first frame is drawn before the far detail is built, and every house ends at the same detail", async () => {
-  // Zero time before the first frame builds one job; a huge allowance builds everything first, as the page used to.
-  const early = await open(`${COUNTED}&firstframems=0`);
-  const all = await open(`${COUNTED}&firstframems=1000000&noworker=1`);
+test("the first picture is drawn before the page says ready, and nothing is left to build at ready", async () => {
+  // The small area opens from the tile pyramid like the whole town: its first picture comes first, and ready says the
+  // squares round the walker are in. Breaks if ready comes before the first picture, or with detail still to build.
+  const opened = await open(`${COUNTED}&firstframems=0`);
   try {
-    expect(early.firstMs).toBeGreaterThan(0);
-    expect(early.builtMs).toBeGreaterThan(early.firstMs);
-    expect(all.builtMs).toBeLessThanOrEqual(all.firstMs + 1);
-    const a = await counted(early.page);
-    const b = await counted(all.page);
-    expect(a.homeTriangles).not.toBeNull();
-    expect(a).toEqual(b);
-    expect(early.errors).toEqual([]);
+    expect(opened.firstMs).toBeGreaterThan(0);
+    expect(await opened.page.evaluate(() => window.__opentown!.detailLeft!())).toBe(0);
+    expect((await counted(opened.page)).triangles).toBeGreaterThan(0);
+    expect(opened.errors).toEqual([]);
   } finally {
-    await early.page.close();
-    await all.page.close();
+    await opened.page.close();
   }
 }, 180_000);
 
@@ -147,12 +175,15 @@ test("before the first picture the page asks for its own page, script and style 
   // Breaks if the worker script, the sky, the showcase or any other file joins the first picture's download.
   const { page, beforeFirstPicture, errors } = await open("/testville");
   try {
+    // The files the release itself names: its own manifest, its pyramid manifest and every file they list. A file of
+    // the town's data that no release names is "other", so a stray blob cannot join the first picture unnoticed.
+    const named = await releaseFiles();
     const kind = (path: string) =>
       path === "/testville"
         ? "page"
         : /^\/assets\/(?!chunk-worker)[^/]+\.(js|css)$/.test(path)
           ? "shell"
-          : /^\/data\/(testville|blobs)\/.+\.json$/.test(path)
+          : path === "/data/testville/live.json" || named.has(path)
             ? "data"
             : "other";
     const others = beforeFirstPicture.filter((p) => kind(p) === "other");
@@ -170,17 +201,15 @@ test("before the first picture the page asks for its own page, script and style 
   }
 }, 120_000);
 
-test("the page works with no worker: the same town, the same detail, and the far detail still comes after the first frame", async () => {
+test("the page works with no worker: it opens, says ready and draws", async () => {
   const withWorker = await open(`${COUNTED}&firstframems=0`);
   const without = await open(`${COUNTED}&firstframems=0`, { noWorkerApi: true });
   try {
     expect(without.errors).toEqual([]);
-    expect(without.builtMs).toBeGreaterThan(without.firstMs);
-    expect(await counted(without.page)).toEqual(await counted(withWorker.page));
-    // And the page's own switch for it.
-    const switched = await open(`${COUNTED}&firstframems=0&noworker=1`);
-    expect(await counted(switched.page)).toEqual(await counted(withWorker.page));
-    await switched.page.close();
+    expect(without.firstMs).toBeGreaterThan(0);
+    expect((await counted(without.page)).triangles).toBeGreaterThan(0);
+    expect(await without.page.evaluate(() => window.__opentown?.error)).toBeUndefined();
+    expect(withWorker.errors).toEqual([]);
   } finally {
     await withWorker.page.close();
     await without.page.close();
@@ -209,7 +238,8 @@ test("on a simulated 4G phone with nothing cached the first picture time is prin
 }, 180_000);
 
 test("the first picture and the longest task with the CPU slowed 4x, before and after", async () => {
-  // Before: everything built ahead of the first frame, on the page's own thread. After: the page as it opens.
+  // Before: the page told to wait for everything ahead of the first frame, with no worker (the town streams either way,
+  // so this row shows what that wait costs). After: the page as it opens.
   // Each page is closed before the next is timed, so the first is not still drawing while the second loads.
   const row = (name: string, o: Opened) =>
     `${name.padEnd(8)} first picture ${Math.round(o.firstMs)} ms, longest task ${Math.round(o.longestMs)} ms, all built ${Math.round(o.builtMs)} ms`;
@@ -229,10 +259,10 @@ test("the first picture and the longest task with the CPU slowed 4x, before and 
   printTable(`CPU slowed 4x, the largest invented scene\n${lines.join("\n")}`);
 }, 240_000);
 
-test("walking from the first frame, the page says ready only after a frame drew the last far detail; the longest frame is printed", async () => {
+test("walking from the first frame draws at most once each animation frame; ready comes once the walk stops", async () => {
   const { page } = await open("/testville?perf=1&firstframems=0", { wait: false });
   try {
-    // The walk starts as the first frame lands and runs through the far detail coming in, then a while after.
+    // The walk starts as the first frame lands and runs through the squares coming in.
     await page.waitForFunction(() => performance.getEntriesByName("opentown:street-ready").length > 0, null, {
       timeout: 120_000,
     });
@@ -247,7 +277,6 @@ test("walking from the first frame, the page says ready only after a frame drew 
     const passesFrom = await page.evaluate(
       () => (window as unknown as { __passes: number[] }).__passes.length + 3,
     );
-    await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 120_000 });
     await page.waitForFunction(
       (n) => (window as unknown as { __gaps: number[] }).__gaps.length > n + 60,
       from,
@@ -258,32 +287,87 @@ test("walking from the first frame, the page says ready only after a frame drew 
       (n) => (window as unknown as { __passes: number[] }).__passes.slice(n),
       passesFrom,
     );
-    await page.keyboard.up("w");
-    const slices = await page.evaluate(() => window.__opentown!.sliceLog!());
-    printTable(
-      `far detail slices: ${slices.count}, longest ${Math.round(slices.maxMs)} ms, ${slices.overBudget} over the ${slices.budgetMs} ms budget\n` +
-        `walk: ${passes.length} animation frames, at most ${Math.max(...passes)} draw in one`,
-    );
-    // The walk runs through the build: no animation frame has two draws, and the walk was long enough to mean something.
-    expect(passes.length).toBeGreaterThan(30);
-    expect(Math.max(...passes)).toBeLessThanOrEqual(1);
     const gaps = await page.evaluate(
       (n) => (window as unknown as { __gaps: number[] }).__gaps.slice(n),
       from,
     );
-    const worst = Math.max(...gaps);
+    await page.keyboard.up("w");
+    printTable(`walk: ${passes.length} animation frames, at most ${Math.max(...passes)} draw in one`);
+    // The walk runs through the build: no animation frame has two draws, and the walk was long enough to mean something.
+    expect(passes.length).toBeGreaterThan(30);
+    expect(Math.max(...passes)).toBeLessThanOrEqual(1);
     // Printed, not gated.
-    printTable(`recorded walk: ${gaps.length} frames, the longest ${Math.round(worst)} ms`);
+    printTable(`recorded walk: ${gaps.length} frames, the longest ${Math.round(Math.max(...gaps))} ms`);
     expect(gaps.length).toBeGreaterThan(60);
-    const draws = await page.evaluate(
-      () =>
-        (performance.getEntriesByName("opentown:detail-built")[0] as PerformanceMark | undefined)?.detail
-          ?.drawsSinceLastDetail ?? null,
-    );
+    // Standing still, the town comes to rest and the page says ready with nothing left to build.
+    await waitForReady(page, 120_000);
+    expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
     expect(await page.evaluate(() => window.__opentown!.detailLeft!())).toBe(0);
-    // At least one frame was drawn after the last far detail was added, and before ready.
-    expect(draws).toBeGreaterThanOrEqual(1);
   } finally {
     await page.close();
   }
 }, 240_000);
+
+/** The files of the town's rough houses and streets: the tile files, held or refused by the test. */
+const TILE_FILES = "**/*.bin";
+
+test("with the first houses' files held back the page keeps its loading picture, says the line is slow, and shows the houses once they are drawn", async () => {
+  const page = await town.browser.newPage(PHONE);
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  let heldCount = 0;
+  await page.route(TILE_FILES, async (route) => {
+    heldCount++;
+    await held;
+    await route.continue();
+  });
+  try {
+    // The page's own 10 seconds are set short (`slow_ms`), so nothing waits them out; that the gate never gives up on a
+    // slow line, however long, is held by the gate's unit test.
+    await page.goto(`${town.url}/testville?slow_ms=300`);
+    for (let waited = 0; heldCount === 0; waited += 100) {
+      if (waited > 60_000) throw new Error("the page never asked for a tile file");
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const cover = page.locator("#cover");
+    // Past the slow line the picture says so; it is still the loading picture, never the land alone.
+    await page.waitForFunction(
+      () => document.getElementById("cover-text")?.textContent?.includes("slow"),
+      null,
+      { timeout: 30_000 },
+    );
+    expect(await cover.isVisible()).toBe(true);
+    expect(await page.evaluate(() => window.__opentown?.ready === true)).toBe(false);
+    expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
+    release();
+    await waitForReady(page, 120_000);
+    expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
+    expect(await cover.isVisible()).toBe(false);
+  } finally {
+    await page.close();
+  }
+}, 180_000);
+
+test("with the first houses' files refused the page says it could not load them and offers Try again", async () => {
+  const page = await town.browser.newPage(PHONE);
+  await page.route(TILE_FILES, (route) => route.fulfill({ status: 503, body: "" }));
+  try {
+    // Short waits between the tries, so the test does not wait out the real ones.
+    await page.goto(`${town.url}/testville?retry_waits_ms=10,10`);
+    await page.waitForFunction(() => window.__opentown?.error, null, { timeout: 60_000 });
+    const cover = page.locator("#cover");
+    expect(await cover.isVisible()).toBe(true);
+    expect(await page.locator("#cover-text").innerText()).toContain("could not be loaded");
+    const again = page.getByRole("button", { name: "Try again" });
+    expect(await again.isVisible()).toBe(true);
+    // Try again asks the town for its files afresh.
+    await page.unroute(TILE_FILES);
+    await again.click();
+    await waitForReady(page, 120_000);
+    expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
+  } finally {
+    await page.close();
+  }
+}, 180_000);

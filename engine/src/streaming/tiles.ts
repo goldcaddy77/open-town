@@ -288,6 +288,11 @@ export interface TownTilesOptions {
   landAt?: LandAt;
   landReady?: Promise<unknown>;
   yieldTurn?: () => Promise<void>;
+  /** Waits between tries of a tile file that cannot be had; none, the file is asked for once. */
+  retryWaitsMs?: readonly number[];
+  sleep?: (ms: number) => Promise<void>;
+  /** A tile file could not be had after its tries. */
+  onUnreadable?: (url: string, reason: string) => void;
 }
 
 export interface TownTiles {
@@ -373,10 +378,16 @@ export function createTownTiles(o: TownTilesOptions): TownTiles {
   // Tile heights are above sea level; the scene's heights are above the town's datum.
   renderer.group.position.set(0, -(o.originH ?? 0), 0);
   renderer.group.updateMatrixWorld(true);
+  const retried = withRetries(
+    (url, init) => fetcher.fetch(url, init),
+    o.retryWaitsMs ?? [],
+    (url, reason) => o.onUnreadable?.(url, reason),
+    o.sleep,
+  );
   renderer.registerPlugin({
     name: "OPENTOWN_PINNED_FETCH",
     priority: -100,
-    fetchData: (url: string, init?: RequestInit) => fetcher.fetch(url, init),
+    fetchData: retried,
   });
   renderer.registerPlugin(plugin);
   return { renderer, plugin, fetcher, versions, release: o.release };
@@ -404,25 +415,39 @@ export function roughTownDrawn(t: TownTiles): boolean {
   return false;
 }
 
+/** The first houses and streets cannot be read, after their tries: the page says so and offers to try again. */
+export class FirstViewFailed extends Error {
+  constructor(reason: string) {
+    super(`The first houses could not be loaded. ${reason}`);
+    this.name = "FirstViewFailed";
+  }
+}
+
 /** What the page waits on before it takes its loading picture away. */
 export interface FirstViewGate {
-  /** Resolves once the land is in (or given up on) and the rough town is drawn, or when the wait is over, or when there is nothing to wait for. */
+  /**
+   * Resolves once the land is in (or given up on) and the rough town is drawn, or when there is nothing to wait for.
+   * Rejects with `FirstViewFailed` when the town's files cannot be read. It never gives up on a slow line.
+   */
   readonly opened: Promise<void>;
   /** The land is in, or given up on. */
   landIn(): void;
   /** Told each frame whether the rough town in view is drawn. */
   offer(townDrawn: boolean): void;
-  /** Opens the gate now: the town cannot be shown, or nothing is left to load. */
+  /** Opens the gate now: nothing is left to load. */
   open(): void;
+  /** Ends the wait with a failure: the files for this spot cannot be read. Does nothing once the gate is open. */
+  fail(reason: string): void;
 }
 
 /**
- * The first view: the land and the rough houses and streets in view, drawn together. It opens by any one of: both
- * there, `open` being called (a town that cannot be read, a view with no town in it), or `limitMs` passing, so a
- * stalled file never keeps the loading picture for good. The timer starts here, so every way out is covered.
+ * The first view: the land and the rough houses and streets in view, drawn together. It opens by either of: both
+ * there, or `open` being called (a view with no town in it). However long the files take, it waits: `onSlow` is
+ * called once after `slowMs` so the page can say the connection is slow, and only `fail` ends the wait otherwise.
  */
 export function firstViewGate(
-  limitMs: number,
+  slowMs: number,
+  onSlow: () => void = () => {},
   timers: { set: (fn: () => void, ms: number) => unknown; clear: (t: unknown) => void } = {
     set: (fn, ms) => setTimeout(fn, ms),
     clear: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
@@ -431,14 +456,23 @@ export function firstViewGate(
   let land = false;
   let done = false;
   let resolve: () => void = () => {};
-  const opened = new Promise<void>((r) => {
-    resolve = r;
+  let reject: (e: Error) => void = () => {};
+  const opened = new Promise<void>((res, rej) => {
+    resolve = res;
+    reject = rej;
   });
-  const late = timers.set(() => open(), limitMs);
+  // The page awaits `opened` later: a failure before then is not an unhandled one.
+  opened.catch(() => {});
+  const slow = timers.set(() => {
+    if (!done) onSlow();
+  }, slowMs);
+  function finish() {
+    done = true;
+    timers.clear(slow);
+  }
   function open() {
     if (done) return;
-    done = true;
-    timers.clear(late);
+    finish();
     resolve();
   }
   return {
@@ -450,6 +484,46 @@ export function firstViewGate(
       if (land && townDrawn) open();
     },
     open,
+    fail: (reason) => {
+      if (done) return;
+      finish();
+      reject(new FirstViewFailed(reason));
+    },
+  };
+}
+
+/**
+ * A fetch that tries again when a file cannot be had (the network failed or the answer was not ok): after each wait
+ * in `waits`, so a deploy that reaches servers a few seconds apart is ridden out. A cancelled fetch is never tried
+ * again. When the tries are spent `onGiveUp` is told, and the last answer (or error) is passed on.
+ */
+export function withRetries(
+  fetcher: TileFetch,
+  waits: readonly number[],
+  onGiveUp: (url: string, reason: string) => void,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): TileFetch {
+  return async (url, init) => {
+    for (let attempt = 0; ; attempt++) {
+      let failure: string;
+      try {
+        const res = await fetcher(url, init);
+        if (res.ok) return res;
+        failure = `${res.status} loading ${url}`;
+        if (attempt >= waits.length || init?.signal?.aborted) {
+          if (!init?.signal?.aborted) onGiveUp(url, failure);
+          return res;
+        }
+      } catch (e) {
+        if (init?.signal?.aborted) throw e;
+        failure = e instanceof Error ? e.message : String(e);
+        if (attempt >= waits.length) {
+          onGiveUp(url, failure);
+          throw e;
+        }
+      }
+      await sleep(waits[attempt]!);
+    }
   };
 }
 

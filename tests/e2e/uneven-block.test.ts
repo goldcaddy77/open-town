@@ -16,6 +16,7 @@ import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
 import { HILL_ORIGIN, hardHillAt, writeHillPack } from "../support/hill";
 import { pictureTest, steadyIds } from "../support/picture";
+import { tapHouse } from "../support/site";
 
 const ROOT = join(import.meta.dir, "../..");
 const HOUSES = join(ROOT, "tests/fixtures/houses");
@@ -582,6 +583,19 @@ for (const view of [
       expect(state.stats?.drawCalls).toBeLessThan(120);
     }, 120_000);
 }
+
+// This area streams like every other, and keeps every finished house: a tap on the house with the sunken garage opens its card.
+test("close to the finished house with the sunken garage, a tap opens its card", async () => {
+  const { page, errors } = await open("house", "light", false);
+  try {
+    expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
+    await tapHouse(page, { x: 500, y: 280 });
+    expect(await page.locator("#inspect").innerText()).not.toBe("");
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 120_000);
 
 // The whole way: the town's data lists a start point, the switcher lists Row only there, picking it puts the oars on
 // the screen, and the person in the switcher puts the walker back on the shore. Walking and rowing are the two modes
