@@ -72,6 +72,15 @@ export const PLACES: Place[] = [
       "The list is kept on the device only, one per town, and is never in an address. A place that is a house opens with `?thing=` and its view with `?camera=`, as any link does.",
   },
   {
+    name: "Settings",
+    kind: "panel",
+    address: "none",
+    key: null,
+    covers: [],
+    reason:
+      "The menu opens from the last row of the saved places list and its choices are kept on the device only, never in an address.",
+  },
+  {
     name: "Saved places carried in a link",
     kind: "setting",
     address: "#places=<the list>",
