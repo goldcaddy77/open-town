@@ -10,6 +10,10 @@
 
 On GitHub the same tests run side by side as `smoke`, `quick`, `browser` and `pictures`; `check` passes only when all of them do. A new file in `tests/e2e` joins a part by itself; `tests/ci-parts.ts` keeps the parts even.
 
+## The fork rule
+
+Open Town is a fork of Open Cambridge. For anything Open Cambridge has, its newest file at its own path, byte for byte, is the file we use. What we need beyond it is an addition on our side (an adapter, a type file in `engine/src/upstream/`, a test). An edit inside one of their files is the last resort: mark it in the file and list it, with the reason, in the pull request. Biome, the typecheck and `bun test` leave their files alone (see `biome.json`).
+
 # Working in Open Cambridge
 
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for the public workflow and [ROADMAP.md](ROADMAP.md) for priorities. These instructions apply to any coding or research assistant.
