@@ -54,8 +54,12 @@ export class HouseLevels extends THREE.LOD {
 
   constructor(
     private houses: LevelledHouse[],
-    /** One material, or the material of each pattern: a part takes the tile of its kind. */
-    material: THREE.Material | ((pattern: TilePattern) => THREE.Material),
+    /**
+     * One material, or the material of each pattern: a part takes the tile of its kind. `glass` says the near meshes of
+     * the pattern hold panes of glass: they carry the `aPaneRel` and `aPaneSize` attributes (see `render/window-glass`),
+     * as halves of a float, a few bytes a vertex. Rooms show within 45 m, so only level 0 has them.
+     */
+    material: THREE.Material | ((pattern: TilePattern, glass: boolean) => THREE.Material),
     lowPower: boolean,
   ) {
     super();
@@ -66,6 +70,15 @@ export class HouseLevels extends THREE.LOD {
     const patterns = new Set<TilePattern>();
     for (const h of houses)
       for (const b of h.built) for (const d of b.drawn) patterns.add(partPattern(d.part));
+    // The patterns with a pane of glass in them: only their level 0 meshes carry the pane attributes.
+    const glassy = new Set<TilePattern>();
+    for (const h of houses)
+      for (const b of h.built)
+        b.mesh.panes.forEach((pane, t) => {
+          const tag = b.mesh.tags[t] ?? -1;
+          const part = tag >= 0 ? b.drawn[tag]?.part : undefined;
+          if (pane) glassy.add(part ? partPattern(part) : patternOf(""));
+        });
     if (!patterns.size) patterns.add(patternOf(""));
     const cells = new Map<string, number[]>();
     this.centres.forEach((c, i) => {
@@ -83,7 +96,8 @@ export class HouseLevels extends THREE.LOD {
             pattern,
             cell,
             new Set(members),
-            () => (typeof material === "function" ? material(pattern) : material),
+            level === 0 && glassy.has(pattern),
+            (glass) => (typeof material === "function" ? material(pattern, glass) : material),
             lowPower,
           );
           if (made) this.slices.push(made);
@@ -95,11 +109,15 @@ export class HouseLevels extends THREE.LOD {
     pattern: TilePattern,
     cell: string,
     members: Set<number>,
-    material: () => THREE.Material,
+    glass: boolean,
+    material: (glass: boolean) => THREE.Material,
     lowPower: boolean,
   ): Slice | null {
     const pos: number[] = [];
     const col: number[] = [];
+    // Per vertex, only where the pattern has glass up close: the pane's middle as an offset from the vertex, and its size; zeros where there is none.
+    const paneRel: number[] = [];
+    const paneSize: number[] = [];
     const owners: number[] = [];
     const parts: (PickedPart | null)[] = [];
     const start: number[] = [];
@@ -118,6 +136,16 @@ export class HouseLevels extends THREE.LOD {
           pos.push(k % 3 === 1 ? m.pos[k]! + lift : m.pos[k]!);
           col.push(m.col[k]!);
         }
+        if (glass) {
+          const pane = m.panes[t] ?? null;
+          for (let v = 0; v < 3; v++) {
+            const k = (t * 3 + v) * 3;
+            if (pane) {
+              paneRel.push(pane.mid[0] - m.pos[k]!, pane.mid[1] - m.pos[k + 1]!, pane.mid[2] - m.pos[k + 2]!);
+              paneSize.push(pane.halfW, pane.halfH, pane.seed, pane.sill);
+            } else paneRel.push(0, 0, 0), paneSize.push(0, 0, 0, 0);
+          }
+        }
         owners.push(h.owner);
       }
       end.push(owners.length);
@@ -128,6 +156,10 @@ export class HouseLevels extends THREE.LOD {
     // Within 60 m (level 0) the colours and normals stay whole floats; from 60 m out they are bytes, a step under 0.4%.
     g.setAttribute("color", level === 0 ? new THREE.Float32BufferAttribute(col, 3) : unitBytes(col, 3));
     g.setAttribute("uv", new THREE.Float32BufferAttribute(surfaceUVs(pos, ...surfaceTileSize(pattern)), 2));
+    if (glass) {
+      g.setAttribute("aPaneRel", new THREE.Float16BufferAttribute(paneRel, 3));
+      g.setAttribute("aPaneSize", new THREE.Float16BufferAttribute(paneSize, 4));
+    }
     g.computeVertexNormals();
     if (level > 0) compactNormals(g);
     const index = new THREE.BufferAttribute(indexArray(owners.length * 3, owners.length * 3), 1);
@@ -135,7 +167,7 @@ export class HouseLevels extends THREE.LOD {
     g.setIndex(index);
     g.setDrawRange(0, 0);
     g.computeBoundingSphere();
-    const mesh = new THREE.Mesh(g, material());
+    const mesh = new THREE.Mesh(g, material(glass));
     mesh.name = `house-parts-L${level}-${pattern}-${cell}`;
     mesh.castShadow = !lowPower;
     mesh.receiveShadow = true;

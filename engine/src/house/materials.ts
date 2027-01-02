@@ -3,7 +3,7 @@
 import { FINISH_ROLES, type FinishRole } from "@opentown/contracts";
 import { resolveSurface, skyGlass } from "../materials";
 
-/** Glass is opaque with a sky gradient, so nothing is ever seen through a window. */
+/** Glass is a sky gradient in the vertex colour; `render/window-glass` finds it by that ramp and, up close, shows a room and the sky in it. */
 export const glassAt = (t: number): [number, number, number] => skyGlass(t);
 
 export interface Finish {

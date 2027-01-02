@@ -30,6 +30,11 @@ style and year, the width and pairing per period, and the sash patterns) port th
 `viewer/details.js`, read at commit `fca54b05` (MIT License, the same credit as above). Its measured houses and
 data are not included.
 
+The window glass (`engine/src/render/window-glass.ts`) ports the interior mapping and the sky reflection of Open
+Cambridge's `viewer/rooms.js` and `viewer/window-sky.js`, read at commit `fca54b05` (MIT License, the same credit as
+above): a close pane shows a small room that slides behind it and the sky at a grazing view, worked per pixel. The
+rooms are made by rule here; none of its data, photos or building models are included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.
