@@ -107,6 +107,15 @@ export const PLACES: Place[] = [
       "A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls.",
   },
   {
+    name: "Biking",
+    kind: "mode",
+    address: "none",
+    key: null,
+    covers: ["mode:bike"],
+    reason:
+      "A ride starts at a start point in the town's data, so the page has no link into it; getting off puts the walker where the bike stands, and a reload opens walking there. Brake and the bell are the mode's own controls.",
+  },
+  {
     name: "The round map",
     kind: "panel",
     address: "none",
