@@ -39,7 +39,9 @@
 //   opentown detach --town ID --source KEY --record LAYER/ID --reason R [--reviewed ID]...   take one record off the thing it was wrongly
 //                                            matched to, with its facts, and match it again
 //   opentown retract --town ID --claim ID... --reason R   close claims at a new world event; the past keeps them
-//   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)
+//   opentown hide --town ID (--alias NS:ID | --address TEXT) --reason TEXT [--whole-building] [--out FILE]
+//   opentown show --town ID (--alias NS:ID | --address TEXT) [--out FILE]
+//   opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID)   (an address or a home is refused: use hide)
 //                  --reason R [--out FILE]   delete a fact and all derived from it for good; keeps only a keyed
 //                                            hash; writes {"hashes": [...]}, the blobs to purge, to FILE or stdout
 //   opentown card-accounts --town ID --out FILE   the property-card accounts of the published areas
@@ -61,7 +63,15 @@ import { connect, provision } from "./db";
 import { cleanEstimates } from "./estimate-cleanup";
 import { withTownLocks } from "./lock";
 import { discoverPacks } from "./packs";
-import { type EraseTarget, eraseTarget, purgeManifest, retractClaims } from "./privacy";
+import {
+  type EraseTarget,
+  eraseTarget,
+  type HideTarget,
+  hideHome,
+  purgeManifest,
+  retractClaims,
+  showHome,
+} from "./privacy";
 import { publishedAreaCount, publishTown, withdrawTown } from "./publish";
 import { listThings } from "./publish/corrections";
 import { livePageFromSite, writeTownList } from "./publish/live";
@@ -504,6 +514,74 @@ async function main(argv: string[]) {
       }
       return;
     }
+    case "hide":
+    case "show": {
+      const only = arg(all, "--town");
+      const reason = arg(all, "--reason");
+      const out = arg(all, "--out");
+      const address = arg(all, "--address");
+      const alias = arg(all, "--alias");
+      const usage =
+        cmd === "hide"
+          ? "usage: opentown hide --town ID (--alias NS:ID | --address TEXT) --reason TEXT [--whole-building] [--out FILE]"
+          : "usage: opentown show --town ID (--alias NS:ID | --address TEXT) [--out FILE]";
+      if ([address, alias].filter((x) => x !== undefined).length > 1)
+        throw new Error("give one target: --address or --alias");
+      let target: HideTarget | undefined;
+      if (address) target = { kind: "address", address };
+      else if (alias && alias.indexOf(":") > 0 && alias.indexOf(":") < alias.length - 1)
+        target = {
+          kind: "alias",
+          namespace: alias.slice(0, alias.indexOf(":")),
+          externalId: alias.slice(alias.indexOf(":") + 1),
+        };
+      if (!only || !target || (cmd === "hide" && !reason)) throw new Error(usage);
+      const sql = connect(databaseUrl());
+      try {
+        const [t] = await towns(sql, only);
+        let hashes: string[] = [];
+        // The town lock a publish holds: a file it is writing cannot slip past the list of files to purge.
+        await lockedRun(sql, only, async () => {
+          if (cmd === "hide") {
+            const r = await hideHome(sql, {
+              townId: t!,
+              target,
+              reason: reason!,
+              wholeBuilding: all.includes("--whole-building"),
+            });
+            if (r.status === "others_in_building")
+              throw new Error(
+                `nothing changed: the building also holds ${r.others.length} other home(s): ${r.others
+                  .map((o) => `${o.kind}:${o.stableKey}`)
+                  .join(", ")}. Add --whole-building to hide the building with all of them.`,
+              );
+            hashes = r.hashes;
+            log(
+              r.status === "hidden"
+                ? `hidden ${r.entityIds.length} thing(s); ${hashes.length} published files to purge`
+                : "already hidden; nothing changed",
+            );
+            log("the reason is not stored: the table has no place for it");
+            if (r.status === "hidden")
+              log("resolve and publish next, then purge the listed files from the live site");
+          } else {
+            const r = await showHome(sql, { townId: t!, target });
+            hashes = r.hashes;
+            log(
+              r.status === "shown"
+                ? `shown again: ${hashes.length} published files may be served again; publish next`
+                : "that home was not hidden; nothing changed",
+            );
+          }
+        });
+        const text = purgeManifest(hashes);
+        if (out) writeFileSync(resolvePath(out), text);
+        else process.stdout.write(text);
+      } finally {
+        await sql.end();
+      }
+      return;
+    }
     case "erase": {
       const only = arg(all, "--town");
       const reason = arg(all, "--reason");
@@ -528,7 +606,7 @@ async function main(argv: string[]) {
         };
       if (!only || !reason || !target)
         throw new Error(
-          "usage: opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID) --reason TEXT [--out FILE]",
+          "usage: opentown erase --town ID (--claim ID | --claim-key KEY --value JSON | --address TEXT | --alias NS:ID) --reason TEXT [--out FILE]. --address and any home, building or address named by --alias are refused: use `opentown hide`",
         );
       const sql = connect(databaseUrl());
       try {
@@ -586,7 +664,7 @@ async function main(argv: string[]) {
 }
 
 function readUsage(): string {
-  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | rule-diff | scorecard | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
+  return "usage: opentown db provision | house | plan-candidates | sync | check-pack | resolve | flagged | rule-diff | scorecard | publish | things | trace | clean-estimates | backfill-intervals | restore-dates | revoke | remove-pack | detach | retract | hide | show | erase | terms | card-accounts | build-site   (see core/src/cli.ts)";
 }
 
 if (import.meta.main)

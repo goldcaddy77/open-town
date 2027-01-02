@@ -7,6 +7,9 @@ import type { Sql } from "../db";
 import { linkCounts } from "../db/intervals";
 import { ADDRESS_KEY, claimsReadAs, normalizeAddress } from "./normalize";
 
+/** The `source` of every restriction `hide` writes: `show` switches off these and no others. */
+export const HIDE_SOURCE = "hide";
+
 export type PrivacyLevel = "hidden" | "detail_cap";
 
 export interface PrivacyPolicy {
@@ -107,9 +110,10 @@ export async function loadPrivacyPolicy(sql: Sql, townId: string): Promise<Priva
       propagate_lineage: boolean;
       address_key: string | null;
       has_fence: boolean;
+      source: string;
       id: string;
     }[]
-  >`SELECT r.id, r.entity_id, r.kind, r.propagate_lineage, r.address_key, r.spatial_fence IS NOT NULL AS has_fence
+  >`SELECT r.id, r.entity_id, r.kind, r.propagate_lineage, r.address_key, r.spatial_fence IS NOT NULL AS has_fence, r.source
     FROM entity_restrictions r LEFT JOIN entities e ON e.id = r.entity_id
     WHERE r.active AND r.kind IN ('hidden', 'detail_cap') AND COALESCE(r.town_id, e.town_id) = ${townId}`;
   if (!rows.length) return EMPTY_POLICY;
@@ -124,6 +128,18 @@ export async function loadPrivacyPolicy(sql: Sql, townId: string): Promise<Priva
         JOIN resolved_geometry rg ON rg.entity_id = e.id
         WHERE r.id = ${r.id} AND ST_Intersects(r.spatial_fence, ST_PointOnSurface(rg.geom))`;
       for (const x of inside) seeds.push({ id: x.id, level, propagate: r.propagate_lineage });
+      if (r.source === HIDE_SOURCE && r.entity_id) {
+        // A hidden home's ground: a newer thing of the same kind that covers at least half of it took the home's place,
+        // even when its own point on surface falls outside the old outline.
+        const replaced = await sql<{ id: string }[]>`SELECT DISTINCT e.id FROM entity_restrictions r
+          JOIN entities fe ON fe.id = r.entity_id
+          JOIN entities e ON e.town_id = ${townId} AND e.kind = fe.kind
+          JOIN resolved_geometry rg ON rg.entity_id = e.id
+          WHERE r.id = ${r.id} AND ST_Intersects(r.spatial_fence, rg.geom)
+            AND ST_Area(ST_Intersection(ST_MakeValid(r.spatial_fence), ST_MakeValid(rg.geom)))
+              >= 0.5 * ST_Area(ST_MakeValid(r.spatial_fence))`;
+        for (const x of replaced) seeds.push({ id: x.id, level, propagate: r.propagate_lineage });
+      }
     }
     if (r.address_key) {
       const key = normalizeAddress(r.address_key);

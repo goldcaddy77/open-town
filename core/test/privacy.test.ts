@@ -13,7 +13,9 @@ import {
   canon,
   claimsReadAs,
   type EmittedBlob,
+  EraseRefusedError,
   eraseTarget,
+  hideHome,
   loadPrivacyPolicy,
   loadRedactor,
   normalizeAddress,
@@ -24,6 +26,7 @@ import {
   redactionHmac,
   retractClaims,
   runCanaryScan,
+  showHome,
 } from "../src/privacy";
 import { publishTown } from "../src/publish";
 import { resolveTown } from "../src/resolve";
@@ -536,6 +539,7 @@ test("an erased address stays erased when re-imported as 1 Orchard Way, 1 ORCHAR
   const r = await eraseTarget(sql, {
     townId: TOWN,
     target: { kind: "address", address: "1 Orchard Way" },
+    includingHomes: true,
     reason: "privacy request",
   });
   expect(r.claims).toBeGreaterThanOrEqual(before);
@@ -572,6 +576,7 @@ test("an erased address on a building with an address point leaves no trace in i
     await eraseTarget(sql, {
       townId: TOWN,
       target: { kind: "address", address: a },
+      includingHomes: true,
       reason: "privacy request",
     });
   }
@@ -787,4 +792,247 @@ test("an address restriction reaches a range-labelled point and a point with no 
   const policy = await loadPrivacyPolicy(db.sql, TOWN);
   expect(policy.hidden.has(await entityId(db, "TV-105"))).toBe(true);
   expect(policy.hidden.has(await entityId(db, "A-K4"))).toBe(true);
+});
+
+// ---------------------------------------------------------------------------------------------
+// hide and show: a home is kept and kept out of what is published; erase refuses it
+// ---------------------------------------------------------------------------------------------
+
+const counts = async (db: TestDb) =>
+  (
+    await db.sql<{ c: number; g: number; l: number; a: number }[]>`SELECT
+      (SELECT count(*)::int FROM claims) AS c, (SELECT count(*)::int FROM geometry_claims) AS g,
+      (SELECT count(*)::int FROM entity_links) AS l, (SELECT count(*)::int FROM entity_aliases) AS a`
+  )[0]!;
+
+test("hide keeps every claim, outline, link and alias, keeps the home out of every file, and leaves the next door home in", async () => {
+  const db = await ready("pv_hide");
+  const before = await counts(db);
+  const house = await entityId(db, "TV-100");
+  const next = await entityId(db, "TV-101");
+  const wasIn = (await publish(db)).out;
+  const held = Object.entries(blobsOf(wasIn))
+    .filter(([, text]) => text.includes(house))
+    .map(([h]) => h)
+    .sort();
+  expect(held.length).toBeGreaterThan(0);
+  const r = await hideHome(db.sql, {
+    townId: TOWN,
+    target: { kind: "address", address: "1 orchard way." },
+    reason: "privacy request",
+  });
+  expect(r.status).toBe("hidden");
+  expect(await counts(db)).toEqual(before);
+  const { out } = await publish(db);
+  const text = allText(out);
+  expect(text).not.toContain(house);
+  expect(text).toContain(next);
+  // The manifest lists the files that held it; the file is the one erase writes.
+  expect(r.hashes).toEqual(expect.arrayContaining(held));
+  expect(JSON.parse(purgeManifest(r.hashes))).toEqual({ hashes: r.hashes });
+  // Twice changes nothing.
+  const again = await hideHome(db.sql, {
+    townId: TOWN,
+    target: { kind: "address", address: "1 Orchard Way" },
+    reason: "again",
+  });
+  expect(again.status).toBe("already_hidden");
+  expect((await db.sql`SELECT 1 FROM entity_restrictions WHERE source = 'hide'`).length).toBe(
+    (await db.sql`SELECT 1 FROM entity_restrictions WHERE source = 'hide' AND active`).length,
+  );
+});
+
+test("a hidden home stays hidden when a newer building replaces it on the same ground, and the next door home stays published", async () => {
+  const db = await ready("pv_hide_ground");
+  const house = await entityId(db, "TV-100");
+  await hideHome(db.sql, {
+    townId: TOWN,
+    target: { kind: "address", address: "1 Orchard Way" },
+    reason: "privacy request",
+  });
+  const newer = bumped("1.0.1", (dir) => {
+    const f = join(dir, "data/structures.geojson");
+    const gj = JSON.parse(readFileSync(f, "utf8"));
+    const old = gj.features.find((x: { properties: { ref: string } }) => x.properties.ref === "TV-100");
+    gj.features.push({ ...old, properties: { ...old.properties, ref: "TV-NEW", addr: "no address" } });
+    writeFileSync(f, JSON.stringify(gj));
+  });
+  await syncPacks(db.sql, [CORE, newer]);
+  await resolveTown(db.sql, TOWN);
+  const fresher = await entityId(db, "TV-NEW");
+  const policy = await loadPrivacyPolicy(db.sql, TOWN);
+  expect(policy.hidden.has(house)).toBe(true);
+  expect(policy.hidden.has(fresher)).toBe(true);
+  expect(policy.hidden.has(await entityId(db, "TV-101"))).toBe(false);
+});
+
+test("a hidden home stays hidden when a wider newer building covers all its ground, and the next door home stays published", async () => {
+  const db = await ready("pv_hide_wider");
+  const house = await entityId(db, "TV-100");
+  await hideHome(db.sql, {
+    townId: TOWN,
+    target: { kind: "address", address: "1 Orchard Way" },
+    reason: "privacy request",
+  });
+  const newer = bumped("1.0.1", (dir) => {
+    const f = join(dir, "data/structures.geojson");
+    const gj = JSON.parse(readFileSync(f, "utf8"));
+    const old = gj.features.find((x: { properties: { ref: string } }) => x.properties.ref === "TV-100");
+    const ring = old.geometry.coordinates[0].map(([x, y]: number[]) => [
+      x === 174.7788858 ? 174.77902 : x,
+      y,
+    ]);
+    gj.features.push({
+      ...old,
+      geometry: { ...old.geometry, coordinates: [ring] },
+      properties: { ...old.properties, ref: "TV-NEW", addr: "no address" },
+    });
+    writeFileSync(f, JSON.stringify(gj));
+  });
+  await syncPacks(db.sql, [CORE, newer]);
+  await resolveTown(db.sql, TOWN);
+  const policy = await loadPrivacyPolicy(db.sql, TOWN);
+  expect(policy.hidden.has(house)).toBe(true);
+  expect(policy.hidden.has(await entityId(db, "TV-NEW"))).toBe(true);
+  expect(policy.hidden.has(await entityId(db, "TV-101"))).toBe(false);
+});
+
+test("hide by address takes its homes from what is resolved: a house that once carried the address by mistake stays published", async () => {
+  const db = await fresh("pv_hide_corrected");
+  const edit = (version: string, addr: string) =>
+    bumped(version, (dir) => {
+      const f = join(dir, "data/structures.geojson");
+      const gj = JSON.parse(readFileSync(f, "utf8"));
+      gj.features.find(
+        (x: { properties: { ref: string } }) => x.properties.ref === "TV-102",
+      ).properties.addr = addr;
+      writeFileSync(f, JSON.stringify(gj));
+    });
+  await syncPacks(db.sql, [CORE, edit("1.0.1", "7 ORCHARD WAY")]);
+  await syncPacks(db.sql, [CORE, edit("1.0.2", "5 ORCHARD WAY")]);
+  await resolveTown(db.sql, TOWN);
+  const r = await hideHome(db.sql, {
+    townId: TOWN,
+    target: { kind: "address", address: "7 Orchard Way" },
+    reason: "privacy request",
+  });
+  // The building and its address point read as the address now; the house that once carried it does not.
+  expect(r.entityIds).toEqual([await entityId(db, "TV-103"), await entityId(db, "A-7")].sort());
+  expect((await loadPrivacyPolicy(db.sql, TOWN)).hidden.has(await entityId(db, "TV-102"))).toBe(false);
+});
+
+test("hide by address stops for a building of two flats unless the whole building is asked for, and a flat can be named", async () => {
+  const db = await ready("pv_hide_flats");
+  const before = await counts(db);
+  const asked = { townId: TOWN, reason: "privacy request" };
+  const stopped = await hideHome(db.sql, { ...asked, target: { kind: "address", address: "8 Orchard Way" } });
+  expect(stopped.status).toBe("others_in_building");
+  if (stopped.status !== "others_in_building") throw new Error("unreachable");
+  expect(stopped.others.length).toBe(2);
+  const oneFlat = await hideHome(db.sql, {
+    ...asked,
+    target: { kind: "address", address: "8 Orchard Way Unit 1" },
+  });
+  expect(oneFlat.status).toBe("others_in_building");
+  if (oneFlat.status !== "others_in_building") throw new Error("unreachable");
+  expect(oneFlat.others.length).toBe(1);
+  await expect(
+    hideHome(db.sql, { ...asked, target: { kind: "address", address: "8 Orchard Way Unit 9" } }),
+  ).rejects.toThrow(/nothing in town/);
+  expect((await db.sql`SELECT 1 FROM entity_restrictions WHERE source = 'hide'`).length).toBe(0);
+  const whole = await hideHome(db.sql, {
+    ...asked,
+    target: { kind: "address", address: "8 Orchard Way" },
+    wholeBuilding: true,
+  });
+  expect(whole.status).toBe("hidden");
+  expect(await counts(db)).toEqual(before);
+});
+
+/** The source id a flat of 8 Orchard Way carries: the alias a person would give to name that one home. */
+const flatAlias = async (db: TestDb, unit: string) => {
+  const [c] = await db.sql<
+    { ns: string; ext: string }[]
+  >`SELECT c.source_namespace AS ns, c.external_id AS ext
+    FROM claims c JOIN entities e ON e.id = c.entity_id AND e.town_id = ${TOWN} AND e.kind = 'home'
+    WHERE c.key = 'home.unit' AND c.value #>> '{}' = ${unit} AND c.external_id IS NOT NULL LIMIT 1`;
+  return { kind: "alias", namespace: c!.ns, externalId: c!.ext } as const;
+};
+
+test("hide by source id stops when the building holds other homes, lists them, and --whole-building hides them all", async () => {
+  const db = await ready("pv_hide_building");
+  const before = await counts(db);
+  const alias = await flatAlias(db, "1");
+  const stopped = await hideHome(db.sql, { townId: TOWN, target: alias, reason: "privacy request" });
+  expect(stopped.status).toBe("others_in_building");
+  if (stopped.status !== "others_in_building") throw new Error("unreachable");
+  expect(stopped.others.length).toBeGreaterThan(0);
+  expect((await db.sql`SELECT 1 FROM entity_restrictions WHERE source = 'hide'`).length).toBe(0);
+  const whole = await hideHome(db.sql, {
+    townId: TOWN,
+    target: alias,
+    reason: "privacy request",
+    wholeBuilding: true,
+  });
+  expect(whole.status).toBe("hidden");
+  const policy = await loadPrivacyPolicy(db.sql, TOWN);
+  for (const o of stopped.others) expect(policy.hidden.has(o.id)).toBe(true);
+  expect(await counts(db)).toEqual(before);
+});
+
+test("show switches a hidden home back on with every fact, and leaves out a file that still holds another hidden home", async () => {
+  const db = await ready("pv_show");
+  const house = await entityId(db, "TV-100");
+  const never = await showHome(db.sql, {
+    townId: TOWN,
+    target: { kind: "address", address: "1 Orchard Way" },
+  });
+  expect(never.status).toBe("not_hidden");
+  const first = { kind: "address", address: "1 Orchard Way" } as const;
+  const second = { kind: "address", address: "3 Orchard Way" } as const;
+  const shownBefore = allText((await publish(db)).out);
+  const blobsBefore = blobsOf((await publish(db)).out);
+  await hideHome(db.sql, { townId: TOWN, target: first, reason: "privacy request" });
+  await hideHome(db.sql, { townId: TOWN, target: second, reason: "privacy request" });
+  const r = await showHome(db.sql, { townId: TOWN, target: first });
+  expect(r.status).toBe("shown");
+  const stillHidden = await entityId(db, "TV-101");
+  // No file offered again holds the home that is still hidden.
+  expect(r.hashes.length).toBeGreaterThan(0);
+  for (const h of r.hashes) {
+    expect(blobsBefore[h]).toBeDefined();
+    expect(blobsBefore[h]).not.toContain(stillHidden);
+  }
+  expect((await showHome(db.sql, { townId: TOWN, target: first })).status).toBe("not_hidden");
+  const text = allText((await publish(db)).out);
+  expect(text).toContain(house);
+  expect(text).not.toContain(stillHidden);
+  expect(shownBefore).toContain(house);
+});
+
+test("erase refuses a home, a building and an address, deletes nothing, and names hide; a single claim still erases", async () => {
+  const db = await ready("pv_erase_refused");
+  const before = await counts(db);
+  const reason = "privacy request";
+  await expect(
+    eraseTarget(db.sql, { townId: TOWN, target: { kind: "address", address: "1 Orchard Way" }, reason }),
+  ).rejects.toThrow(/opentown hide/);
+  // A home and a building, each named by the source id its own claims carry.
+  const [building] = await db.sql<
+    { ns: string; ext: string }[]
+  >`SELECT c.source_namespace AS ns, c.external_id AS ext
+    FROM claims c JOIN entities e ON e.id = c.entity_id AND e.town_id = ${TOWN} AND e.kind = 'building'
+    WHERE c.external_id IS NOT NULL AND c.source_namespace IS NOT NULL LIMIT 1`;
+  const named = [
+    await flatAlias(db, "1"),
+    { kind: "alias", namespace: building!.ns, externalId: building!.ext } as const,
+  ];
+  for (const target of named)
+    await expect(eraseTarget(db.sql, { townId: TOWN, target, reason })).rejects.toBeInstanceOf(
+      EraseRefusedError,
+    );
+  expect(await counts(db)).toEqual(before);
+  const [c] = await db.sql<{ id: string }[]>`SELECT id FROM claims WHERE key = 'built.year' LIMIT 1`;
+  const ok = await eraseTarget(db.sql, { townId: TOWN, target: { kind: "claim", claimId: c!.id }, reason });
+  expect(ok.claims).toBeGreaterThan(0);
 });
