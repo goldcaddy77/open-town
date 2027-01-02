@@ -89,7 +89,10 @@ async function open(viewport: { width: number; height: number }, hasTouch: boole
 
 const where = (page: Page) => page.evaluate(() => window.__opentownWhere!());
 
-/** Waits until the bike has not moved for a few frames: it has stopped. */
+/**
+ * Waits until the bike has not moved for 5 drawn frames: it has stopped. It counts frames and not time, since on a busy
+ * machine one frame can take longer than any pause between two looks, and a rolling bike then seems to stand still.
+ */
 async function stopped(page: Page) {
   await page.waitForFunction(
     () => {
@@ -101,7 +104,7 @@ async function stopped(page: Page) {
       return w.__still >= 5;
     },
     null,
-    { polling: 100, timeout: 30_000 },
+    { polling: "raf", timeout: 30_000 },
   );
 }
 
