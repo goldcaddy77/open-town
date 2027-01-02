@@ -47,6 +47,15 @@ Cambridge's `viewer/rooms.js` and `viewer/window-sky.js`, read at commit `fca54b
 above): a close pane shows a small room that slides behind it and the sky at a grazing view, worked per pixel. The
 rooms are made by rule here; none of its data, photos or building models are included.
 
+The sky for the morning and the evening is Open Cambridge's own sky drawn in code, `viewer/river-daylight.mjs` (the sun, the
+haze and the clouds for an hour; it imports only three.js), at its own path as of commit `fca54b05363205497a44dc854a9fa12e75c84433`
+(MIT License, the same credit as above), with no edit inside it. The adapter is `loadDrawnSky` in `engine/src/render/sky.ts`,
+loaded as its own chunk; `engine/src/viewer.ts` sets the light from the sun's place and the sky's sun is put there. Our
+photographed sky keeps the midday hours, and the night keeps the town's dark look. Not used from the file: its `day`,
+`autumn` and `springAfterRain` looks (only `morning` and `golden` are asked for), the `airColor` argument and the
+`USE_CAMBRIDGE_SKY` street-sky branch (nothing here defines it), and the `lite` cloud setting on a desktop. None of
+its data, photos, film, music or building models are included.
+
 The daylight colours (`engine/src/viewer.ts`: sky fill, ground bounce and sun) start from the trial values of Open Cambridge's lighting, read at commit `fca54b05`
 (MIT License, the same credit as above). Colours only; none of its data is included.
 

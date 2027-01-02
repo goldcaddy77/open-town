@@ -95,6 +95,8 @@ declare global {
       panelTime?: () => { ms: number; frames: number };
       /** The far detail's slices: how many, the longest and how many passed their budget (ms). */
       sliceLog?: () => { count: number; maxMs: number; overBudget: number; budgetMs: number };
+      /** Toward the sun in the sky drawn in code (a unit vector), or null while the sky is the photograph or the painted one. For tests. */
+      drawnSunToward?: () => [number, number, number] | null;
     };
     __opentownWhere?: () => [number, number];
     __opentownCameraY?: () => number;
@@ -888,6 +890,7 @@ async function openTown(slug: string) {
     snapshot: () => viewer.snapshot(),
     highlight: (id) => viewer.highlight(id),
     detailLeft: () => viewer.detailLeft(),
+    drawnSunToward: () => viewer.drawnSunToward(),
   };
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];

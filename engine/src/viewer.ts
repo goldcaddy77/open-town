@@ -83,7 +83,16 @@ import { renderFrame } from "./render/frame";
 import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { installNearShadow } from "./render/near-shadow";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
-import { type ImageLoader, loadSky } from "./render/sky";
+import {
+  DRAWN_LIGHT,
+  DRAWN_LIGHT_MIN_ELEVATION_DEG,
+  hoursFromSolarNoon,
+  type ImageLoader,
+  loadDrawnSky,
+  loadSky,
+  skyForSun,
+  towardSun,
+} from "./render/sky";
 import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH, WAVE_FULL } from "./render/time-texture";
 import { setWindowSky, windowSkyFor } from "./render/window-glass";
 import { setWireView } from "./render/wire";
@@ -553,10 +562,22 @@ export async function createViewer(opts: ViewerOptions) {
   // Daylight for this town at the chosen time (now, or fixed for a proof render).
   const when = resolveMoment(det ? det.time : opts.time, new Date(), manifest.frame.origin);
   let sun = sunPosition(when, manifest.frame.origin.lat, manifest.frame.origin.lon);
-  if (sun.elevation_deg < 12) sun = { azimuth_deg: 200, elevation_deg: 35 };
-  const hemi = new THREE.HemisphereLight("#cadfff", "#a08c74", 1.15);
+  // The hour picks the sky: the photograph at midday, a sky drawn in code at morning and evening (its sun is where the light is).
+  const hourSky = skyForSun(sun, hoursFromSolarNoon(when, manifest.frame.origin.lon));
+  if (hourSky.kind === "drawn")
+    sun = {
+      azimuth_deg: sun.azimuth_deg,
+      elevation_deg: Math.max(sun.elevation_deg, DRAWN_LIGHT_MIN_ELEVATION_DEG),
+    };
+  else if (sun.elevation_deg < 12) sun = { azimuth_deg: 200, elevation_deg: 35 };
+  const drawnLight = hourSky.kind === "drawn" ? DRAWN_LIGHT[hourSky.look] : null;
+  const hemi = new THREE.HemisphereLight(
+    drawnLight?.sky ?? "#cadfff",
+    drawnLight?.ground ?? "#a08c74",
+    drawnLight?.skyIntensity ?? 1.15,
+  );
   scene.add(hemi);
-  const light = new THREE.DirectionalLight("#ffebce", 3.5);
+  const light = new THREE.DirectionalLight(drawnLight?.sun ?? "#ffebce", drawnLight?.sunIntensity ?? 3.5);
   const az = (sun.azimuth_deg * Math.PI) / 180;
   const el = (sun.elevation_deg * Math.PI) / 180;
   const dist = radius + 120;
@@ -611,6 +632,8 @@ export async function createViewer(opts: ViewerOptions) {
   };
   setWindowSky(windowSkyFor(dark, sunToward()));
 
+  /** Where the drawn sky's sun stands once it is up (toward the sun, scene axes); null while the photograph or the painted sky shows. */
+  let drawnSunToward: [number, number, number] | null = null;
   // The carried painted sky, centred on the camera every frame so it never shows an edge.
   let skyDome = carriedSky(scene) as THREE.Mesh;
   // The map controls ray-cast the scene to find what is under a finger; the sky is not a surface.
@@ -1918,7 +1941,9 @@ export async function createViewer(opts: ViewerOptions) {
           settleCells();
         });
     });
-  const skySetting = dark || opts.skyColor ? null : readSkySetting(manifest.settings);
+  const skySetting =
+    dark || opts.skyColor || hourSky.kind === "drawn" ? null : readSkySetting(manifest.settings);
+  const drawnSkyWanted = !dark && !opts.skyColor && hourSky.kind === "drawn" ? hourSky : null;
   const sky: Promise<{ credit: string } | null> = skySetting
     ? loadSky(skySetting, opts.skyLoader, lowPower).then(
         (dome) => {
@@ -1956,7 +1981,34 @@ export async function createViewer(opts: ViewerOptions) {
           return null;
         },
       )
-    : Promise.resolve(null);
+    : drawnSkyWanted
+      ? loadDrawnSky(drawnSkyWanted.look, towardSun(sun), lowPower).then(
+          (dome) => {
+            if (disposed) {
+              dome.dispose();
+              return null;
+            }
+            scene.add(dome.mesh);
+            skyDome.visible = false;
+            skyDome = dome.mesh;
+            skyDome.raycast = () => {};
+            drawnSunToward = towardSun(sun);
+            scene.background = new THREE.Color(dome.horizon);
+            (scene.fog as THREE.Fog).color.set(dome.horizon);
+            setWindowSky(windowSkyFor(false, sunToward(), dome.horizon));
+            dirty = true;
+            pictureTriangles = null;
+            if (det) drawFrame();
+            publish();
+            // Their sky is code, not a photograph: there is no credit line to show.
+            return null;
+          },
+          (e) => {
+            console.warn("the drawn sky could not be loaded, so the painted sky stays", e);
+            return null;
+          },
+        )
+      : Promise.resolve(null);
   if (det) await sky;
   // A streamed town's moment is set once its release is read; until then there is no moment to keep.
   let seqReady = !loaded.streamed || det || resume !== null;
@@ -2630,8 +2682,10 @@ export async function createViewer(opts: ViewerOptions) {
     ctx,
     /** Starts (or, for the person, returns to) a mode, as the switcher does; `force` is for an address. */
     pickMode,
-    /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
+    /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays (or the sky is drawn in code, which has no credit). */
     sky,
+    /** The direction toward the sun in the sky drawn in code (scene axes, a unit vector), or null while the sky is the photograph or the painted one. */
+    drawnSunToward: (): [number, number, number] | null => drawnSunToward,
     /** Draws once and publishes the counts, so a test that moved the camera reads the new view's numbers. */
     async render() {
       if (det) await settleWater();
