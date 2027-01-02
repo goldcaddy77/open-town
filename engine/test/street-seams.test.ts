@@ -49,6 +49,14 @@ const manifest = {
       render: { recipe: "surface", color: "#aaaaaa" },
       inspect: null,
     },
+    {
+      key: "lakes",
+      title: "L",
+      entity_kind: "water",
+      geometry: "polygon",
+      render: { recipe: "surface", look: "water" },
+      inspect: null,
+    },
   ],
 } as unknown as ReleaseManifest;
 
@@ -115,7 +123,23 @@ const walks = [
   feature("beside", rect(63, ROAD_N + 6, 1.5, 30), {}),
 ];
 
-function world(paved = true) {
+// A lake whose shore crosses the lattice (10 m) and the pieces' lines (40 m) at no round number.
+const LAKE_LEVEL_M = land(97.3, 143.9);
+const lake = feature(
+  "lake",
+  {
+    type: "Polygon",
+    coordinates: [
+      Array.from({ length: 11 }, (_, k) => {
+        const a = (k % 10) * ((2 * Math.PI) / 10);
+        return at(97.3 + 23.7 * Math.cos(a) * (1 + 0.15 * Math.sin(3 * a)), 143.9 + 19.1 * Math.sin(a));
+      }),
+    ],
+  },
+  { "water.level_m": LAKE_LEVEL_M },
+);
+
+function world(paved = true, withLake = false) {
   const url = (name: string) => `blobs/${name}.json`;
   const ref = (name: string) => ({ url: url(name), sha256: "0".repeat(64), bytes: 1, count: 1 });
   const groundFile = (i: number, j: number) => {
@@ -145,7 +169,7 @@ function world(paved = true) {
         {
           id: `${i}_${j}`,
           bounds: [0, 0, 0, 0],
-          layers: own ? { roads: ref("r"), drives: ref("d"), walks: ref("w") } : {},
+          layers: own ? { roads: ref("r"), drives: ref("d"), walks: ref("w"), lakes: ref("l") } : {},
           ground: ref(`g${i}_${j}`),
         } as ChunkIndex,
       ]);
@@ -154,6 +178,7 @@ function world(paved = true) {
   body.set(`https://t.test/d/${url("r")}`, { features: roads });
   body.set(`https://t.test/d/${url("d")}`, { features: paved ? drives : [] });
   body.set(`https://t.test/d/${url("w")}`, { features: paved ? walks : [] });
+  body.set(`https://t.test/d/${url("l")}`, { features: withLake ? [lake] : [] });
   const files: StreetFiles = {
     manifest,
     frame,
@@ -179,8 +204,13 @@ const look = (lowPower: boolean): StreetLook => ({
 
 type V3 = [number, number, number];
 /** The triangles of the ground a square draws: the lawn, the paving sheets and the cut floors (not the recipes' own meshes). */
-async function groundOf(cell: [number, number], lowPower: boolean, paved = true): Promise<V3[][]> {
-  const street = await buildStreet(world(paved), look(lowPower), cell);
+async function groundOf(
+  cell: [number, number],
+  lowPower: boolean,
+  paved = true,
+  withLake = false,
+): Promise<V3[][]> {
+  const street = await buildStreet(world(paved, withLake), look(lowPower), cell);
   const out: V3[][] = [];
   const keep = new Set<THREE.Mesh>([
     ...street.groundMeshes,
@@ -209,7 +239,7 @@ const CELL_M = 4;
  * Every place a vertex of one triangle lies on the inside of another triangle's edge (in the plane, and within ON_M
  * in height) without that triangle holding it: a T-junction.
  */
-function crackAt(tris: readonly V3[][], within?: (v: V3) => boolean): V3[] {
+function crackAt(tris: readonly V3[][], within?: (v: V3) => boolean, minGapM = -1): V3[] {
   const grid = new Map<string, V3[]>();
   const key = (x: number, z: number) => `${Math.floor(x / CELL_M)},${Math.floor(z / CELL_M)}`;
   for (const t of tris)
@@ -244,6 +274,7 @@ function crackAt(tris: readonly V3[][], within?: (v: V3) => boolean): V3[] {
             // Not a vertex the triangle itself has.
             if (t.some((p) => Math.hypot(p[0] - v[0], p[2] - v[2]) < ON_M)) continue;
             if (within && !within(v)) continue;
+            if (Math.abs(a[1] + (b[1] - a[1]) * s - v[1]) <= minGapM) continue;
             found.set(`${v[0].toFixed(3)},${v[2].toFixed(3)}`, v);
           }
     }
@@ -272,6 +303,13 @@ describe("ground pieces of one square meet without a crack", () => {
     // On the lines the pieces meet on (every 10 lattice cells): a lawn cell cut by a hole away from them is as it was.
     const onPieceLine = (v: V3) => [v[0], -v[2]].some((c) => Math.abs(c / 40 - Math.round(c / 40)) < 1e-6);
     expect(describeCracks(crackAt(tris, onPieceLine))).toEqual([]);
+  });
+  test("a lake whose shore crosses the lattice anywhere leaves no point more than 5 mm off another triangle's edge", async () => {
+    const tris = await groundOf([0, 0], false, false, true);
+    // Ground under the water is hidden by it (the shore steps down by design); only a point in the open can show the sky.
+    const near = (v: V3) => Math.hypot(v[0] - 97.3, -v[2] - 143.9) < 40 && v[1] > LAKE_LEVEL_M;
+    expect(tris.length).toBeGreaterThan(1000);
+    expect(describeCracks(crackAt(tris, near, 0.005))).toEqual([]);
   });
   test("two squares hold the same points on the side they share", async () => {
     const [a, b] = await Promise.all([groundOf([0, 0], false), groundOf([1, 0], false)]);

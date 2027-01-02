@@ -476,6 +476,7 @@ export async function buildStreet(
   // Pieces meet on the lattice, but a clip point on a piece's edge is a vertex the piece beside it does not hold: the
   // lawn and every paving layer take each other's points, so no hairline shows between them. A square with no paving
   // is healed too, at the points on the lines its pieces meet on: a road or a corner cuts its lawn pieces the same way.
+  // A water's outline cuts cells anywhere, and the cell beside one may hold no point there: with water, every point counts.
   const onSeam = (x: number, z: number) =>
     [...seamLines.x].some((v) => Math.abs(x - v) < SEAM_LINE_M) ||
     [...seamLines.z].some((v) => Math.abs(z - v) < SEAM_LINE_M);
@@ -490,7 +491,7 @@ export async function buildStreet(
     gm.paving.set(g, healed);
   }
   gm.ground = await step("ground seams", (gm.ground.length + pavingPos.length) / 9, () =>
-    healSeams(gm.ground, pavingPos, pavingPos.length ? undefined : onSeam),
+    healSeams(gm.ground, pavingPos, pavingPos.length || waters.length ? undefined : onSeam),
   );
   const drawn = [
     [gm.ground, look.grass, true],
