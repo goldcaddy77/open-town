@@ -181,6 +181,39 @@ export interface FeatureInstance {
   /** Returns true while something is still moving, so the loop keeps rendering. */
   update(dt: number): boolean;
   exit(): void;
+  /**
+   * Ends the mode the way its own "leave" button does, putting the walker down. Called when someone picks another
+   * mode from the switcher; a mode without it is left where the camera is.
+   */
+  leave?(): void;
+}
+
+/** Where the walker is when the switcher asks whether a mode can be used. */
+export interface ModeHere {
+  /** Local metres. */
+  e: number;
+  n: number;
+  /** The town's start point for this mode within reach of here (a dock for a boat), or null. */
+  startPoint: { e: number; n: number } | null;
+}
+
+/**
+ * What the mode switcher knows about a mode without loading its code. It lives beside the feature in
+ * `src/mode.ts`, a file of its own so the switcher can list modes while the mode's code waits for a pick.
+ */
+export interface ModeInfo {
+  /** The feature's id. */
+  id: string;
+  /** What a person calls it: "Walk", "Row". */
+  name: string;
+  /** The icon as SVG path data on a 24 by 24 grid, drawn as an outline, one string for each path. */
+  icon: string[];
+  /** Whether it can be used from here now; a boat only near water it can get into. */
+  usable(here: ModeHere): boolean;
+}
+
+export function defineMode(info: ModeInfo): ModeInfo {
+  return info;
 }
 
 export interface FeatureDefinition<S extends z.ZodTypeAny = z.ZodTypeAny> {

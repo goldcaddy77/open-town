@@ -408,12 +408,24 @@ no scheduler, cache or picker of its own.
   camera and the moment of the town are kept per tab and a reload resumes there; a camera in the address wins over the kept camera and moment.
 
 Other modes start from walking. A town lists a feature in `town.features` and its start points in the
-setting `<id>.start_points` (`{ lon, lat, label?, yaw_deg?, radius_m? }`, radius 12 m unless given;
-`engine/src/start-points.ts`). Within the radius of one, the viewer shows its button ("Row"); the feature's code
-is fetched only on the tap (the glob is lazy, and `tests/guards/lazy-features.test.ts` holds that nothing else
+setting `<id>.start_points` (`{ lon, lat, yaw_deg?, radius_m? }`, radius 12 m unless given;
+`engine/src/start-points.ts`). Within the radius of one, the mode is listed in the mode switcher; the feature's code
+is fetched only on the pick (the glob is lazy, and `tests/guards/lazy-features.test.ts` holds that nothing else
 imports it). The contract grew for this: `query.inArea`, `input.held` and `input.setPads` (held touch pads that replace the
 stick, each with the keys that do the same), `ui.setAction` (one button), and `modes.leave(to)` (back to walking
 at a point). The map switch is off while a non-walking mode runs.
+
+Mode switcher (`site/src/mode-switcher.ts`): one 44 px round button at the top right, under the info button, showing
+the icon of the mode you are in; a tap opens a row of the others to its left (touch, Enter, arrows and Escape all work).
+A mode says what the switcher needs in `features/<id>/src/mode.ts` (`defineMode`: name, icon, and `usable(here)`, true
+for a boat only within reach of a start point), a file that imports nothing but the engine and loads with the page,
+so the mode's own code still waits for the pick. `engine/src/modes.ts` lists the modes the town enables, the build has
+(no `mode.ts` and no code: not shown, nothing breaks) and that are usable where the walker stands, the running one always
+included; the switcher hides with fewer than two. Picking one calls `viewer.pickMode(id)`: another mode is left by its
+`leave()` (or where the camera is), then the pick starts at its start point, or where the walker stands when it has none;
+picking the person comes back to walking. `?go=<mode>` opens in a mode (`site/src/places.ts`, listed in `docs/links.md`);
+the page writes `go` while a mode other than walking runs. Bike, car, drone and paddle are listed in the Arlington pack
+and appear when their code (`features/<id>` with a `mode.ts`) is built.
 
 Row mode (`features/row`): the boat floats only where the drawn water is (`query.waterHeightAt`; an island is a
 hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):

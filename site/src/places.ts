@@ -90,30 +90,11 @@ export const PLACES: Place[] = [
       "Written by Copy my places and carried after the #, which a browser never sends to a server; opening it offers to add the places.",
   },
   {
-    name: "Walking",
+    name: "A way of getting around",
     kind: "mode",
-    address: "none",
-    key: null,
-    covers: ["mode:walk"],
-    reason: "Walking is how every page opens, so it needs no link; where the walker stands is in the camera.",
-  },
-  {
-    name: "Rowing",
-    kind: "mode",
-    address: "none",
-    key: null,
-    covers: ["mode:row", "panel:pads"],
-    reason:
-      "A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls.",
-  },
-  {
-    name: "Biking",
-    kind: "mode",
-    address: "none",
-    key: null,
-    covers: ["mode:bike"],
-    reason:
-      "A ride starts at a start point in the town's data, so the page has no link into it; getting off puts the walker where the bike stands, and a reload opens walking there. Brake and the bell are the mode's own controls.",
+    address: "?go=<mode>",
+    key: "go",
+    covers: ["mode:walk", "mode:row", "mode:bike", "panel:pads", "panel:mode-switch", "panel:mode-menu"],
   },
   {
     name: "The round map",
@@ -124,7 +105,7 @@ export const PLACES: Place[] = [
     reason:
       "It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map).",
   },
-  // Each way of getting around adds its own entry with its `?go=` link when it is built (bike, car, drone, row).
+  // Each way of getting around adds its id to the entry above (`mode:<id>` in `covers`) when it is built.
   ...[
     "render",
     "phone",
@@ -177,7 +158,7 @@ export function linksDoc(): string {
     "- An unknown town or area says so and links to the list of towns.",
     "- A link with its own camera, house, area or map view wins over the saved place the town opens on.",
     "- A link the page writes keeps `time` and `light` and drops the test switches and `perf`.",
-    "- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
+    "- `?go=<mode>` opens in that way of getting around when the town lists it and the page has it, and is ignored when not; walking is how every page opens, so the page writes no `go` for it. A boat starts at the nearest start point in the town's data; leaving it puts the walker on the shore. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
     "",
   ].join("\n");
 }
@@ -187,6 +168,10 @@ const readYear = (raw: string | null): number | null => {
   const n = raw ? Number(raw) : Number.NaN;
   return Number.isInteger(n) && n >= 1600 && n <= 2200 ? n : null;
 };
+
+/** A feature id in the form ids have (lower case letters, digits and hyphens), else nothing. */
+const readGo = (raw: string | null): string | null =>
+  raw && /^[a-z][a-z0-9-]{0,31}$/.test(raw) ? raw : null;
 
 export interface Address {
   town: string | undefined;
@@ -198,6 +183,8 @@ export interface Address {
   thing: string | null;
   panel: "sources" | null;
   time: string | null;
+  /** The way of getting around to open in (`?go=<mode>`), as a feature id, or null. Whether it is there is for the page to say. */
+  go: string | null;
   /** The calendar year the time-lapse opens on, or null. */
   year: number | null;
   light: "light" | "dark";
@@ -224,6 +211,7 @@ export function readAddress(
     thing: p.get("thing") || null,
     panel: p.get("panel") === "sources" ? "sources" : null,
     time: p.get("time"),
+    go: readGo(p.get("go")),
     year: readYear(p.get("year")),
     light: p.get("light") === "dark" ? "dark" : "light",
     savedPlaces: new URLSearchParams(hash.replace(/^#/, "")).get("places") || null,
@@ -237,6 +225,8 @@ export interface Where {
   panel?: "sources" | null;
   camera?: CameraSpec | null;
   year?: number | null;
+  /** The way of getting around now; null (or "walk", how every page opens) writes nothing. */
+  go?: string | null;
 }
 
 /** The address for a state of the page: this town and area, `time` and `light` kept, test switches dropped. */
@@ -253,6 +243,7 @@ export function writeAddress(where: Where, search = location.search, pathname = 
   if (where.thing) out.set("thing", where.thing);
   if (where.panel) out.set("panel", where.panel);
   if (where.year) out.set("year", String(where.year));
+  if (where.go && where.go !== "walk") out.set("go", where.go);
   const q = out.toString();
   return `${pathname}${q ? `?${q}` : ""}`;
 }

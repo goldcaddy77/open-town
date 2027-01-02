@@ -21,9 +21,7 @@ An address holds an id and never a house number, a street or a person. Opening o
 | Saved places | panel | none | The list is kept on the device only, one per town, and is never in an address. A place that is a house opens with `?thing=` and its view with `?camera=`, as any link does. |
 | Settings | panel | none | The menu opens from the last row of the saved places list and its choices are kept on the device only, never in an address. |
 | Saved places carried in a link | setting | #places=<the list> | Written by Copy my places and carried after the #, which a browser never sends to a server; opening it offers to add the places. |
-| Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
-| Rowing | mode | none | A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls. |
-| Biking | mode | none | A ride starts at a start point in the town's data, so the page has no link into it; getting off puts the walker where the bike stands, and a reload opens walking there. Brake and the bell are the mode's own controls. |
+| A way of getting around | mode | `?go=<mode>` |  |
 | The round map | panel | none | It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map). |
 | Test switch render | test switch | `?render=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch phone | test switch | `?phone=…` | A switch for tests and proofs; a link the page writes never carries it. |
@@ -45,4 +43,4 @@ An address holds an id and never a house number, a street or a person. Opening o
 - An unknown town or area says so and links to the list of towns.
 - A link with its own camera, house, area or map view wins over the saved place the town opens on.
 - A link the page writes keeps `time` and `light` and drops the test switches and `perf`.
-- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.
+- `?go=<mode>` opens in that way of getting around when the town lists it and the page has it, and is ignored when not; walking is how every page opens, so the page writes no `go` for it. A boat starts at the nearest start point in the town's data; leaving it puts the walker on the shore. `?year=` opens the time-lapse on that year; leaving the controls drops it.

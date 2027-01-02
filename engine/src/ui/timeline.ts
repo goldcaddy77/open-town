@@ -729,6 +729,7 @@ export function mountTimelinePanel(parent: HTMLElement, tl: TimeLapse): () => vo
     "Time-lapse",
   );
   opener.type = "button";
+  opener.dataset.timeLapseOpen = "";
   const panel = el(
     "div",
     `${font}position:fixed;z-index:5;left:0;right:0;bottom:0;display:none;flex-direction:column;gap:6px;max-height:60vh;padding:8px 10px max(8px,env(safe-area-inset-bottom));background:rgba(20,20,24,.88);pointer-events:auto;`,

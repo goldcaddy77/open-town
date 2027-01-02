@@ -583,16 +583,53 @@ for (const view of [
     }, 120_000);
 }
 
-// The whole way: the town's data lists a start point, its button shows there, Row puts the oars on the screen, and
-// Leave boat puts the walker back on the shore with the Row button offered again.
-test("at the start point Row shows the oars, and Leave boat puts the walker back on the shore", async () => {
+// The whole way: the town's data lists a start point, the switcher lists Row only there, picking it puts the oars on
+// the screen, and the person in the switcher puts the walker back on the shore. Walking and rowing are the two modes
+// of the invented town (the bike is listed anywhere); away from the dock Row is not in the switcher.
+test("Row is in the switcher only at the start point; it shows the oars, and the person puts the walker back on the shore", async () => {
+  const away = await open("street", "light", false);
+  await away.page.waitForFunction(() => window.__opentown?.ready === true, null, { timeout: 30_000 });
+  // Once the list is drawn (Bike is in it anywhere), Row is not.
+  await away.page.waitForFunction(
+    () => document.querySelector("#mode-menu button[data-mode=bike]") !== null,
+    null,
+    {
+      timeout: 30_000,
+    },
+  );
+  expect(await away.page.locator("#mode-menu button[data-mode=row]").count()).toBe(0);
+  await away.page.close();
   const { page, errors } = await open("dock", "light", false);
   const action = page.locator("#action");
-  await action.waitFor({ state: "visible", timeout: 30_000 });
-  expect(await action.textContent()).toBe("Row");
-  await action.click();
+  const picker = page.locator("#mode-open");
+  await picker.waitFor({ state: "visible", timeout: 30_000 });
+  expect(await picker.getAttribute("aria-label")).toBe("Way of getting around: Walk");
+  await picker.click();
+  // The person first, then the others in the town's order.
+  const names = await page
+    .locator("#mode-menu button")
+    .evaluateAll((b) => b.map((x) => x.getAttribute("aria-label")));
+  expect(names[0]).toBe("Walk");
+  expect([...names].sort()).toEqual(["Bike", "Row", "Walk"]);
+  // On a 390 by 669 phone, open, it covers none of the controls beside it.
+  await page.setViewportSize({ width: 390, height: 669 });
+  const boxes = await page.evaluate(() => {
+    const r = (q: string) => {
+      const e = document.querySelector(q);
+      if (!e || (e as HTMLElement).hidden) return null;
+      const b = e.getBoundingClientRect();
+      return { l: b.left, r: b.right, t: b.top, b: b.bottom };
+    };
+    const mine = [r("#mode-open")!, r("#mode-menu")!];
+    const others = ["#place-open", "#credits-open", "#stick", "#round-map", "#view-switch", "#action"].map(r);
+    return mine.flatMap((m) => others.map((o) => !!o && o.l < m.r && o.r > m.l && o.t < m.b && o.b > m.t));
+  });
+  expect(boxes.some(Boolean)).toBe(false);
+  await page.locator("#mode-menu button[data-mode=row]").click();
   await page.locator("#pads").waitFor({ state: "visible", timeout: 30_000 });
   expect(await page.locator("#pads .pad").count()).toBe(2);
+  expect(await picker.getAttribute("aria-label")).toBe("Way of getting around: Row");
+  await action.waitFor({ state: "visible", timeout: 30_000 });
   expect(await action.textContent()).toBe("Leave boat");
   // On a phone held sideways the button must not cover the only words on how to row.
   for (const size of [
@@ -625,11 +662,19 @@ test("at the start point Row shows the oars, and Leave boat puts the walker back
     { timeout: 30_000 },
   );
   await page.mouse.up();
+  // The boat's own button leaves; then the boat again, and this time the person in the switcher, by keys.
   await action.click();
   await page.locator("#pads").waitFor({ state: "hidden", timeout: 30_000 });
-  await page.waitForFunction(() => document.getElementById("action")?.textContent === "Row", null, {
-    timeout: 30_000,
-  });
+  expect(await picker.getAttribute("aria-label")).toBe("Way of getting around: Walk");
+  await picker.click();
+  await page.locator("#mode-menu button[data-mode=row]").click();
+  await page.locator("#pads").waitFor({ state: "visible", timeout: 30_000 });
+  await picker.focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#mode-menu button[data-mode=walk]").focus();
+  await page.keyboard.press("Enter");
+  await page.locator("#pads").waitFor({ state: "hidden", timeout: 30_000 });
+  expect(await picker.getAttribute("aria-label")).toBe("Way of getting around: Walk");
   await page.close();
   expect(errors).toEqual([]);
 }, 120_000);

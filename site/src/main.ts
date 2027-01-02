@@ -12,12 +12,14 @@ import {
   loadHouse,
   MAP_NORMAL,
   type MapSettings,
+  type ModeInfo,
   mountTimelinePanel,
   PageOutOfDate,
   perfText,
   type ViewerStats,
 } from "@opentown/engine";
 import { loadMapSettings, saveMapSettings } from "./map-settings";
+import { createModeSwitcher } from "./mode-switcher";
 import { forgetSavedPlacesInAddress, readAddress, savedPlacesLink, type Where, writeAddress } from "./places";
 import { decodeList, loadList, openingPlace, type Store } from "./saved-places";
 import { mountSavedPlaces } from "./saved-places-panel";
@@ -34,6 +36,28 @@ const features: Record<string, () => Promise<FeatureDefinition>> = {};
 for (const [path, load] of Object.entries(found)) {
   const id = path.split("/").at(-3)!;
   features[id] = async () => (await load()).default;
+}
+
+// What each mode says about itself (name, icon, where it can be used) is a file of its own that loads with the page; the
+// mode's code stays behind the lazy glob above until someone picks it.
+const modeInfos: Record<string, ModeInfo> = {};
+for (const [path, m] of Object.entries(
+  import.meta.glob<{ default: ModeInfo }>("../../features/*/src/mode.ts", { eager: true }),
+))
+  modeInfos[path.split("/").at(-3)!] = m.default;
+
+// Browser tests build the page with two invented modes (tests/fixtures/modes); a published page has none, and the
+// bundler drops this branch when the build is not told (`VITE_TEST_MODES`).
+async function addTestModes() {
+  if (import.meta.env.VITE_TEST_MODES !== "1") return;
+  for (const [path, load] of Object.entries(
+    import.meta.glob<{ default: FeatureDefinition }>("../../tests/fixtures/modes/*/feature.ts"),
+  ))
+    features[path.split("/").at(-2)!] = async () => (await load()).default;
+  for (const [path, load] of Object.entries(
+    import.meta.glob<{ default: ModeInfo }>("../../tests/fixtures/modes/*/mode.ts"),
+  ))
+    modeInfos[path.split("/").at(-2)!] = (await load()).default;
 }
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -318,6 +342,9 @@ async function openTown(slug: string) {
   // know when the walker must be carried too (a short walk and a closed card do not).
   const jumpOf = (st: unknown) => (st as { jump?: number } | null)?.jump ?? 0;
   let jump = jumpOf(history.state);
+  // The way of getting around now, for the address ("walk" writes nothing).
+  let modeNow = "walk";
+  let rebaseWalkLater = () => {};
   const nowView = () => viewerNow?.view ?? address.view;
   const addressNow = () => readAddress();
   const writeStep = (
@@ -333,6 +360,7 @@ async function openTown(slug: string) {
       panel: a.panel,
       camera: a.camera ? parseCamera(a.camera) : null,
       year: a.year,
+      go: modeNow,
       ...over,
     });
     if (mode === "push") history.pushState({ ...state, jump: jumpTo }, "", url);
@@ -391,6 +419,13 @@ async function openTown(slug: string) {
     round.hidden = !show;
     $("town").classList.toggle("has-round", show);
   };
+  const switcher = createModeSwitcher({
+    root: $("mode-switch"),
+    open: $<HTMLButtonElement>("mode-open"),
+    menu: $("mode-menu"),
+    onPick: (id) => void viewer.pickMode(id).catch(console.error),
+  });
+  await addTestModes();
   const viewer = await createViewer({
     lighting: address.light,
     showcase,
@@ -428,18 +463,31 @@ async function openTown(slug: string) {
       writeStep("push", null, { view: now, thing: null });
     },
     pads: det ? null : $("pads"),
-    // One button: the start of another mode near its start point ("Row"), or a mode's own ("Leave boat").
+    // One button: a mode's own ("Leave boat"). The way into a mode is the switcher.
     onAction(action) {
       const b = $<HTMLButtonElement>("action");
       b.hidden = det || !action;
       b.textContent = action?.label ?? "";
       b.onclick = action ? () => action.run() : null;
     },
-    // The map switch suits walking only; a boat is left by its own button.
-    onMode: (_id, base) => {
+    modeInfos,
+    onModes: (list) => switcher.show(list),
+    go: det ? null : address.go,
+    // The `go` the address named could not be followed: the address says walking, as the page is.
+    onGoMissed: () => {
+      if (!det && modeNow === "walk" && addressNow().go) writeStep("replace", null);
+    },
+    // The map switch suits walking only; a boat is left by the switcher or its own button.
+    onMode: (id, base) => {
+      const changed = id !== modeNow;
+      modeNow = id;
+      // The address follows the mode, so a reload or a shared link opens in it (`?go=`); walking writes none.
+      if (changed && !det) writeStep("replace", null);
       $("view-switch").hidden = det || !base;
       walking = base;
       syncRound();
+      // A mode starting or ending moves the camera: that is not a walk.
+      if (changed) rebaseWalkLater();
     },
     start: det ? null : (opening?.camera ?? parseCamera(camera)),
     startExact: !det && (!!opening || address.exact),
@@ -512,7 +560,7 @@ async function openTown(slug: string) {
   document.title = `${area.title}, ${manifest.town.name}`;
   $("town-name").textContent = manifest.town.name;
   $("area-title").textContent = area.title;
-  if (det) for (const id of ["stick", "hint", "view-switch", "round-map"]) $(id).hidden = true;
+  if (det) for (const id of ["stick", "hint", "view-switch", "round-map", "mode-switch"]) $(id).hidden = true;
   roundOn = manifest.features.some((f) => f.id === "minimap") && "minimap" in features;
   syncRound();
   // A turned phone or an opened card changes the room the map has.
@@ -599,6 +647,7 @@ async function openTown(slug: string) {
     stood = standKey();
     stoodView = viewer.view;
   };
+  rebaseWalkLater = rebaseWalk;
   // Walking writes no address; a second of standing still after it replaces the current step with where the walker is.
   if (!det) {
     let last = JSON.stringify(cameraSpecOf(viewer.ctx.camera));
@@ -613,7 +662,7 @@ async function openTown(slug: string) {
         // A switch of view moves the camera too: it only takes a new baseline.
         if (viewer.view !== stoodView) rebaseWalk();
         else if (standKey() !== stood && viewer.view === "street") {
-          usage.firstWalk();
+          if (modeNow === "walk") usage.firstWalk();
           rebaseWalk();
         }
         pending = spec;

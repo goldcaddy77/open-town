@@ -1,4 +1,4 @@
-// The round map on the invented town: where it sits next to the stick, the Row button, the place card and the
+// The round map on the invented town: where it sits next to the stick, the mode switcher, the place card and the
 // i button at three screen sizes, walking and overhead; that a tap on it opens the overhead view and a drag turns
 // the view instead; and that it makes the 3D scene draw no more often. Boxes are measured, not looked at.
 // Needs a database and a browser (the pull request's check has both).
@@ -62,7 +62,7 @@ async function open(size: { width: number; height: number }, dark = false): Prom
   });
   expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
   await page.waitForFunction(() => !document.getElementById("round-map")!.hidden, null, { timeout: 30_000 });
-  // The Row button is shown only at a dock: show it with its widest words, so its box is measured too.
+  // The mode switcher is there: show it, so its box is measured too.
   await page.evaluate(() => {
     const b = document.getElementById("action") as HTMLButtonElement;
     b.hidden = false;

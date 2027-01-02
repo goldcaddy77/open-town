@@ -100,3 +100,12 @@ test("a year in the address opens that year, and a year that is not a year opens
     "/testville/main",
   );
 });
+
+test("?go= is read as a feature id and written only for a mode other than walking", () => {
+  expect(readAddress("?go=row", "/testville/main").go).toBe("row");
+  for (const bad of ["?go=", "?go=Row", "?go=../x", "?go=1a", ""])
+    expect(readAddress(bad, "/testville/main").go).toBeNull();
+  expect(writeAddress({ view: "street", go: "row" }, "", "/testville/main")).toBe("/testville/main?go=row");
+  expect(writeAddress({ view: "street", go: "walk" }, "?go=row", "/testville/main")).toBe("/testville/main");
+  expect(writeAddress({ view: "street", go: null }, "?go=row", "/testville/main")).toBe("/testville/main");
+});

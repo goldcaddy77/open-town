@@ -25,6 +25,7 @@ import type {
   Hit,
   Inspection,
   MapShapes,
+  ModeInfo,
 } from "./feature";
 import { Ground } from "./ground";
 import { heightfield } from "./heightfield";
@@ -63,6 +64,7 @@ import {
 } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { addShapes, emptyShapes } from "./map-shapes";
+import { listModes, type ModeEntry } from "./modes";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
@@ -172,8 +174,16 @@ export interface ViewerOptions {
   onView?: (view: "street" | "map") => void;
   /** Where held pads (oars) are drawn in place of the stick. */
   pads?: HTMLElement | null;
-  /** The one action button: a mode's own ("Leave boat") or the start of another mode ("Row") near its start point; null clears it. */
+  /** The one action button: a mode's own ("Leave boat"); null clears it. */
   onAction?: (action: { label: string; run(): void } | null) => void;
+  /** What each mode the build has says about itself (`features/<id>/src/mode.ts`), read without loading the mode's code. */
+  modeInfos?: Record<string, ModeInfo>;
+  /** Told when the switcher's list changes: the modes that can be used from here now, the running one marked. Empty while overhead. */
+  onModes?: (list: ModeEntry[]) => void;
+  /** Starts in this mode once the street is up (`?go=`), if the town and the build have it. */
+  go?: string | null;
+  /** Told when `go` named a mode that did not start (the town or the build lacks it, or it cannot be used), so the address can drop it. */
+  onGoMissed?: () => void;
   /** Told when the running mode changes; `base` is true for the walking mode, the only one the map switch suits. */
   onMode?: (id: string, base: boolean) => void;
   /** `now` for the live sun, an ISO time for that moment; nothing for the default fixed summer afternoon. */
@@ -361,7 +371,7 @@ function bufferDescs(scene: THREE.Scene): BufferDesc[] {
 const WALL_CLEARANCE_M = 0.6;
 /** How long a tile waits for the land before it is made without it, milliseconds. */
 const LAND_WAIT_MS = 8000;
-/** The start button's words while a water mode's pond is read, and the walker's message when it cannot be. */
+/** The words while a water mode's pond is read, and the walker's message when it cannot be. */
 export const POND_LOADING_LABEL = "Loading pond";
 export const POND_FAILED_HINT = "Pond did not load. Try again.";
 /** The longest the page keeps its loading picture for the first houses and streets, milliseconds: a town that cannot show them is shown as it is. */
@@ -985,7 +995,6 @@ export async function createViewer(opts: ViewerOptions) {
     ui: {
       ...opts.ui,
       setAction(action) {
-        if (!action) offered = null;
         opts.onAction?.(action);
       },
     },
@@ -1057,8 +1066,6 @@ export async function createViewer(opts: ViewerOptions) {
     const reach = Math.min((p.y - groundAt(p.x, -p.z)) / -aim.y, radius * 2);
     return { e: p.x + aim.x * Math.max(0, reach), n: -(p.z + aim.z * Math.max(0, reach)), headingRad };
   };
-  // The start point whose button is showing, so the button is told only when it changes.
-  let offered: StartPoint | null = null;
   let leaveMode: (to: CameraSpec) => void = () => {};
   // Panel features running beside the base mode, updated every frame.
   const panels: FeatureInstance[] = [];
@@ -1126,7 +1133,7 @@ export async function createViewer(opts: ViewerOptions) {
     }
     return made;
   };
-  const startMode = async (at: StartPoint) => {
+  const startMode = async (at: StartPoint | Pick<StartPoint, "featureId" | "e" | "n" | "yaw_deg">) => {
     if (changing || switching || view !== "street" || modeId !== def.id) return;
     changing = true;
     try {
@@ -1134,6 +1141,8 @@ export async function createViewer(opts: ViewerOptions) {
       // The walker may have moved on or the viewer closed while the code loaded.
       if (disposed || switching || view !== "street" || modeId !== def.id) return;
       if (other.water && loaded.streamed) {
+        // A water mode begins at a start point of the town (the pond is read round it); with none it does not begin.
+        if (!("radius_m" in at)) return;
         // The boat is put on the water only once the whole pond is known; until then the walker keeps walking.
         opts.onAction?.({ label: POND_LOADING_LABEL, run() {} });
         try {
@@ -1141,21 +1150,22 @@ export async function createViewer(opts: ViewerOptions) {
         } catch (e) {
           console.warn("the pond did not load", e);
           if (!disposed && modeId === def.id) {
+            opts.onAction?.(null);
             opts.ui.setHint(POND_FAILED_HINT);
-            offered = null;
-            offerStart();
           }
           return;
         }
-        // The walker may have walked off the start point, or the viewer closed, while the pond loaded.
-        if (disposed || switching || view !== "street" || modeId !== def.id || offered !== at) return;
+        // The viewer may have closed, or the walker gone to the map, while the pond loaded.
+        if (disposed || switching || view !== "street" || modeId !== def.id) {
+          if (!disposed && modeId === def.id) opts.onAction?.(null);
+          return;
+        }
       }
       const next = other.setup(ctx, settingsOf(other));
       walkerSpec = cameraSpecOf(camera);
       baseMode.exit();
       mode = next;
       modeId = other.id;
-      offered = null;
       opts.onAction?.(null);
       opts.ui.showInspection(null);
       opts.onMode?.(modeId, false);
@@ -1167,6 +1177,7 @@ export async function createViewer(opts: ViewerOptions) {
         roll_deg: 0,
         vfov_deg: camera.fov,
       });
+      publishModes();
       invalidate();
     } finally {
       changing = false;
@@ -1182,19 +1193,51 @@ export async function createViewer(opts: ViewerOptions) {
     input.taps(); // Taps made on the boat's picture must not act on the walker's.
     baseMode.enter(to);
     opts.onMode?.(modeId, true);
-    offerStart();
+    publishModes();
     invalidate();
   };
-  // Shows the start button while the walker stands at a start point.
-  function offerStart() {
-    const at =
-      modeId === def.id && view === "street" && startPoints.length
-        ? startPointNear(startPoints, camera.position.x, -camera.position.z)
-        : null;
-    if (at === offered || modeId !== def.id) return;
-    offered = at;
-    opts.onAction?.(at ? { label: at.label, run: () => void startMode(at).catch(console.error) } : null);
+  // Tells the page which modes the switcher lists, when that list changes. Cheap: a few modes, run every frame.
+  let listed: string | null = null;
+  function publishModes() {
+    const list =
+      view === "street"
+        ? listModes(
+            // The way of walking first, then the others in the town's order: the person is always the first in the row.
+            [baseId, ...enabled.filter((id) => id !== baseId)],
+            opts.modeInfos ?? {},
+            modeId,
+            { e: camera.position.x, n: -camera.position.z },
+            startPoints,
+          )
+        : [];
+    const key = list.map((m) => `${m.id}${m.current ? "*" : ""}`).join(",");
+    if (key === listed) return;
+    listed = key;
+    opts.onModes?.(list);
   }
+  // The switcher's pick. Another mode is left first (by its own way out when it has one); a mode with a start point
+  // (a dock) begins there, one without begins where the walker stands. `force` (an address) takes the nearest start
+  // point when none is within reach, and a mode with none to take is not started.
+  const pickMode = async (id: string, force = false): Promise<void> => {
+    if (id === modeId || !enabled.includes(id) || PANEL_FEATURE_IDS.includes(id)) return;
+    if (modeId !== def.id) {
+      if (mode.leave) mode.leave();
+      else leaveMode(cameraSpecOf(camera));
+      if (modeId !== def.id) return; // it could not let go (no shore close enough); it says so itself
+    }
+    if (id === def.id) return;
+    const e = camera.position.x;
+    const n = -camera.position.z;
+    const own = startPoints.filter((p) => p.featureId === id);
+    let at = startPointNear(own, e, n);
+    if (!at && force && own.length) {
+      at = own.reduce((a, b) => (Math.hypot(b.e - e, b.n - n) < Math.hypot(a.e - e, a.n - n) ? b : a));
+    }
+    const info = opts.modeInfos?.[id];
+    if (!at && (own.length || (info && !info.usable({ e, n, startPoint: null })))) return;
+    const yaw = (-camera.rotation.y * 180) / Math.PI;
+    await startMode(at ?? { featureId: id, e, n, yaw_deg: yaw });
+  };
 
   const resize = () => {
     const w = opts.canvas.clientWidth || opts.canvas.width;
@@ -1450,7 +1493,7 @@ export async function createViewer(opts: ViewerOptions) {
   };
   const baseFog = { near: HAZE_NEAR_M, far: HAZE_FAR_M };
   const setView = async (to: "street" | "map", how: { fresh?: boolean } = {}) => {
-    // The map suits walking only: a boat is left by its own button.
+    // The map suits walking only: another mode is left first.
     if (to === view || switching || changing || modeId !== def.id) return view;
     switching = true;
     pictureTriangles = null;
@@ -1498,7 +1541,7 @@ export async function createViewer(opts: ViewerOptions) {
         opts.ui.setHint(null);
       }
       view = to;
-      offerStart();
+      publishModes();
       shadowFollowDirty();
       invalidate();
     } finally {
@@ -1540,7 +1583,7 @@ export async function createViewer(opts: ViewerOptions) {
       panelTime.frames++;
     }
     streamStep?.();
-    offerStart();
+    publishModes();
     if (pickTiers()) {
       dirty = true;
       renderer.shadowMap.needsUpdate = true;
@@ -2220,6 +2263,15 @@ export async function createViewer(opts: ViewerOptions) {
       if (id === "minimap") opts.onRoundReady?.();
     }
   };
+  // `?go=<mode>`: once the street is up, start in that mode if the town has it and the build does.
+  if (opts.go && !det)
+    void firstView
+      .then(async () => {
+        await pickMode(opts.go!, true);
+        // A mode the town or the build lacks changes nothing; the page drops the `go` it could not follow.
+        if (modeId === def.id) opts.onGoMissed?.();
+      })
+      .catch((e) => console.warn("go failed", e));
   void Promise.all([firstView, cellsBuilt])
     .then(() => new Promise((r) => setTimeout(r, 0)))
     .then(startPanels)
@@ -2373,6 +2425,8 @@ export async function createViewer(opts: ViewerOptions) {
     nextRest: (): Promise<void> =>
       loaded.streamed ? new Promise<void>((resolve) => restWaiters.push(resolve)) : Promise.resolve(),
     ctx,
+    /** Starts (or, for the person, returns to) a mode, as the switcher does; `force` is for an address. */
+    pickMode,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,
     /** Draws once and publishes the counts, so a test that moved the camera reads the new view's numbers. */
