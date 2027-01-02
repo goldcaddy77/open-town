@@ -6,7 +6,15 @@ import * as THREE from "three";
 import { planDriveway, ringCcw, triangulate, triangulateWithHoles } from "../driveway";
 import { polygonArea } from "../ground";
 import { featurePaint, lieOnRoad, PAINT_FIT_M, PAINT_HEX, PAINT_LIFT_M, roadHeight } from "./line";
-import { type Built, defineSteppedRecipe, polygonsOf, type RecipeContext, ringsOf } from "./types";
+import { geometrySteps } from "./slices";
+import {
+  type Built,
+  defineSteppedRecipe,
+  polygonsOf,
+  type RecipeContext,
+  type RecipeStep,
+  ringsOf,
+} from "./types";
 import { buildWater, WATER_LOOK_NAME } from "./water";
 
 /** Paving sits this far above the ground so it never fights it, metres. */
@@ -219,7 +227,11 @@ export function pavingsOf(
 
 export const surface = defineSteppedRecipe({
   name: "surface",
-  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
+  *steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built> {
     const onRoad = lieOnRoad(spec);
     const lifted = onRoad
       ? roadHeight(
@@ -259,7 +271,8 @@ export const surface = defineSteppedRecipe({
     const group = new THREE.Group();
     group.name = "surface";
     if (pos.length && spec.look === WATER_LOOK_NAME) {
-      const water = buildWater(pos, ctx);
+      const made = yield* geometrySteps({ position: { values: pos, size: 3 } }, pos.length / 9, "sphere");
+      const water = buildWater(pos, ctx, made);
       group.add(water.mesh);
       return {
         object: group,
@@ -277,9 +290,7 @@ export const surface = defineSteppedRecipe({
     ];
     for (const part of parts) {
       if (!part.pos.length) continue;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(part.pos, 3));
-      g.computeVertexNormals();
+      const g = yield* geometrySteps({ position: { values: part.pos, size: 3 } }, part.pos.length / 9);
       const mesh = new THREE.Mesh(
         g,
         new THREE.MeshLambertMaterial({

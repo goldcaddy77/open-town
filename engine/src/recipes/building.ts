@@ -35,10 +35,11 @@ import {
 } from "../surface";
 import { BufferPool, buildChunk, type Triangles } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
-import { entranceMeshes } from "./entrances";
+import { entranceMeshSteps } from "./entrances";
 import { type Door, floorOf, skirtOf } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
 import { ShellLevels } from "./shell-levels";
+import { inSlices, TRIANGLE_SLICE } from "./slices";
 import {
   type Built,
   type Deferred,
@@ -46,6 +47,7 @@ import {
   defineSteppedRecipe,
   num,
   type RecipeContext,
+  type RecipeStep,
   ringsOf,
   type Solid,
 } from "./types";
@@ -159,9 +161,60 @@ function nearPolygon(poly: readonly GroundPt[], e: number, n: number, tol: numbe
   });
 }
 
+/**
+ * `buildShells` for a layer's inputs, a few at a time: each house's triangles are its own, so the layer's shells are
+ * the houses' put end to end (a row's range is moved to where its triangles lie). Yields the triangles made, about
+ * `TRIANGLE_SLICE` of them between turns.
+ */
+function* shellsSteps(inputs: unknown[]): Generator<
+  RecipeStep,
+  {
+    rows: Map<number, { start: number; end: number }>;
+    vertices: Float32Array;
+    surfaces: Uint8Array;
+    eaves: Float32Array;
+  }
+> {
+  const rows = new Map<number, { start: number; end: number }>();
+  const [vertices, surfaces, eaves]: [Float32Array[], Uint8Array[], Float32Array[]] = [[], [], []];
+  let [made, told] = [0, 0];
+  for (const input of inputs) {
+    const one = buildShells([input]);
+    for (const [row, r] of one.rows) rows.set(row, { ...r, start: r.start + made, end: r.end + made });
+    vertices.push(one.vertices);
+    surfaces.push(one.surfaces);
+    eaves.push(one.eaves);
+    made += one.surfaces.length;
+    if (made - told >= TRIANGLE_SLICE) {
+      yield { name: "layer triangles", units: made - told };
+      told = made;
+    }
+  }
+  if (made > told) yield { name: "layer triangles", units: made - told };
+  const joined = <T extends Float32Array | Uint8Array>(parts: T[], make: (n: number) => T): T => {
+    const out = make(parts.reduce((n, p) => n + p.length, 0));
+    let at = 0;
+    for (const p of parts) {
+      out.set(p as never, at);
+      at += p.length;
+    }
+    return out;
+  };
+  return {
+    rows,
+    vertices: joined(vertices, (n) => new Float32Array(n)),
+    surfaces: joined(surfaces, (n) => new Uint8Array(n)),
+    eaves: joined(eaves, (n) => new Float32Array(n)),
+  };
+}
+
 export const building = defineSteppedRecipe({
   name: "building",
-  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
+  *steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built> {
     const inputs: unknown[] = [];
     const looks: {
       kind: string;
@@ -353,18 +406,23 @@ export const building = defineSteppedRecipe({
       }
       yield 1;
     }
-    const shells = buildShells(inputs);
+    const shells = yield* shellsSteps(inputs);
     // One merged geometry for every wall and roof of the layer: a facade layer, a version and a wall id per triangle.
     const v = shells.vertices as Float32Array;
     const rows = [...(shells.rows as Map<number, { start: number; end: number }>)];
     // Roofs, and the walls of a described house (which draws its own openings), are surface tiles at their real
     // size, tinted by the stated colour. The other walls keep their facade layer, windows and all.
     const tiled = (row: number, surface: number) => surface === ROOF || looks[row]!.pattern !== null;
-    const count = rows.reduce((n, [row, r]) => {
-      let c = 0;
-      for (let t = r.start; t < r.end; t++) if (!tiled(row, shells.surfaces[t] as number)) c++;
-      return n + c;
-    }, 0);
+    let count = 0;
+    yield* inSlices(
+      "layer triangles",
+      rows,
+      TRIANGLE_SLICE,
+      ([row, r]) => {
+        for (let t = r.start; t < r.end; t++) if (!tiled(row, shells.surfaces[t] as number)) count++;
+      },
+      ([, r]) => r.end - r.start,
+    );
     // A house's wall and roof triangles are drawn at every level, so the speed page counts them in each.
     // Counted as drawn, after the walls are cut at each shaded band.
     const shellOf = new Map<number, [number, number]>();
@@ -379,7 +437,7 @@ export const building = defineSteppedRecipe({
     };
     const owner: number[] = [];
     const versions: Version[] = [];
-    rows.forEach(([row], i) => {
+    for (const [i, [row]] of rows.entries()) {
       const look = looks[row]!;
       const tint = (c: THREE.Color): [number, number, number, number] => {
         const { r, g, b } = c.getRGB({ r: 0, g: 0, b: 0 } as THREE.RGB, THREE.SRGBColorSpace);
@@ -389,7 +447,7 @@ export const building = defineSteppedRecipe({
       // Version 2i is the walls, 2i + 1 the roof; every one stands from seq 0 on, at every era level.
       versions[i * 2] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.wall) };
       versions[i * 2 + 1] = { born: 0, died: ALIVE, wave: 0, flags: eraFlags(1), tint: tint(look.roof) };
-    });
+    }
     /** The tile triangles by pattern, in metres: positions, vertex colours and the feature each belongs to. */
     const tileGroups = new Map<
       string,
@@ -405,16 +463,22 @@ export const building = defineSteppedRecipe({
     >();
     /** The 50 m cell of each shell input row, from the middle of its triangles: a cell is one mesh with its own bounds. */
     const cellOfRow = new Map<number, string>();
-    for (const [row, r] of rows) {
-      let x = 0;
-      let z = 0;
-      for (let t = r.start; t < r.end; t++) {
-        x += v[t * TRIANGLE_FLOATS]!;
-        z += v[t * TRIANGLE_FLOATS + 2]!;
-      }
-      const k = Math.max(1, r.end - r.start);
-      cellOfRow.set(row, cellKey((x / k) * FOOT_M, (z / k) * FOOT_M));
-    }
+    yield* inSlices(
+      "layer triangles",
+      rows,
+      TRIANGLE_SLICE,
+      ([row, r]) => {
+        let x = 0;
+        let z = 0;
+        for (let t = r.start; t < r.end; t++) {
+          x += v[t * TRIANGLE_FLOATS]!;
+          z += v[t * TRIANGLE_FLOATS + 2]!;
+        }
+        const k = Math.max(1, r.end - r.start);
+        cellOfRow.set(row, cellKey((x / k) * FOOT_M, (z / k) * FOOT_M));
+      },
+      ([, r]) => r.end - r.start,
+    );
     /** The cell of each triangle of the merged shell mesh. */
     const triCell: string[] = [];
     const addTiles = (
@@ -441,77 +505,83 @@ export const building = defineSteppedRecipe({
       for (let k = 0; k < far.pos.length; k += 9) g.far.owners.push(who);
     };
     let n = 0;
-    rows.forEach(([row, range], i) => {
-      const look = looks[row]!;
-      const lift = lifts[row]!;
-      const wallPos: number[] = [];
-      const roofPos: number[] = [];
-      let drawn = 0;
-      let farDrawn = 0;
-      for (let t = range.start; t < range.end; t++) {
-        const surface = shells.surfaces[t] as number;
-        const k = t * TRIANGLE_FLOATS;
-        if (tiled(row, surface)) {
-          const into = surface === ROOF ? roofPos : wallPos;
+    yield* inSlices(
+      "layer triangles",
+      rows,
+      TRIANGLE_SLICE,
+      ([row, range], i) => {
+        const look = looks[row]!;
+        const lift = lifts[row]!;
+        const wallPos: number[] = [];
+        const roofPos: number[] = [];
+        let drawn = 0;
+        let farDrawn = 0;
+        for (let t = range.start; t < range.end; t++) {
+          const surface = shells.surfaces[t] as number;
+          const k = t * TRIANGLE_FLOATS;
+          if (tiled(row, surface)) {
+            const into = surface === ROOF ? roofPos : wallPos;
+            for (let j = 0; j < 3; j++) {
+              const o = k + j * 6;
+              into.push(v[o]! * FOOT_M, v[o + 1]! * FOOT_M + lift, v[o + 2]! * FOOT_M);
+            }
+            continue;
+          }
           for (let j = 0; j < 3; j++) {
             const o = k + j * 6;
-            into.push(v[o]! * FOOT_M, v[o + 1]! * FOOT_M + lift, v[o + 2]! * FOOT_M);
+            tris.position.set([v[o]!, v[o + 1]! + toEngine(lift), v[o + 2]!], n * 9 + j * 3);
+            tris.uv.set([v[o + 3]!, v[o + 4]!], n * 6 + j * 2);
+            // The carried builder bakes a fixed shade into walls.
+            tris.shade[n * 3 + j] = v[o + 5]!;
           }
-          continue;
+          tris.version[n] = i * 2;
+          tris.layer[n] = surfaceLayer(look.kind, look.variant, surface);
+          tris.wall[n] = i * 2;
+          owner.push(owners[row]!);
+          triCell.push(cellOfRow.get(row)!);
+          n++;
+          drawn++;
+          farDrawn++;
         }
-        for (let j = 0; j < 3; j++) {
-          const o = k + j * 6;
-          tris.position.set([v[o]!, v[o + 1]! + toEngine(lift), v[o + 2]!], n * 9 + j * 3);
-          tris.uv.set([v[o + 3]!, v[o + 4]!], n * 6 + j * 2);
-          // The carried builder bakes a fixed shade into walls.
-          tris.shade[n * 3 + j] = v[o + 5]!;
+        const rgb = (c: THREE.Color): [number, number, number] => [c.r, c.g, c.b];
+        if (roofPos.length) {
+          // Roofs take the sun's light alone, as in the scene book.
+          const pos = new Float32Array(roofPos);
+          addTiles(
+            "asphalt_shingle",
+            pos,
+            shellColours(pos, rgb(look.roof), -Infinity, null),
+            owners[row]!,
+            cellOfRow.get(row)!,
+          );
+          drawn += pos.length / 9;
+          farDrawn += pos.length / 9;
         }
-        tris.version[n] = i * 2;
-        tris.layer[n] = surfaceLayer(look.kind, look.variant, surface);
-        tris.wall[n] = i * 2;
-        owner.push(owners[row]!);
-        triCell.push(cellOfRow.get(row)!);
-        n++;
-        drawn++;
-        farDrawn++;
-      }
-      const rgb = (c: THREE.Color): [number, number, number] => [c.r, c.g, c.b];
-      if (roofPos.length) {
-        // Roofs take the sun's light alone, as in the scene book.
-        const pos = new Float32Array(roofPos);
-        addTiles(
-          "asphalt_shingle",
-          pos,
-          shellColours(pos, rgb(look.roof), -Infinity, null),
-          owners[row]!,
-          cellOfRow.get(row)!,
-        );
-        drawn += pos.length / 9;
-        farDrawn += pos.length / 9;
-      }
-      if (wallPos.length && look.pattern) {
-        const floor = Math.min(...wallPos.filter((_, q) => q % 3 === 1));
-        const eave = look.eave === null ? null : lift + look.eave;
-        // Cut at the edge of each shaded band, so the shade changes over its own reach and not the whole wall.
-        const wall = splitAtHeights(new Float32Array(wallPos), [
-          floor + 0.4,
-          ...(eave === null ? [] : [eave - 0.6]),
-        ]);
-        // Beyond 150 m a band of shade 0.4 m or 0.6 m deep is under a fifth of a degree: one face, in the unshaded colour.
-        const flat = new Float32Array(wallPos);
-        addTiles(
-          look.pattern,
-          wall,
-          shellColours(wall, rgb(look.wall), floor, eave),
-          owners[row]!,
-          cellOfRow.get(row)!,
-          { pos: flat, col: shellColours(flat, rgb(look.wall), -Infinity, null) },
-        );
-        drawn += wall.length / 9;
-        farDrawn += flat.length / 9;
-      }
-      shellOf.set(row, [drawn, farDrawn]);
-    });
+        if (wallPos.length && look.pattern) {
+          const floor = Math.min(...wallPos.filter((_, q) => q % 3 === 1));
+          const eave = look.eave === null ? null : lift + look.eave;
+          // Cut at the edge of each shaded band, so the shade changes over its own reach and not the whole wall.
+          const wall = splitAtHeights(new Float32Array(wallPos), [
+            floor + 0.4,
+            ...(eave === null ? [] : [eave - 0.6]),
+          ]);
+          // Beyond 150 m a band of shade 0.4 m or 0.6 m deep is under a fifth of a degree: one face, in the unshaded colour.
+          const flat = new Float32Array(wallPos);
+          addTiles(
+            look.pattern,
+            wall,
+            shellColours(wall, rgb(look.wall), floor, eave),
+            owners[row]!,
+            cellOfRow.get(row)!,
+            { pos: flat, col: shellColours(flat, rgb(look.wall), -Infinity, null) },
+          );
+          drawn += wall.length / 9;
+          farDrawn += flat.length / 9;
+        }
+        shellOf.set(row, [drawn, farDrawn]);
+      },
+      ([, range]) => range.end - range.start,
+    );
     const group = new THREE.Group();
     group.name = "building";
     group.scale.setScalar(FOOT_M);
@@ -532,7 +602,7 @@ export const building = defineSteppedRecipe({
       const depth = chunkDepthMaterial({ time, seq: sharedUniforms.seq, era: sharedUniforms.era });
       // One mesh per 50 m cell, each with its own bounds, so a shadow camera skips the cells outside its box.
       const cellTris = new Map<string, number[]>();
-      triCell.forEach((c, t) => {
+      yield* inSlices("layer triangles", triCell, TRIANGLE_SLICE, (c, t) => {
         const list = cellTris.get(c);
         if (list) list.push(t);
         else cellTris.set(c, [t]);
@@ -598,12 +668,12 @@ export const building = defineSteppedRecipe({
       }
       return m;
     };
-    const tileMesh = (
+    function* tileMesh(
       pattern: TilePattern,
       cell: string,
       side: { pos: number[]; col: number[]; owners: number[] },
       name: string,
-    ) => {
+    ): Generator<RecipeStep, THREE.Mesh> {
       const pos = new Float32Array(side.pos);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
@@ -612,6 +682,7 @@ export const building = defineSteppedRecipe({
       geo.computeVertexNormals();
       compactNormals(geo);
       geo.computeBoundingSphere();
+      yield { name: "layer merge", units: pos.length / 9 };
       const mesh = new THREE.Mesh(geo, tileMaterial(pattern));
       mesh.name = name;
       mesh.userData.pattern = pattern;
@@ -620,13 +691,13 @@ export const building = defineSteppedRecipe({
       mesh.receiveShadow = true;
       pickables.push({ mesh, owner: (face) => side.owners[face] ?? -1 });
       return mesh;
-    };
+    }
     for (const g of tileGroups.values()) {
-      const near = tileMesh(g.pattern, g.cell, g, `building-tiles-${g.pattern}`);
+      const near = yield* tileMesh(g.pattern, g.cell, g, `building-tiles-${g.pattern}`);
       tileRoot.add(near);
       // Walls in bands: a second mesh, drawn instead of the first where the whole cell is far.
       if (g.far.pos.length !== g.pos.length) {
-        const far = tileMesh(g.pattern, g.cell, g.far, `building-tiles-far-${g.pattern}`);
+        const far = yield* tileMesh(g.pattern, g.cell, g.far, `building-tiles-far-${g.pattern}`);
         far.visible = false;
         far.userData.far = true;
         tileRoot.add(far);
@@ -643,8 +714,12 @@ export const building = defineSteppedRecipe({
       .filter(
         ({ f }) => f.properties["structure.kind"] !== "outbuilding" && !ctx.models?.has(f.properties._id),
       );
-    for (const { mesh, owners } of entranceMeshes(homes, ctx.frame, ctx.lowPower, ctx.groundHeight, (owner) =>
-      floors.get(owner),
+    for (const { mesh, owners } of yield* entranceMeshSteps(
+      homes,
+      ctx.frame,
+      ctx.lowPower,
+      ctx.groundHeight,
+      (owner) => floors.get(owner),
     )) {
       root.add(mesh);
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });

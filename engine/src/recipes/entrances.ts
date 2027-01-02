@@ -7,6 +7,8 @@ import type { ChunkFeature, Projector } from "@opentown/contracts";
 import * as THREE from "three";
 import { describesEntry, isDescribed } from "../house/described";
 import { withSeqFilter } from "../render/shared";
+import { geometrySteps, TRIANGLE_SLICE } from "./slices";
+import type { RecipeStep } from "./types";
 
 const RAD = Math.PI / 180;
 const TREAD_M = 0.28;
@@ -91,12 +93,15 @@ class Batch {
     face([1, -1, y0], [1, 1, y0], [1, 1, y1], [1, -1, y1], ws);
     face([-1, -1, y0], [-1, 1, y0], [-1, 1, y1], [-1, -1, y1], [-ws[0], 0, -ws[2]]);
   }
-  mesh(material: THREE.Material, shadow: boolean): { mesh: THREE.Mesh; owners: number[] } | null {
+  *mesh(
+    material: THREE.Material,
+    shadow: boolean,
+  ): Generator<RecipeStep, { mesh: THREE.Mesh; owners: number[] } | null> {
     if (!this.pos.length) return null;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
-    g.computeVertexNormals();
+    const g = yield* geometrySteps(
+      { position: { values: this.pos, size: 3 }, color: { values: this.col, size: 3 } },
+      this.pos.length / 9,
+    );
     const mesh = new THREE.Mesh(g, material);
     mesh.receiveShadow = true;
     mesh.castShadow = shadow;
@@ -139,13 +144,37 @@ export function entranceMeshes(
   /** The floor height of a feature's building, where its doors and steps are set; the ground at each door with none. */
   floorOf: (owner: number) => number | undefined = () => undefined,
 ): { mesh: THREE.Mesh; owners: number[] }[] {
+  for (const it = entranceMeshSteps(features, frame, lowPower, groundHeight, floorOf); ; ) {
+    const r = it.next();
+    if (r.done) return r.value;
+  }
+}
+
+/**
+ * `entranceMeshes` as a generator: it yields the triangles it has made after about `TRIANGLE_SLICE` of them (and after
+ * each mesh it makes), so the page may take a turn between; run to its end it gives what `entranceMeshes` gives.
+ */
+export function* entranceMeshSteps(
+  features: { f: ChunkFeature; owner: number }[],
+  frame: Projector,
+  lowPower: boolean,
+  groundHeight: (e: number, n: number) => number = () => 0,
+  floorOf: (owner: number) => number | undefined = () => undefined,
+): Generator<RecipeStep, { mesh: THREE.Mesh; owners: number[] }[]> {
   const local = (g: Pt): Pt => {
     const l = frame.toLocal(g[0], g[1], 0);
     return [l[0]!, l[1]!];
   };
   const walks = new Batch();
   const solids = new Batch();
+  let told = 0;
+  const made = () => walks.owners.length + solids.owners.length;
   for (const { f, owner } of features) {
+    const pending = made() - told;
+    if (pending >= TRIANGLE_SLICE) {
+      told += pending;
+      yield { name: "layer triangles", units: pending };
+    }
     const p = f.properties;
     const doors = Array.isArray(p["door.positions"]) ? (p["door.positions"] as DoorValue[]) : [];
     const paths = Array.isArray(p["front_walk.paths"]) ? (p["front_walk.paths"] as WalkValue[]) : [];
@@ -225,8 +254,9 @@ export function entranceMeshes(
       }
     }
   }
+  if (made() > told) yield { name: "layer triangles", units: made() - told };
   const out: { mesh: THREE.Mesh; owners: number[] }[] = [];
-  const flat = walks.mesh(
+  const flat = yield* walks.mesh(
     withSeqFilter(
       new THREE.MeshLambertMaterial({
         vertexColors: true,
@@ -238,7 +268,10 @@ export function entranceMeshes(
     false,
   );
   if (flat) out.push(flat);
-  const stood = solids.mesh(withSeqFilter(new THREE.MeshLambertMaterial({ vertexColors: true })), !lowPower);
+  const stood = yield* solids.mesh(
+    withSeqFilter(new THREE.MeshLambertMaterial({ vertexColors: true })),
+    !lowPower,
+  );
   if (stood) out.push(stood);
   return out;
 }

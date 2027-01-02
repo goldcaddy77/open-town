@@ -355,6 +355,25 @@ test("a hidden lot stays hidden when a pack mints a new entity inside its fence"
   expect(text).toContain(await entityId(db, "TV-101"));
 });
 
+test("where buildings stand is published for the open ones only: a hidden building is in no spot file, so its link reads as an unknown id", async () => {
+  const db = await ready("pv_spots");
+  const hidden = await entityId(db, "TV-100");
+  const shown = await entityId(db, "TV-101");
+  await db.sql`INSERT INTO entity_restrictions (entity_id, kind, source) VALUES (${hidden}, 'hidden', 'test')`;
+  const { out } = await publish(db);
+  const read = (url: string) => JSON.parse(readFileSync(join(out, "data", url), "utf8"));
+  const live = read("testville/live.json");
+  const pyramid = read(read(live.manifest.url).pyramid.url);
+  const { chars, shards } = pyramid.spots;
+  const spots: Record<string, [number, number]> = {};
+  for (const ref of Object.values(shards) as { url: string }[]) Object.assign(spots, read(ref.url));
+  expect(spots[shown]).toHaveLength(2);
+  expect(spots[hidden]).toBeUndefined();
+  expect(Object.keys(shards)).toContain(shown.slice(0, chars));
+  for (const ref of Object.values(shards) as { url: string; bytes: number }[])
+    expect(ref.bytes).toBeLessThan(100_000);
+});
+
 test("a capped lot stays capped for a new entity in its fence, and its successors by replaced_by and split_into", async () => {
   const db = await ready("pv_cap");
   const house = await entityId(db, "TV-100");

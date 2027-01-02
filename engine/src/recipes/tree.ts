@@ -9,6 +9,7 @@ import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
+import { INSTANCE_SLICE, inSlices } from "./slices";
 import {
   crownGeometry,
   habitFor,
@@ -21,7 +22,7 @@ import {
   trunkGeometry,
 } from "./tree-habits";
 import { boleGeometry, boleShare, leafMask, NEAR_VARIANTS, nearModel, SKELETON_TRUNK } from "./tree-near";
-import { type Built, defineSteppedRecipe, pointOf, type RecipeContext } from "./types";
+import { type Built, defineSteppedRecipe, pointOf, type RecipeContext, type RecipeStep } from "./types";
 
 /** Trees within this far of the camera are drawn near. */
 export const NEAR_M = 35;
@@ -218,6 +219,25 @@ export class TreeLevels extends THREE.LOD {
       l.mesh.boundingSphere = null;
     }
   }
+  /**
+   * `partition(null)` (every tree far) in slices: it yields the instances placed after each `batch` of them, so a
+   * layer of many trees gives the page turns while its levels are filled. The levels are the same as `partition` makes.
+   */
+  *partitionSteps(batch: number): Generator<RecipeStep, void> {
+    this.tiers = new Uint8Array(this.spots.length).fill(2);
+    for (const l of this.levelList) {
+      l.chosen = l.members.filter((i) => this.tiers![i] === l.tier);
+      yield* inSlices("layer instances", l.chosen, batch, (i, n) => {
+        l.mesh.setMatrixAt(n, l.matrices[i] as THREE.Matrix4);
+        if (l.colors) l.mesh.setColorAt(n, l.colors[i] as THREE.Color);
+      });
+      l.mesh.count = l.chosen.length;
+      l.mesh.visible = l.chosen.length > 0;
+      l.mesh.instanceMatrix.needsUpdate = true;
+      if (l.mesh.instanceColor) l.mesh.instanceColor.needsUpdate = true;
+      l.mesh.boundingSphere = null;
+    }
+  }
   /** Bumped whenever a re-sort changes which tree is in which level. */
   version = 0;
   /**
@@ -269,7 +289,11 @@ export class TreeLevels extends THREE.LOD {
 
 export const tree = defineSteppedRecipe({
   name: "tree",
-  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
+  *steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built> {
     const table = (ctx.settings["tree.habit_table"] as Record<string, unknown> | undefined) ?? {};
     const fallback = ctx.settings["tree.default_habit"] ?? "round";
     const defaultHeight = Number(spec.default_height_m ?? 8);
@@ -315,18 +339,24 @@ export const tree = defineSteppedRecipe({
     const crownH = (p: Put) => p.size.height - p.size.crownBase;
     const trunkTop = (p: Put, share: number) =>
       Math.min(p.size.height, Math.max(0.5, p.size.crownBase + crownH(p) * share));
-    const trunkOf = (share: number) =>
-      all.map((p) =>
-        new THREE.Matrix4().compose(
-          base(p),
-          q,
-          new THREE.Vector3(p.size.trunkRadius, trunkTop(p, share), p.size.trunkRadius),
-        ),
+    /** One matrix for each tree, made a slice of trees at a time: the page may take a turn between slices. */
+    function* matricesOf(make: (p: Put) => THREE.Matrix4): Generator<RecipeStep, THREE.Matrix4[]> {
+      const out: THREE.Matrix4[] = new Array(all.length);
+      yield* inSlices("layer instances", all, INSTANCE_SLICE, (p, i) => {
+        out[i] = make(p);
+      });
+      return out;
+    }
+    const trunkOf = (share: number) => (p: Put) =>
+      new THREE.Matrix4().compose(
+        base(p),
+        q,
+        new THREE.Vector3(p.size.trunkRadius, trunkTop(p, share), p.size.trunkRadius),
       );
-    const trunkM = trunkOf(0.4);
+    const trunkM = yield* matricesOf(trunkOf(0.4));
     // The bole ends where the near skeleton forks (or starts, for a leader), and ends within about 10% of the
     // skeleton trunk's width, so the trunk forks without a stub or a ledge.
-    const boleM = all.map((p) => {
+    const boleM = yield* matricesOf((p) => {
       const top = SKELETON_TRUNK * p.size.spread;
       const r = Math.min(top / 0.55 / 0.9, Math.max(top / 0.55 / 1.1, p.size.trunkRadius));
       return new THREE.Matrix4().compose(
@@ -340,8 +370,8 @@ export const tree = defineSteppedRecipe({
       at.y += p.size.crownBase;
       return new THREE.Matrix4().compose(at, rot, new THREE.Vector3(p.size.spread, crownH(p), p.size.spread));
     };
-    const crownM = all.map((p) => crownAt(p, q));
-    const nearM = all.map((p) => crownAt(p, spin.setFromAxisAngle(up, (p.seed % 6283) / 1000)));
+    const crownM = yield* matricesOf((p) => crownAt(p, q));
+    const nearM = yield* matricesOf((p) => crownAt(p, spin.setFromAxisAngle(up, (p.seed % 6283) / 1000)));
     const colors = all.map((p) => p.color);
 
     const layer = new TreeLevels(
@@ -350,7 +380,7 @@ export const tree = defineSteppedRecipe({
     );
     layer.name = "tree";
     const pickables: Built["pickables"] = [];
-    const add = (
+    function* add(
       geometry: THREE.BufferGeometry,
       material: THREE.Material,
       members: number[],
@@ -358,7 +388,7 @@ export const tree = defineSteppedRecipe({
       tier: Tier,
       shadow: boolean,
       tinted = false,
-    ) => {
+    ): Generator<RecipeStep, void> {
       if (!members.length) return;
       const mesh = new THREE.InstancedMesh(geometry, material, members.length);
       // Only the near trunk, branches and the shadow crown cast shadows: the leaf cards would double the triangles.
@@ -374,26 +404,28 @@ export const tree = defineSteppedRecipe({
         tinted ? colors : null,
       );
       pickables.push({ mesh, owner: level.owner });
-    };
+      // The instanced mesh is allocated in one go: its size is the step's.
+      yield { name: "layer merge", units: members.length };
+    }
 
     const every = all.map((_, i) => i);
     const trunk = bark();
     const branchMat = bark(THREE.DoubleSide);
-    add(boleGeometry(), trunk, every, boleM, 0, true);
-    add(midTrunkGeometry(), trunk, every, trunkM, 1, false);
-    add(trunkGeometry(true), trunk, every, trunkM, 2, false);
+    yield* add(boleGeometry(), trunk, every, boleM, 0, true);
+    yield* add(midTrunkGeometry(), trunk, every, trunkM, 1, false);
+    yield* add(trunkGeometry(true), trunk, every, trunkM, 2, false);
     const smooth = crownMat(false);
     for (const habit of TREE_HABITS) {
       const ofHabit = every.filter((i) => all[i]!.habit === habit);
       if (!ofHabit.length) continue;
-      add(midCrownGeometry(habit), smooth, ofHabit, crownM, 1, false, true);
+      yield* add(midCrownGeometry(habit), smooth, ofHabit, crownM, 1, false, true);
       for (let v = 0; v < NEAR_VARIANTS; v++) {
         const members = ofHabit.filter((i) => all[i]!.variant === v);
         if (!members.length) continue;
         const model = nearModel(habit, v);
-        add(model.branches, branchMat, members, nearM, 0, true);
+        yield* add(model.branches, branchMat, members, nearM, 0, true);
         // A tree not in leaf draws no leaf cards, so what it shows matches the shadow it casts.
-        add(
+        yield* add(
           model.leaves,
           cardMat,
           members.filter((i) => all[i]!.leafy),
@@ -409,26 +441,27 @@ export const tree = defineSteppedRecipe({
     // low power, where nothing casts.
     if (!ctx.lowPower) {
       const veil = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-      const shadowMesh = (widest: number, members: number[]) => {
+      function* shadowMesh(widest: number, members: number[]): Generator<RecipeStep, void> {
         if (!members.length) return;
         const mesh = new THREE.InstancedMesh(shadowCrown(widest), veil, members.length);
         mesh.castShadow = true;
         // Invisible, so a ray passes through it.
         mesh.raycast = () => {};
         layer.addMesh(mesh, members, crownM, 0, (i) => all[i]!.owner);
-      };
+        yield { name: "layer merge", units: members.length };
+      }
       const leafy = every.filter((i) => all[i]!.leafy);
-      shadowMesh(
+      yield* shadowMesh(
         0.55,
         leafy.filter((i) => !POINTED.has(all[i]!.habit)),
       );
-      shadowMesh(
+      yield* shadowMesh(
         0.05,
         leafy.filter((i) => POINTED.has(all[i]!.habit)),
       );
     }
-    add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
-    layer.partition(null);
+    yield* add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
+    yield* layer.partitionSteps(INSTANCE_SLICE);
     return { object: layer, pickables, features };
   },
 });

@@ -7,7 +7,8 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import * as THREE from "three";
 import { withSeqFilter } from "../render/shared";
-import { type Built, defineSteppedRecipe, linesOf, type RecipeContext } from "./types";
+import { geometrySteps, INSTANCE_SLICE, inSlices, TRIANGLE_SLICE } from "./slices";
+import { type Built, defineSteppedRecipe, linesOf, type RecipeContext, type RecipeStep } from "./types";
 
 export const BARRIER_KINDS = [
   "picket",
@@ -265,7 +266,11 @@ function ribbon(len: number, h: number, d: number): THREE.BufferGeometry {
 
 export const barrier = defineSteppedRecipe({
   name: "barrier",
-  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
+  *steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built> {
     const group = new BarrierLevels();
     group.name = "barrier";
     const pickables: Built["pickables"] = [];
@@ -380,15 +385,22 @@ export const barrier = defineSteppedRecipe({
       const pos: number[] = [];
       const col: number[] = [];
       const owners: number[] = [];
-      for (const { geom, owner } of list) {
-        pos.push(...(geom.attributes.position!.array as Float32Array));
-        col.push(...(geom.attributes.color!.array as Float32Array));
-        for (let t = 0; t < geom.attributes.position!.count / 3; t++) owners.push(owner);
-      }
-      const merged = new THREE.BufferGeometry();
-      merged.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-      merged.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
-      merged.computeVertexNormals();
+      yield* inSlices(
+        "layer triangles",
+        list,
+        TRIANGLE_SLICE,
+        ({ geom, owner }) => {
+          // A loop, not `push(...array)`: a spread of a long list overflows the call stack.
+          for (const v of geom.attributes.position!.array as Float32Array) pos.push(v);
+          for (const v of geom.attributes.color!.array as Float32Array) col.push(v);
+          for (let t = 0; t < geom.attributes.position!.count / 3; t++) owners.push(owner);
+        },
+        ({ geom }) => geom.attributes.position!.count / 3,
+      );
+      const merged = yield* geometrySteps(
+        { position: { values: pos, size: 3 }, color: { values: col, size: 3 } },
+        pos.length / 9,
+      );
       const mesh = new THREE.Mesh(merged, panelMat);
       mesh.castShadow = !ctx.lowPower;
       group.add(mesh);
@@ -398,7 +410,12 @@ export const barrier = defineSteppedRecipe({
     const unit = new THREE.BoxGeometry(1, 1, 1);
     const up = new THREE.Vector3(0, 1, 0);
     const slat = new THREE.PlaneGeometry(1, 1);
-    const addNear = (parts: Part[], cap: number, geometry: THREE.BufferGeometry, side: THREE.Side) => {
+    function* addNear(
+      parts: Part[],
+      cap: number,
+      geometry: THREE.BufferGeometry,
+      side: THREE.Side,
+    ): Generator<RecipeStep, void> {
       if (!parts.length) return;
       const im = new THREE.InstancedMesh(
         geometry,
@@ -414,11 +431,14 @@ export const barrier = defineSteppedRecipe({
         mesh: im,
         owner: (n) => (level.chosen[n] === undefined ? -1 : parts[level.chosen[n]!]!.owner),
       });
-    };
+      // The instanced mesh is allocated in one go: its size is the step's.
+      yield { name: "layer merge", units: im.instanceMatrix.count };
+    }
     const cap = (n: number) => (ctx.lowPower ? Math.ceil(n / 2) : n);
     const noTurn = new THREE.Quaternion();
-    addNear(
-      postList.map((p) => ({
+    const posts: Part[] = [];
+    yield* inSlices("layer instances", postList, INSTANCE_SLICE, (p) =>
+      posts.push({
         owner: p.owner,
         at: [p.at[0], -p.at[1]] as [number, number],
         color: new THREE.Color(p.color),
@@ -427,13 +447,12 @@ export const barrier = defineSteppedRecipe({
           noTurn,
           new THREE.Vector3(p.size, p.h, p.size),
         ),
-      })),
-      cap(POSTS_MAX),
-      unit,
-      THREE.FrontSide,
+      }),
     );
-    addNear(
-      picketList.map((p) => ({
+    yield* addNear(posts, cap(POSTS_MAX), unit, THREE.FrontSide);
+    const pickets: Part[] = [];
+    yield* inSlices("layer instances", picketList, INSTANCE_SLICE, (p) =>
+      pickets.push({
         owner: p.owner,
         at: [p.at[0], -p.at[1]] as [number, number],
         color: new THREE.Color(p.color),
@@ -442,11 +461,9 @@ export const barrier = defineSteppedRecipe({
           new THREE.Quaternion().setFromAxisAngle(up, p.yaw),
           new THREE.Vector3(PICKET_WIDTH, p.h * 0.9, 1),
         ),
-      })),
-      cap(PICKETS_MAX),
-      slat,
-      THREE.DoubleSide,
+      }),
     );
+    yield* addNear(pickets, cap(PICKETS_MAX), slat, THREE.DoubleSide);
     return { object: group, pickables, features };
   },
 });

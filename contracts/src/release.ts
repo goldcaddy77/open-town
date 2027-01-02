@@ -177,6 +177,12 @@ export const PyramidManifest = z.object({
   /** The files the first street view fetches: the tile index, the start superchunk's coarser files, and the chunks near the camera. */
   first_view: z.object({ radius_m: z.number(), files: z.number().int(), urls: z.array(z.string()) }),
   superchunks: z.array(PyramidSuperchunk),
+  /**
+   * Where each published building stands, for a link that names only its id: files of `{ id: [east, north] }` in whole
+   * local metres, split by the first `chars` characters of the id so none is over 100 KB. Read only for an id the page
+   * has not loaded. A building the release leaves out is in none of them.
+   */
+  spots: z.object({ chars: z.number().int().min(0), shards: z.record(z.string(), BlobRef) }).optional(),
 });
 export type PyramidManifest = z.infer<typeof PyramidManifest>;
 

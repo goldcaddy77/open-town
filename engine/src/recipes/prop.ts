@@ -5,7 +5,8 @@ import * as THREE from "three";
 import type { PickedPart } from "../feature";
 import { withSeqFilter } from "../render/shared";
 import { pixelSpanM, wireMaterial, wireRadiusM, wireWidthM } from "../render/wire";
-import { type Built, defineSteppedRecipe, num, pointOf, type RecipeContext } from "./types";
+import { geometrySteps, inSlices, TRIANGLE_SLICE } from "./slices";
+import { type Built, defineSteppedRecipe, num, pointOf, type RecipeContext, type RecipeStep } from "./types";
 
 /** What a feature says about its hardware; a kit that ignores a field just does not draw it. */
 interface Hardware {
@@ -299,7 +300,7 @@ export function* buildPropSteps(
   ctx: RecipeContext,
   name: string,
   model: string,
-): Generator<number, Built> {
+): Generator<number | RecipeStep, Built> {
   const parts = new Map<string, { geoms: THREE.BufferGeometry[]; owners: number[] }>();
   // Poles, hydrants and signs stand on a sidewalk's top where they stand on one.
   const stand = ctx.standHeight ?? ctx.groundHeight;
@@ -375,21 +376,19 @@ export function* buildPropSteps(
     const material = wireMaterial();
     for (const { tris, edges, owners, parts: picked } of cells.values()) {
       if (!tris.length) continue;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(tris, 3));
-      g.setAttribute("wireEdge", new THREE.Float32BufferAttribute(edges, 3));
-      g.computeVertexNormals();
-      g.computeBoundingSphere();
+      const g = yield* geometrySteps(
+        { position: { values: tris, size: 3 }, wireEdge: { values: edges, size: 3 } },
+        tris.length / 9,
+        "sphere",
+      );
       const mesh = new THREE.Mesh(g, material);
       group.add(new WireSet(mesh));
       pickables.push({ mesh, owner: (face) => owners[face] ?? -1, part: (face) => picked[face] ?? null });
     }
   }
   for (const [color, { geoms, owners }] of parts) {
-    const mesh = new THREE.Mesh(
-      mergeNonIndexed(geoms),
-      withSeqFilter(new THREE.MeshLambertMaterial({ color })),
-    );
+    const merged = yield* mergeNonIndexedSteps(geoms);
+    const mesh = new THREE.Mesh(merged, withSeqFilter(new THREE.MeshLambertMaterial({ color })));
     mesh.castShadow = !ctx.lowPower;
     group.add(mesh);
     pickables.push({ mesh, owner: (face) => owners[face] ?? -1 });
@@ -408,11 +407,18 @@ export const pole = defineSteppedRecipe({
   steps: (features, spec, ctx) => buildPropSteps(features, spec, ctx, "pole", "kit:pole"),
 });
 
-export function mergeNonIndexed(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+export function* mergeNonIndexedSteps(
+  parts: THREE.BufferGeometry[],
+): Generator<RecipeStep, THREE.BufferGeometry> {
   const pos: number[] = [];
-  for (const p of parts) pos.push(...(p.attributes.position!.array as Float32Array));
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.computeVertexNormals();
-  return g;
+  yield* inSlices(
+    "layer triangles",
+    parts,
+    TRIANGLE_SLICE,
+    (p) => {
+      for (const v of p.attributes.position!.array as Float32Array) pos.push(v);
+    },
+    (p) => p.attributes.position!.count / 3,
+  );
+  return yield* geometrySteps({ position: { values: pos, size: 3 } }, pos.length / 9);
 }
