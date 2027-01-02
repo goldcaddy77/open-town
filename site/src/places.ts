@@ -127,6 +127,7 @@ export const PLACES: Place[] = [
     "stream_over",
     "stream_reach",
     "sky_color",
+    "stream_wait",
     "chrome",
   ].map(
     (key): Place => ({
