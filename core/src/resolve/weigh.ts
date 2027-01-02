@@ -134,7 +134,19 @@ export function weighAll(
         (c) =>
           c.method === "estimated" && !c.asserted_absent && typeof c.value === "number" && c.value >= eave!,
       );
-      won.set(TOP, (fit.length ? pick(fit) : null) ?? atEave(top, eave!));
+      const estimate = fit.length ? pick(fit) : null;
+      // A top set by hand that was not used says so, also when an estimate that clears the eave takes its place.
+      won.set(
+        TOP,
+        estimate
+          ? top.pinned
+            ? {
+                ...estimate,
+                flags: { ...estimate.flags, why: "below_eave", set_value: (top as Winner).value },
+              }
+            : estimate
+          : atEave(top, eave!),
+      );
     }
     out.set(entity, won);
   }

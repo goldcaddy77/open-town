@@ -20,8 +20,8 @@
 //   opentown rule-diff [--town ID] [--json]    every standing fact that switches under the new evidence order, by key and pair of
 //                                              sources; writes nothing. `sync` refuses the first release until it is named reviewed
 //   opentown flagged [--town ID]             seen corrections in conflict or retired, outlines and facts older than the house, newer outlines a finished house keeps out
-//   opentown scorecard [--town ID] [--json] [--list COUNT] [--limit N]   how clean the joined town is: what is not joined, what is in dispute;
-//                                            --list prints the stable keys behind one count (writes nothing)
+//   opentown scorecard [--town ID] [--json] [--list COUNT --town ID [--limit N]]   how clean the joined town is: what is not joined, what is in dispute;
+//                                            --list prints the stable keys behind one count and needs --town (writes nothing)
 //   opentown things --town SLUG              the town's things as JSON: id, stable_key, kind, x, y and what is known
 //   opentown trace [--town ID]               by kind, how many current facts have a source, a license, a true date,
 //                                            an unknown date and inputs; lists the facts that have neither a source nor inputs
@@ -304,7 +304,7 @@ async function main(argv: string[]) {
       return;
     }
     case "flagged": {
-      // The houses whose outline may be older than the house, and the corrections in conflict with the town.
+      // The houses whose outline may be older than the house, hand-set tops replaced for sitting below the eave, and the corrections in conflict with the town.
       const sql = connect(databaseUrl());
       try {
         for (const t of await towns(sql, arg(all, "--town")))

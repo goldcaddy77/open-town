@@ -179,7 +179,7 @@ The rules beside it are pure (`core/src/resolve/currency.ts`) and resolve applie
   affected) stays, flagged `possibly_outdated`, until the house is named in the town setting
   `era.reviewed_houses` (stable keys, or `"*"`), because a town's build year can be a renovation's. Once named,
   it ranks below what came after, and stays, flagged, when it is the only one. The same rule re-ranks outlines in
-  `currencyCheck`. `opentown flagged` prints the list and marks houses that carry a hand-set fact.
+  `currencyCheck`. `opentown flagged` prints the list and marks houses that carry a hand-set fact. It also lists, as `replaced_tops`, a top set by hand that sits below the eave (flag `below_eave`, with the value that was set), whether the published top is the eave or an estimate that clears it.
 - **Doubt.** A newer, weaker fact that disagrees with the current one, or an undated one whose value changed at
   the source since, flags it `possibly_outdated` with the newer value in `resolved.flags`; publish carries it as
   `_f.doubts` and the tap view says it.
@@ -237,7 +237,7 @@ any exist (`core/src/trace.ts`).
 ### The scorecard
 
 `opentown scorecard [--town ID] [--json]` says how clean the joined town is. It reads only, and counts things that
-stand: not ended, not suppressed, still with an outline or a current claim from a source (a record its source dropped is not counted), and not resolved as gone. Every name comes from the town's packs: the kinds and links its layers declare and the
+stand: not ended, not suppressed, still with an outline or a current claim from a source (a record its source dropped is not counted, unless another enabled pack still holds a claim on it), and not resolved as gone. Every name comes from the town's packs: the kinds and links its layers declare and the
 attributes its packs define. Each count is printed with the total it is out of, so it also reads as a share. Output is
 `{town, totals, counts}`; the keys of `totals` and `counts` come from the packs, so two runs compare key for key.
 
@@ -254,7 +254,7 @@ attributes its packs define. Each count is printed with the total it is out of, 
   pack names the attribute in the setting `scorecard.split_by`, as `{"address": "address.use"}`; the `unjoined` count of
   that kind then carries `by_kind`, its count per value (`unknown` when the thing has none).
 
-`--list NAME` prints the stable keys behind one count, in order, at most `--limit` (200 by default); a disputed link
+`--list NAME` needs `--town ID` (the command refuses without it) and prints the stable keys behind one count, in order, at most `--limit` (200 by default); a disputed link
 reads `FROM -> TO`. It prints no address, street or name, only stable keys. Code: `core/src/report.ts`.
 
 ### Estimates
