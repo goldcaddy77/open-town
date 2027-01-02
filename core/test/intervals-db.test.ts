@@ -819,6 +819,26 @@ test("backfill-intervals measures the retraction tables first, so finding retrac
   expect(plan).not.toContain("Seq Scan on claim_retractions");
 });
 
+/** Runs `work` with Postgres' own cleaning off: while it analyzes any table here, VACUUM FULL must keep dead rows. */
+async function withoutAutovacuum<T>(sql: TestDb["sql"], work: () => Promise<T>): Promise<T> {
+  await sql`ALTER SYSTEM SET autovacuum = off`;
+  try {
+    await sql`SELECT pg_reload_conf()`;
+    // One that already started ends within moments.
+    for (let i = 0; i < 300; i++) {
+      const busy = await sql`SELECT 1 FROM pg_stat_activity
+        WHERE backend_type = 'autovacuum worker' AND datname = current_database()`;
+      const [off] = await sql`SELECT current_setting('autovacuum') = 'off' AS off`;
+      if (!busy.length && off!.off) return await work();
+      await Bun.sleep(100);
+    }
+    throw new Error("Postgres' own cleaning did not stop in 30 s");
+  } finally {
+    await sql`ALTER SYSTEM RESET autovacuum`;
+    await sql`SELECT pg_reload_conf()`;
+  }
+}
+
 test("--vacuum-full leaves no table the backfill touched with empty space, and the report holds both sizes", async () => {
   const db = await fresh("iv_vacuum_full");
   const sql = db.sql;
@@ -831,7 +851,7 @@ test("--vacuum-full leaves no table the backfill touched with empty space, and t
   };
   const swollen = await size("claim_retractions");
 
-  const report = await runBackfill(db.url, { vacuumFull: true });
+  const report = await withoutAutovacuum(sql, async () => runBackfill(db.url, { vacuumFull: true }));
 
   expect(report.bytes_before).toBeGreaterThan(0);
   expect(report.bytes_after).toBeGreaterThan(0);
