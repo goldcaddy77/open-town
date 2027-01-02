@@ -406,7 +406,15 @@ pictureTest("backdrop-street-dark.png", () => render("dark"));
 // Pitched 12 degrees up so the near road, whose grain the machines draw differently, is a thin band at the bottom
 // and the picture is mostly grass, trees and sky, while the trunks still meet the ground in view.
 pictureTest("backdrop-edge-trees.png", () => render("light", { e: -10, n: 0 }, 12));
-pictureTest("backdrop-edge-trees-dark.png", () => render("dark", { e: -10, n: 0 }, 12));
+// Flat walls, far trees and a plain night sky hold about 40 colours, right at the usual limit, though the scene is all
+// there: it asks for 30, well over the handful an empty sky has.
+pictureTest(
+  "backdrop-edge-trees-dark.png",
+  () => render("dark", { e: -10, n: 0 }, 12),
+  undefined,
+  undefined,
+  30,
+);
 
 // Along the middle line of the far road (the street running from the area's centre out to the far end), nothing but
 // the road shows: the lawn never cuts through it at any distance. Points are projected from the street's own

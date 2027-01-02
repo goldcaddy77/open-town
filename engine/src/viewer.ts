@@ -499,9 +499,9 @@ export async function createViewer(opts: ViewerOptions) {
   const when = resolveMoment(det ? det.time : opts.time, new Date(), manifest.frame.origin);
   let sun = sunPosition(when, manifest.frame.origin.lat, manifest.frame.origin.lon);
   if (sun.elevation_deg < 12) sun = { azimuth_deg: 200, elevation_deg: 35 };
-  const hemi = new THREE.HemisphereLight("#e4f0ff", "#a59f8f", 1.7);
+  const hemi = new THREE.HemisphereLight("#cadfff", "#a08c74", 1.15);
   scene.add(hemi);
-  const light = new THREE.DirectionalLight("#fff4e2", 2.1);
+  const light = new THREE.DirectionalLight("#ffebce", 3.5);
   const az = (sun.azimuth_deg * Math.PI) / 180;
   const el = (sun.elevation_deg * Math.PI) / 180;
   const dist = radius + 120;

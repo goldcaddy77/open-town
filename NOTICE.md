@@ -35,6 +35,9 @@ Cambridge's `viewer/rooms.js` and `viewer/window-sky.js`, read at commit `fca54b
 above): a close pane shows a small room that slides behind it and the sky at a grazing view, worked per pixel. The
 rooms are made by rule here; none of its data, photos or building models are included.
 
+The daylight colours (`engine/src/viewer.ts`: sky fill, ground bounce and sun) start from the trial values of Open Cambridge's lighting, read at commit `fca54b05`
+(MIT License, the same credit as above). Colours only; none of its data is included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.

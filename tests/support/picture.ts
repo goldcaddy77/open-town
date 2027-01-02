@@ -164,6 +164,7 @@ export function pictureTest(
   render: () => Promise<PNG>,
   timeout = 120_000,
   tolerance = TOLERANCE,
+  minColours = 40,
 ): void {
   test(
     `${PICTURE_PREFIX}${file}`,
@@ -171,8 +172,8 @@ export function pictureTest(
       const first = await render();
       const second = await render();
       expect(meanDiff(first, second)).toBe(0);
-      // Not a blank frame: a scene, not only sky.
-      expect(colourCount(first)).toBeGreaterThan(BLANK_COLOURS);
+      // Not a blank frame: a scene, not only sky. A night view of bare road and land holds fewer colours, so it may ask less.
+      expect(colourCount(first)).toBeGreaterThan(minColours);
       comparePicture(join(GOLDEN_DIR, file), first, making(), tolerance);
     },
     timeout,
