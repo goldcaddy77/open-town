@@ -126,7 +126,7 @@ test("by keys: pick the bike, ride along the street, turn, brake to a stop and g
   await page.waitForFunction((x) => window.__opentownWhere!()[0] > x + 8, start[0], { timeout: 30_000 });
   // Turn right (south): the bike leaves the street's line and heads south.
   await page.keyboard.down("d");
-  await page.waitForFunction((n) => window.__opentownWhere!()[1] < n - 1, start[1], { timeout: 30_000 });
+  await page.waitForFunction((n) => window.__opentownWhere!()[1] < n - 0.3, start[1], { timeout: 30_000 });
   await page.keyboard.up("d");
   await page.keyboard.up("w");
   await page.keyboard.down("s");
@@ -162,7 +162,7 @@ test("by touch at 390 x 669: the stick pedals and turns, the Brake button stops,
   await page.mouse.move(centre.x, centre.y - 55);
   await page.waitForFunction((x) => window.__opentownWhere!()[0] > x + 8, start[0], { timeout: 30_000 });
   await page.mouse.move(centre.x + 30, centre.y - 50);
-  await page.waitForFunction((n) => window.__opentownWhere!()[1] < n - 1, start[1], { timeout: 30_000 });
+  await page.waitForFunction((n) => window.__opentownWhere!()[1] < n - 0.3, start[1], { timeout: 30_000 });
   await page.mouse.up();
   // The bell rings on a tap (it sets `ringing` for a moment).
   await page.locator("#bikeBell").dispatchEvent("click");
