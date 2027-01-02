@@ -261,3 +261,61 @@ test("a typed name is kept when the list closes or another button is tapped, and
   expect(await page.locator(".places").innerText()).not.toContain("Never kept");
   await page.close();
 }, 240_000);
+
+test("Settings opens from the places list, changes the round map at once, is kept over a reload, and resets", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 669 } });
+  await ready(page, `/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  await page.waitForFunction(() => !document.getElementById("round-map")!.hidden, null, { timeout: 30_000 });
+  const label = () => page.locator("#round-map").getAttribute("aria-label");
+  expect(await label()).toContain("200 metres");
+  await page.locator("#place-open").click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  const radius = page.getByLabel("Map shows");
+  expect(await radius.inputValue()).toBe("200");
+  await radius.fill("300");
+  await page.waitForFunction(() =>
+    document.getElementById("round-map")!.getAttribute("aria-label")!.includes("300 metres"),
+  );
+  await page.getByLabel("Map size").fill("80");
+  expect(await page.locator("#round-map").evaluate((e) => e.getBoundingClientRect().width)).toBe(80);
+  await page.getByLabel("Show the map").uncheck();
+  expect(await page.locator("#round-map").isHidden()).toBe(true);
+  // At the largest size with the map hidden, the switch that stands in its place is clear of the stick.
+  await page.getByLabel("Map size").fill("160");
+  const apart = await page.evaluate(() => {
+    const box = (id: string) => document.getElementById(id)!.getBoundingClientRect();
+    const a = box("stick");
+    const b = box("view-switch");
+    return {
+      switchShown: !document.getElementById("view-switch")!.hidden,
+      met: a.top < b.bottom && a.bottom > b.top && a.left < b.right && a.right > b.left,
+    };
+  });
+  expect(apart).toEqual({ switchShown: true, met: false });
+  await page.getByLabel("Show the map").check();
+  // On a narrow screen the largest size is held so the stick and the map do not meet.
+  await page.setViewportSize({ width: 320, height: 568 });
+  // The page refits on its resize event, which arrives after the viewport change: wait for it.
+  await page.waitForFunction(() => document.getElementById("round-map")!.getBoundingClientRect().width < 160);
+  const gap = await page.evaluate(() => {
+    const a = document.getElementById("stick")!.getBoundingClientRect();
+    const b = document.getElementById("round-map")!.getBoundingClientRect();
+    return b.left - a.right;
+  });
+  expect(gap).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Back" }).click();
+  expect(await page.getByRole("button", { name: "Settings" }).isVisible()).toBe(true);
+  // Kept on the device: a reload opens with the same radius.
+  await ready(page, `/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  await page.waitForFunction(() => !document.getElementById("round-map")!.hidden, null, { timeout: 30_000 });
+  expect(await label()).toContain("300 metres");
+  await page.locator("#place-open").click();
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Reset to normal" }).click();
+  expect(await page.getByLabel("Map shows").inputValue()).toBe("200");
+  expect(await page.getByLabel("Map size").inputValue()).toBe("120");
+  await page.waitForFunction(() =>
+    document.getElementById("round-map")!.getAttribute("aria-label")!.includes("200 metres"),
+  );
+  await page.close();
+}, 240_000);

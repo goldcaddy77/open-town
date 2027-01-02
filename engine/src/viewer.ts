@@ -130,6 +130,7 @@ import {
 } from "./streaming/tiles";
 import { sunPosition } from "./sun";
 import { Terrain } from "./terrain";
+import { MAP_NORMAL, type MapSettings } from "./ui/map-settings";
 import { beatsOf, TimeLapse } from "./ui/timeline";
 import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
 import { WAY_SINK_M, type Way } from "./way";
@@ -160,6 +161,8 @@ export interface ViewerOptions {
   stick?: HTMLElement | null;
   /** The round map's canvas, a corner of the page over the scene; without it the map panel does not run. A drag that starts on it looks around. */
   round?: HTMLCanvasElement | null;
+  /** What the person asked of the round map now; read every frame. Without it the map has its normal values. */
+  mapSettings?: () => MapSettings;
   /** Told once the round map is drawing, so the page shows it and lets go of the switch it replaces; never when it could not start. */
   onRoundReady?: () => void;
   /** Told when the round map (not the page's own switch) changed the view. */
@@ -971,6 +974,7 @@ export async function createViewer(opts: ViewerOptions) {
     map: {
       surface: opts.round ?? null,
       dark,
+      settings: () => opts.mapSettings?.() ?? MAP_NORMAL,
       shapes: () => mapShapes(),
       revision: () => outlines?.revision ?? 0,
       need: (part) => outlines?.need(part),

@@ -7,13 +7,17 @@ import {
   cameraSpecOf,
   createViewer,
   type FeatureDefinition,
+  fitMapSize,
   type Inspection,
   loadHouse,
+  MAP_NORMAL,
+  type MapSettings,
   mountTimelinePanel,
   PageOutOfDate,
   perfText,
   type ViewerStats,
 } from "@opentown/engine";
+import { loadMapSettings, saveMapSettings } from "./map-settings";
 import { forgetSavedPlacesInAddress, readAddress, savedPlacesLink, type Where, writeAddress } from "./places";
 import { decodeList, loadList, openingPlace, type Store } from "./saved-places";
 import { mountSavedPlaces } from "./saved-places-panel";
@@ -82,6 +86,14 @@ function browserStore(): Store | null {
   } catch {
     return null;
   }
+}
+
+/** What to tell the person when their settings could not be kept on this device; null when they were. */
+function keptMapSettings(failed: null | "blocked" | "full"): string | null {
+  if (!failed) return null;
+  return failed === "full"
+    ? "This device has no room left to keep your settings, so they will be lost when the page closes."
+    : "This browser is not letting the page keep your settings, so they will be lost when the page closes.";
 }
 
 /** `?firstframems=`: a number of ms of at least 0; empty, blank or non-numeric is ignored. */
@@ -357,10 +369,22 @@ async function openTown(slug: string) {
   // The disc shows, and the switch it replaces goes, only once the map is drawing: until then (or if its code cannot
   // load) the page keeps the switch, so there is always a way up.
   let roundReady = false;
+  // What the settings menu asks of the round map; kept on this device, and read by the map every frame.
+  let mapSettings = loadMapSettings(browserStore());
+  // The settings as the page applies them: the asked size held to what the screen has room for, so the map and the
+  // stick never meet. The map reads this, so its canvas stays as sharp as the size it shows.
+  let applied: MapSettings = mapSettings;
   const syncRound = () => {
     const round = $("round-map");
+    // Beside an open card on a wide screen the map stands left of the card (the stylesheet's `--round-right`).
+    const beside = innerWidth >= 720 && !$("inspect").hidden ? 14 + 380 + 14 : 22;
+    applied = { ...mapSettings, sizePx: fitMapSize(mapSettings.sizePx, $("town").clientWidth, beside) };
+    // The stick and the map share one width, so a change to it reaches both.
+    $("town").style.setProperty("--round-size", `${applied.sizePx}px`);
     // A counted run repeats exactly (the disc is drawn only once the walker has moved enough to see it, so it would not).
-    const show = !det && params.get("perfstable") !== "1" && roundOn && roundReady && walking;
+    // With the map hidden in the menu, the switch stands in its place.
+    const show =
+      !det && params.get("perfstable") !== "1" && roundOn && roundReady && walking && mapSettings.shown;
     round.hidden = !show;
     $("town").classList.toggle("has-round", show);
   };
@@ -390,6 +414,7 @@ async function openTown(slug: string) {
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
     round: det ? null : $<HTMLCanvasElement>("round-map"),
+    mapSettings: () => applied,
     onRoundReady: () => {
       roundReady = true;
       syncRound();
@@ -487,6 +512,9 @@ async function openTown(slug: string) {
   if (det) for (const id of ["stick", "hint", "view-switch", "round-map"]) $(id).hidden = true;
   roundOn = manifest.features.some((f) => f.id === "minimap") && "minimap" in features;
   syncRound();
+  // A turned phone or an opened card changes the room the map has.
+  addEventListener("resize", syncRound);
+  new MutationObserver(syncRound).observe($("inspect"), { attributes: true, attributeFilter: ["hidden"] });
   // One tap switches between street level and the map; each keeps its place.
   const sw = $<HTMLButtonElement>("view-switch");
   const showView = (now: "street" | "map") => {
@@ -649,6 +677,21 @@ async function openTown(slug: string) {
           jump,
         );
         if (place.thing && now === "street") await openLinkedThing(place.thing, false);
+      },
+      settings: {
+        get: () => mapSettings,
+        set(next) {
+          mapSettings = next;
+          syncRound();
+          viewer.ctx.invalidate();
+          return keptMapSettings(saveMapSettings(browserStore(), mapSettings));
+        },
+        reset() {
+          mapSettings = { ...MAP_NORMAL };
+          syncRound();
+          viewer.ctx.invalidate();
+          return keptMapSettings(saveMapSettings(browserStore(), mapSettings));
+        },
       },
       linkFor: (encoded) => savedPlacesLink(encoded),
       carried: address.savedPlaces ? { list: carried, unreadable: !carried } : null,
