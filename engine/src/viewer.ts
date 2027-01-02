@@ -79,6 +79,7 @@ import { chunkMaterial } from "./render/chunk-mesh";
 import { ERA_MAX, precompile } from "./render/eras";
 import { facadeTextures } from "./render/facade-atlas";
 import { renderFrame } from "./render/frame";
+import { createLampGlow } from "./render/lamp-glow";
 import { HAZE_FAR_M, HAZE_NEAR_M, lawnMaterial, makeHaze } from "./render/lawn";
 import { installNearShadow } from "./render/near-shadow";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
@@ -1493,8 +1494,14 @@ export async function createViewer(opts: ViewerOptions) {
     const all = [...built.map((b) => b.result), ...streets.flatMap((s) => s.built)];
     await Promise.all([...all.map((r) => r.settle?.(camera)), streetWaters.settle(camera, shownIn)]);
   };
+  // At night the lamps the records give a lamp post glow, in one batch; by day there is none and nothing is drawn for it.
+  const lampGlow = dark ? createLampGlow(scene, renderer) : null;
   const drawFrame = (afterFirstRender?: () => void) => {
     draws++;
+    if (lampGlow) {
+      lampGlow.sync([...built.map((b) => b.result), ...streets.flatMap((s) => s.built)]);
+      lampGlow.beforeDraw(camera);
+    }
     // A still frame (a test's, a picture's) shows the lakes its squares hold as they stand now, loop or no loop.
     streetWaters.sync(shownIn);
     skyDome.position.copy(camera.position);
@@ -2682,6 +2689,7 @@ export async function createViewer(opts: ViewerOptions) {
     },
     dispose() {
       disposed = true;
+      lampGlow?.dispose();
       timeLapse?.close();
       afterFrame?.();
       chunkWorker?.stop();

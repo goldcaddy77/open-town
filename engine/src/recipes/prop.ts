@@ -31,6 +31,16 @@ const octagon = (across: number, thick: number, y: number, x = 0) =>
     .rotateZ(Math.PI / 2)
     .translate(x, y, 0);
 
+/**
+ * Where a kit's street lamp hangs, as (along the arm, height) from the base of the post, metres: under the lamp head the
+ * kit draws, or null when the kit draws no lamp. Only a light pole, or a utility pole the records give a lamp, has one.
+ */
+export function lampHeadOf(kitName: string, h: number, hw: Hardware): [number, number] | null {
+  if (kitName === "kit:light-pole") return hw.lamp === false ? null : [1.3, h - 0.42];
+  if (kitName === "kit:pole" && hw.lamp) return [0.9, h - 1.1];
+  return null;
+}
+
 const KITS: Record<string, { kit: Kit; height: number; color: string }> = {
   "kit:bench": {
     height: 0.85,
@@ -302,6 +312,8 @@ export function* buildPropSteps(
   model: string,
 ): Generator<number | RecipeStep, Built> {
   const parts = new Map<string, { geoms: THREE.BufferGeometry[]; owners: number[] }>();
+  /** Where each drawn street lamp hangs, in the scene's frame: the night view lights these and nothing else. */
+  const lampHeads: THREE.Vector3[] = [];
   // Poles, hydrants and signs stand on a sidewalk's top where they stand on one.
   const stand = ctx.standHeight ?? ctx.groundHeight;
   for (const [i, f] of features.entries()) {
@@ -324,6 +336,13 @@ export function* buildPropSteps(
     };
     const bucket = parts.get(color) ?? { geoms: [], owners: [] };
     parts.set(color, bucket);
+    const lampAt = lampHeadOf(kitName, h, hw);
+    if (lampAt)
+      lampHeads.push(
+        new THREE.Vector3(lampAt[0], lampAt[1], 0)
+          .applyAxisAngle(new THREE.Vector3(0, 1, 0), turn)
+          .add(new THREE.Vector3(at[0], stand(at[0], at[1]), -at[1])),
+      );
     for (const g of kit.kit(h, hw)) {
       const placed = g.toNonIndexed().rotateY(turn).translate(at[0], stand(at[0], at[1]), -at[1]);
       bucket.geoms.push(placed);
@@ -333,6 +352,7 @@ export function* buildPropSteps(
   }
   const group = new THREE.Group();
   group.name = name;
+  group.userData.lampHeads = lampHeads;
   const pickables: Built["pickables"] = [];
   if (name === "pole") {
     // One mesh per chunk-sized cell, so a cell far from the camera hides on its own.
