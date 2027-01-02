@@ -5,10 +5,10 @@
 // start-points), and the code loads only when someone taps the button there; in a streamed town the pond's whole
 // outline is read on that tap too (`water`), and the boat floats only on water that is known. Leaving the boat puts you on
 // the nearest shore. Uses only the feature context, so it works in any town.
-// The idea follows Open Cambridge's rowing (MIT, credited in NOTICE.md); no code is carried over.
+// The boat's movement is Open Cambridge's own sculling and stroke code (MIT, credited in NOTICE.md), through ./boat.
 import { defineFeature } from "@opentown/engine";
 import { z } from "zod";
-import { BOAT, type BoatState, boatAt, stepBoat, stepOnWater } from "./boat";
+import { type BoatState, boatAt, stepBoat, stepOnWater } from "./boat";
 import { floatsAt, launchSpot, shoreSpot } from "./shore";
 
 const settings = z.object({
@@ -130,7 +130,7 @@ export default defineFeature({
         }
         if ((oars.left || oars.right) && hinting) hint(null);
         if (oars.left || oars.right || gliding) {
-          boat = stepOnWater(boat, stepBoat(boat, oars, dt, BOAT), floats, dt);
+          boat = stepOnWater(boat, stepBoat(boat, oars, dt), floats, dt);
         }
         place();
         return looked || gliding || oars.left || oars.right;
