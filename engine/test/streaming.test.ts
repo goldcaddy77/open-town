@@ -1,6 +1,6 @@
 // The tiles adapter, driven by the real 3d-tiles-renderer library over an invented town held in memory.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { CHUNK_M, LIVE_SEQ, packNodes, superchunkIdOfChunkId, unpackCellId } from "@opentown/contracts";
+import { CHUNK_M, LIVE_SEQ, packNodes, superchunkIdOfChunkId } from "@opentown/contracts";
 import * as THREE from "three";
 import {
   compilePyramid,
@@ -9,6 +9,7 @@ import {
   type PyramidFeature,
 } from "../../core/src/publish/lod";
 import { buildPyramidManifest, planPyramid } from "../../core/src/publish/manifest";
+import { STREET_OVERHANG_M } from "../../core/src/publish/tileset";
 import { Ground } from "../src/ground";
 import { loadPyramid, roadLinesOf } from "../src/loader";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "../src/streaming/early";
@@ -490,9 +491,15 @@ describe("the order tiles load and show in", () => {
     const street = mem.asked
       .filter((u) => levelOf(u) === 0)
       .map((u) => {
-        // A street file's box is its whole square, so the square's centre is what the library measures from.
-        const [i, j] = unpackCellId(pub.byUrl.get(u)!.chunk_id);
-        return Math.hypot((i + 0.5) * CHUNK_M - here[0], (j + 0.5) * CHUNK_M + here[2]);
+        // The tile's box is the whole square and the street's overhang, not the houses in it.
+        const [w, s, e, n] = pub.byUrl.get(u)!.bounds;
+        const west = Math.floor((w + e) / 2 / CHUNK_M) * CHUNK_M - STREET_OVERHANG_M;
+        const south = Math.floor((s + n) / 2 / CHUNK_M) * CHUNK_M - STREET_OVERHANG_M;
+        const reach = CHUNK_M + 2 * STREET_OVERHANG_M;
+        return Math.hypot(
+          Math.max(west - here[0], 0, here[0] - (west + reach)),
+          Math.max(south + here[2], 0, -here[2] - (south + reach)),
+        );
       });
     expect(street.length).toBeGreaterThan(1);
     // Nearest first, to the metre the library measures to a box rather than a centre.
@@ -1301,6 +1308,9 @@ describe("the street ahead of a bike or a car is asked for along the roads", () 
         let peak = 0;
         let rough = 0;
         let bare = 0;
+        // The start: the first squares are asked for and given time to arrive, before the ride is judged.
+        look.update(mode, [40, 350], [1, 0], speed, 20);
+        await frames(tiles, camera([40, 2, -350], [120, 2, -350]), 120, () => {}, 3);
         // One step a second along the east-west road; the camera is the rider's own, at eye height, looking ahead.
         for (let e = 40; e <= 760; e += speed) {
           look.update(mode, [e, 350], [1, 0], speed, 20);
@@ -1314,7 +1324,7 @@ describe("the street ahead of a bike or a car is asked for along the roads", () 
             },
             3,
           );
-          // What is drawn, not merely held: a coarser tile within 50 m of the rider is a rough street.
+          // What is drawn, not merely held: a coarser tile within 50 m of the rider is a rough street (the boxes reach past their squares by the street's overhang).
           const drawn = [
             ...(
               tiles.renderer as unknown as {
@@ -1323,9 +1333,10 @@ describe("the street ahead of a bike or a car is asked for along the roads", () 
             ).visibleTiles,
           ].filter(
             (x) =>
-              // A square's box is now its whole square, so a square exactly 50 m off is not "within" 50 m.
-              Math.abs(e - x.boundingVolume.box[0]!) < x.boundingVolume.box[3]! + 50 &&
-              Math.abs(350 - x.boundingVolume.box[1]!) < x.boundingVolume.box[7]! + 50,
+              Math.abs(e - x.boundingVolume.box[0]!) <=
+                x.boundingVolume.box[3]! + 50 - STREET_OVERHANG_M - 1 &&
+              Math.abs(350 - x.boundingVolume.box[1]!) <=
+                x.boundingVolume.box[7]! + 50 - STREET_OVERHANG_M - 1,
           );
           if (drawn.some((x) => x.extras?.lod !== 0)) rough++;
           if (!drawn.some((x) => x.extras?.lod === 0)) bare++;

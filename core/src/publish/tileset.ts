@@ -80,6 +80,9 @@ const union = (files: readonly { bounds: [number, number, number, number]; z: [n
   ],
 });
 
+/** How far past its square a full street may reach, metres: a road along the edge is drawn by one square, sidewalks and all. */
+export const STREET_OVERHANG_M = 15;
+
 /**
  * A chunk file with the bounds of its whole square. The page hangs the square's full street on this tile, lawn and all,
  * and shows it while the tile's box is in view: a box round only the houses would take the ground from under a walker
@@ -92,10 +95,10 @@ const wholeSquare = <T extends TileFile & { id: number }>(c: T, lowest: number):
   return {
     ...c,
     bounds: [
-      Math.min(w, i * CHUNK_M),
-      Math.min(s, j * CHUNK_M),
-      Math.max(e, (i + 1) * CHUNK_M),
-      Math.max(n, (j + 1) * CHUNK_M),
+      Math.min(w, i * CHUNK_M - STREET_OVERHANG_M),
+      Math.min(s, j * CHUNK_M - STREET_OVERHANG_M),
+      Math.max(e, (i + 1) * CHUNK_M + STREET_OVERHANG_M),
+      Math.max(n, (j + 1) * CHUNK_M + STREET_OVERHANG_M),
     ],
     z: [Math.min(c.z[0], lowest), c.z[1]],
   };

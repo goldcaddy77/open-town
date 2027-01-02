@@ -1,7 +1,7 @@
 // A driveway and a front walk from a house to a street with a sidewalk, in a square built as the page builds it (4 m
-// lawn cells): sampled every 10 cm from above, the highest surface inside the paving's outline is the paving, from the
-// house to the sidewalk's back edge, on flat and on sloping land; and no paving lies over the sidewalk.
-// Takes about 2 s: it builds the square twice (flat, sloping).
+// lawn cells, and on sloping land the low-power 6 m): sampled every 10 cm from above, the highest surface inside the
+// paving's outline is the paving, from the house to the sidewalk's back edge, on flat and on sloping land; and no
+// paving lies over the sidewalk. Takes about 2 s: it builds the square three times (flat, sloping, sloping low power).
 import { describe, expect, test } from "bun:test";
 import {
   type ChunkFeature,
@@ -124,11 +124,11 @@ function world(land: (e: number, n: number) => number, extraDrives: ChunkFeature
 }
 
 const grass = new THREE.MeshBasicMaterial();
-const look = (): StreetLook => ({
+const look = (lowPower = false): StreetLook => ({
   materials: {},
   grass,
   concrete: new THREE.MeshBasicMaterial(),
-  lowPower: false,
+  lowPower,
   dark: false,
   yieldTurn: async () => {},
 });
@@ -140,8 +140,8 @@ interface Tri {
 }
 
 /** Every triangle the square draws, with what it is: the lawn, a paving layer's, or anything else (road, curb, sidewalk). */
-async function drawn(land: (e: number, n: number) => number): Promise<Tri[]> {
-  const street = await buildStreet(world(land), look(), [0, 0]);
+async function drawn(land: (e: number, n: number) => number, lowPower = false): Promise<Tri[]> {
+  const street = await buildStreet(world(land), look(lowPower), [0, 0]);
   const paving = new Set(street.pickables.filter((p) => p.layer.entity_kind !== "road").map((p) => p.mesh));
   const out: Tri[] = [];
   street.group.traverse((o) => {
@@ -183,10 +183,14 @@ const lands = {
   sloping: (e: number, n: number) => 2 + 0.04 * (e - 60) + 0.07 * (n - ROAD_N) + 0.4 * Math.sin(e / 7),
 };
 
-const built = Object.fromEntries(Object.entries(lands).map(([name, land]) => [name, drawn(land)]));
+// The squares have two lawn steps, 4 m and the low-power 6 m: paving is cut from whichever cells are drawn.
+const built: Record<string, Promise<Tri[]>> = {
+  ...Object.fromEntries(Object.entries(lands).map(([name, land]) => [name, drawn(land)])),
+  "sloping (6 m lawn)": drawn(lands.sloping, true),
+};
 
 describe("a driveway and a walk from a house to a street with a sidewalk", () => {
-  for (const name of Object.keys(lands)) {
+  for (const name of Object.keys(built)) {
     test(`on ${name} land the paving is the top surface from the house to the sidewalk's back edge`, async () => {
       const tris = await built[name]!;
       expect(tris.some((t) => t.kind === "paving")).toBe(true);
