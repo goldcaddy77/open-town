@@ -71,6 +71,8 @@ const STILL_MS = 1000;
 const YEAR_WRITE_MS = 300;
 /** How long a streamed town is given to bring in the squares round a linked thing. */
 const STREAM_WAIT_MS = 60000;
+/** How often a linked building is looked for while the squares round it come in. */
+const LINK_POLL_MS = 100;
 const MISSING_THING = "This place isn't available right now.";
 
 declare global {
@@ -496,6 +498,8 @@ async function openTown(slug: string) {
     start: det ? null : (opening?.camera ?? parseCamera(camera)),
     startExact: !det && (!!opening || address.exact),
     startView: opening?.view ?? address.view,
+    // A link to a building with no camera: the town opens at the building, so its squares are the first asked for.
+    thing: det || address.camera || opening ? null : address.thing,
     time: address.time,
     deterministic: det
       ? {
@@ -677,16 +681,6 @@ async function openTown(slug: string) {
       }
     }, 250);
   }
-  // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
-  // Ready means everything is built: the far detail comes after the first frame.
-  await viewer.detailReady;
-  if (det || params.get("perfstable") === "1") {
-    await viewer.backdrop;
-    // The town past the area is in the scene but not yet in a drawn frame: count it too.
-    if (!det) viewer.render();
-  }
-  // A streamed town is shown when everything it was asked for is in.
-  if (det) await viewer.atRest;
   // A link to a card or panel opens it. A thing the page did not load gets one sentence, the same whether it never
   // existed or is held back. With a camera in the link the camera wins; without one the walker stands where it is seen.
   // A streamed town loads its squares after the first frame, so the thing is looked for until they are in, up to a limit.
@@ -695,30 +689,60 @@ async function openTown(slug: string) {
   const openLinkedThing = async (id: string, stand: boolean) => {
     const mine = ++thingAsk;
     const until = performance.now() + STREAM_WAIT_MS;
+    // A link that moves the walker does so only while the visitor has neither walked nor opened a card of their own
+    // since the page opened: a building that comes in late never pulls them away from where they are.
+    let placed = standKey();
+    const mayMove = () => stand && standKey() === placed && (!shownThing || shownThing === id);
+    // The walker goes in front of the house only when the squares round it are built: the street it faces and the
+    // neighbours it must keep clear of may lie in a square that comes after the house's own. The card does not wait.
+    const standWhenIn = async () => {
+      const limit = performance.now() + STREAM_WAIT_MS;
+      for (;;) {
+        if (mine !== thingAsk || !mayMove()) return;
+        const placedNow = viewer.standBefore(id, performance.now() >= limit);
+        if (placedNow !== null) {
+          if (placedNow) rebaseWalk();
+          return;
+        }
+        await new Promise((r) => setTimeout(r, LINK_POLL_MS));
+      }
+    };
     let settled = false;
     // The next rest, not the first: a far square is asked for when the walker jumps, and only then is it in.
     void viewer.nextRest().then(() => {
       settled = true;
     });
+    // The card opens the moment the building itself is in, not when the whole town is at rest.
     for (;;) {
       if (mine !== thingAsk) return;
-      if (viewer.openThing(id, stand)) return rebaseWalk();
+      if (stand && shownThing && shownThing !== id) return;
+      if (viewer.openThing(id, false)) {
+        rebaseWalk();
+        return void (await standWhenIn());
+      }
       if (settled || performance.now() >= until) break;
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, LINK_POLL_MS));
     }
     if (mine !== thingAsk) return;
-    if (viewer.openThing(id, stand)) return rebaseWalk();
-    // A building in a square far from the walker is not loaded: the release says where it stands, the walker goes
-    // there, and the card opens once the square is in. Only a link with no camera moves the walker (the camera wins).
-    const spot = stand ? await viewer.whereIs(id).catch(() => null) : null;
-    if (mine !== thingAsk) return;
-    if (spot && viewer.standAt(spot[0], spot[1])) {
+    if (viewer.openThing(id, false)) {
       rebaseWalk();
+      return void (await standWhenIn());
+    }
+    // A link whose building spot could not be read before the first view: the release says where it stands, the walker
+    // goes there, and the card opens once the square is in. Only a link with no camera moves the walker (the camera wins).
+    const spot = mayMove() ? await viewer.whereIs(id).catch(() => null) : null;
+    if (mine !== thingAsk) return;
+    if (spot && mayMove() && viewer.standAt(spot[0], spot[1])) {
+      rebaseWalk();
+      placed = standKey();
       const limit = performance.now() + STREAM_WAIT_MS;
       while (performance.now() < limit) {
         if (mine !== thingAsk) return;
-        if (viewer.openThing(id, true)) return rebaseWalk();
-        await new Promise((r) => setTimeout(r, 200));
+        if (viewer.openThing(id, false)) {
+          rebaseWalk();
+          return void (await standWhenIn());
+        }
+        await new Promise((r) => setTimeout(r, LINK_POLL_MS));
       }
     }
     if (mine !== thingAsk) return;
@@ -730,6 +754,16 @@ async function openTown(slug: string) {
   else if (opening?.thing) void openLinkedThing(opening.thing, false);
   // The address names the place the town opened on, so the first step back stays where it is.
   if (opening) writeStep("replace", null, { view: viewer.view, camera: opening.camera });
+  // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
+  // Ready means everything is built: the far detail comes after the first frame.
+  await viewer.detailReady;
+  if (det || params.get("perfstable") === "1") {
+    await viewer.backdrop;
+    // The town past the area is in the scene but not yet in a drawn frame: count it too.
+    if (!det) viewer.render();
+  }
+  // A streamed town is shown when everything it was asked for is in.
+  if (det) await viewer.atRest;
   if (det) {
     $("place-open").hidden = true;
     $("places-list").hidden = true;

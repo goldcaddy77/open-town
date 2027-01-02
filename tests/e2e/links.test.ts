@@ -5,7 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CameraSpec, ViewReport } from "@opentown/contracts";
+import { CameraSpec, projector, ViewReport } from "@opentown/contracts";
 import { type Browser, chromium, type Page } from "playwright-core";
 import { distanceToCell } from "../../engine/src/streaming/near";
 import { serve } from "../../scripts/serve";
@@ -24,6 +24,8 @@ const SAID_NOTHING_HERE = "This place isn't available right now.";
 
 let db: TestDb;
 let out: string;
+/** The temporary folders the test made besides the site: removed with it. */
+const temporary: string[] = [];
 let server: ReturnType<typeof serve>;
 let browser: Browser;
 let base: string;
@@ -35,6 +37,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = db.url;
   // Squares of 200 m, as a real town has: only those get their street when a town streams.
   const squares = mkdtempSync(join(tmpdir(), "opentown-links-squares-"));
+  temporary.push(squares);
   writeFileSync(
     join(squares, "pack.json"),
     JSON.stringify({
@@ -50,6 +53,7 @@ beforeAll(async () => {
   // The town's one area is a few houses wide, inside a single square. A second, wide one holds both where its page opens
   // and buildings in squares that spot does not load, as a whole town's area does.
   const wide = mkdtempSync(join(tmpdir(), "opentown-links-wide-"));
+  temporary.push(wide);
   writeFileSync(
     join(wide, "pack.json"),
     JSON.stringify({
@@ -65,7 +69,7 @@ beforeAll(async () => {
           select: { layer: "addresses", where: { "address.number": { between: [1, 99] } }, buffer_m: 30 },
           published: true,
           // Its page opens at the west end, so the buildings at the east end stand in squares that spot does not load.
-          start_camera: SPEC,
+          start_camera: { ...SPEC, position: { ...SPEC.position, e: SPEC.position.e - 400 } },
         },
       ],
     }),
@@ -80,7 +84,7 @@ afterAll(async () => {
   await browser?.close();
   server?.stop(true);
   await db?.drop();
-  if (out) rmSync(out, { recursive: true, force: true });
+  for (const dir of [out, ...temporary]) if (dir) rmSync(dir, { recursive: true, force: true });
 }, 60_000);
 
 /** A fresh page at phone size, opened at an address and waited until the page says it is ready. */
@@ -114,6 +118,25 @@ async function open(path: string, asked?: string[], record = false): Promise<Pag
   });
   expect(await page.evaluate(() => window.__opentown?.error)).toBeUndefined();
   return page;
+}
+
+/** The distance from a point (local metres) to the nearest centre line of the invented town's streets. */
+function metresFromStreets(origin: { lon: number; lat: number; h_m: number }, e: number, n: number): number {
+  const frame = projector(origin);
+  const file = JSON.parse(
+    readFileSync(join(ROOT, "tests/fixtures/packs/zz-testville/data/streets.geojson"), "utf8"),
+  ) as { features: { geometry: { coordinates: [number, number][] } }[] };
+  let least = Number.POSITIVE_INFINITY;
+  for (const f of file.features) {
+    const line = f.geometry.coordinates.map((c) => frame.toLocal(c[0], c[1]));
+    for (let i = 1; i < line.length; i++) {
+      const [a, b] = [line[i - 1]!, line[i]!];
+      const [dx, dy] = [b[0]! - a[0]!, b[1]! - a[1]!];
+      const t = Math.max(0, Math.min(1, ((e - a[0]!) * dx + (n - a[1]!) * dy) / (dx * dx + dy * dy || 1)));
+      least = Math.min(least, Math.hypot(e - (a[0]! + t * dx), n - (a[1]! + t * dy)));
+    }
+  }
+  return least;
 }
 
 const visible = (page: Page, id: string) => page.evaluate((i) => !document.getElementById(i)!.hidden, id);
@@ -395,7 +418,7 @@ test("a thing, an area and a town that are not there say so, and the last two gi
   expect(await town.locator("#missing a").getAttribute("href")).toBe("/");
 }, 240_000);
 
-test("a link with only a building's id opens its card with the building in view, wherever it stands, and a page with no thing= reads no spot file", async () => {
+test("a link with only a far building's id opens on the street in front of it, its whole front above the card, as fast as the town, asking for nothing round the usual spot; a page with no thing= reads no spot file", async () => {
   // The release's own files say which published building is farthest from where the page opens.
   const data = (url: string) => JSON.parse(readFileSync(join(out, "data", url), "utf8"));
   const release = data(data("testville/live.json").manifest.url);
@@ -412,22 +435,101 @@ test("a link with only a building's id opens its card with the building in view,
   expect(distanceToCell(start.e, start.n, cell, SQUARE_M)).toBeGreaterThan(REACH_M);
   const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
 
+  // The invented town has nothing in the square its page opens in, so one street file is listed there: a page that
+  // opens at the usual spot must ask for it, one that opens at the far house must not.
+  const usualCell = `${Math.floor(start.e / SQUARE_M)}_${Math.floor(start.n / SQUARE_M)}`;
+  expect(release.chunks.some((c: { id: string }) => c.id.split("@")[0] === usualCell)).toBe(false);
+  const USUAL_FILE = "blobs/usual-square.json";
+  const model = release.chunks.find((c: { layers: object }) => "streets" in c.layers);
+  const streets = { ...model.layers.streets, url: USUAL_FILE };
+  const listed = {
+    ...release,
+    chunks: [...release.chunks, { ...model, id: usualCell, layers: { streets } }],
+    areas: release.areas.map((a: { slug: string; chunks: string[] }) =>
+      a.slug === "wide" ? { ...a, chunks: [...a.chunks, usualCell] } : a,
+    ),
+  };
+  const openWide = async (query: string, asked: string[]): Promise<Page> => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+    await page.route(`**/${data("testville/live.json").manifest.url}`, (route) =>
+      route.fulfill({ json: listed }),
+    );
+    await page.route(`**/${USUAL_FILE}`, (route) => route.fulfill({ json: data(model.layers.streets.url) }));
+    page.on("request", (r) => asked.push(r.url()));
+    await page.goto(`${base}/testville/wide?stream_over=1&stream_reach=${REACH_M}${query}`);
+    return page;
+  };
+  const asksForUsual = (asked: string[]) => asked.some((u) => u.endsWith(USUAL_FILE));
+
   const plain: string[] = [];
-  const noThing = await open(`/testville/wide?stream_over=1&stream_reach=${REACH_M}`, plain);
+  const noThing = await openWide("", plain);
   await noThing.waitForFunction(() => window.__opentown?.ready);
+  for (let k = 0; k < 150 && !asksForUsual(plain); k++) await noThing.waitForTimeout(200);
+  expect(asksForUsual(plain)).toBe(true);
   expect(plain.filter(isSpotFile)).toEqual([]);
   await noThing.close();
 
-  const asked: string[] = [];
-  const linked = await open(
-    `/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
-    asked,
+  // How long the town itself takes to draw that house, on a page whose link puts the walker beside it. `ready` is no
+  // measure of it: a streamed page says it before any street is in.
+  const beside = { position: { e, n: n - 36, u: 2 }, yaw_deg: 0, pitch_deg: 0, roll_deg: 0, vfov_deg: 62 };
+  const besideAt = Date.now();
+  const byCamera = await openWide(`&camera=${encodeURIComponent(JSON.stringify(beside))}`, []);
+  await byCamera.waitForFunction(
+    (id) => window.__opentown?.ready && window.__opentown.report!().things.some((t) => t.id === id),
+    far,
+    { timeout: 150_000, polling: 100 },
   );
-  await linked.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, { timeout: 150_000 });
+  const townMs = Date.now() - besideAt;
+  await byCamera.close();
+
+  const asked: string[] = [];
+  const startedAt = Date.now();
+  const linked = await openWide(`&thing=${encodeURIComponent(far)}`, asked);
+  await linked.waitForFunction(
+    () => !document.getElementById("inspect")!.hidden || window.__opentown?.error,
+    null,
+    { timeout: 150_000 },
+  );
+  const cardMs = Date.now() - startedAt;
+  console.log(
+    `the card of the farthest house opened at ${cardMs} ms; the town draws that house in ${townMs} ms`,
+  );
+  expect(await linked.evaluate(() => window.__opentown?.error)).toBeUndefined();
+  // The card does not wait for the walker: it goes in front of the house once the squares round it are built (its
+  // street and its neighbours may lie in a square that comes after the house's own), so the spot is the same one the
+  // whole town gives. Until then the eye is at the house's middle, with the box filling the screen.
+  await linked.waitForFunction(
+    (id) => {
+      const t = window.__opentown!.report!().things.find((x) => x.id === id);
+      const top = document.getElementById("inspect")!.getBoundingClientRect().top;
+      return !!t && t.box.y > 1 && t.box.y + t.box.h <= top && t.box.x > 1 && t.box.x + t.box.w < 389;
+    },
+    far,
+    { timeout: 150_000, polling: 100 },
+  );
+  expect(cardMs).toBeLessThanOrEqual(townMs * 1.5);
   expect(asked.filter(isSpotFile).length).toBe(1);
-  expect((await report(linked)).things.some((t) => t.id === far)).toBe(true);
+  const seen = await report(linked);
+  const thing = seen.things.find((t) => t.id === far);
+  expect(thing).toBeDefined();
+  // The whole front is in view, above the card, and not pressed to the edge of the screen.
+  const cardTop = await linked.evaluate(
+    () => document.getElementById("inspect")!.getBoundingClientRect().top,
+  );
+  expect(thing!.box.x).toBeGreaterThan(1);
+  expect(thing!.box.x + thing!.box.w).toBeLessThan(389);
+  expect(thing!.box.y).toBeGreaterThan(1);
+  expect(thing!.box.y + thing!.box.h).toBeLessThanOrEqual(cardTop);
   const [we, wn] = await linked.evaluate(() => window.__opentownWhere!());
   expect(Math.hypot(we! - e, wn! - n)).toBeLessThan(REACH_M + SQUARE_M);
+  // Nothing of the usual opening square is asked for.
+  expect(asksForUsual(asked)).toBe(false);
+  // The walker stands on the street in front of the house, or straight across it when the street is too close for the
+  // whole front to fit: somewhere from the walker to the house there is a centre line of the town's streets.
+  const between = Array.from({ length: 101 }, (_, k) =>
+    metresFromStreets(release.frame.origin, we! + ((e - we!) * k) / 100, wn! + ((n - wn!) * k) / 100),
+  );
+  expect(Math.min(...between)).toBeLessThan(1);
   await linked.close();
 
   // An id no file holds (a hidden building's is the same: see the privacy test) gets the same sentence as before.
@@ -454,15 +556,24 @@ test("picking a saved place during the wait for a far house ends the wait: the v
   const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
   const far = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]![0];
   const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
+  const wideArea = release.areas.find((a: { slug: string }) => a.slug === "wide");
+  const streetFiles = (
+    [...release.chunks, ...(wideArea.index ? data(wideArea.index.url) : [])] as {
+      layers: Record<string, { url: string }>;
+      ground?: { url: string };
+    }[]
+  ).flatMap((c) => [...Object.values(c.layers).map((l) => l.url), ...(c.ground ? [c.ground.url] : [])]);
+  const isStreetFile = (u: string) => streetFiles.some((f) => u.endsWith(f));
 
   // Place B: the page's own opening spot, out of reach of the far house's square.
-  const list = { places: [{ id: "b", name: "B", camera: SPEC, view: "street" }], openId: null };
+  const opening = { ...SPEC, position: { ...SPEC.position, e: start.e, n: start.n } };
+  const list = { places: [{ id: "b", name: "B", camera: opening, view: "street" }], openId: null };
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
   await page.addInitScript(
     (l) => localStorage.setItem("opentown.saved-places.testville", JSON.stringify(l)),
     list,
   );
-  // Every file asked for after the spot file is held until the test lets it go: the far square's files are slow.
+  // Every street file asked for after the spot file is held until the test lets it go: the far square's files are slow.
   let spotSeen = false;
   let letGo!: () => void;
   const gate = new Promise<void>((r) => (letGo = r));
@@ -470,7 +581,7 @@ test("picking a saved place during the wait for a far house ends the wait: the v
   await page.route("**/data/**", async (route) => {
     const url = route.request().url();
     if (isSpotFile(url)) spotSeen = true;
-    else if (spotSeen) {
+    else if (spotSeen && isStreetFile(url)) {
       held++;
       await gate;
     }
