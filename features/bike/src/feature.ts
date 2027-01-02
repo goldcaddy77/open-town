@@ -1,7 +1,7 @@
 // Bike mode: ride through the town on Open Cambridge's bike (viewer/bike.mjs, imported from its own path).
 // The thumb stick or W, A, S, D and the arrows steer and pedal (pull back to brake), Shift sprints, Space or
 // the Brake button brakes, B or a tap on the bell rings it, Escape or the button gets off. The bike stays on the
-// ground and stops at the walls and trees the walker stops at. Where you can start is the town's own data
+// ground and stops at the walls the walker stops at (trees are CAD-3810, for every way of getting around). Where you can start is the town's own data
 // (setting `bike.start_points`, see the engine's start-points), and the code loads only when someone taps the
 // button there. Uses only the feature context, so it works in any town.
 import { defineFeature } from "@opentown/engine";
