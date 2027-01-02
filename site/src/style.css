@@ -281,8 +281,16 @@ button {
 }
 /* A phone held sideways has no height for three flying buttons and the open time-lapse bar: lay them in a row. */
 @media (max-height: 480px) and (min-width: 480px) {
+  /* On the smallest the bar leaves little over the i button: both kinds of button stand just above it, with no more gap than they need. */
   #controls {
     flex-direction: row;
+    bottom: calc(var(--safe-b) + max(26px, var(--timelapse-height, 0px) + 10px));
+  }
+  .has-round #modes {
+    bottom: calc(
+      var(--safe-b) +
+      max(var(--round-up) + var(--round-size) + 14px, var(--timelapse-height, 0px) + 10px)
+    );
   }
 }
 .actions button {
