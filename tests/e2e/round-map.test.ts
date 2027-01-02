@@ -277,8 +277,11 @@ test("each frame of the round map costs no more than a millisecond on average, w
       (b.ms - a.ms) / Math.max(1, b.frames - a.frames);
     // Walking forward for two seconds redraws the disc every frame, on the real canvas.
     const w0 = await cost();
+    // Wait for the frames themselves, not the clock: a software renderer may draw few of them in two seconds.
     await page.keyboard.down("w");
-    await page.waitForTimeout(2000);
+    await page.waitForFunction((n) => window.__opentown!.panelTime!().frames >= n + 10, w0.frames, {
+      timeout: 60_000,
+    });
     await page.keyboard.up("w");
     const w1 = await cost();
     expect(w1.frames).toBeGreaterThan(w0.frames);
@@ -289,6 +292,9 @@ test("each frame of the round map costs no more than a millisecond on average, w
     await page.mouse.move(200, 250);
     await page.mouse.down();
     await page.mouse.move(60, 250, { steps: 40 });
+    await page.waitForFunction((n) => window.__opentown!.panelTime!().frames >= n + 10, d0.frames, {
+      timeout: 60_000,
+    });
     await page.mouse.up();
     const d1 = await cost();
     expect(d1.frames).toBeGreaterThan(d0.frames);
