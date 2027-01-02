@@ -1,5 +1,5 @@
 // The car's driving is Open Cambridge's own file run in metres: for the same input it gives what their file gives in
-// its own unit, turned to metres. The solids and the ground are the town's: a house or a tree stops the car, and
+// its own unit, turned to metres. The solids and the ground are the town's: a house stops the car, and
 // the car stands on the ground.
 import { expect, test } from "bun:test";
 import { drive, roadway, takeWheel } from "../../../viewer/take-wheel.mjs";
@@ -111,37 +111,41 @@ test("a car off every street grips less than one on a street, so its speed is lo
   expect(off.speedMps).toBeLessThan(on.speedMps - 2);
 });
 
-/** A house: a rectangle across the road ahead. A tree: a trunk on the line the car drives. */
+/** A house: a rectangle across the road ahead. */
 const HOUSE = { e: [-10, 10], n: [100, 120] } as const;
-const TREE = { e: 0, n: 40, radius: 0.5 };
-const solids = (e: number, n: number) =>
-  (e >= HOUSE.e[0] && e <= HOUSE.e[1] && n >= HOUSE.n[0] && n <= HOUSE.n[1]) ||
-  Math.hypot(e - TREE.e, n - TREE.n) <= TREE.radius;
+const inHouse = (e: number, n: number) =>
+  e >= HOUSE.e[0] && e <= HOUSE.e[1] && n >= HOUSE.n[0] && n <= HOUSE.n[1];
 
-test("the car stops at a tree and at a house in its way, and its middle is never inside either", () => {
-  const car = startCar(0, 0, 0);
-  const w = theirWorld({ ...open, blocked: solids });
-  let inside = 0;
-  let farthest = 0;
-  for (let i = 0; i < 60 * 12; i++) {
-    const p = stepCar(car, { ...none, gas: true }, STEP, w);
-    if (solids(p.e, p.n)) inside++;
-    farthest = Math.max(farthest, p.n);
+/** The car's four corners at a pose, metres: their file's own body is 15 ft long and 6.2 ft wide. */
+const corners = (p: { e: number; n: number; yaw: number }): [number, number][] =>
+  [
+    [-3.1 * OPEN_ROAD, 7.5 * OPEN_ROAD],
+    [3.1 * OPEN_ROAD, 7.5 * OPEN_ROAD],
+    [-3.1 * OPEN_ROAD, -7.5 * OPEN_ROAD],
+    [3.1 * OPEN_ROAD, -7.5 * OPEN_ROAD],
+  ].map(([side, along]) => [
+    p.e + side! * Math.cos(p.yaw) + along! * Math.sin(p.yaw),
+    p.n - side! * Math.sin(p.yaw) + along! * Math.cos(p.yaw),
+  ]);
+
+test("the car stops at a house in its way, head on and at a slant, and none of its four corners is ever inside it", () => {
+  const w = theirWorld({ ...open, blocked: inHouse });
+  for (const [from, yaw] of [
+    [[0, 0], 0],
+    [[-14, 0], 0.08],
+    [[12, 0], -0.08],
+  ] as const) {
+    const car = startCar(from[0], from[1], yaw);
+    let far = 0;
+    for (let i = 0; i < 60 * 15; i++) {
+      const p = stepCar(car, { ...none, gas: true }, STEP, w);
+      for (const [e, n] of corners(p)) expect(inHouse(e, n)).toBe(false);
+      far = Math.max(far, p.n);
+    }
+    // It went up to the house and no farther.
+    expect(far).toBeGreaterThan(HOUSE.n[0] - 8);
+    expect(far).toBeLessThan(HOUSE.n[0]);
   }
-  expect(inside).toBe(0);
-  // It reached the tree and could go no farther: the tree is at 40 m and the car is 4.6 m long.
-  expect(farthest).toBeGreaterThan(30);
-  expect(farthest).toBeLessThan(TREE.n);
-  // From beside the tree it meets the house and stops short of it.
-  const beside = startCar(5, 50, 0);
-  let far = 0;
-  for (let i = 0; i < 60 * 15; i++) {
-    const p = stepCar(beside, { ...none, gas: true }, STEP, w);
-    expect(solids(p.e, p.n)).toBe(false);
-    far = Math.max(far, p.n);
-  }
-  expect(far).toBeGreaterThan(80);
-  expect(far).toBeLessThan(HOUSE.n[0]);
 });
 
 test("the car stands on the ground, up a slope and down again", () => {

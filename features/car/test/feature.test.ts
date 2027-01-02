@@ -1,7 +1,9 @@
-// The car mode through a fake feature context: the pads and keys, driving on, the streets asked for ahead of the
-// car at its top speed, getting out beside it (and only when it is stopped), and leaving nothing behind.
+// The car mode through a fake feature context: the pads and keys, driving on, the car saying where it is so the engine
+// draws the streets ahead, stopping short of a square whose street and walls are not in, stopping at a retaining wall,
+// getting out beside it (and only when it is stopped), and leaving nothing behind. The engine's side of the streets
+// ahead (the squares drawn in time at the top speed) is `engine/test/ahead-streets.test.ts`.
 import { expect, test } from "bun:test";
-import { LOOK_AHEAD_S, reachM } from "../src/ahead";
+import { pointsAhead } from "../src/ahead";
 import { chase } from "../src/chase";
 import feature, { EXITS, PADS, STOPPED_MPS } from "../src/feature";
 
@@ -9,11 +11,16 @@ const start = { position: { e: 0, n: 0, u: 0 }, yaw_deg: 0, pitch_deg: 0, roll_d
 type Spec = { position: { e: number; n: number; u: number }; yaw_deg: number };
 type Instance = { enter(at: unknown): void; update(dt: number): boolean; exit(): void };
 
-function rig(solid: (e: number, n: number) => boolean = () => false) {
+function rig(
+  solid: (e: number, n: number) => boolean = () => false,
+  world: {
+    streetIn?: (e: number, n: number) => boolean;
+    move?: (e: number, n: number, de: number, dn: number) => [number, number];
+  } = {},
+) {
   const held = new Set<string>();
   const left: Spec[] = [];
   const hints: (string | null)[] = [];
-  const needs: { e: number; n: number; radiusM: number }[] = [];
   const riders: ({ e: number; n: number; headingRad: number; speedMps: number } | null)[] = [];
   const children = new Set<unknown>();
   let pads: unknown = null;
@@ -56,12 +63,13 @@ function rig(solid: (e: number, n: number) => boolean = () => false) {
       groundHeight: () => 0,
       inside: solid,
       inArea: () => true,
+      move: world.move ?? ((e: number, n: number, de: number, dn: number) => [e + de, n + dn]),
       nearestRoadPoint: () => ({ e: 0, n: 0, bearing_deg: 0, name: "" }),
     },
     map: {
       revision: () => 0,
       shapes: () => ({ roads, buildings: [], water: [] }),
-      need: (p: never) => needs.push(p),
+      streetIn: world.streetIn ?? (() => true),
       lookAhead: (r: never) => riders.push(r),
     },
     ui: {
@@ -85,8 +93,8 @@ function rig(solid: (e: number, n: number) => boolean = () => false) {
     held,
     left,
     hints,
-    needs,
     riders,
+    ctxMap: () => ctx.map,
     children,
     camera,
     run,
@@ -140,21 +148,66 @@ test("a pad by its id holds the same as its key, and the arrow keys steer", () =
   expect(r.camera.position.x).toBeGreaterThan(1);
 });
 
-test("at its top speed the streets a full look-ahead away are asked for, every frame", () => {
+test("the car asks the outlines for nothing itself: the engine's look-ahead does that", () => {
   const r = rig();
   r.inst.enter(start);
-  expect(r.needs.at(-1)!.radiusM).toBe(reachM(0));
-  r.run(15, "w");
-  const before = r.needs.length;
-  const top = 40 * 1.467 * 0.3048;
   r.run(1, "w");
-  expect(r.needs.length - before).toBe(60);
-  const last = r.needs.at(-1)!;
-  // The disc round the car holds the point it reaches in the look-ahead, straight on at the top speed.
-  expect(last.radiusM).toBeGreaterThanOrEqual(0.99 * top * LOOK_AHEAD_S);
-  expect(top * LOOK_AHEAD_S).toBeLessThanOrEqual(last.radiusM + 0.5);
-  // A car stopped at a corner still has a street's length of reach.
-  expect(reachM(0)).toBeGreaterThanOrEqual(150);
+  expect(Object.keys(r.ctxMap())).not.toContain("need");
+});
+
+/** A street missing from the square north of n = 100 (squares are 200 m, so this one is a little way in). */
+const missingNorth = (_e: number, n: number) => n < 100;
+
+test("the car slows and stops short of a square whose street is not in, and the hint says why", () => {
+  const r = rig(() => false, { streetIn: missingNorth });
+  r.inst.enter(start);
+  r.run(15, "w");
+  const north = -r.camera.position.z + chase(0, 0, 0, 0).position[2];
+  // Stopped before the square's edge, with room for its own length.
+  expect(north).toBeGreaterThan(60);
+  expect(north).toBeLessThan(100 - 2.3);
+  expect(r.hints.at(-1)).toBe("The street ahead is still being drawn.");
+  // Held the whole time: it does not creep on, and Brake does not put it in reverse.
+  r.run(3, "w", "s");
+  expect(-r.camera.position.z + chase(0, 0, 0, 0).position[2]).toBeCloseTo(north, 1);
+});
+
+test("once the street is in the car drives on, and the hint is gone", () => {
+  let inNow = false;
+  const r = rig(() => false, { streetIn: (e, n) => inNow || missingNorth(e, n) });
+  r.inst.enter(start);
+  r.run(15, "w");
+  const stuck = -r.camera.position.z;
+  inNow = true;
+  r.run(5, "w");
+  expect(-r.camera.position.z).toBeGreaterThan(stuck + 30);
+  expect(r.hints.at(-1)).toBeNull();
+});
+
+test("the points looked at run from the car to past where it would stop, the way it goes, and both ways at a stand", () => {
+  const fast = pointsAhead({ e: 0, n: 0, yaw: 0, speedMps: 17.9 });
+  expect(fast[0]).toEqual([0, 0]);
+  const last = fast.at(-1)!;
+  // Braking distance at 15 m/s squared, a frame's roll, the nose and a margin.
+  expect(last[1]).toBeGreaterThan(17.9 ** 2 / 30);
+  expect(Math.abs(last[0])).toBeLessThan(1e-9);
+  const slow = pointsAhead({ e: 0, n: 0, yaw: 0, speedMps: 0 });
+  expect(slow.some((p) => p[1] > 0)).toBe(true);
+  expect(slow.some((p) => p[1] < 0)).toBe(true);
+  const back = pointsAhead({ e: 0, n: 0, yaw: 0, speedMps: -3 });
+  expect(back.every((p) => p[1] <= 0)).toBe(true);
+});
+
+test("the car stops at a deep retaining wall the way a walker does, with no house there", () => {
+  // A wall across the street at n = 40 that only `move` knows: a point test sees nothing at either side of it.
+  const wall = (_e: number, n: number, _de: number, dn: number): [number, number] =>
+    n < 40 && n + dn >= 40 ? [_e, n] : [_e + _de, n + dn];
+  const r = rig(() => false, { move: wall });
+  r.inst.enter(start);
+  r.run(10, "w");
+  const north = -r.camera.position.z + chase(0, 0, 0, 0).position[2];
+  expect(north).toBeGreaterThan(30);
+  expect(north).toBeLessThan(40);
 });
 
 test("the car says where it is, which way it faces and how fast it goes, every frame, and that it is gone on getting out", () => {

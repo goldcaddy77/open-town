@@ -24,6 +24,8 @@ export interface NearOptions {
    * is drawn): its street then covers nothing, so the land must not leave it. All are drawn when this is not given.
    */
   shown?(site: StreetSite): boolean;
+  /** Whether a square is known to hold nothing (no street to build there). Unknown counts as not empty. */
+  empty?(cell: readonly [number, number]): boolean;
   reach?: number;
   max?: number;
   /** Called when a street arrives or leaves, so the page draws a frame and rebuilds what it keeps for walking. */
@@ -166,6 +168,19 @@ export class NearStreets {
   /** Where on the rider's reach a square first comes; squares not on it come last. */
   private order(site: StreetSite): number {
     return this.ahead.get(`${site.cell[0]}_${site.cell[1]}`)?.order ?? Number.POSITIVE_INFINITY;
+  }
+
+  /**
+   * Whether the square holding a point has what a car must not meet without: its full street, and so its walls. True too
+   * when that street cannot be had (its build failed, and it is not tried again) or the square is known to hold nothing.
+   * A square whose tile has not come in yet is not there, unless it is known to hold nothing.
+   */
+  squareIn(e: number, n: number): boolean {
+    const cell: [number, number] = [Math.floor(e / this.o.size), Math.floor(n / this.o.size)];
+    for (const site of this.o.sites())
+      if (site.cell[0] === cell[0] && site.cell[1] === cell[1])
+        return (site.street !== null && !this.hidden) || this.failed.has(site);
+    return this.o.empty?.(cell) ?? false;
   }
 
   /** Whether every square that should show its street has it, or cannot have it: nothing more is coming. */

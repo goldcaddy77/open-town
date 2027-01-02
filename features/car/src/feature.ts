@@ -5,7 +5,7 @@
 // shape made in `body.ts`, and the view is their following camera. Where you can start is the town's data (setting
 // `car.start_points`, see the engine's start-points); the code loads only when someone taps the button there.
 import { defineFeature } from "@opentown/engine";
-import { reachM } from "./ahead";
+import { streetMissing } from "./ahead";
 import { BODY, type CarBody, makeBody } from "./body";
 import { chase, rideHeading } from "./chase";
 import { type Car, type Controls, type Pose, startCar, stepCar, theirWorld } from "./drive";
@@ -50,13 +50,22 @@ export default defineFeature({
   title: "Car",
   setup(ctx) {
     const cam = ctx.camera;
-    const blocked = (e: number, n: number) => ctx.query.inside(e, n) || !ctx.query.inArea(e, n);
+    // A house, a wall the town draws as solid, or the edge of the published area.
+    const solid = (e: number, n: number) => ctx.query.inside(e, n) || !ctx.query.inArea(e, n);
+    // Also a deep retaining wall between the car's middle (where it was last frame) and the point: the walker is stopped
+    // by those too, and `move` is the walker's own way of telling.
+    const blocked = (e: number, n: number) => {
+      if (solid(e, n)) return true;
+      const [x, y] = ctx.query.move(pose.e, pose.n, e - pose.e, n - pose.n);
+      return Math.hypot(x - e, y - n) > 1e-3;
+    };
     let car: Car = startCar(0, 0, 0);
     let body: CarBody | null = null;
     let pose: Pose = { e: 0, n: 0, u: 0, yaw: 0, speedMps: 0 };
     let view = 0;
     let hinting = false;
     let escapeWas = false;
+    let waitingWas = false;
     // Their street model is made again only when the town's outlines change (a square came in).
     let built = -1;
     let their = theirWorld({ blocked, groundHeight: ctx.query.groundHeight, roads: [] });
@@ -94,7 +103,7 @@ export default defineFeature({
         hint("Stop the car to get out.");
         return;
       }
-      const at = exitSpot(pose, blocked);
+      const at = exitSpot(pose, solid);
       if (!at) {
         hint("There is no room to get out here.");
         return;
@@ -111,7 +120,7 @@ export default defineFeature({
       enter(start) {
         let [e, n] = [start.position.e, start.position.n];
         // Never start inside a building: the nearest street instead.
-        if (blocked(e, n)) {
+        if (solid(e, n)) {
           const r = ctx.query.nearestRoadPoint(e, n);
           if (r) [e, n] = [r.e, r.n];
         }
@@ -129,7 +138,6 @@ export default defineFeature({
         ctx.input.setPads(PADS);
         ctx.ui.setAction({ label: "Get out", run: leave });
         hint("Hold Gas to go and Brake to stop. Steer with Left and Right, or W, S, A and D.");
-        ctx.map.need({ e, n, radiusM: reachM(0) });
         ctx.map.lookAhead({ e, n, headingRad: yaw, speedMps: 0 });
         place();
       },
@@ -153,10 +161,13 @@ export default defineFeature({
         const pressing = held.gas || held.brake || held.left || held.right;
         if (pressing && hinting) hint(null);
         refreshWorld();
-        pose = stepCar(car, held, dt, their);
-        // The streets the car reaches in the next seconds are asked for now, at the speed it goes.
-        ctx.map.need({ e: pose.e, n: pose.n, radiusM: reachM(pose.speedMps) });
-        // And the squares it can reach along the streets are drawn as full streets, with their walls, before it gets there.
+        // Until the street ahead is drawn with its walls, the car slows and stops short of it: it never meets a house without one.
+        const waiting = streetMissing(pose, ctx.map.streetIn);
+        if (waiting) hint("The street ahead is still being drawn.");
+        else if (waitingWas && !pressing) hint(null);
+        waitingWas = waiting;
+        pose = stepCar(car, waiting ? { ...held, gas: false, brake: pose.speedMps > 0.5 } : held, dt, their);
+        // The squares it can reach along the streets are drawn as full streets, with their walls, before it gets there.
         ctx.map.lookAhead({ e: pose.e, n: pose.n, headingRad: pose.yaw, speedMps: pose.speedMps });
         view = rideHeading(view, pose.yaw, dt);
         place();

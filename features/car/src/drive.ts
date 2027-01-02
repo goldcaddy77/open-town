@@ -21,7 +21,7 @@ export interface Controls {
 
 /** The town as the car meets it, in metres. */
 export interface World {
-  /** Whether a point is a solid (a house, a wall, a tree) or outside the published area. */
+  /** Whether a point is a solid (a house or a wall) or outside the published area. */
   blocked(e: number, n: number): boolean;
   /** Ground height at a point. */
   groundHeight(e: number, n: number): number;

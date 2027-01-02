@@ -244,10 +244,9 @@ describe("a near square", () => {
     // What the building leaves for later is built too: the street is whole when it is handed over.
     const later: unknown[] = [];
     while (direct.building.deferred?.remaining()) later.push(...direct.building.deferred.step(1000, [0, 0]));
-    // Every feature is drawn, by the layer's own recipe, and the walker's solids are the building's and the tree's trunk.
+    // Every feature is drawn, by the layer's own recipe, and the walker's solids are the building's.
     expect([...street.byId.keys()].sort()).toEqual(["h1", "r1", "t1"]);
-    expect(street.solids).toEqual([...(direct.building.solids ?? []), ...(direct.tree.solids ?? [])]);
-    expect(direct.tree.solids?.map((s) => s.id)).toEqual(["t1#trunk"]);
+    expect(street.solids).toEqual(direct.building.solids ?? []);
     expect(street.walkways.map((w) => w.line)).toEqual(direct.ribbon.walkways?.map((w) => w.line) ?? []);
     expect(street.pickables.length).toBe(
       direct.building.pickables.length +
@@ -1093,6 +1092,34 @@ describe("the squares drawn as a full street", () => {
     await turn();
     expect(built!.disposed).toBe(true);
     expect(late.built).toBe(0);
+  });
+
+  test("a square has its street in when its street is drawn or cannot be, and is known to be empty; a tile not in yet is not there", async () => {
+    const list = sites(2);
+    const near = new NearStreets({
+      sites: () => list,
+      build: async (c) => {
+        if (c[0] === 1) throw new Error("no files");
+        return fake(c);
+      },
+      size: 200,
+      originH: 0,
+      empty: (cell) => cell[0] === 5,
+      onError: () => {},
+    });
+    // Nothing built yet: both squares are missing their street.
+    expect(near.squareIn(100, 100)).toBe(false);
+    expect(near.squareIn(300, 100)).toBe(false);
+    near.update(190, 10);
+    await turn();
+    near.update(190, 10);
+    await turn();
+    // One built, one failed for good (the simple form is all it will have).
+    expect(near.squareIn(100, 100)).toBe(true);
+    expect(near.squareIn(300, 100)).toBe(true);
+    // A square with no tile held: missing, unless it is known to hold nothing.
+    expect(near.squareIn(-100, 100)).toBe(false);
+    expect(near.squareIn(1100, 100)).toBe(true);
   });
 
   test("the distance to a square is 0 inside it and the straight way to its nearest edge outside", () => {

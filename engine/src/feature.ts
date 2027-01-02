@@ -69,7 +69,6 @@ export interface MapShapes {
   water: [number, number][][];
 }
 
-/** Everything a feature may touch. */
 /** A rider going fast enough that the street ahead must be asked for before they get there: a car or a bike. */
 export interface Rider {
   e: number;
@@ -79,6 +78,7 @@ export interface Rider {
   speedMps: number;
 }
 
+/** Everything a feature may touch. */
 export interface FeatureContext {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
@@ -181,6 +181,12 @@ export interface FeatureContext {
      * a town loaded whole ignores it.
      */
     lookAhead(rider: Rider | null): void;
+    /**
+     * Whether the square holding a point has its full street, and so its walls, drawn: a rider there meets every house
+     * with its wall. False while it is being made; true at once in a town loaded whole, in a square known to hold
+     * nothing, and in one whose street cannot be had. A fast rider stops short of a square where this is false.
+     */
+    streetIn(e: number, n: number): boolean;
     /** The area's extent in local metres. */
     extent(): { minE: number; maxE: number; minN: number; maxN: number };
     /** The view now: street level, or the overhead map. */

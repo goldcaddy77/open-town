@@ -113,7 +113,7 @@ import { type Heading, NearStreets, nextTurn } from "./streaming/near";
 import { TownOutlines } from "./streaming/outlines";
 import { type Pond, readPond } from "./streaming/pond";
 import { RoughOutlines } from "./streaming/rough-outlines";
-import { RoadGraph, RoadLookAhead } from "./streaming/road-prefetch";
+import { LOOK_AHEAD_S, MIN_REACH_MPS, RoadGraph, RoadLookAhead } from "./streaming/road-prefetch";
 import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
 import {
   createStreamCache,
@@ -1070,6 +1070,7 @@ export async function createViewer(opts: ViewerOptions) {
       }),
       outline: () => areaRings,
       lookAhead: (rider) => lookAheadOf?.(rider),
+      streetIn: (e, n) => (loaded.streamed ? (streetInOf?.(e, n) ?? false) : true),
       extent: () => ({ minE, maxE, minN, maxN }),
       view: () => view,
       focus: () => mapFocus(),
@@ -1975,6 +1976,9 @@ export async function createViewer(opts: ViewerOptions) {
   // it, and its near streets build them, so the street and its walls are there before the rider is.
   const aheadOf = new Map<TownTiles, RoadLookAhead>();
   let lookAheadOf: ((rider: Rider | null) => void) | null = null;
+  let streetInOf: ((e: number, n: number) => boolean) | null = null;
+  /** Each release's chunk index once read: a square it lists nothing for holds nothing. */
+  const indexOfRelease = new Map<string, ReadonlyMap<string, readonly unknown[]>>();
   let aheadKey = "";
   let tilesMade = 0;
   let tilesOriginH = 0;
@@ -2099,6 +2103,7 @@ export async function createViewer(opts: ViewerOptions) {
             pickArea(q.release_manifest, opts.area) ?? loaded.area,
             viaEarly as typeof fetch,
           );
+          indexOfRelease.set(q.release, index);
           const pinned = new PinnedFetch(q.release, new Set(indexLinks(q.base, index)), viaEarly);
           return {
             manifest: q.release_manifest,
@@ -2179,6 +2184,10 @@ export async function createViewer(opts: ViewerOptions) {
             sites: () => t.plugin.sites.values(),
             build: async (cell) => buildStreet(await filesOf(q), streetLook, cell),
             size: chunkM,
+            empty: (cell) => {
+              const index = indexOfRelease.get(q.release);
+              return !!index && !index.get(`${cell[0]}_${cell[1]}`)?.length;
+            },
             reach: opts.streetReachM,
             originH: q.manifest.origin_enu_f64[2],
             shown: (site) => shownIn(site.root),
@@ -2204,7 +2213,18 @@ export async function createViewer(opts: ViewerOptions) {
       return t;
     };
     pyramidRelease = p.release;
+    streetInOf = (e, n) => {
+      const near = session?.current ? nearOf.get(session.current) : undefined;
+      return near?.squareIn(e, n) ?? false;
+    };
     lookAheadOf = (rider) => {
+      // The outlines of the streets it runs along are read for the same reach, so the reach has roads to follow.
+      if (rider)
+        outlines?.need({
+          e: rider.e,
+          n: rider.n,
+          radiusM: Math.max(Math.abs(rider.speedMps), MIN_REACH_MPS.drive) * LOOK_AHEAD_S,
+        });
       // The same moment (to a few metres, a few degrees and a metre a second) asks for the same squares.
       const key = rider
         ? [
@@ -2356,6 +2376,7 @@ export async function createViewer(opts: ViewerOptions) {
       nearOf.clear();
       aheadOf.clear();
       lookAheadOf = null;
+      streetInOf = null;
       townLand.dispose();
       session = null;
       time.dispose();
