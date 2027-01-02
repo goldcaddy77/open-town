@@ -107,6 +107,9 @@ export interface Measured {
   /** Frame rate while moving, over the last ten seconds: the middle frame and the slowest 5%. */
   fpsMiddle?: number;
   fpsSlow?: number;
+  /** The longest frame of the last walk, milliseconds, and what ran in it (see `partsText`). */
+  longestFrameMs?: number;
+  longestFrameParts?: string;
 }
 export interface BudgetRow {
   row: string;
@@ -162,6 +165,8 @@ export function budgetRows(m: Measured, phone: boolean): BudgetRow[] {
     row("first frame shader compile (ms)", m.compileMs, BUDGET.compile_ms),
     row("frame rate, middle (fps)", m.fpsMiddle, BUDGET.fps.floor, "min"),
     row("frame rate, slowest 5% (fps)", m.fpsSlow, BUDGET.fps_slow, "min"),
+    // Reported, no limit here: the walk checks hold it to a baseline.
+    row("longest frame while walking (ms)", m.longestFrameMs, null, "max", m.longestFrameParts || undefined),
   ];
 }
 
@@ -231,6 +236,32 @@ export const FPS_WINDOW_MS = 10_000;
 export interface FrameSample {
   at: number;
   ms: number;
+  /** What the frame before this gap ran, as `[name, milliseconds]` in the order it ran. Unset where it was not timed. */
+  parts?: readonly (readonly [string, number])[];
+}
+
+/**
+ * The longest frame among `samples` and what ran in it, for a phone browser that reports no long tasks. The time the
+ * named parts do not account for is named "outside the frame" (slices, the worker, the browser). Null with no frames.
+ */
+export function longestFrame(
+  samples: readonly FrameSample[],
+): { ms: number; parts: [string, number][] } | null {
+  let worst: FrameSample | null = null;
+  for (const s of samples) if (Number.isFinite(s.ms) && (!worst || s.ms > worst.ms)) worst = s;
+  if (!worst) return null;
+  const parts = (worst.parts ?? []).map(([n, ms]) => [n, ms] as [string, number]);
+  const outside = worst.ms - parts.reduce((n, [, ms]) => n + ms, 0);
+  if (outside > 0) parts.push(["outside the frame", outside]);
+  return { ms: worst.ms, parts: parts.sort((a, b) => b[1] - a[1]) };
+}
+
+/** The parts of a frame as one line, biggest first, each over 1 ms: "ground 182, trees 31". */
+export function partsText(parts: readonly (readonly [string, number])[]): string {
+  return parts
+    .filter(([, ms]) => ms >= 1)
+    .map(([n, ms]) => `${n} ${Math.round(ms)}`)
+    .join(", ");
 }
 
 /**
@@ -304,8 +335,9 @@ export function perfText(
   const fmt = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1));
   const shown = (r: BudgetRow) =>
     r.value === null ? "not measured" : stable && TIMED.test(r.row) ? "measured" : fmt(r.value);
-  const line = (r: BudgetRow) =>
-    `${r.row}: ${shown(r)}${r.limit === null ? "" : ` of ${r.limit}`}${r.note ? ` (${r.note})` : ""}`;
+  // A timed row's note names what ran, which changes from one run to the next: a stable table leaves it out.
+  const note = (r: BudgetRow) => (r.note && !(stable && TIMED.test(r.row)) ? ` (${r.note})` : "");
+  const line = (r: BudgetRow) => `${r.row}: ${shown(r)}${r.limit === null ? "" : ` of ${r.limit}`}${note(r)}`;
   return [`${stable ? "device" : device.name}, pixel ratio ${device.pixelRatio}`, ...rows.map(line)].join(
     "\n",
   );

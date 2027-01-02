@@ -16,6 +16,7 @@ import { localStore } from "../../core/src/store";
 import { syncPacks } from "../../core/src/sync";
 import { inspectFeature } from "../../engine/src/inspect";
 import { serve } from "../../scripts/serve";
+import { walk } from "../../scripts/walk-smoothness";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
 import { isRoadGrey, meanDiff, pictureTest, project, steadyIds } from "../support/picture";
@@ -380,6 +381,7 @@ const PERF_ROWS = [
   "first frame shader compile (ms)",
   "frame rate, middle (fps)",
   "frame rate, slowest 5% (fps)",
+  "longest frame while walking (ms)",
 ];
 
 const PHONE_TABLE_TOLERANCE = 1.5;
@@ -902,4 +904,13 @@ test("on a phone the map mode switch keeps each mode's place and never lets the 
   const turnedBy = Math.abs(heading(await look()) - heading(streetLook));
   expect(Math.min(turnedBy, 2 * Math.PI - turnedBy)).toBeLessThan(0.01);
   await page.close();
+}, 180_000);
+
+// The chain from a frozen frame to the number on the speed page: the timed walk's own code walks the invented town
+// and the page is held busy for a quarter second halfway through. Without the stall the same walk stays far under it.
+test("a quarter-second stall while walking comes out as a longest frame of at least 250 ms", async () => {
+  const town = `${base()}/testville?time=2026-01-15T00:00:00Z&camera=${encodeURIComponent(CAMERA)}`;
+  const result = await walk(town, 8, { stallMs: 250 });
+  expect(result.longestFrameMs).toBeGreaterThanOrEqual(250);
+  expect(result.longestFrameMs).toBeLessThan(5000);
 }, 180_000);
