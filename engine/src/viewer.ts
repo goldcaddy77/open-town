@@ -1136,6 +1136,8 @@ export async function createViewer(opts: ViewerOptions) {
     const reach = Math.min((p.y - groundAt(p.x, -p.z)) / -aim.y, radius * 2);
     return { e: p.x + aim.x * Math.max(0, reach), n: -(p.z + aim.z * Math.max(0, reach)), headingRad };
   };
+  // How far above eye height a linked camera is kept exactly where the link put it.
+  const HIGH_LINK_M = 5;
   let leaveMode: (to: CameraSpec) => void = () => {};
   // Panel features running beside the base mode, updated every frame.
   const panels: FeatureInstance[] = [];
@@ -1739,6 +1741,10 @@ export async function createViewer(opts: ViewerOptions) {
   if (opts.start && opts.startExact && !det) {
     if (opts.startView === "map") await setView("map");
     applyPose(camera, opts.start);
+    // A link from up high keeps its height as given until the visitor walks: ground arriving must not seat it back
+    // at eye height. A link near the ground stays seated, so a low `u` on high ground is still lifted onto it.
+    if (seat && opts.startView !== "map" && camera.position.y - seat.stand > seat.above + HIGH_LINK_M)
+      seat = null;
     // The map must not treat the linked place as a move to settle on the first frame.
     if (opts.startView === "map") (map as MapMode | null)?.sync();
     shadowFollowDirty();

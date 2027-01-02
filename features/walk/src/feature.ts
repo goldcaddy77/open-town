@@ -133,6 +133,8 @@ export default defineFeature({
           }
           if (len) ctx.ui.setHint(null);
         }
+        // Settling is only for what this mode wrote: a camera put elsewhere by the page stays until a step.
+        if (!moved && eyeSettling && writtenY !== null && cam.position.y !== writtenY) eyeSettling = false;
         if (moved || eyeSettling) place(dt);
         return moved || target !== null || eyeSettling || glide.keyed;
       },
