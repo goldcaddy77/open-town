@@ -265,6 +265,55 @@ body {
 .places .note button {
   margin-left: 8px;
 }
+/* The Settings row ends the list, a row like the places above it but always in view, and a way back starts the menu. */
+.places .go.settings-row {
+  flex: none;
+  width: 100%;
+  margin-top: 4px;
+}
+.places .settings-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 4px 6px;
+}
+.places .settings-head .back,
+.places .reset {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+.places .setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 48px;
+  padding: 6px 10px;
+}
+.places .setting label {
+  flex: 1;
+}
+.places .setting .value {
+  color: var(--muted);
+  font-size: 14px;
+}
+.places .setting input[type="range"] {
+  flex: 1 1 100%;
+  min-height: 32px;
+  accent-color: var(--accent);
+}
+.places .setting input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+  accent-color: var(--accent);
+}
+.places .reset {
+  margin: 6px 4px 2px;
+}
 .places .actions {
   display: flex;
   flex-wrap: wrap;
@@ -457,7 +506,7 @@ button {
 .view-switch {
   position: absolute;
   left: 60px;
-  bottom: calc(var(--safe-b) + 26px + 120px + 14px);
+  bottom: calc(var(--safe-b) + var(--round-up) + var(--round-size) + 14px);
   width: 44px;
   height: 44px;
   padding: 0;

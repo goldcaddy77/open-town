@@ -20,6 +20,7 @@ import {
   saveList,
   setOpening,
 } from "./saved-places";
+import { drawSettings, type SettingsDeps } from "./settings-panel";
 
 /** What the page knows of where the visitor is, asked for when a button is tapped. */
 export interface Here {
@@ -47,6 +48,8 @@ export interface PanelDeps {
   carried: { list: SavedList | null; unreadable: boolean } | null;
   /** Called once the carried list has been offered, so the address can let go of it. */
   onCarriedOffered(): void;
+  /** What the Settings row at the end of the list opens, in this same panel. */
+  settings: Omit<SettingsDeps, "back">;
 }
 
 const MESSAGES = {
@@ -84,6 +87,7 @@ export function mountSavedPlaces(d: PanelDeps) {
   let draft: { id: string; text: string } | null = null;
   let keeping = false;
   let copiedLink: string | null = null;
+  let inSettings = false;
 
   if (d.carried) {
     if (d.carried.list) {
@@ -106,6 +110,7 @@ export function mountSavedPlaces(d: PanelDeps) {
       undo = null;
       copiedLink = null;
       status = null;
+      inSettings = false;
     }
     if (on) draw();
   };
@@ -167,6 +172,8 @@ export function mountSavedPlaces(d: PanelDeps) {
   };
 
   const copyLink = async () => {
+    // A name still being typed goes into the link too, so the other device gets the name this one keeps.
+    keepDraft();
     const link = d.linkFor(encodeList(list));
     try {
       await navigator.clipboard.writeText(link);
@@ -263,6 +270,18 @@ export function mountSavedPlaces(d: PanelDeps) {
   const draw = () => {
     // Any button that redraws first keeps what was typed in the name field.
     keepDraft();
+    // The panel's name follows what it shows.
+    d.root.setAttribute("aria-label", inSettings ? "Settings" : "Saved places");
+    if (inSettings) {
+      drawSettings(d.root, {
+        ...d.settings,
+        back: () => {
+          inSettings = false;
+          draw();
+        },
+      });
+      return;
+    }
     const kids: HTMLElement[] = [];
     if (problem) {
       const p = el("p", "note problem", problem);
@@ -301,6 +320,13 @@ export function mountSavedPlaces(d: PanelDeps) {
       ul.append(...list.places.map(row));
       kids.push(ul);
     } else if (!offer) kids.push(el("p", "note", "No saved places yet. Save this view to keep it here."));
+    const settings = el("button", "go settings-row", "Settings");
+    settings.type = "button";
+    settings.addEventListener("click", () => {
+      inSettings = true;
+      draw();
+    });
+    kids.push(settings);
     if (status) {
       const p = el("p", "note", status);
       p.setAttribute("role", "status");

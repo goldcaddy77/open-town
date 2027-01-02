@@ -19,6 +19,7 @@ An address holds an id and never a house number, a street or a person. Opening o
 | Night | setting | `?light=dark` |  |
 | The speed page | page | `?perf=1` |  |
 | Saved places | panel | none | The list is kept on the device only, one per town, and is never in an address. A place that is a house opens with `?thing=` and its view with `?camera=`, as any link does. |
+| Settings | panel | none | The menu opens from the last row of the saved places list and its choices are kept on the device only, never in an address. |
 | Saved places carried in a link | setting | #places=<the list> | Written by Copy my places and carried after the #, which a browser never sends to a server; opening it offers to add the places. |
 | Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
 | Rowing | mode | none | A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls. |

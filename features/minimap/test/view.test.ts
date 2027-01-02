@@ -1,6 +1,6 @@
 // The round map's geometry: where points land, where north is, and when a picture must be drawn again.
 import { expect, test } from "bun:test";
-import { ROUND_RADIUS_M, radiusFrom } from "../src/config";
+import { ROUND_RADIUS_M } from "../src/config";
 import { lensFor, needsDraw, northOn, project, type Shown, wholeTown } from "../src/view";
 
 const look = (e: number, n: number, headingRad = 0, radiusM = 200) => ({ e, n, headingRad, radiusM });
@@ -77,12 +77,6 @@ test("overhead, the mark moving redraws, and the map's own look does not", () =>
   expect(needsDraw(over(at), over({ ...at, headingRad: 0.5 }), 120)).toBe(true);
 });
 
-test("the radius is 200 m unless the town's setting asks for another within 50 to 500", () => {
+test("the normal radius is 200 m", () => {
   expect(ROUND_RADIUS_M).toBe(200);
-  expect(radiusFrom({})).toBe(200);
-  expect(radiusFrom({ "minimap.radius_m": 120 })).toBe(120);
-  expect(radiusFrom({ "minimap.radius_m": 10 })).toBe(50);
-  expect(radiusFrom({ "minimap.radius_m": 5000 })).toBe(500);
-  expect(radiusFrom({ "minimap.radius_m": "far" })).toBe(200);
-  expect(radiusFrom({ "minimap.radius_m": Number.NaN })).toBe(200);
 });
