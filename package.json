@@ -20,9 +20,11 @@
     "@opentown/engine": "workspace:*",
     "@types/bun": "^1.5.0",
     "@types/pngjs": "^6.0.5",
+    "earcut": "^3.0.2",
     "oxc-parser": "0.165.1",
     "playwright-core": "^1.66.1",
     "pngjs": "^7.0.0",
+    "three": "0.188.0",
     "typescript": "^7.1.2"
   }
 }

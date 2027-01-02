@@ -16,7 +16,14 @@ import * as THREE from "three";
 import { Ground, type Paving, type Pt } from "../ground";
 import { heightfield } from "../heightfield";
 import { oneFeaturePerIdSteps } from "../loader";
-import { type Built, type RecipeContext, recipes, type Solid, type Walkway } from "../recipes";
+import {
+  type Built,
+  type RecipeContext,
+  recipes,
+  type Solid,
+  standingTreePoints,
+  type Walkway,
+} from "../recipes";
 import { fnv } from "../recipes/hash";
 import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps } from "../recipes/ribbon";
 import { LAYER_INSTANCES_STEP_MAX, LAYER_MERGE_STEP_MAX, LAYER_TRIANGLES_STEP_MAX } from "../recipes/slices";
@@ -534,6 +541,12 @@ export async function buildStreet(
     standHeight: (e, n) => ground.standHeight(e, n),
     ways,
     dark: look.dark,
+    // The square's trees and those of the squares round it, for the shore a pond reflects.
+    trees: standingTreePoints(
+      manifest.layers,
+      (key) => [...(byLayer.get(key) ?? []), ...(reachingPaving.get(key) ?? [])],
+      frame,
+    ),
     ...(look.daylight ? { daylight: look.daylight } : {}),
   };
   const built: Built[] = [];

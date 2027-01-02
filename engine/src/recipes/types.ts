@@ -37,6 +37,8 @@ export interface RecipeContext {
   /** The scene is drawn at night: water shows a night sky and no sun. */
   dark?: boolean;
   daylight?: { sunDir: readonly [number, number, number]; elevationDeg: number };
+  /** Where trees are known, local metres (east, north): the water look reflects them at its shore. */
+  trees?: readonly (readonly [number, number])[];
   /** Finished house models by feature id: each is drawn instead of its building's estimated shape. */
   models?: ReadonlyMap<string, LoadedModel>;
 }
@@ -92,6 +94,8 @@ export interface Built {
   walkways?: Walkway[];
   /** Moves a look with the clock (seconds); true when something in view changed, so a frame is drawn. Costs nothing out of view. */
   animate?(seconds: number, camera: THREE.Camera): boolean;
+  /** For a proof render, which never runs the frame loop: brings in what `animate` would (at clock 0) and resolves when it has. */
+  settle?(camera: THREE.Camera): Promise<void>;
   /** The height of a drawn water at a point, metres, or null where there is none: what rowing asks. */
   waterHeightAt?(e: number, n: number): number | null;
 }
@@ -180,4 +184,23 @@ export function pointOf(f: ChunkFeature, frame: Projector): [number, number] | n
   const g = f.geometry;
   if (g.type !== "Point") return null;
   return frame.toLocal(g.coordinates[0]!, g.coordinates[1]!, 0).slice(0, 2) as [number, number];
+}
+
+/**
+ * The standing trees a layer list knows of, as points in local metres: what a pond reflects on its shore. A felled tree
+ * (`tree.standing` false) is left out, as the `tree` recipe leaves it out of the drawing.
+ */
+export function standingTreePoints(
+  layers: readonly { key: string; render?: { recipe?: string } | null }[],
+  featuresOf: (key: string) => readonly ChunkFeature[],
+  frame: Projector,
+): [number, number][] {
+  return layers.flatMap((layer) =>
+    layer.render?.recipe === "tree"
+      ? featuresOf(layer.key).flatMap((f) => {
+          const at = f.properties["tree.standing"] === false ? null : pointOf(f, frame);
+          return at ? [at] : [];
+        })
+      : [],
+  );
 }

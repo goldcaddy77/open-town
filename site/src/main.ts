@@ -69,7 +69,7 @@ declare global {
     __opentownCameraY?: () => number;
     __opentownAim?: () => [number, number, number];
     __opentownInside?: (e: number, n: number) => boolean;
-    __opentownLook?: (u: number, pitchDeg: number) => void;
+    __opentownLook?: (u: number, pitchDeg: number) => void | Promise<void>;
     __opentownSettle?: () => void;
     __opentownShowcase?: () => number[];
   }
@@ -733,7 +733,7 @@ async function openTown(slug: string) {
     const { x, z } = viewer.ctx.camera.position;
     viewer.ctx.camera.position.y = viewer.ctx.query.groundHeight(x, -z) + u;
     viewer.ctx.camera.rotation.x = (pitchDeg * Math.PI) / 180;
-    viewer.render();
+    return viewer.render();
   };
   // Back to the pose the page opened in, drawn once with the table published, so a picture repeats after a walk.
   const startPos = viewer.ctx.camera.position.clone();
