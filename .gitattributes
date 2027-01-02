@@ -74,3 +74,6 @@ EXTRACTION.md linguist-generated=true
 
 # One line per part kind in the builders registry; a merge keeps both sides' lines.
 engine/src/house/parts/index.ts merge=union
+
+# Every port adds its credit here: a rebase keeps both sides' paragraphs.
+NOTICE.md merge=union
