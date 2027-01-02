@@ -15,7 +15,7 @@ import { heightfield } from "../src/heightfield";
 import { recipes } from "../src/recipes";
 import { fnv } from "../src/recipes/hash";
 import { paintMaterial } from "../src/recipes/line";
-import { CROWN_M, roadWays } from "../src/recipes/ribbon";
+import { CROWN_M, roadWays, roadWaysSteps } from "../src/recipes/ribbon";
 import { leafMask, nearModel } from "../src/recipes/tree-near";
 import { distanceToCell, MAX_STREETS, NearStreets } from "../src/streaming/near";
 import {
@@ -641,21 +641,54 @@ describe("a square is built in small steps and appears whole", () => {
       expect(count(1, name)).toBeGreaterThan(count(0, name));
   }, 30_000); // the roads of the square are built twice (the square's and the nine's): more than the 5 s default on a busy box
 
-  test("with 200 roads in a square no step compares more than a fixed number of road pairs", async () => {
-    const { steps } = await stepsOf(200);
-    const compares = steps.filter((s) => s.pairs !== undefined);
-    // The steps that look at a road's neighbours say how many they looked at: joins, crossings, and the streets' ends.
-    for (const name of ["join streets", "road joins", "road crossings"])
-      expect(compares.some((s) => s.name === name)).toBe(true);
-    expect(compares.filter((s) => s.pairs! > ROAD_PAIRS_STEP_MAX)).toEqual([]);
-    // Far fewer than every road with every earlier one (19 900 pairs, twice over: the square's roads and the nine's).
-    const total = compares.reduce((n, s) => n + s.pairs!, 0);
-    expect(total).toBeLessThan((200 * 199) / 2);
-    // The step that handled the last road compared no more than the first: the work is not "every earlier road".
-    const crossings = steps.filter((s) => s.name === "road crossings");
-    expect(crossings.length).toBeGreaterThan(1);
-    expect(crossings.at(-1)!.pairs!).toBeLessThanOrEqual(ROAD_PAIRS_STEP_MAX);
-  }, 60_000);
+  // Calls `roadWaysSteps` itself (no square built), so 200 roads cost milliseconds.
+  describe("no step compares more than a fixed number of road pairs, whatever the layout", () => {
+    const land = (e: number, n: number) => 3 + Math.sin(e / 40) + Math.cos(n / 50);
+    const spec = { recipe: "ribbon", default_width_m: 7 } as never;
+    const layouts: [string, ChunkFeature[]][] = [
+      [
+        "200 roads crossing in the middle",
+        Array.from({ length: 200 }, (_, k) => road(`d${k}`, [5, 5 + 0.5 * k], [195, 195 - 0.5 * k])),
+      ],
+      [
+        "199 short parallel roads and one that crosses them all",
+        [
+          ...Array.from({ length: 199 }, (_, k) => road(`p${k}`, [10, 1 + 0.99 * k], [60, 1 + 0.99 * k])),
+          road("Z", [30, 1], [32, 199]),
+        ],
+      ],
+    ];
+    test.each(layouts)("%s", (_name, roads) => {
+      const steps: { name: string; units: number; pairs?: number }[] = [];
+      const gen = roadWaysSteps(roads, spec, frame, land, 0.06, 8, false);
+      for (let r = gen.next(); !r.done; r = gen.next()) steps.push(r.value);
+      const compares = steps.filter((s) => s.pairs !== undefined);
+      for (const name of ["road joins", "road crossings"]) expect(compares.some((s) => s.name === name)).toBe(true);
+      expect(compares.filter((s) => s.pairs! > ROAD_PAIRS_STEP_MAX)).toEqual([]);
+      expect(steps.filter((s) => s.units > STEP_UNITS_MAX)).toEqual([]);
+    });
+  });
+
+  test("a big road among the roads does not change which road a side street follows", () => {
+    // Road B's box is over 400 buckets wide: the roads are looked up in the order they were made, so side street C
+    // follows A (first) as it did before the buckets. 3.2869 m is its start height from the every-road loop.
+    const roads = [road("A", [250, 150], [250, 350]), road("B", [50, 50], [450, 450]), road("C", [250, 250], [300, 230])];
+    const ways = roadWays(roads, { recipe: "ribbon", default_width_m: 7 } as never, frame, (e, n) => 3 + Math.sin(e / 40) + Math.cos(n / 50), 0.06, false);
+    expect(ways.get("C#0")!.surface(0, 0)).toBeCloseTo(3.2869, 3);
+  });
+
+  test("a square with no ground files reports its road steps by their own names and limits", async () => {
+    const { files, index } = world(
+      Array.from({ length: 20 }, (_, k) => road(`r${k}`, [10, 10 + k * 8], [190, 10 + k * 8])),
+    );
+    for (const list of index.values()) for (const e of list) delete (e as { ground?: unknown }).ground;
+    const steps: StreetStep[] = [];
+    await headless(() => buildStreet(files, { ...look(), onStep: (s) => steps.push(s) }, [0, 0]));
+    const names = new Set(steps.map((s) => s.name));
+    expect(names.has("road ways")).toBe(true);
+    expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual([]);
+    expect(steps.filter((s) => s.units > STEP_LIMITS[s.name]!)).toEqual([]);
+  }, 30_000); // builds a whole square: more than the 5 s default on a busy box
 
   test("the files of the nine squares are read one step each, and twenty roads are cut in three steps", async () => {
     const { steps } = await stepsOf(20);

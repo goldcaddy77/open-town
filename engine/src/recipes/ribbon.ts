@@ -276,24 +276,42 @@ export function* roadWaysSteps(
 ): Generator<RoadStep, Map<string, Way>> {
   /**
    * Runs `one` for each of `list`, yielding after every `batch` of them (and after the last) for what it did. `one`
-   * may return how many other roads it compared its own with: a step also ends once those reach `ROAD_PAIRS_STEP`.
+   * is a generator that counts each other road it compares its own with (`count`) and yields there when the count
+   * has reached `ROAD_PAIRS_STEP`: a step ends then, even inside one road, so no step compares more than that.
    */
-  function* inBatches<T>(
+  function* inPieces<T>(
     name: string,
     list: readonly T[],
-    one: (item: T) => number | undefined,
+    one: (item: T, count: () => Generator<void, void>) => Generator<void, void>,
   ): Generator<RoadStep, void> {
     let [units, pairs] = [0, 0];
     let compares = false;
-    for (const [k, item] of list.entries()) {
-      units++;
-      const looked = one(item);
-      if (looked !== undefined) [pairs, compares] = [pairs + looked, true];
-      if (units >= batch || pairs >= ROAD_PAIRS_STEP || k === list.length - 1) {
-        yield compares ? { name, units, pairs } : { name, units };
-        [units, pairs, compares] = [0, 0, false];
-      }
+    const flush = (): RoadStep => {
+      const step: RoadStep = compares ? { name, units, pairs } : { name, units };
+      [units, pairs, compares] = [0, 0, false];
+      return step;
+    };
+    function* count(): Generator<void, void> {
+      [pairs, compares] = [pairs + 1, true];
+      if (pairs >= ROAD_PAIRS_STEP) yield;
     }
+    for (const [k, item] of list.entries()) {
+      const it = one(item, count);
+      for (let r = it.next(); !r.done; r = it.next()) yield flush();
+      units++;
+      if (units >= batch || k === list.length - 1) yield flush();
+    }
+  }
+  /** `inPieces` for work that compares nothing: a step is `batch` roads. */
+  function* inBatches<T>(
+    name: string,
+    list: readonly T[],
+    one: (item: T) => void,
+  ): Generator<RoadStep, void> {
+    yield* inPieces(name, list, function* (item) {
+      one(item);
+      yield* [];
+    });
   }
   const entries: Entry[] = [];
   yield* inBatches("road lines", features, (f) => {
@@ -318,17 +336,17 @@ export function* roadWaysSteps(
   const near = new Buckets<Way>();
   for (const w of all) if (!w.straight && w.line.length >= 2) near.add(w, w.lo, w.hi);
   const follows = new Map<string, NonNullable<WayInput["follow"]>>();
-  yield* inBatches("road joins", entries, (e) => {
+  yield* inPieces("road joins", entries, function* (e, count) {
     const way = out.get(e.key)!;
-    if (way.straight || way.line.length < 2) return 0;
-    let compared = 0;
+    if (way.straight || way.line.length < 2) return;
     const follow: NonNullable<WayInput["follow"]> = {};
     for (const at of ["start", "end"] as const) {
       if (joined.has(`${e.key}:${at}`)) continue;
       const v = at === "start" ? way.line[0]! : way.line.at(-1)!;
       const own = way.surface(at === "start" ? 0 : way.total, 0);
-      for (const other of near.at(v[0], v[1])) {
-        compared++;
+      // In the order the roads were made, whatever the size of their boxes.
+      for (const other of near.within(v, v)) {
+        yield* count();
         if (other === way || other.straight || sameLevel(way, other)) continue;
         if (v[0] < other.lo[0] || v[0] > other.hi[0] || v[1] < other.lo[1] || v[1] > other.hi[1]) continue;
         const s = other.sample(v[0], v[1]);
@@ -346,7 +364,6 @@ export function* roadWaysSteps(
       follows.set(e.key, follow);
       out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {}, follow }));
     }
-    return compared;
   });
   // Roads that cross along their length (a cross junction, or streets that meet at a joint) share one height too. Of
   // two streets, the one that sorts later takes the one that sorts earlier; a street's own pieces are left alone, and
@@ -363,17 +380,16 @@ export function* roadWaysSteps(
     const w = out.get(e.key)!;
     if (!w.straight && w.line.length >= 2) meet.add(e, w.lo, w.hi);
   }
-  yield* inBatches(
+  yield* inPieces(
     "road crossings",
     order.map((e, j) => ({ e, j })),
-    ({ e, j }) => {
+    function* ({ e, j }, count) {
       const way = out.get(e.key)!;
-      if (way.straight || way.line.length < 2) return 0;
+      if (way.straight || way.line.length < 2) return;
       const under: Way[] = [];
-      let compared = 0;
       for (const o of meet.within(way.lo, way.hi)) {
         if (placeOf.get(o.key)! >= j) break;
-        compared++;
+        yield* count();
         if (rank(o) === rank(e) || endOn.has(`${e.key}>${o.key}`) || endOn.has(`${o.key}>${e.key}`)) continue;
         const other = out.get(o.key)!;
         if (other.straight || other.line.length < 2 || sameLevel(way, other)) continue;
@@ -386,7 +402,7 @@ export function* roadWaysSteps(
           continue;
         if (linesNear(way.line, other.line, way.half + other.half)) under.push(other);
       }
-      if (!under.length) return compared;
+      if (!under.length) return;
       const over: NonNullable<WayInput["over"]> = {
         overpass_m: OVERPASS_M,
         roads: under.map((other) => (x: number, y: number) => {
@@ -403,7 +419,6 @@ export function* roadWaysSteps(
           over,
         }),
       );
-      return compared;
     },
   );
   // Where two streets with sidewalks meet, the curb rounds the corner (`findCorners`): the last step, on the finished ways.
@@ -424,10 +439,12 @@ export function* roadWaysSteps(
 }
 
 /** Runs `roadWaysSteps` to its end inside a recipe's steps, passing on one step for each of its own. */
-function* drainRoadSteps(steps: Generator<RoadStep, Map<string, Way>>): Generator<number, Map<string, Way>> {
+function* drainRoadSteps(
+  steps: Generator<RoadStep, Map<string, Way>>,
+): Generator<RoadStep, Map<string, Way>> {
   for (let r = steps.next(); ; r = steps.next()) {
     if (r.done) return r.value;
-    yield r.value.units;
+    yield r.value;
   }
 }
 
@@ -455,6 +472,8 @@ function linesNear(a: readonly Pt[], b: readonly Pt[], d: number): boolean {
 }
 
 const roadFootprints = new WeakMap<Way, Pt[][]>();
+/** A table of ways by the boxes they cover, made once for each table `crossingRoads` is given. */
+const crossingIndex = new WeakMap<ReadonlyMap<string, Way>, Buckets<[string, Way]>>();
 
 /**
  * The surfaces of the other roads that cross this way's curb and sidewalk: where one does, the curb drops to its lip and
@@ -464,7 +483,15 @@ const roadFootprints = new WeakMap<Way, Pt[][]>();
 function crossingRoads(key: string, way: Way, others: ReadonlyMap<string, Way>): Pt[][] {
   if (way.straight || way.line.length < 2 || (way.left <= way.half && way.right <= way.half)) return [];
   const out: Pt[][] = [];
-  for (const [k, other] of others) {
+  let index = crossingIndex.get(others);
+  if (!index) {
+    index = new Buckets<[string, Way]>();
+    for (const [k, other] of others)
+      if (!other.straight && other.line.length >= 2) index.add([k, other], other.lo, other.hi);
+    crossingIndex.set(others, index);
+  }
+  // Only the roads whose box meets this one's, in the order of `others`.
+  for (const [k, other] of index.within(way.lo, way.hi)) {
     if (k === key || other.straight || other.line.length < 2) continue;
     if (
       other.hi[0] < way.lo[0] ||

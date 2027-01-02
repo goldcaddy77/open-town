@@ -95,8 +95,8 @@ export const STEP_LIMITS: Readonly<Record<string, number>> = {
   "layer merge": LAYER_MERGE_STEP_MAX,
   "far detail": 1,
 };
-/** The most other roads a step that compares roads with their neighbours looks at: a step of 8 roads, each with 16 near. */
-export const ROAD_PAIRS_STEP_MAX = ROAD_PAIRS_STEP + 8 * 16;
+/** The most other roads a step that compares roads with their neighbours looks at: a step ends inside a road at this many. */
+export const ROAD_PAIRS_STEP_MAX = ROAD_PAIRS_STEP;
 /** The most a run of steps goes on before the page gets a turn, milliseconds. */
 const STEP_SLICE_MS = 4;
 
@@ -444,7 +444,7 @@ export async function buildStreet(
     if (!layer.render || !features.length) continue;
     const recipe = recipes[layer.render.recipe];
     if (!recipe) continue;
-    // A recipe that can pause between features does: one feature a step, and one step more to make its meshes.
+    // A recipe that can pause between features does: one feature a step, and then inside the loops that make its meshes.
     const result = recipe.steps
       ? await (async () => {
           const it = recipe.steps!(features, layer.render!, ctx);
@@ -452,7 +452,7 @@ export async function buildStreet(
             const r = it.next();
             if (r.done) return r.value;
             if (typeof r.value === "number") await tick("layer build", r.value);
-            else await tick(r.value.name, r.value.units);
+            else await tick(r.value.name, r.value.units, r.value.pairs);
           }
         })()
       : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));

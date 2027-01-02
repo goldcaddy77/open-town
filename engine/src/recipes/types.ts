@@ -100,6 +100,8 @@ export interface Built {
 export interface RecipeStep {
   name: string;
   units: number;
+  /** For a step that compares each road with its neighbours: how many other roads it compared. */
+  pairs?: number;
 }
 
 export interface Recipe {
