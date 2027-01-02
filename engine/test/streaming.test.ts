@@ -1419,7 +1419,9 @@ describe("a town of 18,000 buildings and 60,000 trees, every tree in", () => {
           [e + 6, n + 17],
         ];
         if ((i * ROWS + j) % 3 === 0) spots.push([e + 13, n + 17]);
-        spots.forEach(([x, y], k) => out.push(treeAt(`t-${i}-${j}-${k}`, x, y, 6 + ((i + j + k) % 9))));
+        spots.forEach(([x, y], k) => {
+          out.push(treeAt(`t-${i}-${j}-${k}`, x, y, 6 + ((i + j + k) % 9)));
+        });
       }
     return out;
   };
