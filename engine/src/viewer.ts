@@ -139,6 +139,7 @@ import { Terrain } from "./terrain";
 import { MAP_NORMAL, type MapSettings } from "./ui/map-settings";
 import { beatsOf, TimeLapse } from "./ui/timeline";
 import { applyPose, cameraSpecOf, createReporter, lazy, spotBefore } from "./view-report";
+import { stepAshore } from "./water-edge";
 import { WAY_SINK_M, type Way } from "./way";
 import { type ChunkWorker, startChunkWorker } from "./worker/chunk-client";
 
@@ -951,7 +952,24 @@ export async function createViewer(opts: ViewerOptions) {
     const [i, j] = cellOf(e, n, manifest.chunk_size_m);
     return obstacleStreets.some((s) => s.cell[0] === i && s.cell[1] === j);
   };
-
+  /** A town with no heights keeps its roads on a flat base for `onWay` only: made at the first step near water, so standing still and starting cost nothing more. */
+  let wayStripsMade = field != null;
+  const makeWayStrips = () => {
+    if (wayStripsMade) return;
+    wayStripsMade = true;
+    for (const l of manifest.layers)
+      if (l.render?.recipe === "ribbon")
+        groundModel.addWayStrips([
+          ...roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, () => 0, CROWN_M).values(),
+        ]);
+  };
+  /** Whether a point is on a way (a road, a sidewalk or a bridge deck), which water under it does not make water. */
+  const onWay = (e: number, n: number): boolean => {
+    if (!loaded.streamed) makeWayStrips();
+    return loaded.streamed ? (streetAt(e, n)?.ground.onWay(e, n) ?? false) : groundModel.onWay(e, n);
+  };
+  /** Water for a walker: drawn water that no way crosses. */
+  const isWater = (e: number, n: number): boolean => ctx.query.waterHeightAt(e, n) != null && !onWay(e, n);
   const ctx: FeatureContext = {
     scene,
     camera,
@@ -976,7 +994,14 @@ export async function createViewer(opts: ViewerOptions) {
         return null;
       },
       move: (e, n, de, dn) =>
-        confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
+        stepAshore(
+          isWater,
+          (sde, sdn) => confine(areaRings, [e, n], moveFree(e, n, sde, sdn), (a, b) => moveFree(e, n, a, b)),
+          e,
+          n,
+          de,
+          dn,
+        ),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
       obstacleTop: (e, n, radiusM, kind) => obstaclesNow().topWithin(e, n, radiusM, kind),

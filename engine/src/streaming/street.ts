@@ -353,13 +353,15 @@ export async function buildStreet(
   // The ground is cut for every road of the nine squares; the ribbon draws only the part inside this square.
   const groundWays = new Map<string, Way>();
   const ways = new Map<string, Way>();
-  if (field)
-    for (const l of manifest.layers)
-      if (l.render?.recipe === "ribbon") {
+  // A town with no heights draws its roads as it always did; its ways are kept on a flat base for `onWay` only.
+  const roadBase = field ?? (() => 0);
+  for (const l of manifest.layers)
+    if (l.render?.recipe === "ribbon") {
+      {
         // The corners are found on the whole roads, and none may lie across a square's edge (neither square would draw it).
         const layerWays = new Map<string, Way>();
         for (const [k, w] of await drive(
-          roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
+          roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, roadBase, CROWN_M, STEP_UNITS_MAX, {
             lattice_m: size,
             straightened: true,
           }),
@@ -369,16 +371,19 @@ export async function buildStreet(
           layerWays.set(k, w);
         }
         // The cut roads, which this square draws, take those same corners: the ground is open exactly where they are drawn.
-        const wholeRoadCorners = [...new Set([...layerWays.values()].flatMap((w) => w.corners))];
-        for (const [k, w] of await drive(
-          roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
-            wholeRoadCorners,
-            straightened: true,
-          }),
-          "road ways",
-        ))
-          ways.set(k, w);
+        if (field) {
+          const wholeRoadCorners = [...new Set([...layerWays.values()].flatMap((w) => w.corners))];
+          for (const [k, w] of await drive(
+            roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
+              wholeRoadCorners,
+              straightened: true,
+            }),
+            "road ways",
+          ))
+            ways.set(k, w);
+        }
       }
+    }
   const waters: { polygon: Pt[]; level: number }[] = [];
   if (field)
     for (const l of manifest.layers)
@@ -425,7 +430,9 @@ export async function buildStreet(
   const every = [...groundWays.values()];
   for (let k = 0; k < every.length; k += STEP_UNITS_MAX) {
     const batch = every.slice(k, k + STEP_UNITS_MAX);
-    await step("ground ways", batch.length, () => ground.addWays(batch));
+    await step("ground ways", batch.length, () =>
+      field ? ground.addWays(batch) : ground.addWayStrips(batch),
+    );
   }
   for (let k = 0; k < waters.length; k += STEP_UNITS_MAX) {
     const batch = waters.slice(k, k + STEP_UNITS_MAX);

@@ -221,3 +221,42 @@ test("from the shore in a square that does not hold the lake's middle the water 
   expect(between).toMatchObject({ kind: "water" });
   expect(far).toMatchObject({ kind: "land" });
 }, 240_000);
+
+/** Opens the lake on foot at the shore, facing `yawDeg`, walks forward for five seconds and says where the walker ended. */
+async function walkAtShore(yawDeg: number): Promise<[number, number]> {
+  const page = await browser.newPage({ viewport: { width: 600, height: 400 }, deviceScaleFactor: 1 });
+  const camera = JSON.stringify({
+    position: { e: SHORE.e, n: SHORE.n, u: 1.6 },
+    yaw_deg: yawDeg,
+    pitch_deg: 0,
+    roll_deg: 0,
+    vfov_deg: 60,
+  });
+  await page.goto(
+    `http://localhost:${server.port}/testville/lake?stream_over=0&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`,
+  );
+  await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
+    timeout: 120_000,
+  });
+  expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
+  await page.keyboard.down("w");
+  await page.waitForTimeout(5000);
+  await page.keyboard.up("w");
+  const where = await page.evaluate(() => window.__opentownWhere!());
+  await page.close();
+  return where;
+}
+
+/** How far a point is beyond the lake's shore, metres (negative: on the water). */
+const beyondShore = ([e, n]: [number, number]) => Math.hypot(e - LAKE.e, n - LAKE.n) - LAKE.r;
+
+test("walking straight at the water for five seconds ends at the edge on land, and walking slantwise follows the shore", async () => {
+  const head = await walkAtShore(90);
+  expect(beyondShore(head)).toBeGreaterThan(-0.5);
+  expect(beyondShore(head)).toBeLessThan(2);
+  const slant = await walkAtShore(40);
+  expect(beyondShore(slant)).toBeGreaterThan(-0.5);
+  expect(beyondShore(slant)).toBeLessThan(2);
+  // It slid north along the shore rather than standing where it met the water.
+  expect(slant[1] - SHORE.n).toBeGreaterThan(2);
+}, 240_000);
