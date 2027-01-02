@@ -507,6 +507,10 @@ button {
   .pads:has(.pad:nth-child(3)) ~ .action {
     bottom: calc(var(--safe-b) + 118px);
   }
+  /* With exactly three pads (Paddle), the button rides higher, clear of the middle pad. */
+  .pads:has(.pad:nth-child(3)):not(:has(.pad:nth-child(4))) ~ .action {
+    bottom: calc(var(--safe-b) + 146px);
+  }
 }
 .action[hidden] {
   display: none;

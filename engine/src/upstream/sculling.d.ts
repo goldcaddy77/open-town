@@ -1,4 +1,4 @@
-// What our adapters need from Open Cambridge's `river/sculling.mjs`, which stays as they wrote it.
+// What our adapters need from Open Cambridge's `river/sculling.mjs`, which stays as they wrote it but for one marked change (an optional last argument to `rowQuad`).
 export interface Quad {
   x: number;
   y: number;

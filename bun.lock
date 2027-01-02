@@ -82,6 +82,14 @@
         "@opentown/engine": "workspace:*",
       },
     },
+    "features/paddle": {
+      "name": "@opentown/feature-paddle",
+      "dependencies": {
+        "@opentown/contracts": "workspace:*",
+        "@opentown/engine": "workspace:*",
+        "zod": "^4",
+      },
+    },
     "features/row": {
       "name": "@opentown/feature-row",
       "dependencies": {
@@ -209,6 +217,8 @@
     "@opentown/feature-drone": ["@opentown/feature-drone@workspace:features/drone"],
 
     "@opentown/feature-minimap": ["@opentown/feature-minimap@workspace:features/minimap"],
+
+    "@opentown/feature-paddle": ["@opentown/feature-paddle@workspace:features/paddle"],
 
     "@opentown/feature-row": ["@opentown/feature-row@workspace:features/row"],
 

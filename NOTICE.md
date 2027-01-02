@@ -26,6 +26,15 @@ above: `river/sculling.mjs` (`createQuad`, `rowQuad`, the stroke, drag and rudde
 `features/row/src/boat.ts`, which turns their unit into metres and our two oars into their keys. The shore, the start and the
 pads are written here. None of Open Cambridge's data, photos, film, soundtrack or building models are included.
 
+The `paddle` feature (`features/paddle`: a canoe and a kayak) moves on Open Cambridge's boat code:
+`river/sculling.mjs` (the stroke, the drag and the turn) and `viewer/rowing-stroke.mjs` (the share of a stroke spent
+pulling), at their own paths, read at commit `fca54b05363205497a44dc854a9fa12e75c84433` (MIT License, the same credit
+as above). One change is made inside `river/sculling.mjs`, marked `OPEN TOWN CHANGE (CAD-3790)` in the file: `rowQuad`
+takes an optional last argument with the numbers that were constants at the top of the file (pace, drag, strokes a
+minute, turning), whose defaults are theirs, so the crew boat moves exactly as before. The canoe's and the kayak's own
+numbers, their hulls and their paddles are written here. Their boat models, the oar look and all data, photos, film and
+music are not included.
+
 The round map (`features/minimap`) follows the idea of Open Cambridge's small map of where you are (a disc that
 turns with you, north marked), MIT License, the same credit as above. Its code is written here; none of Open
 Cambridge's code, photos, film, soundtrack or building models are included.
@@ -74,7 +83,8 @@ they cover. Data published by a town is credited on that town's credits panel an
 manifest, under the terms each source states.
 
 The movement code of Open Cambridge (the bike, car, boat, drone, walking and riding-camera files under `viewer/` and
-`river/`, with their tests) sits in this repository at its own paths, byte for byte, as of commit
+`river/`, with their tests) sits in this repository at its own paths, byte for byte but for the one marked change in
+`river/sculling.mjs` named above, as of commit
 `fca54b05363205497a44dc854a9fa12e75c84433` of [Open Cambridge](https://github.com/burhanazeem/open-cambridge)
 (MIT License, the same credit as above). None of its data, photos, film, music or models are included.
 
