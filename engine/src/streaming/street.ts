@@ -25,7 +25,7 @@ import {
   type Walkway,
 } from "../recipes";
 import { fnv } from "../recipes/hash";
-import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps } from "../recipes/ribbon";
+import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps, straightenFeature } from "../recipes/ribbon";
 import { LAYER_INSTANCES_STEP_MAX, LAYER_MERGE_STEP_MAX, LAYER_TRIANGLES_STEP_MAX } from "../recipes/slices";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "../recipes/surface";
 import { healSeams } from "../seams";
@@ -329,10 +329,12 @@ export async function buildStreet(
       byLayer.set(key, one);
       continue;
     }
-    wholeRoads.set(key, one);
+    // Straightened once, before the cut, so the whole roads and the pieces drawn keep the same nodes.
+    const straight = one.map((f) => straightenFeature(f, frame));
+    wholeRoads.set(key, straight);
     const cut: ChunkFeature[] = [];
-    for (let k = 0; k < one.length; k += STEP_UNITS_MAX) {
-      const batch = one.slice(k, k + STEP_UNITS_MAX);
+    for (let k = 0; k < straight.length; k += STEP_UNITS_MAX) {
+      const batch = straight.slice(k, k + STEP_UNITS_MAX);
       cut.push(
         ...(await step("cut roads", batch.length, () =>
           batch.flatMap((f) => clipFeature(f, frame, box) ?? []),
@@ -354,6 +356,7 @@ export async function buildStreet(
         for (const [k, w] of await drive(
           roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
             lattice_m: size,
+            straightened: true,
           }),
           "road ways",
         )) {
@@ -365,6 +368,7 @@ export async function buildStreet(
         for (const [k, w] of await drive(
           roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
             wholeRoadCorners,
+            straightened: true,
           }),
           "road ways",
         ))

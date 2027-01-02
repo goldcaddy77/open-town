@@ -142,6 +142,76 @@ export const JOIN_GAP_M = 0.5;
 /** Two roads whose surfaces differ by more than this where they cross are an overpass: both stay whole, metres. */
 export const OVERPASS_M = 0.5;
 
+/** A node that lies this close (metres) to the straight line between the nodes either side of it is no bend. */
+const STRAIGHT_RUN_M = 0.1;
+/** A segment shorter than this (metres) keeps its nodes. */
+const SHORT_SEGMENT_M = 3;
+/** A turn of this many radians or less (3 degrees) at a node is no bend. */
+const STRAIGHT_TURN_RAD = (3 * Math.PI) / 180;
+
+/**
+ * The line without the interior nodes of a straight run: a street surveyed with a node every few metres is cut into
+ * segments too short to hold a round corner's tangent. A node goes only while the straight line to the next node keeps
+ * within `STRAIGHT_RUN_M` of every node it passes, and only where that node and the nodes at both ends of the run turn by
+ * `STRAIGHT_TURN_RAD` or less (a real bend keeps its nodes, so the segments either side of it meet as they did). The ends stay.
+ */
+export function straighten(line: readonly [number, number][]): [number, number][] {
+  const turn = (k: number) => {
+    const [a, b, c] = [line[k - 1]!, line[k]!, line[k + 1]!];
+    const [u, v] = [
+      [b[0] - a[0], b[1] - a[1]],
+      [c[0] - b[0], c[1] - b[1]],
+    ] as const;
+    return Math.abs(Math.atan2(u[0] * v[1] - u[1] * v[0], u[0] * v[0] + u[1] * v[1]));
+  };
+  const gap = (k: number) => Math.hypot(line[k + 1]![0] - line[k]![0], line[k + 1]![1] - line[k]![1]);
+  // A short segment is the line's own doing (a joint, a stub) and keeps both its nodes.
+  const flat = (k: number) =>
+    k <= 0 ||
+    k >= line.length - 1 ||
+    (turn(k) <= STRAIGHT_TURN_RAD && gap(k - 1) >= SHORT_SEGMENT_M && gap(k) >= SHORT_SEGMENT_M);
+  const out: [number, number][] = [line[0]!];
+  let from = 0;
+  for (let k = 1; k + 1 < line.length; k++) {
+    const [a, b] = [line[from]!, line[k + 1]!];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let worst = 0;
+    for (let j = from + 1; j <= k; j++) {
+      const p = line[j]!;
+      worst = Math.max(
+        worst,
+        len
+          ? Math.abs((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / len
+          : Math.hypot(p[0] - a[0], p[1] - a[1]),
+      );
+    }
+    if (worst > STRAIGHT_RUN_M || !flat(k) || !flat(from) || !flat(k + 1)) {
+      out.push(line[k]!);
+      from = k;
+    }
+  }
+  out.push(line.at(-1)!);
+  return out;
+}
+
+/** The feature with each line straightened (`straighten`), so the whole roads and their cut pieces share one set of nodes. */
+export function straightenFeature(f: ChunkFeature, frame: Projector): ChunkFeature {
+  const g = f.geometry;
+  if (g.type !== "LineString" && g.type !== "MultiLineString") return f;
+  const local = linesOf(f, frame);
+  const kept = local.map(straighten);
+  // Nothing dropped: the feature stays as it came, so its coordinates do not pass through the projection and back.
+  if (kept.every((l, k) => l.length === local[k]!.length)) return f;
+  const lines = kept.map((l) => l.map(([e, n]) => frame.toLonLat(e, n, 0).slice(0, 2)));
+  return {
+    ...f,
+    geometry:
+      g.type === "LineString"
+        ? { type: "LineString", coordinates: lines[0]! }
+        : { type: "MultiLineString", coordinates: lines },
+  } as ChunkFeature;
+}
+
 interface Entry {
   key: string;
   f: ChunkFeature;
@@ -237,7 +307,12 @@ function* joinStreets(entries: Entry[]): Generator<
 }
 
 /** Whether the roads' corners are rounded (`true`), or how: where a square's edges lie, which corners to make, and the driveways to keep them off. */
-export type RoadCorners = boolean | Pick<CornerOptions, "driveways" | "lattice_m" | "wholeRoadCorners">;
+export type RoadCorners =
+  | boolean
+  | (Pick<CornerOptions, "driveways" | "lattice_m" | "wholeRoadCorners" | "report"> & {
+      /** The lines were straightened already (`straightenFeature`), before they were cut: do not straighten again. */
+      straightened?: boolean;
+    });
 
 /**
  * The ways of a layer's roads, by feature and line, so the ground and the strips draw from the same ones. Pieces of one
@@ -326,7 +401,9 @@ export function* roadWaysSteps(
       entries.push({
         key: `${f.properties._id}#${k}`,
         f,
-        line: line.map((p) => [p[0], p[1]] as [number, number]),
+        line: (corners === false || (typeof corners === "object" && corners.straightened)
+          ? (l: [number, number][]) => l
+          : straighten)(line.map((p) => [p[0], p[1]] as [number, number])),
       });
     });
   });

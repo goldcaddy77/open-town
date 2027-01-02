@@ -345,6 +345,49 @@ export interface CornerOptions {
    * are made, each with its radius, so the ground (cut for the whole roads) and the drawing (of the cut ones) agree.
    */
   wholeRoadCorners?: readonly Corner[];
+  /**
+   * Called once for each place two sidewalks meet, at the end, with what came of it (`CornerReport`). Off by default, and
+   * nothing is worked out for it when it is.
+   */
+  report?: (report: CornerReport) => void;
+}
+
+/** Why a place where two sidewalks meet has no round: the one reason, the first that stopped the smallest round tried. */
+export type CornerReason =
+  /** The streets meet at a slant under 30 degrees (sine under `MIN_SINE`), or their edges lead into the block at under 0.2 radian to each other. */
+  | "slant"
+  /** The two roads' surfaces differ by more than `overpass_m` where they meet. */
+  | "overpass"
+  /** A crossing road's edge never cuts a street's curb and sidewalk (no mouth). */
+  | "no-mouth"
+  /** Another road is so near the junction that the round would need to be smaller than its sidewalk. */
+  | "no-room"
+  /** A street's segment ends before the round does (a piece cut short, or a bend so near that the next segment would carry it). */
+  | "segment-end"
+  /** The street bends soon after the junction, so the cut across its strip is slanted. */
+  | "bend"
+  /** The two streets, or the round, lie in different squares of the lattice. */
+  | "lattice"
+  /** The round's footprint or the curb it takes lies on another road. */
+  | "other-road"
+  /** The sidewalk the round takes away would not be covered again. */
+  | "uncovered"
+  /** A driveway lies on the round or on the curb it takes. */
+  | "driveway"
+  /** Corners found on the whole roads hold none here. */
+  | "not-on-whole-roads";
+
+/** What `CornerOptions.report` is given for each place two sidewalks meet: its round (radius, metres) or the one reason it has none. */
+export interface CornerReport {
+  a: string;
+  b: string;
+  sideA: 1 | -1;
+  sideB: 1 | -1;
+  x: Pt;
+  /** The angle the two streets' edges make, degrees, 0 to 90 (the sharper of the two the lines make). */
+  angle_deg: number;
+  radius: number | null;
+  reason: CornerReason | null;
 }
 
 /** A way's sidewalk width on a side (0 where there is none). */
@@ -406,6 +449,22 @@ export function* findCornersSteps(
         c.b.side === sb &&
         Math.hypot(c.x[0] - x[0], c.x[1] - x[1]) < 0.25,
     );
+  // Reports, when asked for: a place is met once for each pair of segments it lies on, and is reported once, as made if any was.
+  const places: CornerReport[] = [];
+  const note = options.report
+    ? (r: CornerReport) => {
+        const same = places.findIndex(
+          (p) =>
+            p.a === r.a &&
+            p.b === r.b &&
+            p.sideA === r.sideA &&
+            p.sideB === r.sideB &&
+            Math.hypot(p.x[0] - r.x[0], p.x[1] - r.x[1]) < 0.25,
+        );
+        if (same < 0) places.push(r);
+        else if (r.radius !== null && places[same]!.radius === null) places[same] = r;
+      }
+    : undefined;
   let looked = 0;
   for (const sa of segs) {
     if (++looked % batch === 0) yield batch;
@@ -422,7 +481,7 @@ export function* findCornersSteps(
       if (options.sameStreet(sa.key, sb.key)) continue;
       for (const sideA of [1, -1] as const)
         for (const sideB of [1, -1] as const) {
-          const c = cornerOf(sa, sb, sideA, sideB, radius0, options, rings, index);
+          const c = cornerOf(sa, sb, sideA, sideB, radius0, options, rings, index, note);
           if (c && !seen(c.a.key, c.b.key, c.a.side, c.b.side, c.x)) out.push(c);
         }
     }
@@ -434,6 +493,7 @@ export function* findCornersSteps(
     holds.set(c.a.way, [...(holds.get(c.a.way) ?? []), c]);
   }
   for (const way of new Set(ways.values())) way.setCorners(all.get(way) ?? [], holds.get(way) ?? []);
+  for (const r of places) options.report!(r);
   return out;
 }
 
@@ -472,6 +532,7 @@ function cornerOf(
   options: CornerOptions,
   rings: (w: Way) => Pt[][],
   index: Buckets<Seg>,
+  note?: (report: CornerReport) => void,
 ): Corner | null {
   const [wa, wb] = [walkWidth(sa.way, sideA), walkWidth(sb.way, sideB)];
   if (wa <= 0.01 || wb <= 0.01) return null;
@@ -487,8 +548,23 @@ function cornerOf(
     [(e1[0] - e0[0]) / lenA, (e1[1] - e0[1]) / lenA],
     [(f1[0] - f0[0]) / lenB, (f1[1] - f0[1]) / lenB],
   ];
-  if (Math.abs(cross(ua, ub)) < MIN_SINE) return null;
   const x = lerp(e0, e1, ta);
+  const said = (radius: number | null, reason: CornerReason | null) =>
+    note?.({
+      a: sa.key,
+      b: sb.key,
+      sideA,
+      sideB,
+      x,
+      angle_deg: (Math.acos(Math.min(1, Math.abs(dot(ua, ub)))) * 180) / Math.PI,
+      radius,
+      reason,
+    });
+  const fail = (reason: CornerReason): null => {
+    said(null, reason);
+    return null;
+  };
+  if (Math.abs(cross(ua, ub)) < MIN_SINE) return fail("slant");
   // Corners found earlier on the whole roads are the only ones made, each with the radius it was given there.
   let forced: number | undefined;
   if (options.wholeRoadCorners) {
@@ -500,7 +576,7 @@ function cornerOf(
         c.b.side === sideB &&
         Math.hypot(c.x[0] - x[0], c.x[1] - x[1]) < 0.25,
     );
-    if (!same) return null;
+    if (!same) return fail("not-on-whole-roads");
     forced = same.radius;
   }
   // The direction of each edge that leads into the block: away from the other street's road.
@@ -514,13 +590,13 @@ function cornerOf(
     [ub[0] * signB, ub[1] * signB],
   ];
   const phi = Math.acos(Math.min(1, Math.max(-1, dot(da, db))));
-  if (phi < 0.2 || phi > Math.PI - 0.2) return null;
+  if (phi < 0.2 || phi > Math.PI - 0.2) return fail("slant");
   // Two roads that lie at different heights where they meet are an overpass.
   const [ha, hb] = [
     sa.way.surface(sa.way.along(sa.i, ta), sideA * sa.way.half),
     sb.way.surface(sb.way.along(sb.i, tb), sideB * sb.way.half),
   ];
-  if (Math.abs(ha - hb) > options.overpass_m) return null;
+  if (Math.abs(ha - hb) > options.overpass_m) return fail("overpass");
   const dirA = dot(da, ua) > 0;
   const dirB = dot(db, ub) > 0;
   const half = Math.tan(phi / 2);
@@ -555,17 +631,17 @@ function cornerOf(
     return tn === null || tf === null ? null : { near: tn, far: tf };
   };
   const [ma, mb] = [mouth(sa, sideA, wa, sb, sideB), mouth(sb, sideB, wb, sa, sideA)];
-  if (!ma || !mb) return null;
-  // The round, at a radius: null where it does not fit, or would stand where it must not.
-  const make = (radius: number): Corner | null => {
+  if (!ma || !mb) return fail("no-mouth");
+  // The round, at a radius: the reason where it does not fit, or would stand where it must not.
+  const make = (radius: number): Corner | CornerReason => {
     const length = radius / half;
     const centre: Pt = [x[0] + da[0] * length + awayA[0] * radius, x[1] + da[1] * length + awayA[1] * radius];
     const cutA = ta + ((dirA ? 1 : -1) * length) / lenA;
     const cutB = tb + ((dirB ? 1 : -1) * length) / lenB;
-    if (cutA < 0 || cutA > 1 || cutB < 0 || cutB > 1) return null;
+    if (cutA < 0 || cutA > 1 || cutB < 0 || cutB > 1) return "segment-end";
     // Where a street bends soon after the junction, the cut across its strip is not square to the edge: the round stays clear of it.
     if (slant(sa, cutA, ua) * (CURB_W_M + wa) > SLANT_M || slant(sb, cutB, ub) * (CURB_W_M + wb) > SLANT_M)
-      return null;
+      return "bend";
     const corner = new Corner(
       { key: sa.key, way: sa.way, segment: sa.i, side: sideA, width: wa, t: cutA, ...ma },
       { key: sb.key, way: sb.way, segment: sb.i, side: sideB, width: wb, t: cutB, ...mb },
@@ -581,7 +657,7 @@ function cornerOf(
         ...[tb, corner.b.near, corner.b.t].map((t) => lerp(sb.way.line[sb.i]!, sb.way.line[sb.i + 1]!, t)),
       ];
       const cell = (p: Pt) => `${Math.floor(p[0] / size)},${Math.floor(p[1] / size)}`;
-      if (anchors.some((p) => cell(p) !== cell(anchors[0]!))) return null;
+      if (anchors.some((p) => cell(p) !== cell(anchors[0]!))) return "lattice";
     }
     if (forced !== undefined) return corner;
     // The round's footprint and the strips it leaves (the mouths, on each street) stay off every road but its own two.
@@ -606,7 +682,7 @@ function cornerOf(
       for (const part of corner.parts)
         for (const ring of rings(o.way)) {
           const inside = subtractConvex(part, ring).inside;
-          if (inside && polygonArea(inside) > OVERLAP_M2) return null;
+          if (inside && polygonArea(inside) > OVERLAP_M2) return "other-road";
         }
     }
     // The sidewalk the round takes away, on each street, is covered by the round, the two roads or nothing: where it
@@ -637,7 +713,7 @@ function cornerOf(
     for (const s of [corner.a, corner.b]) {
       let left: Pt[][] = [taken(s)];
       for (const cover of covers) left = left.flatMap((piece) => subtractConvex(piece, cover).outside);
-      if (left.reduce((sum, piece) => sum + polygonArea(piece), 0) > UNCOVERED_M2) return null;
+      if (left.reduce((sum, piece) => sum + polygonArea(piece), 0) > UNCOVERED_M2) return "uncovered";
     }
     for (const drive of options.driveways ?? [])
       if (
@@ -645,14 +721,22 @@ function cornerOf(
         ringsOverlap(drive, stretch(corner.a)) ||
         ringsOverlap(drive, stretch(corner.b))
       )
-        return null;
+        return "driveway";
     return corner;
   };
-  if (forced !== undefined) return make(forced);
-  // The most the round can be, then smaller until it keeps clear.
+  const done = (made: Corner | CornerReason): Corner | null => {
+    if (typeof made === "string") return fail(made);
+    said(made.radius, null);
+    return made;
+  };
+  if (forced !== undefined) return done(make(forced));
+  // The most the round can be, then smaller until it keeps clear; the reason given is the smallest round's.
+  // No round was tried: the segments end, or another road stands, too near the junction for one as big as the sidewalk.
+  const ends = Math.min(dirA ? (1 - ta) * lenA : ta * lenA, dirB ? (1 - tb) * lenB : tb * lenB) * half;
+  let made: Corner | CornerReason = ends < smallest ? "segment-end" : "no-room";
   for (let radius = Math.min(radius0, Math.min(limA, limB) * half); radius >= smallest; radius *= SHRINK) {
-    const corner = make(radius);
-    if (corner) return corner;
+    made = make(radius);
+    if (typeof made !== "string") break;
   }
-  return null;
+  return done(made);
 }
