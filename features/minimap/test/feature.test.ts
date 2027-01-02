@@ -3,22 +3,36 @@
 import { expect, test } from "bun:test";
 import type { MapShapes } from "@opentown/engine";
 import { ROUND_SIZE_PX } from "../src/config";
+import { DARK, LIGHT } from "../src/draw";
 import feature from "../src/feature";
 
 type Calls = { fills: number; strokes: number; clears: number };
 
-function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
+const none = (): MapShapes => ({ roads: [], buildings: [], water: [] });
+
+function rig(shapes: MapShapes = none(), rough: MapShapes = none()) {
   const calls: Calls = { fills: 0, strokes: 0, clears: 0 };
+  // The last picture drawn, as the colours set and the points traced, so two pictures can be compared.
+  let picture: string[] = [];
   const g = new Proxy(
     {},
     {
       get: (_t, k) => {
         if (k === "fill") return () => calls.fills++;
         if (k === "stroke") return () => calls.strokes++;
-        if (k === "clearRect") return () => calls.clears++;
+        if (k === "clearRect")
+          return () => {
+            calls.clears++;
+            picture = [];
+          };
+        if (k === "moveTo" || k === "lineTo")
+          return (x: number, y: number) => picture.push(`${String(k)} ${x.toFixed(2)} ${y.toFixed(2)}`);
         return () => {};
       },
-      set: () => true,
+      set: (_t, k, v) => {
+        if (k === "fillStyle" || k === "strokeStyle") picture.push(`${String(k)} ${v}`);
+        return true;
+      },
     },
   );
   const attrs: Record<string, string> = {};
@@ -37,6 +51,9 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
     taps: 0,
     opened: 0,
     revision: 1,
+    overviewRevision: 1,
+    outline: [] as [number, number][][],
+    extent: { minE: -500, maxE: 500, minN: -500, maxN: 500 },
     dark: false,
     settings: { radiusM: 200, sizePx: 120, shown: true, turns: true },
   };
@@ -55,7 +72,9 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
       settings: () => state.settings,
       shapes: () => shapes,
       revision: () => state.revision,
-      extent: () => ({ minE: -500, maxE: 500, minN: -500, maxN: 500 }),
+      overview: () => ({ shapes: rough, revision: state.overviewRevision }),
+      outline: () => state.outline,
+      extent: () => state.extent,
       view: () => state.view,
       focus: () => state.focus,
       tapped: () => {
@@ -71,7 +90,7 @@ function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
   };
   const instance = feature.setup(ctx as never, {} as never);
   instance.enter({} as never);
-  return { calls, state, instance, surface, attrs, needs };
+  return { calls, state, instance, surface, attrs, needs, picture: () => picture.join("\n") };
 }
 
 function assertNever(): never {
@@ -237,4 +256,107 @@ test("with the map kept north up, turning in place still draws the turning mark"
   state.focus = { e: 0, n: 0, headingRad: 1 };
   instance.update(0.1);
   expect(calls.fills).toBeGreaterThan(drawn);
+});
+
+/** A street running east to west in each of four superchunks of 800 m side by side, and a house beside each street. */
+const roughTown = (): MapShapes => ({
+  roads: [0, 1, 2, 3].map((i) => ({
+    line: [
+      [i * 800 + 100, 50],
+      [i * 800 + 700, 50],
+    ] as [number, number][],
+    width: 10,
+  })),
+  buildings: [0, 1, 2, 3].map(
+    (i) =>
+      [
+        [i * 800 + 300, 80],
+        [i * 800 + 340, 80],
+        [i * 800 + 340, 120],
+        [i * 800 + 300, 120],
+      ] as [number, number][],
+  ),
+  water: [],
+});
+
+test("overhead, every superchunk's streets and buildings are in the picture, though the near squares are not", () => {
+  // Opened at the west end: the near squares (`shapes`) hold only the first superchunk's houses.
+  const near = { ...none(), buildings: roughTown().buildings.slice(0, 1) };
+  const { state, instance, picture } = rig(near, roughTown());
+  state.view = "map";
+  state.extent = { minE: 0, maxE: 3200, minN: -100, maxN: 300 };
+  state.focus = { e: 100, n: 50, headingRad: 0 };
+  instance.update(0.016);
+  const drawn = picture();
+  // The whole town is 3,200 m across, so the disc holds it with a margin: the streets at the far end are on the disc.
+  const traced = drawn
+    .split("\n")
+    .filter((l) => l.startsWith("moveTo"))
+    .map((l) => l.split(" ").slice(1).map(Number) as [number, number]);
+  // The four streets are traced (a house under a pixel across is left out, as it always was), west end to east end.
+  expect(traced.length).toBeGreaterThanOrEqual(4);
+  const xs = traced.map((p) => p[0]!);
+  const half = ROUND_SIZE_PX / 2;
+  expect(Math.min(...xs)).toBeLessThan(half * 0.5);
+  expect(Math.max(...xs)).toBeGreaterThan(half * 1.5);
+  // Each of the four superchunks has a shape in its own quarter of the disc.
+  for (let q = 0; q < 4; q++) {
+    const lo = half * 0.25 + (q * half * 1.5) / 4;
+    expect(xs.some((x) => x >= lo - 1 && x <= lo + (half * 1.5) / 4 + 1)).toBe(true);
+  }
+});
+
+test("overhead, the picture is the same before and after near squares load", () => {
+  const { state, instance, picture, calls } = rig(none(), roughTown());
+  state.view = "map";
+  state.extent = { minE: 0, maxE: 3200, minN: -100, maxN: 300 };
+  instance.update(0.016);
+  const before = picture();
+  const drawn = calls.clears;
+  // Near squares arrive: the walking outlines and their revision change, and nothing is drawn again.
+  state.revision = 5;
+  instance.update(0.1);
+  expect(calls.clears).toBe(drawn);
+  // Forced to draw again (a new rough file arrives), the picture is the same where the rough files are the same.
+  state.overviewRevision = 2;
+  instance.update(0.1);
+  expect(calls.clears).toBe(drawn + 1);
+  expect(picture()).toBe(before);
+});
+
+test("overhead, the town's outline is filled and the ground beyond it is paler; walking has neither", () => {
+  const { state, instance, picture } = rig(none(), roughTown());
+  state.outline = [
+    [
+      [0, -100],
+      [3200, -100],
+      [3200, 300],
+      [0, 300],
+    ],
+  ];
+  instance.update(0.016);
+  expect(picture()).not.toContain(LIGHT.outside);
+  state.view = "map";
+  instance.update(0.016);
+  const lines = picture().split("\n");
+  expect(lines).toContain(`fillStyle ${LIGHT.outside}`);
+  expect(lines.indexOf(`fillStyle ${LIGHT.outside}`)).toBeLessThan(
+    lines.indexOf(`fillStyle ${LIGHT.ground}`),
+  );
+});
+
+test("overhead in the dark draws the dark palette", () => {
+  const { state, instance, picture } = rig(none(), roughTown());
+  state.outline = [
+    [
+      [0, -100],
+      [3200, -100],
+      [3200, 300],
+    ],
+  ];
+  state.view = "map";
+  state.dark = true;
+  instance.update(0.016);
+  expect(picture()).toContain(`fillStyle ${DARK.outside}`);
+  expect(picture()).not.toContain(LIGHT.outside);
 });

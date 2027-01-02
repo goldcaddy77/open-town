@@ -4,6 +4,7 @@
 import {
   type CameraSpec,
   CHUNK_M,
+  decodeBinary,
   projector,
   readSkySetting,
   type ViewPick,
@@ -107,6 +108,7 @@ import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land"
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
 import { TownOutlines } from "./streaming/outlines";
 import { type Pond, readPond } from "./streaming/pond";
+import { RoughOutlines } from "./streaming/rough-outlines";
 import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
 import {
   createStreamCache,
@@ -993,7 +995,12 @@ export async function createViewer(opts: ViewerOptions) {
       settings: () => opts.mapSettings?.() ?? MAP_NORMAL,
       shapes: () => mapShapes(),
       revision: () => outlines?.revision ?? 0,
-      need: (part) => outlines?.need(part),
+      need: (part) => (part === "whole" ? rough?.need() : outlines?.need(part)),
+      overview: () => ({
+        shapes: loaded.streamed ? (rough?.shapes() ?? emptyShapes()) : mapShapes(),
+        revision: loaded.streamed ? (rough?.revision ?? 0) : 0,
+      }),
+      outline: () => areaRings,
       extent: () => ({ minE, maxE, minN, maxN }),
       view: () => view,
       focus: () => mapFocus(),
@@ -1016,6 +1023,8 @@ export async function createViewer(opts: ViewerOptions) {
     return [l[0], l[1]];
   };
   let outlines: TownOutlines | null = null;
+  // The overhead map's picture of a streamed town: the rough files only, read when the overhead map first asks.
+  let rough: RoughOutlines | null = null;
   // A streamed town's ponds read for a water mode, and the way to read one (set once the town's files are known).
   const ponds: Pond[] = [];
   const pondReads = new Map<string, Promise<Pond>>();
@@ -1981,6 +1990,16 @@ export async function createViewer(opts: ViewerOptions) {
     };
     // The round map's outlines, read from the layer files of the squares it asks for, when it asks.
     readPondAt = async (at) => readPond(await filesOf(p), at);
+    rough = new RoughOutlines({
+      urls: p.manifest.superchunks.flatMap((s) => (s.lod2 ? [new URL(s.lod2.url, p.base).href] : [])),
+      read: async (url) => {
+        const res = await viaEarly(url);
+        if (!res.ok) throw new Error(`${res.status} loading ${url}`);
+        return decodeBinary(new Uint8Array(await res.arrayBuffer()));
+      },
+      changed: invalidate,
+      onError: (e, url) => console.warn(`the round map could not read the rough file ${url}`, e),
+    });
     outlines = new TownOutlines({
       files: () => filesOf(p),
       size: chunkM,

@@ -142,9 +142,18 @@ export interface FeatureContext {
     /**
      * Says which part of the town the map draws next: a disc round a point in local metres, or "whole". A streamed
      * town reads the outlines of those squares now (nearest first, a few files at a time) and `shapes` fills in as
-     * they arrive; a town loaded whole ignores it. Cheap to call every frame.
+     * they arrive; a town loaded whole ignores it. Cheap to call every frame. "whole" reads the town's rough files
+     * (one for each superchunk), which `overview` holds; it does not read the near squares.
      */
     need(part: { e: number; n: number; radiusM: number } | "whole"): void;
+    /**
+     * The streets, buildings and water of the whole town for the overhead map, from the rough files in a streamed
+     * town (after `need("whole")`), and the town's own layers in one loaded whole. Near squares loading never changes
+     * it; `revision` changes only when another rough file arrives.
+     */
+    overview(): { shapes: MapShapes; revision: number };
+    /** The town's outline in local metres (east, north): one ring for each part; empty for a town with none. */
+    outline(): [number, number][][];
     /** The area's extent in local metres. */
     extent(): { minE: number; maxE: number; minN: number; maxN: number };
     /** The view now: street level, or the overhead map. */
