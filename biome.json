@@ -8,6 +8,8 @@
       "!engine/pascal",
       "!river/sculling.mjs",
       "!river/sculling.test.mjs",
+      "!viewer/rain.js",
+      "!viewer/rain.test.mjs",
       "!viewer/bike-entry.mjs",
       "!viewer/bike.mjs",
       "!viewer/bike.test.mjs",

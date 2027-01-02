@@ -47,6 +47,13 @@ Cambridge's `viewer/rooms.js` and `viewer/window-sky.js`, read at commit `fca54b
 above): a close pane shows a small room that slides behind it and the sky at a grazing view, worked per pixel. The
 rooms are made by rule here; none of its data, photos or building models are included.
 
+The street lamps' glow at night (`engine/src/render/lamp-glow.ts`) is Open Cambridge's own halo batch, `lampGlow` in
+`viewer/rain.js`, reached through their `afterRain` in its dry form, and `viewer/rain.js` with its test is carried at its
+own path byte for byte as of commit `fca54b05363205497a44dc854a9fa12e75c84433` (MIT License, the same credit as above).
+Only the places of the lamps are written here: the lamp posts the town's records give. A lit window at night is the room
+of the glass above with its lamps on, picked by the house's key for the look of the street; it says nothing of a real home.
+None of its data, photos or building models are included.
+
 The daylight colours (`engine/src/viewer.ts`: sky fill, ground bounce and sun) start from the trial values of Open Cambridge's lighting, read at commit `fca54b05`
 (MIT License, the same credit as above). Colours only; none of its data is included.
 

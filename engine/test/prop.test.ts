@@ -463,3 +463,31 @@ test("the panel says a pole's crossarm and lamp are estimated when not stated, a
   const lamp = inspectFeature(manifest, layer as never, feature({ "pole.kind": "Street Light" }));
   expect(lamp.notes.some((n) => n.startsWith("Crossarm"))).toBe(false);
 });
+
+// The night view lights a lamp only where the records have a lamp post: the group lists the heads it drew.
+const headsOf = (props: Record<string, unknown>, model = "kit:pole") =>
+  (
+    pole.build([pt(props)], { recipe: "pole", model } as never, ctx).object.userData
+      .lampHeads as THREE.Vector3[]
+  ).map((v) => v.toArray().map((n) => Math.round(n * 100) / 100));
+
+test("a stated lamp lists one head under the lamp it draws, turned with the arm", () => {
+  // Heading 90 turns the arm east; the head hangs 0.9 m along it and 1.1 m under the 9 m top.
+  expect(headsOf({ "pole.lamp": true, "pole.heading_deg": 90, "pole.height_m": 9 })).toEqual([[0.9, 7.9, 0]]);
+  expect(headsOf({ "pole.lamp": true, "pole.heading_deg": 180, "pole.height_m": 9 })).toEqual([
+    [0, 7.9, 0.9],
+  ]);
+});
+
+test("no lamp is listed for a pole the records give no lamp, or whose lamp is stated off", () => {
+  expect(headsOf({ "pole.arms": 1 })).toEqual([]);
+  expect(headsOf({ "pole.lamp": false, "pole.utility": true })).toEqual([]);
+  expect(headsOf({})).toEqual([]);
+  expect(headsOf({ "pole.kind": "street light", "pole.lamp": false })).toEqual([]);
+});
+
+test("a light pole lists its head, and a prop that is no pole lists none even when it says lamp", () => {
+  // The 8 m light pole's head hangs 1.3 m along its arm and 0.42 m under the top.
+  expect(headsOf({ "pole.kind": "street light", "pole.heading_deg": 90 })).toEqual([[1.3, 7.58, 0]]);
+  expect(headsOf({ "pole.lamp": true }, "kit:bench")).toEqual([]);
+});

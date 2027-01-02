@@ -8,6 +8,7 @@ import { skyGlass } from "../src/materials";
 import { HouseLevels } from "../src/recipes/house-levels";
 import {
   glassLook,
+  NIGHT_LIT_SHARE,
   ROOM_REACH_M,
   ROOM_REACH_PHONE_M,
   ROOM_UNITS_PER_M,
@@ -17,6 +18,7 @@ import {
   setWindowSky,
   skyShare,
   windowGlassMaterial,
+  windowLitAtNight,
   windowSky,
   windowSkyFor,
 } from "../src/render/window-glass";
@@ -277,8 +279,8 @@ test("far windows on a phone keep today's glass; near ones and desktop ones get 
     `smoothstep(${(ROOM_REACH_PHONE_M * 0.75).toFixed(1)}, ${ROOM_REACH_PHONE_M.toFixed(1)}`,
   );
   expect(full).toContain(`smoothstep(${(ROOM_REACH_M * 0.75).toFixed(1)}, ${ROOM_REACH_M.toFixed(1)}`);
-  expect(phone).toContain("uWgDay, uWgGlow, true");
-  expect(full).toContain("uWgDay, uWgGlow, false");
+  expect(phone).toContain("uWgDay, uWgGlow, vWgNight, true");
+  expect(full).toContain("uWgDay, uWgGlow, vWgNight, false");
 });
 
 test("the glass ramp is still the one skyGlass draws, for the panes' vertex colours", () => {
@@ -287,4 +289,51 @@ test("the glass ramp is still the one skyGlass draws, for the panes' vertex colo
     expect(g / r).toBeGreaterThan(1.38);
     expect(b / r).toBeGreaterThan(1.9);
   }
+});
+
+test("some of a house's windows are lit at night, chosen by its key and the same on every visit", () => {
+  const seeds = Array.from({ length: 62 }, (_, i) => i);
+  const keys = Array.from({ length: 200 }, (_, i) => `house-${i}`);
+  const share = (k: string) => seeds.filter((s) => windowLitAtNight(k, s)).length / seeds.length;
+  // Across the town about the stated share is lit: some, never most, never none.
+  const all = keys.reduce((n, k) => n + share(k), 0) / keys.length;
+  expect(all).toBeGreaterThan(NIGHT_LIT_SHARE - 0.08);
+  expect(all).toBeLessThan(NIGHT_LIT_SHARE + 0.08);
+  // The key matters: two houses do not light the same windows, and one house asked twice answers alike.
+  const pick = (k: string) => seeds.map((s) => windowLitAtNight(k, s)).join();
+  expect(pick("house-1")).not.toBe(pick("house-2"));
+  expect(pick("house-1")).toBe(pick("house-1"));
+  // An empty key still answers (an undescribed key never throws).
+  expect(typeof windowLitAtNight("", 3)).toBe("boolean");
+});
+
+test("each vertex says whether its pane is lit at night, by the house key, and a vertex with no pane says no", () => {
+  const built = [build(0.5), build(0.5, 1), build(0.5, 2)] as const;
+  const parts = built.map((x) =>
+    x.drawn.map(() => ({ id: "w1", title: "window", how: "", estimated: false })),
+  );
+  const night = (key: string) => {
+    const l = new HouseLevels(
+      [{ owner: 1, key, built: [...built], parts: parts as never }],
+      () => new THREE.MeshBasicMaterial(),
+      false,
+    );
+    const geo = l.pickables().find((x) => x.mesh.geometry.getAttribute("aPaneNight"))!.mesh.geometry;
+    const size = geo.getAttribute("aPaneSize");
+    const lit = geo.getAttribute("aPaneNight");
+    expect(lit.count).toBe(size.count);
+    const out: number[] = [];
+    for (let k = 0; k < size.count; k++) {
+      if (size.getX(k) === 0) expect(lit.getX(k)).toBe(0);
+      else {
+        expect([0, 1]).toContain(lit.getX(k));
+        out.push(lit.getX(k));
+      }
+    }
+    return out;
+  };
+  // Some key lights this window and another does not: the attribute follows the key.
+  const keys = Array.from({ length: 40 }, (_, i) => `k${i}`);
+  const states = new Set(keys.map((k) => night(k).join()));
+  expect(states.size).toBeGreaterThan(1);
 });

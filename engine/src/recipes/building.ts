@@ -369,6 +369,7 @@ export const building = defineSteppedRecipe({
             return all
               ? {
                   owner: i,
+                  key: String(p._id),
                   lift,
                   built: all,
                   parts: all.map((b) => pickedParts(b)) as LevelledHouse["parts"],

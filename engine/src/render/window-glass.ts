@@ -85,6 +85,24 @@ export function roomHit(
   return { x: px + dx * t, y: py + dy * t, z: dz * t };
 }
 
+/** The share of a house's windows that are lit at night: some, never most. */
+export const NIGHT_LIT_SHARE = 0.3;
+
+const keyHash = (key: string): number => {
+  // FNV-1a over the key's characters, then folded to 0..1.
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) h = Math.imul(h ^ key.charCodeAt(i), 0x01000193);
+  return ((h >>> 0) % 100003) / 100003;
+};
+
+/**
+ * Whether a window shows a lit room at night: a fixed function of the house's key and the pane's own seed, so the same
+ * house shows the same windows lit on every visit. It is drawn for the look of the street only: it says nothing of
+ * whether anyone is home, and no record, label or panel reads it.
+ */
+export const windowLitAtNight = (houseKey: string, paneSeed: number): boolean =>
+  hash(keyHash(houseKey) * 977 + paneSeed) < NIGHT_LIT_SHARE;
+
 /** The share of the sky the glass reflects head on, and the most it adds when the view runs along the wall. */
 export const SKY_HEAD_ON = 0.018;
 export const SKY_GRAZING = 0.42;
@@ -170,7 +188,7 @@ vec3 wgGoods(float n){
   return n<.22 ? vec3(.52,.17,.09) : n<.42 ? vec3(.66,.56,.38) : n<.58 ? vec3(.17,.27,.18)
     : n<.74 ? vec3(.62,.39,.11) : n<.88 ? vec3(.12,.21,.30) : vec3(.70,.66,.58);
 }
-vec3 wgRoom(vec2 p, vec3 d, vec2 size, float seed, vec4 pane, float day, float glow, bool lite){
+vec3 wgRoom(vec2 p, vec3 d, vec2 size, float seed, vec4 pane, float day, float glow, float nightLit, bool lite){
   float W = size.x*.5, H = size.y;
   vec4 dice = wgDice(seed);
   float a = dice.x, b = dice.y, c = dice.z, e = dice.w;
@@ -184,7 +202,7 @@ vec3 wgRoom(vec2 p, vec3 d, vec2 size, float seed, vec4 pane, float day, float g
   bool back = t==tz, flat_ = t==ty;
   vec3 paint = a<.26 ? vec3(.62,.51,.35) : a<.46 ? vec3(.44,.43,.32) : a<.62 ? vec3(.28,.37,.45) : a<.8 ? vec3(.58,.33,.23) : vec3(.62,.56,.46);
   vec3 col, glowing = vec3(0.);
-  float lit = step(.72-.36*glow, b);
+  float lit = mix(step(.72, b), nightLit, glow);
   if (flat_) {
     if (d.y>0.) col = vec3(.60,.56,.48);
     else {
@@ -282,7 +300,7 @@ const fragmentBody = (lowPower: boolean) => {
       vec2 wgAt = vec2(dot(wgRel, wgSide), wgRel.y + wgSill + vWgSize.y) * ${U};
       vec4 wgPane = vec4(0.0, (wgSill + vWgSize.y) * ${U}, 2.0 * vWgSize.x * ${U}, 2.0 * vWgSize.y * ${U});
       vec3 wgInside = wgRoom(wgAt, vec3(dot(wgRay, wgSide), wgRay.y, dot(wgRay, wgN)) * ${U},
-        vec2(2.0 * wgHalfW, wgHeight) * ${U}, vWgSize.z, wgPane, uWgDay, uWgGlow, ${lowPower ? "true" : "false"});
+        vec2(2.0 * wgHalfW, wgHeight) * ${U}, vWgSize.z, wgPane, uWgDay, uWgGlow, vWgNight, ${lowPower ? "true" : "false"});
       vec3 wgOut = wgGlass(wgInside, wgN, wgEye, uWgSun, uWgHigh, uWgLow);
       outgoingLight = mix(outgoingLight, wgOut, wgShow);
     }
@@ -310,11 +328,11 @@ export function windowGlassMaterial<M extends THREE.Material>(
     sh.vertexShader = sh.vertexShader
       .replace(
         "#include <common>",
-        "#include <common>\nattribute vec3 aPaneRel;\nattribute vec4 aPaneSize;\nvarying vec3 vWgWorld;\nvarying vec3 vWgNormal;\nflat varying vec3 vWgMid;\nflat varying vec4 vWgSize;",
+        "#include <common>\nattribute vec3 aPaneRel;\nattribute vec4 aPaneSize;\nattribute float aPaneNight;\nvarying vec3 vWgWorld;\nvarying vec3 vWgNormal;\nflat varying vec3 vWgMid;\nflat varying vec4 vWgSize;\nflat varying float vWgNight;",
       )
       .replace(
         "#include <begin_vertex>",
-        "#include <begin_vertex>\n  vWgWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWgNormal = normalize(mat3(modelMatrix) * objectNormal);\n  vWgMid = (modelMatrix * vec4(transformed + aPaneRel, 1.0)).xyz;\n  vWgSize = aPaneSize;",
+        "#include <begin_vertex>\n  vWgWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;\n  vWgNormal = normalize(mat3(modelMatrix) * objectNormal);\n  vWgMid = (modelMatrix * vec4(transformed + aPaneRel, 1.0)).xyz;\n  vWgSize = aPaneSize;\n  vWgNight = aPaneNight;",
       );
     sh.fragmentShader = sh.fragmentShader
       .replace(
@@ -324,6 +342,7 @@ varying vec3 vWgWorld;
 varying vec3 vWgNormal;
 flat varying vec3 vWgMid;
 flat varying vec4 vWgSize;
+flat varying float vWgNight;
 uniform vec3 uWgHigh; uniform vec3 uWgLow; uniform vec3 uWgSun; uniform float uWgDay; uniform float uWgGlow;
 ${ROOM}`,
       )

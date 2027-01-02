@@ -8,6 +8,7 @@ import type { PickedPart } from "../feature";
 import type { HouseBuilt } from "../house/build";
 import type { TilePattern } from "../materials";
 import { compactNormals, indexArray, unitBytes } from "../render/compact";
+import { windowLitAtNight } from "../render/window-glass";
 import { cellKey, levelAt } from "../scene/detail";
 import type { Level } from "../scene/level";
 import { patternOf, surfaceTileSize, surfaceUVs, wallPattern } from "../surface";
@@ -21,6 +22,8 @@ export const MOVE_M = 2;
 
 export interface LevelledHouse {
   owner: number;
+  /** The house's own key: it picks which of its windows are lit at night (`windowLitAtNight`). */
+  key?: string;
   /** Height of the house's floor above the town's origin height, metres. */
   lift?: number;
   /** The house built at each level, 0 to 2. */
@@ -118,6 +121,7 @@ export class HouseLevels extends THREE.LOD {
     // Per vertex, only where the pattern has glass up close: the pane's middle as an offset from the vertex, and its size; zeros where there is none.
     const paneRel: number[] = [];
     const paneSize: number[] = [];
+    const paneNight: number[] = [];
     const owners: number[] = [];
     const parts: (PickedPart | null)[] = [];
     const start: number[] = [];
@@ -143,7 +147,12 @@ export class HouseLevels extends THREE.LOD {
             if (pane) {
               paneRel.push(pane.mid[0] - m.pos[k]!, pane.mid[1] - m.pos[k + 1]!, pane.mid[2] - m.pos[k + 2]!);
               paneSize.push(pane.halfW, pane.halfH, pane.seed, pane.sill);
-            } else paneRel.push(0, 0, 0), paneSize.push(0, 0, 0, 0);
+              paneNight.push(windowLitAtNight(h.key ?? "", pane.seed) ? 1 : 0);
+            } else {
+              paneRel.push(0, 0, 0);
+              paneSize.push(0, 0, 0, 0);
+              paneNight.push(0);
+            }
           }
         }
         owners.push(h.owner);
@@ -159,6 +168,7 @@ export class HouseLevels extends THREE.LOD {
     if (glass) {
       g.setAttribute("aPaneRel", new THREE.Float16BufferAttribute(paneRel, 3));
       g.setAttribute("aPaneSize", new THREE.Float16BufferAttribute(paneSize, 4));
+      g.setAttribute("aPaneNight", new THREE.Float16BufferAttribute(paneNight, 1));
     }
     g.computeVertexNormals();
     if (level > 0) compactNormals(g);
