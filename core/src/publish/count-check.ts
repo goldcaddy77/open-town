@@ -10,6 +10,8 @@ export const GAP_REASONS = [
   "not_redistributable",
   "gone",
   "past_edge",
+  /** A road past the town line that has nothing of it past the line: the town's own list draws all of it. */
+  "in_town",
 ] as const;
 export type GapReason = (typeof GAP_REASONS)[number];
 

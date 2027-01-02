@@ -57,6 +57,12 @@ export interface PyramidState extends HistoryState {
   z: number;
   /** Mean roof elevation, absolute metres (buildings and canopy). */
   top?: number;
+  /**
+   * Road stretches past the town line: drawn as plain strips, never in LOD 0 (no walk is made over them). The overview
+   * (LOD 2) joins them to `parts` where they meet, so the road is one line across the town line; below it they are
+   * a file of their own per superchunk (role `far`), which the tile index keeps drawn while a square refines.
+   */
+  far?: [number, number][][];
 }
 
 export interface PyramidFeature {
@@ -88,7 +94,7 @@ export interface PyramidInput {
   lineage?: { from: string; to: string; kind: number }[];
 }
 
-export type BlobRole = "lod0" | "lod1" | "lod2" | "inspect" | "past" | "land";
+export type BlobRole = "lod0" | "lod1" | "lod2" | "far" | "inspect" | "past" | "land";
 
 export interface PyramidBlob {
   role: BlobRole;
@@ -420,6 +426,75 @@ export function foundationSkirtCm(ring: readonly Cm[], z: number, groundAt: Grou
   return Math.min(65535, Math.max(1, Math.round((z - lowest + FOUNDATION_EMBED_M) * 100)));
 }
 
+/** Two ends this close, metres, are one place: the cut of a road at the town line and the stretch past it. */
+export const JOIN_TOL_M = 0.05;
+
+/**
+ * The lines of a road with its stretches past the town line joined to them where their ends meet (within
+ * `JOIN_TOL_M`), one line across the town line so its height and its strip run on with no step. The near line's own
+ * points stay; a far line's first point that meets an end is dropped. Lines that meet nothing stay as they are.
+ */
+export function joinAtEnds(
+  near: readonly [number, number][][],
+  far: readonly [number, number][][],
+): [number, number][][] {
+  const same = (a: readonly [number, number], b: readonly [number, number]) =>
+    Math.abs(a[0] - b[0]) <= JOIN_TOL_M && Math.abs(a[1] - b[1]) <= JOIN_TOL_M;
+  // Each line with whether it has a near part: two plain near lines are never joined to each other.
+  let lines = [
+    ...near.map((l) => ({ pts: l.slice(), near: true })),
+    ...far.map((l) => ({ pts: l.slice(), near: false })),
+  ];
+  for (let again = true; again; ) {
+    again = false;
+    outer: for (let i = 0; i < lines.length; i++)
+      for (let j = 0; j < lines.length; j++) {
+        const [a, b] = [lines[i]!, lines[j]!];
+        if (i === j || b.near) continue;
+        const [aEnd, bStart, bEnd] = [a.pts[a.pts.length - 1]!, b.pts[0]!, b.pts[b.pts.length - 1]!];
+        let joined: [number, number][] | null = null;
+        if (same(aEnd, bStart)) joined = [...a.pts, ...b.pts.slice(1)];
+        else if (same(aEnd, bEnd)) joined = [...a.pts, ...b.pts.slice(0, -1).reverse()];
+        else if (same(a.pts[0]!, bEnd)) joined = [...b.pts.slice(0, -1), ...a.pts];
+        else if (same(a.pts[0]!, bStart)) joined = [...b.pts.slice(1).reverse(), ...a.pts];
+        if (!joined) continue;
+        lines = lines.filter((_, k) => k !== i && k !== j);
+        lines.splice(Math.min(i, j), 0, { pts: joined, near: a.near });
+        again = true;
+        break outer;
+      }
+  }
+  return lines.map((l) => l.pts);
+}
+
+/** A line with the corners that sit within `tolM` of the line between their neighbours taken out (Douglas-Peucker); its ends stay. */
+export function simplifyLine(line: readonly [number, number][], tolM: number): [number, number][] {
+  if (line.length <= 2) return line.slice();
+  const keep = new Array<boolean>(line.length).fill(false);
+  keep[0] = keep[line.length - 1] = true;
+  const stack: [number, number][] = [[0, line.length - 1]];
+  while (stack.length) {
+    const [lo, hi] = stack.pop()!;
+    const [a, b] = [line[lo]!, line[hi]!];
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let far = -1;
+    let farD = tolM;
+    for (let k = lo + 1; k < hi; k++) {
+      const p = line[k]!;
+      const d =
+        len === 0
+          ? Math.hypot(p[0] - a[0], p[1] - a[1])
+          : Math.abs((b[0] - a[0]) * (a[1] - p[1]) - (a[0] - p[0]) * (b[1] - a[1])) / len;
+      if (d > farD) [far, farD] = [k, d];
+    }
+    if (far >= 0) {
+      keep[far] = true;
+      stack.push([lo, far], [far, hi]);
+    }
+  }
+  return line.filter((_, k) => keep[k]);
+}
+
 /** Pieces of one state at LOD 0 or in whole: polygons keep their rings; lines are clipped to 200 m chunks. */
 function piecesOf(
   fi: number,
@@ -429,6 +504,10 @@ function piecesOf(
   zAt: GroundAt | null,
   clip: boolean,
   drapeTol: number,
+  /** LOD 2: the stretches past the town line are part of the road. */
+  rough = false,
+  /** The far file: only the stretches past the town line, no near part. */
+  farOnly = false,
 ): Piece[] {
   const base = {
     fi,
@@ -466,7 +545,8 @@ function piecesOf(
     return out;
   }
   const counter = new Map<number, number>();
-  for (const line of s.parts) {
+  const lines = farOnly ? (s.far ?? []) : rough && s.far?.length ? joinAtEnds(s.parts, s.far) : s.parts;
+  for (const line of lines) {
     const elevation = zAt ?? (() => s.z);
     const lineZ = zAt && f.cls === "road" ? roadElevation(line, zAt, f.grade_separated === true) : elevation;
     const clipped = clip
@@ -615,7 +695,8 @@ export function landOf(
 }
 
 interface RoughGroup {
-  lod: 1 | 2;
+  /** `far` is a superchunk's roads past the town line, drawn with the LOD 1 header at its centre. */
+  lod: 1 | 2 | "far";
   key: number;
   pieces: Piece[];
   rk?: { code: string; key: string };
@@ -630,14 +711,16 @@ const roughMemo = new WeakMap<PyramidInput, Map<number, RoughGroup[]>>();
 function roughGroupsOf(input: PyramidInput): Map<number, RoughGroup[]> {
   const memo = roughMemo.get(input);
   if (memo) return memo;
-  const bySc = new Map<1 | 2, Map<number, Map<number, Piece[]>>>([
+  const bySc = new Map<1 | 2 | "far", Map<number, Map<number, Piece[]>>>([
     [1, new Map()],
     [2, new Map()],
+    ["far", new Map()],
   ]);
-  for (const lod of [1, 2] as const)
+  for (const lod of [1, 2, "far"] as const)
     input.features.forEach((f, fi) => {
       if (f.cls === "line") return;
-      for (const s of statesForLod(lod, f.states, input.epochStarts))
+      for (const s of statesForLod(lod === "far" ? 1 : lod, f.states, input.epochStarts)) {
+        if (lod === "far" && !s.far?.length) continue;
         for (const p of piecesOf(
           fi,
           f,
@@ -646,6 +729,8 @@ function roughGroupsOf(input: PyramidInput): Map<number, RoughGroup[]> {
           input.groundAt,
           true,
           LOD2_DRAPE_TOL_M,
+          lod === 2,
+          lod === "far",
         )) {
           const sc = superchunkIdOfChunkId(p.chunk);
           const key = lod === 1 ? squareIdOfChunkId(p.chunk) : sc;
@@ -661,11 +746,12 @@ function roughGroupsOf(input: PyramidInput): Map<number, RoughGroup[]> {
           if (list) list.push(piece);
           else squares.set(key, [piece]);
         }
+      }
     });
   const out = new Map<number, RoughGroup[]>();
-  for (const sc of new Set([...bySc.get(1)!.keys(), ...bySc.get(2)!.keys()])) {
+  for (const sc of new Set([...bySc.get(1)!.keys(), ...bySc.get(2)!.keys(), ...bySc.get("far")!.keys()])) {
     const groups: RoughGroup[] = [];
-    for (const lod of [1, 2] as const)
+    for (const lod of [1, 2, "far"] as const)
       for (const [key, pieces] of [...(bySc.get(lod)!.get(sc) ?? [])].sort((a, b) => a[0] - b[0]))
         groups.push({ lod, key, pieces });
     out.set(sc, groups);
@@ -804,12 +890,12 @@ export function compilePyramid(input: PyramidInput, reuse?: RoughReuse): Pyramid
       );
       const z = zRange(pieces, true);
       blobs.push({
-        role: lod === 1 ? "lod1" : "lod2",
+        role: lod === 1 ? "lod1" : lod === 2 ? "lod2" : "far",
         chunk_id: key,
         superchunk_id: sc,
         // The blob's ground is its lowest base; each feature's elevation is its roof, a foundation skirt below.
         bytes: encodeLod(
-          lod,
+          lod === 2 ? 2 : 1,
           key,
           sc,
           originFor(lod === 1 ? squareCenterCm(key) : centre, zRange(pieces, false)[0]),

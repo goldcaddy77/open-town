@@ -112,6 +112,25 @@ written once and reused.
   so a town-wide walk never opens on the longest street. An area added after another never changes the
   files the earlier one publishes: what it adds to a grid cell the earlier one holds goes to a chunk of its
   own (`cell@slug`), and a road it carries further is joined to the first cut by entity in the tile pyramid.
+- **Roads past the town line.** A road layer that says `clip_to_town: false` keeps its lines past the town's edge. The
+  area that ends at the town line (`edge: town_line`) publishes them as far as the land is published (the superchunks
+  that hold a chunk of the release, 800 m each; a superchunk with none gets no file, so a road over it is counted as
+  past the land), as plain strips on the land:
+  no curb, sidewalk, paint or card, and never in a chunk, a street-level file or the inspect file, so no walk, wire or
+  home's street can attach to them. A layer like that which is not `walkable` (a state's roads, kind `far_road`) is
+  drawn only there and is left out of the area's own chunks; a walkable one (the town's own list) is published inside
+  as before and carries its part past the line on. The overview (LOD 2) draws the road as one line across the town
+  line, the two joined where their ends meet (within 5 cm), so there is no gap, step or second drawing. Below it the
+  stretch past the line is a file of its own per superchunk (role `far`, a leaf in the tile index with no error), never
+  in a square's LOD 1 file: a square refines to its street files near the walker and its LOD 1 file is then replaced,
+  which would take the far stretch with it. The town's list wins inside: a stretch that starts on the road's own cut
+  starts again where the cut ends. A release with no town-line area draws every layer as before. The count check names
+  far roads as their own line, `<layer> past the town line`: how many came in, how many have a stretch published, and
+  why the rest have none (`in town`: nothing of it lies past the line; `past edge`: it lies past the land). The tests
+  are `core/test/past-line.test.ts` and `core/test/past-line-resolve.test.ts` (no database),
+  `core/test/past-line-db.test.ts`, `engine/test/streaming.test.ts`
+  (the real tile library with the line mid-square, and at a square's edge), and `engine/test/past-line-triangles.test.ts`,
+  which holds the rise in the rough levels' triangles to 2%.
 - **The rough file** (LOD 2) carries each building's roof shape and ridge direction, wall and roof colour,
   the road heights over the land, and level water, in the facade bytes the format already has
   (`contracts/src/look.ts`). A colour nobody knows is the town palette's pick for that building, the same

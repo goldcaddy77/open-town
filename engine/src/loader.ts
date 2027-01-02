@@ -393,6 +393,7 @@ export async function loadPyramid(
   const links = pm.superchunks.flatMap((s) => [
     ...(s.land ? [at(s.land.url)] : []),
     ...(s.lod2 ? [at(s.lod2.url)] : []),
+    ...(s.far ? [at(s.far.url)] : []),
     ...s.lod1.map((q) => at(q.lod1.url)),
     ...s.chunks.map((c) => at(c.lod0.url)),
   ]);

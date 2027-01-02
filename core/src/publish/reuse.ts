@@ -129,7 +129,7 @@ export async function readBlob(store: Store, hash: string, binary: boolean): Pro
 /** What the index keeps of a rough file: the file is named by `hash` and lives at its usual place among the blobs. */
 export interface RoughEntry {
   hash: string;
-  role: "lod1" | "lod2";
+  role: "lod1" | "lod2" | "far";
   chunk_id: number;
   superchunk_id: number;
   entities: string[];
@@ -171,7 +171,7 @@ export async function loadRoughFiles(
 
 export const roughEntryOf = (b: PyramidBlob, hash: string): RoughEntry => ({
   hash,
-  role: b.role as "lod1" | "lod2",
+  role: b.role as "lod1" | "lod2" | "far",
   chunk_id: b.chunk_id,
   superchunk_id: b.superchunk_id,
   entities: b.entities,

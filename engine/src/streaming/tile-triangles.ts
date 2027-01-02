@@ -351,7 +351,38 @@ function densify(line: [number, number][], step: number): [number, number][] {
   return out;
 }
 
-/** A strip of `width` metres along a line, mitred at the bends and laid at `z(point)`. */
+/** A cut across a strip that lies within this of the straight run between its neighbours is left out, metres. */
+const FLAT_ROW_M = 0.02;
+
+/** The cuts across a strip without those the strip does not need: where the land runs straight, two ends are enough. */
+function withoutFlatRows(rows: number[][][]): number[][][] {
+  const out = [rows[0]!];
+  for (let from = 0; from < rows.length - 1; ) {
+    let to = from + 1;
+    // Reach as far as every cut passed over still lies on the straight run from `from`.
+    while (to + 1 < rows.length && straight(rows, from, to + 1)) to++;
+    out.push(rows[to]!);
+    from = to;
+  }
+  return out;
+}
+/** Whether every cut between two others lies within `FLAT_ROW_M` of the straight run from one to the other, in place and height. */
+function straight(rows: number[][][], from: number, to: number): boolean {
+  const [a, b] = [rows[from]!, rows[to]!];
+  const length = Math.hypot(b[0]![0]! - a[0]![0]!, b[0]![1]! - a[0]![1]!) || 1;
+  for (let i = from + 1; i < to; i++) {
+    const t = Math.hypot(rows[i]![0]![0]! - a[0]![0]!, rows[i]![0]![1]! - a[0]![1]!) / length;
+    for (let c = 0; c < a.length; c++)
+      for (let x = 0; x < 3; x++)
+        if (Math.abs(rows[i]![c]![x]! - (a[c]![x]! + (b[c]![x]! - a[c]![x]!) * t)) > FLAT_ROW_M) return false;
+  }
+  return true;
+}
+
+/**
+ * A strip of `width` metres along a line, mitred at the bends and laid at `z(point)`. It is `across` pieces wide: each
+ * piece's corners take the height of the land under them, so a strip across a bank follows it.
+ */
 function strip(
   out: Builder,
   line: [number, number][],
@@ -359,11 +390,11 @@ function strip(
   z: (p: [number, number]) => number,
   row: number,
   tint: Tint,
+  across = 1,
 ): void {
   if (line.length < 2) return;
   const half = width / 2;
-  const left: number[][] = [];
-  const right: number[][] = [];
+  const rows: number[][][] = [];
   for (let i = 0; i < line.length; i++) {
     const dir = (a: [number, number], b: [number, number]) => {
       const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
@@ -378,21 +409,41 @@ function strip(
     const along = Math.max(0.5, nx * -d0[1] + ny * d0[0]);
     const k = half / along;
     const p = line[i]!;
-    // Each edge takes the height of the land under it: a road across a slope is laid on it, not level across it.
-    const a: [number, number] = [p[0] + nx * k, p[1] + ny * k];
-    const b: [number, number] = [p[0] - nx * k, p[1] - ny * k];
-    left.push([a[0], a[1], z(a)]);
-    right.push([b[0], b[1], z(b)]);
+    // Each corner takes the height of the land under it: a road across a slope is laid on it, not level across it.
+    const corners: number[][] = [];
+    for (let c = 0; c <= across; c++) {
+      const w = k * (1 - (2 * c) / across);
+      const q: [number, number] = [p[0] + nx * w, p[1] + ny * w];
+      corners.push([q[0], q[1], z(q)]);
+    }
+    rows.push(corners);
   }
+  const kept = across > 1 ? withoutFlatRows(rows) : rows;
   const o = { row, layer: PLAIN_LAYER, tint, shade: 1, textured: false };
-  for (let i = 0; i < line.length - 1; i++) {
-    out.tri(left[i]!, right[i]!, right[i + 1]!, o);
-    out.tri(left[i]!, right[i + 1]!, left[i + 1]!, o);
-  }
+  for (let i = 0; i < kept.length - 1; i++)
+    for (let c = 0; c < across; c++) {
+      const [a, b, d, e] = [kept[i]![c]!, kept[i]![c + 1]!, kept[i + 1]![c + 1]!, kept[i + 1]![c]!];
+      out.tri(a, b, d, o);
+      out.tri(a, d, e, o);
+    }
+}
+
+/** What `trianglesOf` is told beside the tile. */
+export interface TrianglesOptions {
+  /** The land under the town, so a road lies on it. */
+  landAt?: LandAt;
+  /** The longest a road's stretch is left between two points laid on the land, metres (`ROAD_STEP_M` when absent). */
+  stepM?: number;
+  /**
+   * Asked once for each feature that has a surface to draw, in the tile's order, just before it is drawn: a feature it
+   * answers false for is left out, and is not in `parts` either.
+   */
+  only?: (feature: FeatureRecord) => boolean;
 }
 
 /** The triangles of one decoded tile, in the tile's own frame (east, north, up metres from its origin). */
-export function trianglesOf(blob: DecodedBlob, landAt?: LandAt): TileTriangles {
+export function trianglesOf(blob: DecodedBlob, options: TrianglesOptions = {}): TileTriangles {
+  const { landAt, stepM = ROAD_STEP_M, only } = options;
   const { header } = blob;
   const [ox, oy, oz] = header.origin_enu_f64;
   const out = new Builder();
@@ -408,6 +459,7 @@ export function trianglesOf(blob: DecodedBlob, landAt?: LandAt): TileTriangles {
     versionOf[i] = row;
     const kind = surfaceKindOf(f);
     if (kind === "line" || f.points_cm.length < (f.kind === "line" ? 2 : 3)) return;
+    if (only && !only(f)) return;
     const pts = f.points_cm.map(([x, y]) => [x / 100 - ox, y / 100 - oy] as [number, number]);
     const zrel = f.base_z_offset_cm / 100;
     const first = out.count;
@@ -417,11 +469,15 @@ export function trianglesOf(blob: DecodedBlob, landAt?: LandAt): TileTriangles {
       const onLand = !bridge && landAt !== undefined;
       strip(
         out,
-        onLand ? densify(pts, ROAD_STEP_M) : pts,
+        onLand ? densify(pts, stepM) : pts,
         Math.max(1, f.facade.uv_cm / 100),
         (p) => (onLand ? (landAt(p[0] + ox, p[1] + oy) ?? zrel + oz) - oz : zrel) + ROAD_LIFT_M,
         row,
         bridge ? BRIDGE : ASPHALT,
+        // Short steps along the land are short across it too (a road that lies on a bank),
+        // so a strip is cut across into an even number of pieces (so one row is its middle)
+        // of at most four times the step; at the usual step a road is one piece wide.
+        onLand && stepM < ROAD_STEP_M ? 2 * Math.ceil(Math.max(1, f.facade.uv_cm / 100) / (8 * stepM)) : 1,
       );
     } else {
       // Counter-clockwise from above, so walls face out and the roof faces up.

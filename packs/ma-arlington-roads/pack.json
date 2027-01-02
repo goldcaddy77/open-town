@@ -1,6 +1,6 @@
 {
   "name": "ma-arlington-roads",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "layer",
   "title": "Arlington road centrelines with widths",
   "licenses": [
@@ -38,6 +38,7 @@
         "road.sidewalk_left_m": { "from": "LT_Sidewalk", "unit": "us_ft", "null_values": [0] },
         "road.sidewalk_right_m": { "from": "RT_Sidewalk", "unit": "us_ft", "null_values": [0] }
       },
+      "clip_to_town": false,
       "method": "recorded",
       "confidence": "medium",
       "render": { "recipe": "ribbon", "walkable": true },

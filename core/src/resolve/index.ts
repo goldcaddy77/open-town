@@ -1363,7 +1363,7 @@ async function placeOnRoads(
   byEntry: ReadonlySet<string>,
   log?: (m: string) => void,
 ) {
-  const roadKinds = roadKindsOf(versions);
+  const roadKinds = placedRoadKindsOf(versions);
   if (!roadKinds.length) return;
   const [town] = await sql`SELECT origin_lon, origin_lat FROM towns WHERE id = ${townId}`;
   if (!town || town.origin_lon === null) return;
@@ -1559,10 +1559,25 @@ async function placeOnRoads(
   );
 }
 
-/** Entity kinds drawn as roads. */
-function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
+/**
+ * Entity kinds whose pavement is placed between the lots: every kind drawn as a road, a layer drawn only past the town
+ * line among them. Where such a road meets the town's own, the meeting point holds both still, so they join with no step.
+ */
+export function placedRoadKindsOf(versions: { manifest: PackManifest }[]): string[] {
   const layers = versions.flatMap((v) => v.manifest.layers ?? []);
   return [...new Set(layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.entity_kind))];
+}
+
+/** Entity kinds that are a road to a home's front, a walk, a pole and a wire. */
+export function roadKindsOf(versions: { manifest: PackManifest }[]): string[] {
+  const layers = versions.flatMap((v) => v.manifest.layers ?? []);
+  const ribbons = layers.filter((l) => l.render?.recipe === "ribbon");
+  // A layer drawn only past the town line is no road to a walk, a wire or a home's street, unless another layer draws its kind.
+  const farOnly = (l: (typeof ribbons)[number]) => l.clip_to_town === false && !l.render?.walkable;
+  const near = new Set(ribbons.filter((l) => !farOnly(l)).map((l) => l.entity_kind));
+  return [
+    ...new Set(ribbons.filter((l) => !farOnly(l) || near.has(l.entity_kind)).map((l) => l.entity_kind)),
+  ];
 }
 
 /**

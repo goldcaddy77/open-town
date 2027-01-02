@@ -1381,3 +1381,108 @@ describe("the street ahead of a bike or a car is asked for along the roads", () 
     ]);
   });
 });
+
+describe("a road over the town line, seen by a walker near it", () => {
+  /** A town of houses up to the line at `line` metres east and one road that crosses it, whole to 790 m east. */
+  const crossingTown = (line: number): PyramidFeature[] => {
+    const out: PyramidFeature[] = [];
+    for (let e = 20; e < line - 30; e += 60) out.push(house(`hq-${e}`, e, 120));
+    out.push({
+      id: "road",
+      cls: "road",
+      facade: { uv_cm: 700 },
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            [
+              [0, 100],
+              [line, 100],
+            ],
+          ],
+          z: 20,
+          far: [
+            [
+              [line, 100],
+              [790, 100],
+            ],
+          ],
+        },
+      ],
+    });
+    return out;
+  };
+
+  /** The east ends of the road's triangles in the tiles the library now draws: [west, east] of each. */
+  function roadSpans(t: TownTiles, entity: number): [number, number][] {
+    const spans: [number, number][] = [];
+    for (const mesh of drawn(t)) {
+      const parts = (mesh.userData.town?.parts ?? []) as {
+        entity_id: number;
+        first: number;
+        count: number;
+      }[];
+      const pos = mesh.geometry.getAttribute("position");
+      for (const p of parts.filter((x) => x.entity_id === entity))
+        for (let k = p.first; k < p.first + p.count; k++) {
+          const xs = [0, 1, 2].map((v) => mesh.position.x + pos.getX(k * 3 + v));
+          spans.push([Math.min(...xs), Math.max(...xs)]);
+        }
+    }
+    return spans.sort((a, b) => a[0] - b[0]);
+  }
+
+  test("a strip seated on a far tile the library already shows lands where the coarse road was", async () => {
+    const release = "seated";
+    const pub = publish(release, crossingTown(300));
+    const { tiles } = await open(pub, release);
+    const scene = new THREE.Scene();
+    scene.add(tiles.renderer.group);
+    const view = camera([250, 1.6, -100], [600, 1.6, -100]);
+    await frames(tiles, view, 200, undefined, 6);
+    tiles.plugin.seatFar(new Map([["1_0", () => 20]]));
+    // As the renderer does before it draws.
+    scene.updateMatrixWorld();
+    const strips: THREE.Mesh[] = [];
+    scene.traverse((o) => {
+      if (o.name.endsWith("-seated")) strips.push(o as THREE.Mesh);
+    });
+    expect(strips.length).toBe(1);
+    // Read the matrix the scene update left, not one a box helper would refresh.
+    strips[0]!.geometry.computeBoundingBox();
+    const box = strips[0]!.geometry.boundingBox!.clone().applyMatrix4(strips[0]!.matrixWorld);
+    // East 300 to 400 m, the road 100 m north, 20 m up (the engine's own frame turns north into -z).
+    expect(box.min.x).toBeCloseTo(300, 0);
+    expect(box.max.x).toBeCloseTo(400, 0);
+    expect(box.min.y).toBeGreaterThan(20);
+    expect(box.max.y).toBeLessThan(20.5);
+    expect(box.min.z).toBeCloseTo(-103.5, 0);
+    expect(box.max.z).toBeCloseTo(-96.5, 0);
+    tiles.renderer.dispose();
+  });
+
+  // The line in the middle of a 400 m square (300 m), at a square's edge (400 m minus a little, the invented town's own
+  // case) and just past one (500 m); the walker stands 50 m inside it, eye height, looking east along the road.
+  for (const line of [300, 399.4, 500]) {
+    test(`with the town line at ${line} m the road is drawn without a break to 790 m while the walker is 50 m from it`, async () => {
+      const release = `line${Math.round(line)}`;
+      const pub = publish(release, crossingTown(line));
+      const { tiles } = await open(pub, release);
+      const view = camera([line - 50, 1.6, -100], [line + 300, 1.6, -100]);
+      await frames(tiles, view, 200, undefined, 6);
+      // Street detail is on: the square's own files stand in for its rough one.
+      expect(drawn(tiles).some((m) => m.name === "tile-lod0")).toBe(true);
+      const spans = roadSpans(tiles, numericIds(["road"]).get("road")!);
+      expect(spans.length).toBeGreaterThan(0);
+      // What lies behind the walker is not in view: the road is drawn from under the walker on.
+      expect(spans[0]![0]).toBeLessThanOrEqual(line - 50);
+      let reach = spans[0]![1];
+      for (const [from, to] of spans) {
+        expect(from).toBeLessThanOrEqual(reach + 0.1);
+        reach = Math.max(reach, to);
+      }
+      expect(reach).toBeGreaterThanOrEqual(789);
+      tiles.renderer.dispose();
+    });
+  }
+});
