@@ -541,7 +541,7 @@ async function openTown(slug: string) {
     longTasks = undefined;
   }
   viewerNow = viewer;
-  // The time-lapse controls: one button until opened. The address carries the year while they are open.
+  // The time-lapse controls: no button, a link with `?year=` opens them. The address carries the year while they are open.
   if (!det)
     void viewer.timeLapseReady.then((lapse) => {
       if (!lapse) return;

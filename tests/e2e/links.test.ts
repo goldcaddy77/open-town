@@ -252,39 +252,52 @@ test("closing a card with the cross after a walk leaves the address at the walke
   expect(await visible(streamed, "inspect")).toBe(true);
 }, 240_000);
 
-test("the time-lapse opens from one button clear of the stick, follows its year in the address, and closing returns to today's town", async () => {
-  const page = await open(`/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1`);
-  const opener = page.getByRole("button", { name: "Time-lapse", exact: true });
-  await opener.waitFor({ timeout: 90_000 });
-  // Closed, it covers neither the walking stick, the map button nor the walk hint.
-  const overlaps = await page.evaluate(() => {
-    const r = (e: Element | null) => e!.getBoundingClientRect();
-    const a = r([...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse") ?? null);
-    return ["stick", "view-switch", "hint"].map((id) => {
-      const b = r(document.getElementById(id));
-      return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-    });
-  });
-  expect(overlaps).toEqual([false, false, false]);
-  const stick = () => page.evaluate(() => getComputedStyle(document.getElementById("stick")!).display);
-  expect(await stick()).not.toBe("none");
-
-  await opener.click();
-  await page.getByRole("button", { name: "Through the years", exact: true }).click();
-  await page.getByRole("slider", { name: "Year" }).waitFor();
-  // The bar owns the bottom while open; the year it stands on is in the address once the drag settles.
-  expect(await stick()).toBe("none");
-  await page.waitForFunction(() => /^\d{4}$/.test(new URLSearchParams(location.search).get("year") ?? ""));
-
-  await page.getByRole("button", { name: "Close", exact: true }).click();
-  await opener.waitFor();
-  await page.waitForFunction(() => !new URLSearchParams(location.search).has("year"));
-  expect(await stick()).not.toBe("none");
+test("a page has no Time-lapse button at phone, sideways phone and wide sizes, streamed or opened whole", async () => {
+  const sizes = [
+    { width: 390, height: 669 },
+    { width: 844, height: 390 },
+    { width: 1280, height: 800 },
+  ];
+  const lapseButtons = (page: Page) => page.getByRole("button", { name: "Time-lapse", includeHidden: true });
+  const streamed = await open(`/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  // The bar is built once the release is read: wait for it, so a button that came with it would show.
+  await streamed
+    .getByRole("button", { name: "Through the years", includeHidden: true })
+    .waitFor({ state: "attached", timeout: 90_000 });
+  const whole = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  // A town opened whole has no time-lapse at all.
+  expect(await whole.getByRole("button", { name: "Through the years", includeHidden: true }).count()).toBe(0);
+  for (const page of [streamed, whole])
+    for (const size of sizes) {
+      await page.setViewportSize(size);
+      expect({ size, count: await lapseButtons(page).count() }).toEqual({ size, count: 0 });
+    }
 }, 240_000);
 
-test("on a sideways phone the speed table and its copy button stay clear of the time-lapse button, the map button and the stick", async () => {
+test("a ?year= link opens the time-lapse on that year, and Close leaves the page clean", async () => {
+  const page = await open(`/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1&year=2020`);
+  const slider = page.getByRole("slider", { name: "Year" });
+  await slider.waitFor({ timeout: 90_000 });
+  const stick = () => page.evaluate(() => getComputedStyle(document.getElementById("stick")!).display);
+  // The bar owns the bottom while open.
+  expect(await stick()).toBe("none");
+  await page.waitForFunction(() => new URLSearchParams(location.search).get("year") === "2020");
+  // The invented town has no past, so the slider has no range to move over and stays still.
+  expect(await slider.isDisabled()).toBe(true);
+
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  await page.waitForFunction(() => !new URLSearchParams(location.search).has("year"));
+  await slider.waitFor({ state: "hidden" });
+  expect(await stick()).not.toBe("none");
+  expect(await page.getByRole("button", { name: "Time-lapse", includeHidden: true }).count()).toBe(0);
+  expect(await page.evaluate(() => document.body.classList.contains("timelapse-open"))).toBe(false);
+}, 240_000);
+
+test("on a sideways phone the speed table and its copy button stay clear of the map button, the mode switcher and the stick", async () => {
   const page = await open("/testville?perf=1&stream_over=1");
-  await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
+  await page
+    .getByRole("button", { name: "Through the years", includeHidden: true })
+    .waitFor({ state: "attached", timeout: 90_000 });
   await page.waitForFunction(() => getComputedStyle(document.getElementById("perf-box")!).display !== "none");
   for (const { width, height } of [
     { width: 480, height: 320 },
@@ -295,14 +308,11 @@ test("on a sideways phone the speed table and its copy button stay clear of the 
     await page.setViewportSize({ width, height });
     const result = await page.evaluate(() => {
       const r = (e: Element | null) => e!.getBoundingClientRect();
-      const lapse = r(
-        [...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse") ?? null,
-      );
       const box = r(document.getElementById("perf-box"));
       const copy = r(document.getElementById("perf-copy"));
       const hit = (a: DOMRect, b: DOMRect) =>
         a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
-      const others = [lapse, r(document.getElementById("view-switch")), r(document.getElementById("stick"))];
+      const others = ["view-switch", "mode-switch", "stick"].map((id) => r(document.getElementById(id)));
       return {
         box: others.map((o) => hit(box, o)),
         copy: others.map((o) => hit(copy, o)),
@@ -316,6 +326,30 @@ test("on a sideways phone the speed table and its copy button stay clear of the 
       copy: [false, false, false],
       copyInside: true,
     });
+  }
+  // With the row of modes open, the table stands clear of its buttons too.
+  await page.locator("#mode-open").click();
+  for (const { width, height } of [
+    { width: 568, height: 320 },
+    { width: 667, height: 375 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    const result = await page.evaluate(() => {
+      // A real town can list up to six ways: pad the row to six buttons so its widest case is measured.
+      const menu = document.getElementById("mode-menu")!;
+      while (menu.children.length < 6) menu.append(menu.children[0]!.cloneNode(true));
+      const box = document.getElementById("perf-box")!.getBoundingClientRect();
+      const row = menu.getBoundingClientRect();
+      const tappable = [...menu.children].map((b) => {
+        const at = b.getBoundingClientRect();
+        return b.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+      });
+      return {
+        overlap: box.left < row.right && box.right > row.left && box.top < row.bottom && box.bottom > row.top,
+        tappable: tappable.every(Boolean),
+      };
+    });
+    expect({ width, height, ...result }).toEqual({ width, height, overlap: false, tappable: true });
   }
   await page.evaluate(() => {
     const action = document.getElementById("action")!;
@@ -350,9 +384,11 @@ test("on a sideways phone the speed table and its copy button stay clear of the 
   }
 }, 240_000);
 
-test("on a sideways phone the walk hint stays clear of the time-lapse button, the map button and the stick", async () => {
+test("on a sideways phone the walk hint stays clear of the map button, the mode switcher and the stick", async () => {
   const page = await open("/testville?stream_over=1");
-  await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
+  await page
+    .getByRole("button", { name: "Through the years", includeHidden: true })
+    .waitFor({ state: "attached", timeout: 90_000 });
   await page.waitForFunction(() => document.getElementById("hint")!.textContent !== "");
   for (const { width, height } of [
     { width: 480, height: 320 },
@@ -364,14 +400,36 @@ test("on a sideways phone the walk hint stays clear of the time-lapse button, th
     const hits = await page.evaluate(() => {
       const r = (e: Element | null) => e!.getBoundingClientRect();
       const hint = r(document.getElementById("hint"));
-      const lapse = r(
-        [...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse") ?? null,
-      );
-      return [lapse, r(document.getElementById("view-switch")), r(document.getElementById("stick"))].map(
-        (o) => hint.left < o.right && hint.right > o.left && hint.top < o.bottom && hint.bottom > o.top,
-      );
+      return ["view-switch", "mode-switch", "stick"]
+        .map((id) => r(document.getElementById(id)))
+        .map((o) => hint.left < o.right && hint.right > o.left && hint.top < o.bottom && hint.bottom > o.top);
     });
     expect({ width, height, hits }).toEqual({ width, height, hits: [false, false, false] });
+  }
+  // With the row of modes open, the hint stands clear of its buttons too.
+  await page.locator("#mode-open").click();
+  for (const { width, height } of [
+    { width: 568, height: 320 },
+    { width: 667, height: 375 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    const result = await page.evaluate(() => {
+      // A real town can list up to six ways: pad the row to six buttons so its widest case is measured.
+      const menu = document.getElementById("mode-menu")!;
+      while (menu.children.length < 6) menu.append(menu.children[0]!.cloneNode(true));
+      const hint = document.getElementById("hint")!.getBoundingClientRect();
+      const row = menu.getBoundingClientRect();
+      const tappable = [...menu.children].map((b) => {
+        const at = b.getBoundingClientRect();
+        return b.contains(document.elementFromPoint(at.left + at.width / 2, at.top + at.height / 2));
+      });
+      return {
+        overlap:
+          hint.left < row.right && hint.right > row.left && hint.top < row.bottom && hint.bottom > row.top,
+        tappable: tappable.every(Boolean),
+      };
+    });
+    expect({ width, height, ...result }).toEqual({ width, height, overlap: false, tappable: true });
   }
 }, 240_000);
 
