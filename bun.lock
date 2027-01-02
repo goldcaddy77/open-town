@@ -54,6 +54,12 @@
     },
     "features/bike": {
       "name": "@opentown/feature-bike",
+      "dependencies": {
+        "@opentown/contracts": "workspace:*",
+        "@opentown/engine": "workspace:*",
+        "zod": "^4",
+      },
+    },
     "features/car": {
       "name": "@opentown/feature-car",
       "dependencies": {
