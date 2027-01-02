@@ -125,6 +125,11 @@ export interface FeatureContext {
      * What a flyer keeps out of: the walker's `move` knows footprints only.
      */
     obstacleTop(e: number, n: number, radiusM: number, kind?: "building" | "tree"): number | null;
+    /**
+     * Whether `obstacleTop` knows this place: false where a streamed town's square has no built street yet, so a null
+     * answer there means "not known", not "nothing here". Always true in a town that is loaded whole.
+     */
+    obstaclesKnown(e: number, n: number): boolean;
     nearestRoadPoint(
       e: number,
       n: number,

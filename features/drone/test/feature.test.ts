@@ -63,6 +63,7 @@ function fake(settings: Record<string, unknown> = {}, land = { ground: 0 }) {
       inArea: (e: number, n: number) => Math.abs(e) <= 200 && Math.abs(n) <= 200,
       inside: (e: number, n: number) => near(e, n, 0),
       nearestRoadPoint: () => ({ e: 20, n: -20, bearing_deg: 0, name: "Lane" }),
+      obstaclesKnown: () => true,
       obstacleTop: (e: number, n: number, r: number, kind?: string) =>
         kind === "tree"
           ? Math.hypot(e - 40, n) <= 2 + r

@@ -34,6 +34,11 @@ export interface World {
   crownTop(e: number, n: number): number | null;
   /** Whether a point is inside the published area; past its edge the drone has no roofs or trees to keep from. Omitted: everywhere. */
   inArea?(e: number, n: number): boolean;
+  /**
+   * Whether the roofs and crowns at a point are known yet: a streamed square whose street is not built has none to
+   * report, which is not the same as having none. Omitted: known everywhere.
+   */
+  known?(e: number, n: number): boolean;
 }
 
 export type Phase = "ready" | "takeoff" | "flying" | "landing";
@@ -68,8 +73,12 @@ export type Event = "crashed" | "landed" | "held-off" | "at-edge" | null;
 
 export const NO_COMMAND: Command = { forward: 0, right: 0, climb: 0, turn: 0 };
 
-/** The lowest height the drone may have at a point: above the ground, and over any roof near enough to see into. */
+/**
+ * The lowest height the drone may have at a point: above the ground, and over any roof near enough to see into.
+ * Where the roofs are not known yet it is the take-off height, so it never goes low into what it cannot see.
+ */
 export function floorAt(w: World, l: Limits, e: number, n: number): number {
+  if (w.known && !w.known(e, n)) return w.ground(e, n) + l.takeoffM;
   const roof = w.roofTop(e, n, l.wallClearanceM);
   return Math.max(w.ground(e, n) + l.groundGapM, roof === null ? -Infinity : roof + l.roofClearanceM);
 }
@@ -120,8 +129,13 @@ export function takeOff(w: World, s: State): { state: State; refused: "tree" | n
  * Asks to land: begins the descent where the ground under it is clear, and says why not otherwise.
  * A roof or a crown near it holds it up, and it would never reach the ground.
  */
-export function land(w: World, l: Limits, s: State): { state: State; refused: "house" | "tree" | null } {
+export function land(
+  w: World,
+  l: Limits,
+  s: State,
+): { state: State; refused: "house" | "tree" | "unknown" | null } {
   if (s.phase !== "flying") return { state: s, refused: null };
+  if (w.known && !w.known(s.e, s.n)) return { state: s, refused: "unknown" };
   if (w.crownTop(s.e, s.n) !== null) return { state: s, refused: "tree" };
   if (w.roofTop(s.e, s.n, l.wallClearanceM) !== null) return { state: s, refused: "house" };
   return { state: { ...s, phase: "landing" }, refused: null };
@@ -176,6 +190,7 @@ export function step(
   // Sideways: a step that brings the drone nearer a roof's limit than it is now is slid along an axis, or not taken.
   // (The ground's own floor never blocks a step: a slope lifts the drone instead.)
   const roofFloor = (e: number, n: number) => {
+    if (w.known && !w.known(e, n)) return w.ground(e, n) + l.takeoffM;
     const roof = w.roofTop(e, n, l.wallClearanceM);
     return roof === null ? -Infinity : roof + l.roofClearanceM;
   };

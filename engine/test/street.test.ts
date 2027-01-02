@@ -645,7 +645,10 @@ describe("a square is built in small steps and appears whole", () => {
   describe("no step compares more than a fixed number of road pairs, whatever the layout", () => {
     const land = (e: number, n: number) => 3 + Math.sin(e / 40) + Math.cos(n / 50);
     const spec = { recipe: "ribbon", default_width_m: 7 } as never;
-    const named = (f: ChunkFeature): ChunkFeature => ({ ...f, properties: { ...f.properties, "road.name": "Test Street" } });
+    const named = (f: ChunkFeature): ChunkFeature => ({
+      ...f,
+      properties: { ...f.properties, "road.name": "Test Street" },
+    });
     const layouts: [string, ChunkFeature[]][] = [
       [
         "200 roads crossing in the middle",
@@ -677,7 +680,9 @@ describe("a square is built in small steps and appears whole", () => {
       const gen = roadWaysSteps(roads, spec, frame, land, 0.06, 8, false);
       for (let r = gen.next(); !r.done; r = gen.next()) steps.push(r.value);
       const compares = steps.filter((s) => s.pairs !== undefined);
-      const kinds = roads.some((f) => f.properties["road.name"]) ? ["join streets"] : ["road joins", "road crossings"];
+      const kinds = roads.some((f) => f.properties["road.name"])
+        ? ["join streets"]
+        : ["road joins", "road crossings"];
       for (const name of kinds) expect(compares.some((s) => s.name === name)).toBe(true);
       expect(compares.filter((s) => s.pairs! > ROAD_PAIRS_STEP_MAX)).toEqual([]);
       expect(steps.filter((s) => s.units > STEP_UNITS_MAX)).toEqual([]);
@@ -687,8 +692,19 @@ describe("a square is built in small steps and appears whole", () => {
   test("a big road among the roads does not change which road a side street follows", () => {
     // Road B's box is over 400 buckets wide: the roads are looked up in the order they were made, so side street C
     // follows A (first) as it did before the buckets. 3.2869 m is its start height from the every-road loop.
-    const roads = [road("A", [250, 150], [250, 350]), road("B", [50, 50], [450, 450]), road("C", [250, 250], [300, 230])];
-    const ways = roadWays(roads, { recipe: "ribbon", default_width_m: 7 } as never, frame, (e, n) => 3 + Math.sin(e / 40) + Math.cos(n / 50), 0.06, false);
+    const roads = [
+      road("A", [250, 150], [250, 350]),
+      road("B", [50, 50], [450, 450]),
+      road("C", [250, 250], [300, 230]),
+    ];
+    const ways = roadWays(
+      roads,
+      { recipe: "ribbon", default_width_m: 7 } as never,
+      frame,
+      (e, n) => 3 + Math.sin(e / 40) + Math.cos(n / 50),
+      0.06,
+      false,
+    );
     expect(ways.get("C#0")!.surface(0, 0)).toBeCloseTo(3.2869, 3);
   });
 
@@ -701,7 +717,9 @@ describe("a square is built in small steps and appears whole", () => {
     await headless(() => buildStreet(files, { ...look(), onStep: (s) => steps.push(s) }, [0, 0]));
     const names = new Set(steps.map((s) => s.name));
     expect(names.has("road ways")).toBe(true);
-    expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual([]);
+    expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual(
+      [],
+    );
     expect(steps.filter((s) => s.units > STEP_LIMITS[s.name]!)).toEqual([]);
   }, 30_000); // builds a whole square: more than the 5 s default on a busy box
 
@@ -858,6 +876,32 @@ describe("the squares drawn as a full street", () => {
     expect(new Set(order).size).toBe(order.length);
     expect(order).toHaveLength(MAX_STREETS);
     expect(near.ready(e, n)).toBe(true);
+  });
+
+  test("a past moment hides the drawn streets but keeps every built one for what a flyer keeps out of", async () => {
+    const list = sites(4);
+    let past = false;
+    const near = new NearStreets({
+      sites: () => list,
+      build: async (cell) => fake(cell),
+      size: 200,
+      originH: 0,
+      reach: 5000,
+      past: () => past,
+    });
+    for (let i = 0; i < 12; i++) {
+      near.update(100, 100);
+      await turn();
+    }
+    expect(near.streets()).toHaveLength(4);
+    expect(near.held()).toHaveLength(4);
+    past = true;
+    near.update(100, 100);
+    expect(near.streets()).toEqual([]);
+    expect(near.held()).toHaveLength(4);
+    past = false;
+    near.update(100, 100);
+    expect(near.streets()).toHaveLength(4);
   });
 
   test("the square underfoot is built first, then those in view nearest first, then those behind, however long each build takes", async () => {

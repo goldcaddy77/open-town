@@ -67,6 +67,13 @@ export class NearStreets {
     return out;
   }
 
+  /** Every street built and held, drawn or not: what a flyer keeps out of does not depend on the moment shown. */
+  held(): Street[] {
+    const out: Street[] = [];
+    for (const s of this.o.sites()) if (s.street) out.push(s.street);
+    return out;
+  }
+
   /** The grid cells whose street is drawn: the coarse land gives them up. */
   covered(): string[] {
     return this.streets().map((s) => `${s.cell[0]}_${s.cell[1]}`);

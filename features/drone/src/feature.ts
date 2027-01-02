@@ -76,6 +76,7 @@ export default defineFeature({
       roofTop: (e, n, r) => ctx.query.obstacleTop(e, n, r, "building"),
       crownTop: (e, n) => ctx.query.obstacleTop(e, n, 0, "tree"),
       inArea: (e, n) => ctx.query.inArea(e, n),
+      known: (e, n) => ctx.query.obstaclesKnown(e, n),
     };
     let st: State = onGround(world, 0, 0, 0);
     // Where the drone took off from, kept when the visitor stands it down for the map and it is entered again.
@@ -158,6 +159,7 @@ export default defineFeature({
       st = r.state;
       if (r.refused === "house") notice("Too close to a house to land. Fly out over open ground.");
       if (r.refused === "tree") notice("A tree is below you. Fly out over open ground to land.");
+      if (r.refused === "unknown") notice("This part of town is still loading. Wait a moment, then land.");
       showControls();
     };
     const finish = (event: Event) => {

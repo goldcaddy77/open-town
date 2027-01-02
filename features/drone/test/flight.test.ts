@@ -231,3 +231,39 @@ test("the flight is held at the area's edge", () => {
   expect(r.events).toContain("at-edge");
   expect(r.events).not.toContain("held-off");
 });
+
+// A streamed square whose street is not built has no roofs to report: that is "not known", never "nothing here".
+// `unbuilt` is what the page answers from before the street arrives, or for any moment but today's.
+const unbuilt = (): World => world({ roofTop: () => null, crownTop: () => null, known: () => false });
+
+test("where the roofs are not known it keeps the take-off height, it does not sink to the ground gap", () => {
+  const w = unbuilt();
+  expect(floorAt(w, LIMITS, 5, 5)).toBe(20);
+  // A link spot 3 m from a wall at 1.6 m is moved up, as it is where the roofs are known (there: roof 9 + 8).
+  expect(inAir(w, LIMITS, -3, 5, 1.6, 0).y).toBe(20);
+  // Holding Down, it stops at that height and flies into nothing.
+  const down = fly(w, inAir(w, LIMITS, -3, 5, 30, 0), { ...NO_COMMAND, climb: -1 }, 6);
+  expect(down.state.y).toBe(20);
+});
+
+test("where the roofs are not known it is held out of the square below the take-off height, and lands nowhere", () => {
+  const known = world({ known: (e) => e < 0 });
+  // Low and heading east into the square that is not known: held at its edge.
+  const low = { ...inAir(known, LIMITS, -30, 5, 25, Math.PI / 2), y: 10 };
+  const r = fly(known, low, { ...NO_COMMAND, forward: 1 }, 6);
+  expect(r.state.e).toBeLessThan(0);
+  expect(r.events).toContain("held-off");
+  // Above the take-off height it may cross.
+  const high = fly(known, inAir(known, LIMITS, -30, 5, 25, Math.PI / 2), { ...NO_COMMAND, forward: 1 }, 6);
+  expect(high.state.e).toBeGreaterThan(0);
+  // Land is refused there, over a roof or not.
+  const over = inAir(unbuilt(), LIMITS, 5, 5, 30, 0);
+  expect(land(unbuilt(), LIMITS, over)).toEqual({ state: over, refused: "unknown" });
+});
+
+test("a known square behaves as before: the same run with roofs known holds it off the wall and refuses to land on the roof", () => {
+  const w = world({ known: () => true });
+  expect(inAir(w, LIMITS, -3, 5, 1.6, 0).y).toBe(17);
+  const over = inAir(w, LIMITS, 5, 5, 30, 0);
+  expect(land(w, LIMITS, over).refused).toBe("house");
+});

@@ -367,7 +367,10 @@ It keeps out of what the recipes declare as `obstacles` (roofs with their top he
 town's `drone.wall_clearance_m` of a house (default 12 m) it stays at least `drone.roof_clearance_m` (default 8 m) above the
 roof, so it cannot look into a window or a yard; a spot in a link that is lower or nearer is moved up to that, never
 sideways. A spot past the area's edge is the one exception: it moves to the nearest road inside, and the flight stops at
-the edge ("This is the edge of the area"), since past it there are no roofs or crowns to keep from. Waiting on the ground
+the edge ("This is the edge of the area"), since past it there are no roofs or crowns to keep from. In a streamed town the roofs and crowns come from every street built, whether it is drawn or not (a past moment in the
+time-lapse hides the streets, not the houses). A square with no built street is not known: `query.obstaclesKnown` says so, and
+there the drone holds the take-off height (a link spot is lifted to it, a step into it is held off below it) and refuses to land.
+Waiting on the ground
 the drone offers Walk beside Take off, for a spot where a tree keeps it from rising. `drone.ceiling_m` (default 120 m) is the highest it goes above the ground. It never passes through the ground; a
 tree's crown, or ground that rises above it, is a crash, which puts it back on the ground where it took off. Far houses and
 trees take their lighter levels from their distance to the camera, as they do for the walker, so height costs no more to draw
