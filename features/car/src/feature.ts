@@ -51,14 +51,7 @@ export default defineFeature({
   setup(ctx) {
     const cam = ctx.camera;
     // A house, a wall the town draws as solid, or the edge of the published area.
-    const solid = (e: number, n: number) => ctx.query.inside(e, n) || !ctx.query.inArea(e, n);
-    // Also a deep retaining wall between the car's middle (where it was last frame) and the point: the walker is stopped
-    // by those too, and `move` is the walker's own way of telling.
-    const blocked = (e: number, n: number) => {
-      if (solid(e, n)) return true;
-      const [x, y] = ctx.query.move(pose.e, pose.n, e - pose.e, n - pose.n);
-      return Math.hypot(x - e, y - n) > 1e-3;
-    };
+    const blocked = (e: number, n: number) => ctx.query.inside(e, n) || !ctx.query.inArea(e, n);
     let car: Car = startCar(0, 0, 0);
     let body: CarBody | null = null;
     let pose: Pose = { e: 0, n: 0, u: 0, yaw: 0, speedMps: 0 };
@@ -103,7 +96,7 @@ export default defineFeature({
         hint("Stop the car to get out.");
         return;
       }
-      const at = exitSpot(pose, solid);
+      const at = exitSpot(pose, blocked);
       if (!at) {
         hint("There is no room to get out here.");
         return;
@@ -120,7 +113,7 @@ export default defineFeature({
       enter(start) {
         let [e, n] = [start.position.e, start.position.n];
         // Never start inside a building: the nearest street instead.
-        if (solid(e, n)) {
+        if (blocked(e, n)) {
           const r = ctx.query.nearestRoadPoint(e, n);
           if (r) [e, n] = [r.e, r.n];
         }

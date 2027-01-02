@@ -1,5 +1,5 @@
 // The car mode through a fake feature context: the pads and keys, driving on, the car saying where it is so the engine
-// draws the streets ahead, stopping short of a square whose street and walls are not in, stopping at a retaining wall,
+// draws the streets ahead, stopping short of a square whose street and walls are not in,
 // getting out beside it (and only when it is stopped), and leaving nothing behind. The engine's side of the streets
 // ahead (the squares drawn in time at the top speed) is `engine/test/ahead-streets.test.ts`.
 import { expect, test } from "bun:test";
@@ -196,18 +196,6 @@ test("the points looked at run from the car to past where it would stop, the way
   expect(slow.some((p) => p[1] < 0)).toBe(true);
   const back = pointsAhead({ e: 0, n: 0, yaw: 0, speedMps: -3 });
   expect(back.every((p) => p[1] <= 0)).toBe(true);
-});
-
-test("the car stops at a deep retaining wall the way a walker does, with no house there", () => {
-  // A wall across the street at n = 40 that only `move` knows: a point test sees nothing at either side of it.
-  const wall = (_e: number, n: number, _de: number, dn: number): [number, number] =>
-    n < 40 && n + dn >= 40 ? [_e, n] : [_e + _de, n + dn];
-  const r = rig(() => false, { move: wall });
-  r.inst.enter(start);
-  r.run(10, "w");
-  const north = -r.camera.position.z + chase(0, 0, 0, 0).position[2];
-  expect(north).toBeGreaterThan(30);
-  expect(north).toBeLessThan(40);
 });
 
 test("the car says where it is, which way it faces and how fast it goes, every frame, and that it is gone on getting out", () => {
