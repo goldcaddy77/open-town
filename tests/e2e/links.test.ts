@@ -362,6 +362,61 @@ test("on a sideways phone the walk hint stays clear of the time-lapse button, th
   }
 }, 240_000);
 
+test("on a sideways phone the flying buttons stay on screen and clear of the i button with the time-lapse bar open", async () => {
+  const cam = encodeURIComponent(
+    JSON.stringify({
+      position: { e: -8, n: 0, u: 40 },
+      yaw_deg: 90,
+      pitch_deg: -20,
+      roll_deg: 0,
+      vfov_deg: 60,
+    }),
+  );
+  const page = await open(`/testville?stream_over=1&go=drone&camera=${cam}&exact=1`);
+  const lapse = page.getByRole("button", { name: "Time-lapse", exact: true });
+  await lapse.waitFor({ timeout: 90_000 });
+  await lapse.click();
+  for (const { width, height } of [
+    { width: 667, height: 375 },
+    { width: 568, height: 320 },
+  ]) {
+    await page.setViewportSize({ width, height });
+    const found = await page.evaluate(() => {
+      const box = (e: Element) => {
+        const r = e.getBoundingClientRect();
+        return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+      };
+      const info = box(document.getElementById("credits-open")!);
+      const buttons = [...document.querySelectorAll("#controls button")].map(box);
+      const bar = [...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse");
+      const lapseBox = bar ? box(bar) : null;
+      const meets = (a: typeof info, o: typeof info) =>
+        a.left < o.right && a.right > o.left && a.top < o.bottom && a.bottom > o.top;
+      return {
+        count: buttons.length,
+        offScreen: buttons.some(
+          (b) => b.top < 0 || b.left < 0 || b.right > innerWidth || b.bottom > innerHeight,
+        ),
+        overInfo: buttons.some((b) => meets(b, info)),
+        overLapse: lapseBox ? buttons.some((b) => meets(b, lapseBox)) : null,
+        modesOverLapse: (() => {
+          const m = document.querySelector("#modes button");
+          return m && lapseBox ? meets(box(m), lapseBox) : false;
+        })(),
+      };
+    });
+    expect({ width, height, ...found }).toEqual({
+      width,
+      height,
+      count: 3,
+      offScreen: false,
+      overInfo: false,
+      overLapse: false,
+      modesOverLapse: false,
+    });
+  }
+}, 240_000);
+
 test("a thing, an area and a town that are not there say so, and the last two give the way home", async () => {
   const thing = await open("/testville?thing=no-such-thing");
   // Said once everything the page asked for is in, a moment after the town shows.

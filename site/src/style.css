@@ -279,6 +279,12 @@ button {
   right: var(--round-right, var(--round-in));
   bottom: calc(var(--safe-b) + var(--round-up) + max(var(--round-size) + 14px, var(--timelapse-height, 0px)));
 }
+/* A phone held sideways has no height for three flying buttons and the open time-lapse bar: lay them in a row. */
+@media (max-height: 480px) and (min-width: 480px) {
+  #controls {
+    flex-direction: row;
+  }
+}
 .actions button {
   min-width: 88px;
   height: 52px;
