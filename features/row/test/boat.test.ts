@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { BOAT, boatAt, stepBoat, stepOnWater } from "../src/boat";
+import { createQuad, rowQuad } from "../../../river/sculling.mjs";
+import { driveShare } from "../../../viewer/rowing-stroke.mjs";
+import { boatAt, keysFor, stepBoat, stepOnWater } from "../src/boat";
 import { floatsAt } from "../src/shore";
 
 const run = (oars: { left: boolean; right: boolean }, seconds: number, from = boatAt(0, 0, 0)) => {
@@ -11,15 +13,34 @@ const both = { left: true, right: true };
 const none = { left: false, right: false };
 
 test("both oars drive the boat straight along its bow (north at yaw 0)", () => {
-  const b = run(both, 3);
-  expect(b.n).toBeGreaterThan(3);
+  const b = run(both, 10);
+  expect(b.n).toBeGreaterThan(10);
   expect(Math.abs(b.e)).toBeLessThan(1e-9);
   expect(b.yaw).toBe(0);
 });
 
+test("the boat moves exactly as Open Cambridge's rowQuad does, in metres", () => {
+  const ft = 0.3048;
+  let ours = boatAt(0, 0, 0);
+  let theirs = createQuad({ at: [0, 0], heading: 0 });
+  for (let i = 0; i < 600; i++) {
+    ours = stepBoat(ours, { left: true, right: true }, 1 / 60);
+    theirs = rowQuad(theirs, { row: true }, 1 / 60, driveShare(theirs.rate));
+  }
+  expect(ours.n / ft).toBeCloseTo(theirs.y, 6);
+  expect(ours.speed / ft).toBeCloseTo(theirs.speed, 6);
+});
+
+test("our two oars become their keys: both row, one rows and steers away from that oar, none rests", () => {
+  expect(keysFor({ left: true, right: true })).toEqual({ row: true, left: false, right: false });
+  expect(keysFor({ left: true, right: false })).toEqual({ row: true, left: false, right: true });
+  expect(keysFor({ left: false, right: true })).toEqual({ row: true, left: true, right: false });
+  expect(keysFor({ left: false, right: false })).toEqual({ row: false, left: false, right: false });
+});
+
 test("the left oar alone swings the bow right and the right oar alone swings it left", () => {
-  expect(run({ left: true, right: false }, 2).yaw).toBeGreaterThan(0.2);
-  expect(run({ left: false, right: true }, 2).yaw).toBeLessThan(-0.2);
+  expect(run({ left: true, right: false }, 2).yaw).toBeGreaterThan(0.05);
+  expect(run({ left: false, right: true }, 2).yaw).toBeLessThan(-0.05);
 });
 
 test("with the oars up the boat glides on, slower each second, and never goes backwards", () => {
@@ -31,7 +52,7 @@ test("with the oars up the boat glides on, slower each second, and never goes ba
   expect(b.speed).toBeLessThan(a.speed);
   expect(b.n).toBeGreaterThan(a.n);
   // It comes to a stop: under the threshold the feature treats as no longer gliding.
-  const stopped = run(none, 60, fast).speed;
+  const stopped = run(none, 120, fast).speed;
   expect(stopped).toBeGreaterThanOrEqual(0);
   expect(stopped).toBeLessThan(0.01);
 });
@@ -39,12 +60,14 @@ test("with the oars up the boat glides on, slower each second, and never goes ba
 test("a turn dies away on its own once the oar is up", () => {
   const turning = run({ left: true, right: false }, 2);
   const after = run(none, 5, turning);
-  expect(Math.abs(after.turn)).toBeLessThan(Math.abs(turning.turn) * 0.05);
+  expect(Math.abs(after.turn)).toBeLessThan(Math.abs(turning.turn) * 0.1);
 });
 
-test("speed levels off: ten seconds of rowing is not much faster than six", () => {
-  expect(run(both, 10).speed - run(both, 6).speed).toBeLessThan(0.5);
-  expect(run(both, 10).speed).toBeLessThan(BOAT.push_mps2 / BOAT.drag_per_s);
+test("speed levels off: thirty seconds of rowing is not much faster than twenty, and stays near their pace", () => {
+  expect(run(both, 30).speed - run(both, 20).speed).toBeLessThan(0.5);
+  // Their quad holds about 14 feet a second at twenty strokes a minute.
+  expect(run(both, 30).speed).toBeLessThan(6);
+  expect(run(both, 30).speed).toBeGreaterThan(3);
 });
 
 test("a long frame cannot reverse the boat or blow it up", () => {
@@ -95,7 +118,7 @@ const waters = {
   "an island": { isWater: (e: number, n: number) => Math.hypot(e, n) >= 20, start: [0, -30], yaw: 0 },
 } as const;
 for (const [name, w] of Object.entries(waters))
-  test(`a boat nose-on to ${name} rows clear in seconds with one oar, alike on slow and fast screens`, () => {
+  test(`a boat nose-on to ${name} rows clear with one oar, alike on slow and fast screens`, () => {
     const floats = (e: number, n: number) => floatsAt(w.isWater, e, n);
     const secondsToClear = (hz: number, oars: { left: boolean; right: boolean }) => {
       const step = (b: ReturnType<typeof boatAt>, o: typeof oars) =>
@@ -117,7 +140,8 @@ for (const [name, w] of Object.entries(waters))
       { left: false, right: true },
     ]) {
       const times = [30, 60, 120].map((hz) => secondsToClear(hz, oars));
-      expect(Math.max(...times)).toBeLessThan(6);
-      expect(Math.max(...times) - Math.min(...times)).toBeLessThan(0.5);
+      // Their rudder bites slowly at low speed, so turning off a bank takes tens of seconds, not a few.
+      expect(Math.max(...times)).toBeLessThan(40);
+      expect(Math.max(...times) - Math.min(...times)).toBeLessThan(2);
     }
   });

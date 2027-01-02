@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { projector } from "@opentown/contracts";
 import { readPond } from "@opentown/engine";
-import { BOAT, boatAt, stepBoat, stepOnWater } from "../src/boat";
+import { boatAt, stepBoat, stepOnWater } from "../src/boat";
 import { floatsAt } from "../src/shore";
 
 const frame = projector({ lon: 174.7805, lat: -41.2905, h_m: 0 });
@@ -68,7 +68,7 @@ function row(
 ) {
   const floats = (e: number, n: number) => floatsAt((x, y) => heightAt(x, y) !== null, e, n);
   let b = boatAt(from[0], from[1], yaw);
-  for (let i = 0; i < seconds * 60; i++) b = stepOnWater(b, stepBoat(b, both, 1 / 60, BOAT), floats, 1 / 60);
+  for (let i = 0; i < seconds * 60; i++) b = stepOnWater(b, stepBoat(b, both, 1 / 60), floats, 1 / 60);
   return b;
 }
 
