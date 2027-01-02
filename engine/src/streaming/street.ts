@@ -18,7 +18,8 @@ import { heightfield } from "../heightfield";
 import { oneFeaturePerIdSteps } from "../loader";
 import { type Built, type RecipeContext, recipes, type Solid, type Walkway } from "../recipes";
 import { fnv } from "../recipes/hash";
-import { CROWN_M, roadWaysSteps } from "../recipes/ribbon";
+import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps } from "../recipes/ribbon";
+import { LAYER_INSTANCES_STEP_MAX, LAYER_MERGE_STEP_MAX, LAYER_TRIANGLES_STEP_MAX } from "../recipes/slices";
 import { watersOf } from "../recipes/surface";
 import type { Way } from "../way";
 import type { ChunkWorker } from "../worker/chunk-client";
@@ -55,8 +56,10 @@ export interface StreetLook {
 /** One piece of a street's build that ran on the main thread without giving the page a turn inside it. */
 export interface StreetStep {
   name: string;
-  /** What it handled: features, ground nodes or ground cells, as `name` says. */
+  /** What it handled: features, ground nodes, ground cells, triangles or instances, as `name` says. */
   units: number;
+  /** For a step that compares each road with its neighbours: how many other roads it compared. */
+  pairs?: number;
 }
 
 /** The most features, roads, nodes or cells one step of the cuttable work handles. */
@@ -83,12 +86,17 @@ export const STEP_LIMITS: Readonly<Record<string, number>> = {
   "ground mesh": GROUND_PIECE_CELLS * GROUND_PIECE_CELLS,
   // The triangles of one ground material: the lattice's two triangles a cell over the square, and what cuts add.
   "ground geometry": 2 * 50 * 50 * 4,
-  // A layer's recipe pauses after each feature; what it makes of them (one merged mesh for each material, one
-  // instanced mesh for each kind of tree) is the one step after the last, whose size is the layer's triangles.
+  // A layer's recipe pauses after each feature, then inside each loop over what they made: its triangles or its
+  // instances. The meshes (one merged mesh for each material, one instanced mesh for each kind of tree) are made a
+  // slice of triangles at a time; an instanced mesh is allocated in one go, and its instances are that step's size.
   "layer build": 1,
-  "layer merge": 1,
+  "layer triangles": LAYER_TRIANGLES_STEP_MAX,
+  "layer instances": LAYER_INSTANCES_STEP_MAX,
+  "layer merge": LAYER_MERGE_STEP_MAX,
   "far detail": 1,
 };
+/** The most other roads a step that compares roads with their neighbours looks at: a step of 8 roads, each with 16 near. */
+export const ROAD_PAIRS_STEP_MAX = ROAD_PAIRS_STEP + 8 * 16;
 /** The most a run of steps goes on before the page gets a turn, milliseconds. */
 const STEP_SLICE_MS = 4;
 
@@ -256,8 +264,8 @@ export async function buildStreet(
   ]);
   let sliceFrom = performance.now();
   /** Tells the ledger of a piece of work just done on the main thread, and gives the page a turn once the run of pieces has used its slice. */
-  const tick = async (name: string, units: number): Promise<void> => {
-    look.onStep?.({ name, units });
+  const tick = async (name: string, units: number, pairs?: number): Promise<void> => {
+    look.onStep?.(pairs === undefined ? { name, units } : { name, units, pairs });
     if (performance.now() - sliceFrom >= STEP_SLICE_MS) {
       await look.yieldTurn();
       sliceFrom = performance.now();
@@ -276,6 +284,7 @@ export async function buildStreet(
       await tick(
         typeof r.value === "number" ? name : r.value.name,
         typeof r.value === "number" ? r.value : r.value.units,
+        typeof r.value === "number" ? undefined : r.value.pairs,
       );
     }
   };
@@ -441,11 +450,9 @@ export async function buildStreet(
           const it = recipe.steps!(features, layer.render!, ctx);
           for (;;) {
             const r = it.next();
-            if (r.done) {
-              await tick("layer merge", 1);
-              return r.value;
-            }
-            await tick("layer build", r.value);
+            if (r.done) return r.value;
+            if (typeof r.value === "number") await tick("layer build", r.value);
+            else await tick(r.value.name, r.value.units);
           }
         })()
       : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));

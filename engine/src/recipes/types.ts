@@ -96,6 +96,12 @@ export interface Built {
   waterHeightAt?(e: number, n: number): number | null;
 }
 
+/** A piece of a recipe's work that is not one feature: what it handled, in the unit its `name` says (triangles, instances). */
+export interface RecipeStep {
+  name: string;
+  units: number;
+}
+
 export interface Recipe {
   name: string;
   build(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Built;
@@ -104,13 +110,21 @@ export interface Recipe {
    * features it has handled since its last yield, and returns what `build` returns. Only a recipe that can pause
    * between features (its meshes are made after the loop) has one.
    */
-  steps?(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built>;
+  steps?(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built>;
 }
 
 /** A recipe written as steps: `build` is its steps run to the end. */
 export function defineSteppedRecipe(r: {
   name: string;
-  steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built>;
+  steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built>;
 }): Recipe {
   return {
     name: r.name,

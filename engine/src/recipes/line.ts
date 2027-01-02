@@ -8,7 +8,8 @@ import * as THREE from "three";
 import { MIN_SEGMENT_M } from "../driveway";
 import { Buckets } from "../spatial";
 import type { Way } from "../way";
-import { type Built, defineSteppedRecipe, linesOf, type RecipeContext } from "./types";
+import { geometrySteps } from "./slices";
+import { type Built, defineSteppedRecipe, linesOf, type RecipeContext, type RecipeStep } from "./types";
 
 type P = readonly [number, number];
 
@@ -230,7 +231,11 @@ export function paintMaterial(name: PaintColor): THREE.Material {
 
 export const line = defineSteppedRecipe({
   name: "line",
-  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
+  *steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built> {
     const lines = features.map((f) => linesOf(f, ctx.frame));
     const height = lieOnRoad(spec) ? roadHeight(ctx, lines.flat(2)) : ctx.groundHeight;
     const layerPaint = spec.color === undefined ? "white" : paintName(spec.color, "layer color");
@@ -255,10 +260,7 @@ export const line = defineSteppedRecipe({
     const group = new THREE.Group();
     group.name = "line";
     for (const { paint, pos, widthM } of cells.values()) {
-      const g = new THREE.BufferGeometry();
-      g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-      g.computeVertexNormals();
-      g.computeBoundingBox();
+      const g = yield* geometrySteps({ position: { values: pos, size: 3 } }, pos.length / 9, "box");
       const mesh = new THREE.Mesh(g, paintMaterial(paint));
       mesh.receiveShadow = true;
       group.add(new PaintSet(mesh, widthM));

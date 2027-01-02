@@ -22,10 +22,11 @@ import {
   buildStreet,
   clipFeature,
   clipLine,
+  ROAD_PAIRS_STEP_MAX,
   STEP_LIMITS,
+  STEP_UNITS_MAX,
   STREET_GROUND_STEP_LOW_M,
   STREET_GROUND_STEP_M,
-  STEP_UNITS_MAX,
   type StreetFiles,
   type StreetLook,
   type StreetStep,
@@ -120,7 +121,7 @@ function groundFile(i: number, j: number) {
   };
 }
 
-function world(roads: ChunkFeature[], trees: ChunkFeature[] = [tree]) {
+function world(roads: ChunkFeature[], trees: ChunkFeature[] = [tree], houses: ChunkFeature[] = [house]) {
   const index = new Map<string, ChunkIndex[]>();
   const body = new Map<string, unknown>();
   for (let i = -1; i <= 1; i++)
@@ -135,7 +136,7 @@ function world(roads: ChunkFeature[], trees: ChunkFeature[] = [tree]) {
       index.set(`${i}_${j}`, [e]);
       body.set(`https://t.test/d/${url(`g${i}_${j}`)}`, groundFile(i, j));
     }
-  body.set(`https://t.test/d/${url("b")}`, { features: [house] });
+  body.set(`https://t.test/d/${url("b")}`, { features: houses });
   body.set(`https://t.test/d/${url("r")}`, { features: roads });
   body.set(`https://t.test/d/${url("t")}`, { features: trees });
   const asked: string[] = [];
@@ -570,12 +571,34 @@ describe("a square is built in small steps and appears whole", () => {
       ),
     );
 
-  /** Every step the build reports, for a square with `roads` roads. */
-  const stepsOf = async (roads: number) => {
+  /** Every step the build reports, for a square with `roads` roads, `homes` houses and `trees` trees. */
+  const stepsOf = async (roads: number, homes = 1, trees = 1) => {
     const { files } = world(
+      // Every tenth road shares a street's name, so the pieces of a street are joined, and the rest cross by their own.
       Array.from({ length: roads }, (_, k) =>
-        road(`r${k}`, [10, 5 + (k % 190)], [190, 5 + (k % 190) + (k % 7)]),
+        feature(
+          `r${k}`,
+          { type: "LineString", coordinates: [at(10, 5 + (k % 190)), at(190, 5 + (k % 190) + (k % 7))] },
+          { "road.surface_width_m": 7, "road.name": `S${k % 10}` },
+        ),
       ),
+      Array.from({ length: trees }, (_, k) =>
+        feature(
+          `t${k}`,
+          { type: "Point", coordinates: at(5 + (k % 38) * 5, 100 + Math.floor(k / 38) * 5) },
+          { "tree.species": "Maple", "tree.height_m": 9, "tree.crown_spread_m": 6, "tree.standing": true },
+        ),
+      ),
+      Array.from({ length: homes }, (_, k) => {
+        const [e, n] = [5 + (k % 12) * 15, 20 + Math.floor(k / 12) * 12];
+        return feature(`h${k}`, rect(e, n, 12, 9), {
+          _kind: "building",
+          "height.base_elevation_m": slope(e, n),
+          "height.eave_elevation_m": slope(e, n) + 5,
+          "height.top_elevation_m": slope(e, n) + 8,
+          "roof.form": "gable",
+        });
+      }),
     );
     const steps: StreetStep[] = [];
     const street = await headless(() =>
@@ -585,14 +608,19 @@ describe("a square is built in small steps and appears whole", () => {
   };
 
   test("every step of the build is named, bounded by its limit, and reported: no step is left out of the table", async () => {
-    // Twice the roads must not mean a bigger step: 20 roads, then 40.
-    for (const roads of [20, 40]) {
-      const { steps, street } = await stepsOf(roads);
+    // Twice the work must not mean a bigger step: the roads, the houses and the trees all grow, 20 to 40 roads.
+    const seen: StreetStep[][] = [];
+    for (const [roads, homes, trees] of [
+      [20, 10, 20],
+      [40, 60, 300],
+    ] as const) {
+      const { steps, street } = await stepsOf(roads, homes, trees);
+      seen.push(steps);
       const names = [...new Set(steps.map((s) => s.name))];
       // A step with no limit is a piece of work no one bounded.
       expect(names.filter((n) => !(n in STEP_LIMITS))).toEqual([]);
-      for (const s of steps)
-        if (s.name in STEP_LIMITS) expect(s.units).toBeLessThanOrEqual(STEP_LIMITS[s.name]!);
+      // No step handles more than its limit: the layer recipes' steps included, each in the unit its name says.
+      expect(steps.filter((s) => s.units > STEP_LIMITS[s.name]!)).toEqual([]);
       // The road work and the ground's mesh are in the steps, and are many: none is one run over the whole square.
       for (const name of ["cut roads", "road ways", "road joins", "ground ways", "ground mesh"])
         expect(steps.filter((s) => s.name === name).length).toBeGreaterThan(1);
@@ -601,21 +629,41 @@ describe("a square is built in small steps and appears whole", () => {
       expect(sum("road ways")).toBe(roads * 2);
       expect(sum("ground ways")).toBe(roads);
       expect(sum("ground mesh")).toBe(50 * 50);
-      // The roads' layer recipe pauses after each road: one step a road, then one step to make its three meshes.
-      expect(sum("layer build")).toBeGreaterThanOrEqual(roads);
-      expect(steps.filter((s) => s.name === "layer build" && s.units > STEP_LIMITS["layer build"]!)).toEqual([]);
-      expect(steps.filter((s) => s.name === "layer merge")).toHaveLength(3);
+      // Each layer's recipe pauses after each feature, and inside the loops over what they made.
+      expect(sum("layer build")).toBeGreaterThanOrEqual(roads + homes + trees);
+      for (const name of ["layer triangles", "layer instances", "layer merge"])
+        expect(steps.filter((s) => s.name === name).length).toBeGreaterThan(1);
       expect(street.group.children.length).toBeGreaterThan(0);
     }
-  }, 15_000); // the roads of the square are built twice (the square's and the nine's): more than the 5 s default on a busy box
+    // More houses and trees are more steps, not bigger ones.
+    const count = (i: number, name: string) => seen[i]!.filter((s) => s.name === name).length;
+    for (const name of ["layer triangles", "layer instances", "layer merge"])
+      expect(count(1, name)).toBeGreaterThan(count(0, name));
+  }, 30_000); // the roads of the square are built twice (the square's and the nine's): more than the 5 s default on a busy box
+
+  test("with 200 roads in a square no step compares more than a fixed number of road pairs", async () => {
+    const { steps } = await stepsOf(200);
+    const compares = steps.filter((s) => s.pairs !== undefined);
+    // The steps that look at a road's neighbours say how many they looked at: joins, crossings, and the streets' ends.
+    for (const name of ["join streets", "road joins", "road crossings"])
+      expect(compares.some((s) => s.name === name)).toBe(true);
+    expect(compares.filter((s) => s.pairs! > ROAD_PAIRS_STEP_MAX)).toEqual([]);
+    // Far fewer than every road with every earlier one (19 900 pairs, twice over: the square's roads and the nine's).
+    const total = compares.reduce((n, s) => n + s.pairs!, 0);
+    expect(total).toBeLessThan((200 * 199) / 2);
+    // The step that handled the last road compared no more than the first: the work is not "every earlier road".
+    const crossings = steps.filter((s) => s.name === "road crossings");
+    expect(crossings.length).toBeGreaterThan(1);
+    expect(crossings.at(-1)!.pairs!).toBeLessThanOrEqual(ROAD_PAIRS_STEP_MAX);
+  }, 60_000);
 
   test("the files of the nine squares are read one step each, and twenty roads are cut in three steps", async () => {
     const { steps } = await stepsOf(20);
     expect(steps.filter((s) => s.name === "cut roads").map((s) => s.units)).toEqual([8, 8, 4]);
     expect(steps.filter((s) => s.name === "read ground")).toHaveLength(9);
-    // Each layer's recipe pauses after every feature and makes its meshes in one last step: three layers, three merges.
-    expect(steps.filter((s) => s.name === "layer merge")).toHaveLength(3);
+    // Each layer's recipe pauses after every feature, then inside its loops: a layer no longer ends in one merge step.
     expect(steps.filter((s) => s.name === "layer build").length).toBeGreaterThanOrEqual(22);
+    expect(steps.filter((s) => s.name === "layer merge").length).toBeGreaterThanOrEqual(3);
     expect(STEP_UNITS_MAX).toBe(8);
   });
 
@@ -928,5 +976,80 @@ describe("the squares drawn as a full street", () => {
     expect(distanceToCell(300, 100, [0, 0], 200)).toBe(100);
     expect(distanceToCell(300, 300, [0, 0], 200)).toBeCloseTo(Math.hypot(100, 100));
     expect(distanceToCell(-50, 100, [0, 0], 200)).toBe(50);
+  });
+});
+
+const EXPECTED_SQUARE = { meshes: 31, triangles: 25621, instances: 50, shape: "10762901.68" };
+
+describe("a square built as before", () => {
+  /** A named road, so streets of one name are joined and the others cross at their own heights. */
+  const named = (
+    id: string,
+    name: string,
+    a: [number, number],
+    b: [number, number],
+    mid?: [number, number],
+  ) =>
+    feature(
+      id,
+      { type: "LineString", coordinates: [at(...a), ...(mid ? [at(...mid)] : []), at(...b)] },
+      {
+        "road.surface_width_m": 7,
+        "road.name": name,
+        "road.sidewalk_left_m": 1.5,
+        "road.sidewalk_right_m": 1.5,
+      },
+    );
+  const crossed = () => [
+    // Five streets east-west and five north-south cross each other; one street is two pieces that meet.
+    ...Array.from({ length: 5 }, (_, k) => named(`ew${k}`, `E${k}`, [10, 30 + k * 35], [190, 36 + k * 35])),
+    ...Array.from({ length: 4 }, (_, k) => named(`ns${k}`, `N${k}`, [30 + k * 45, 10], [34 + k * 45, 190])),
+    named("half1", "Split", [10, 15], [95, 15], [60, 20]),
+    named("half2", "Split", [95.2, 15], [190, 22]),
+    named("side", "Side", [150, 40], [150, 66]),
+  ];
+  const houses = Array.from({ length: 12 }, (_, k) =>
+    feature(`h${k}`, rect(15 + (k % 4) * 45, 50 + Math.floor(k / 4) * 40, 12, 10), {
+      _kind: "building",
+      "height.base_elevation_m": slope(15 + (k % 4) * 45, 50 + Math.floor(k / 4) * 40),
+      "height.eave_elevation_m": slope(15 + (k % 4) * 45, 50 + Math.floor(k / 4) * 40) + 5,
+      "height.top_elevation_m": slope(15 + (k % 4) * 45, 50 + Math.floor(k / 4) * 40) + 8,
+      "roof.form": k % 2 ? "gable" : "flat",
+    }),
+  );
+  const trees = Array.from({ length: 25 }, (_, k) =>
+    feature(
+      `tr${k}`,
+      { type: "Point", coordinates: at(20 + (k % 5) * 36, 100 + Math.floor(k / 5) * 17) },
+      {
+        "tree.species": "Maple",
+        "tree.height_m": 9,
+        "tree.crown_spread_m": 6,
+        "tree.standing": true,
+      },
+    ),
+  );
+
+  /** The meshes, the triangles and the draw calls a square shows, counted from what it holds. */
+  const counted = (street: Awaited<ReturnType<typeof buildStreet>>) => {
+    let meshes = 0;
+    let instances = 0;
+    // Every position and normal of every mesh, added up: the same shapes, lit the same, give the same sum.
+    let shape = 0;
+    street.group.traverse((o) => {
+      const m = o as THREE.InstancedMesh;
+      if (m.isMesh) meshes++;
+      if (m.isInstancedMesh) instances += m.count;
+      for (const name of ["position", "normal"])
+        for (const v of (m.geometry as THREE.BufferGeometry | undefined)?.getAttribute(name)?.array ?? [])
+          shape += Math.abs(v);
+    });
+    return { meshes, triangles: trianglesIn(street.group), instances, shape: shape.toFixed(2) };
+  };
+
+  test("a square of crossing streets, houses and trees draws the meshes, triangles and instances it drew before the steps were cut", async () => {
+    const { files } = world(crossed(), trees, houses);
+    const street = await headless(() => buildStreet(files, look(), [0, 0]));
+    expect(counted(street)).toEqual(EXPECTED_SQUARE);
   });
 });

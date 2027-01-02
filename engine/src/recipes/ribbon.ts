@@ -6,8 +6,18 @@ import { FOOT_M } from "../adapters/frame";
 import { type Corner, type CornerOptions, findCornersSteps } from "../corner";
 import { type CurbPiece, MIN_SEGMENT_M, ringCcw, splitCurb, triangulate } from "../driveway";
 import { type Pt, segDistance } from "../ground";
+import { Buckets } from "../spatial";
 import { BEND_M, CURB_HEIGHT_M, CURB_W_M, WAY_NODE_M, WAY_SINK_M, Way, type WayInput } from "../way";
-import { type Built, defineSteppedRecipe, linesOf, num, type RecipeContext, type Walkway } from "./types";
+import { geometrySteps } from "./slices";
+import {
+  type Built,
+  defineSteppedRecipe,
+  linesOf,
+  num,
+  type RecipeContext,
+  type RecipeStep,
+  type Walkway,
+} from "./types";
 
 /** Height of a curb where a driveway crosses it, metres. */
 export const DROPPED_CURB_M = 0.02;
@@ -171,9 +181,19 @@ function* joinStreets(entries: Entry[]): Generator<
   };
   for (const ends of byName.values()) {
     const pairs: { x: (typeof ends)[number]; y: (typeof ends)[number]; d: number }[] = [];
+    // An end is compared only with the ends in its own neighbourhood, found by the buckets and taken in the order they were added.
+    const place = new Map(ends.map((x, k) => [x, k]));
+    const nearEnds = new Buckets<(typeof ends)[number]>();
+    for (const x of ends) {
+      const [px, py] = endOf(x);
+      nearEnds.add(x, [px - JOIN_GAP_M, py - JOIN_GAP_M], [px + JOIN_GAP_M, py + JOIN_GAP_M]);
+    }
+    let compared = 0;
     for (let a = 0; a < ends.length; a++)
-      for (let b = a + 1; b < ends.length; b++) {
-        const [x, y] = [ends[a]!, ends[b]!];
+      for (const y of nearEnds.at(...endOf(ends[a]!))) {
+        if (place.get(y)! <= a) continue;
+        compared++;
+        const x = ends[a]!;
         if (x.e === y.e) continue;
         const d = Math.hypot(endOf(x)[0] - endOf(y)[0], endOf(x)[1] - endOf(y)[1]);
         if (d < JOIN_GAP_M) pairs.push({ x, y, d });
@@ -204,7 +224,7 @@ function* joinStreets(entries: Entry[]): Generator<
       set(y, y.at === "start" ? 1 : -1);
     }
     // One street's pieces are compared with each other; the page may take a turn after each street.
-    yield { name: "join streets", units: 1 };
+    yield { name: "join streets", units: 1, pairs: compared };
   }
   return { normals, joined };
 }
@@ -233,7 +253,12 @@ export interface RoadStep {
   name: string;
   /** Roads (or streets) handled. */
   units: number;
+  /** Other roads this piece compared its roads with: the work of the steps that look at neighbours. */
+  pairs?: number;
 }
+
+/** The most other roads a step of road joins or crossings compares before the page may take a turn. */
+export const ROAD_PAIRS_STEP = 128;
 
 /**
  * `roadWays` as a generator: it yields after each batch of `batch` roads (and each street it joins), so the caller can
@@ -249,46 +274,61 @@ export function* roadWaysSteps(
   batch = 8,
   corners: RoadCorners = true,
 ): Generator<RoadStep, Map<string, Way>> {
-  /** Runs `one` for each of `list`, yielding after every `batch` of them (and after the last) for what it did. */
+  /**
+   * Runs `one` for each of `list`, yielding after every `batch` of them (and after the last) for what it did. `one`
+   * may return how many other roads it compared its own with: a step also ends once those reach `ROAD_PAIRS_STEP`.
+   */
   function* inBatches<T>(
     name: string,
     list: readonly T[],
-    one: (item: T) => void,
+    one: (item: T) => number | undefined,
   ): Generator<RoadStep, void> {
-    for (let k = 0; k < list.length; k += batch) {
-      for (const item of list.slice(k, k + batch)) one(item);
-      yield { name, units: Math.min(batch, list.length - k) };
+    let [units, pairs] = [0, 0];
+    let compares = false;
+    for (const [k, item] of list.entries()) {
+      units++;
+      const looked = one(item);
+      if (looked !== undefined) [pairs, compares] = [pairs + looked, true];
+      if (units >= batch || pairs >= ROAD_PAIRS_STEP || k === list.length - 1) {
+        yield compares ? { name, units, pairs } : { name, units };
+        [units, pairs, compares] = [0, 0, false];
+      }
     }
   }
   const entries: Entry[] = [];
-  yield* inBatches("road lines", features, (f) =>
+  yield* inBatches("road lines", features, (f) => {
     linesOf(f, frame).forEach((line, k) => {
       entries.push({
         key: `${f.properties._id}#${k}`,
         f,
         line: line.map((p) => [p[0], p[1]] as [number, number]),
       });
-    }),
-  );
+    });
+  });
   const { normals, joined } = yield* joinStreets(entries);
   const out = new Map<string, Way>();
-  yield* inBatches("road ways", entries, (e) =>
-    out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {} })),
-  );
+  yield* inBatches("road ways", entries, (e) => {
+    out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {} }));
+  });
   // A side street meets the road it ends on at one height: its surface follows that road's where it lies on it, unless that is an overpass.
   const all = [...out.values()];
   const keyOf = new Map<Way, string>([...out].map(([k, w]) => [w, k]));
   const endOn = new Set<string>();
+  // The roads by the boxes they cover, in the order they were made: an end looks only at the roads whose box holds it.
+  const near = new Buckets<Way>();
+  for (const w of all) if (!w.straight && w.line.length >= 2) near.add(w, w.lo, w.hi);
   const follows = new Map<string, NonNullable<WayInput["follow"]>>();
   yield* inBatches("road joins", entries, (e) => {
     const way = out.get(e.key)!;
-    if (way.straight || way.line.length < 2) return;
+    if (way.straight || way.line.length < 2) return 0;
+    let compared = 0;
     const follow: NonNullable<WayInput["follow"]> = {};
     for (const at of ["start", "end"] as const) {
       if (joined.has(`${e.key}:${at}`)) continue;
       const v = at === "start" ? way.line[0]! : way.line.at(-1)!;
       const own = way.surface(at === "start" ? 0 : way.total, 0);
-      for (const other of all) {
+      for (const other of near.at(v[0], v[1])) {
+        compared++;
         if (other === way || other.straight || sameLevel(way, other)) continue;
         if (v[0] < other.lo[0] || v[0] > other.hi[0] || v[1] < other.lo[1] || v[1] > other.hi[1]) continue;
         const s = other.sample(v[0], v[1]);
@@ -306,6 +346,7 @@ export function* roadWaysSteps(
       follows.set(e.key, follow);
       out.set(e.key, wayOf(e.f, spec, e.line, base, crown, { endNormals: normals.get(e.key) ?? {}, follow }));
     }
+    return compared;
   });
   // Roads that cross along their length (a cross junction, or streets that meet at a joint) share one height too. Of
   // two streets, the one that sorts later takes the one that sorts earlier; a street's own pieces are left alone, and
@@ -315,15 +356,24 @@ export function* roadWaysSteps(
     return typeof name === "string" && name ? `n:${name}` : `k:${e.key}`;
   };
   const order = [...entries].sort((a, b) => (rank(a) < rank(b) ? -1 : rank(a) > rank(b) ? 1 : 0));
+  // A road is compared only with the earlier roads whose box meets its own: found by the buckets, in the order of `order`.
+  const placeOf = new Map(order.map((e, j) => [e.key, j]));
+  const meet = new Buckets<Entry>();
+  for (const e of order) {
+    const w = out.get(e.key)!;
+    if (!w.straight && w.line.length >= 2) meet.add(e, w.lo, w.hi);
+  }
   yield* inBatches(
     "road crossings",
     order.map((e, j) => ({ e, j })),
     ({ e, j }) => {
       const way = out.get(e.key)!;
-      if (way.straight || way.line.length < 2) return;
+      if (way.straight || way.line.length < 2) return 0;
       const under: Way[] = [];
-      for (let k = 0; k < j; k++) {
-        const o = order[k]!;
+      let compared = 0;
+      for (const o of meet.within(way.lo, way.hi)) {
+        if (placeOf.get(o.key)! >= j) break;
+        compared++;
         if (rank(o) === rank(e) || endOn.has(`${e.key}>${o.key}`) || endOn.has(`${o.key}>${e.key}`)) continue;
         const other = out.get(o.key)!;
         if (other.straight || other.line.length < 2 || sameLevel(way, other)) continue;
@@ -336,7 +386,7 @@ export function* roadWaysSteps(
           continue;
         if (linesNear(way.line, other.line, way.half + other.half)) under.push(other);
       }
-      if (!under.length) return;
+      if (!under.length) return compared;
       const over: NonNullable<WayInput["over"]> = {
         overpass_m: OVERPASS_M,
         roads: under.map((other) => (x: number, y: number) => {
@@ -353,6 +403,7 @@ export function* roadWaysSteps(
           over,
         }),
       );
+      return compared;
     },
   );
   // Where two streets with sidewalks meet, the curb rounds the corner (`findCorners`): the last step, on the finished ways.
@@ -1160,20 +1211,18 @@ function drawCorner(
   }
 }
 
-function meshOf(
+function* meshOf(
   s: Strip,
   material: THREE.Material,
   pickables: Built["pickables"],
   group: THREE.Group,
   surface: string,
-) {
+): Generator<RecipeStep, void> {
   if (!s.pos.length) return;
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(s.pos, 3));
-  g.setAttribute("uv", new THREE.Float32BufferAttribute(s.uv, 2));
-  const colors = new Float32Array(s.pos.length).fill(1);
-  g.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  g.computeVertexNormals();
+  const g = yield* geometrySteps(
+    { position: { values: s.pos, size: 3 }, uv: { values: s.uv, size: 2 }, color: { values: 1, size: 3 } },
+    s.pos.length / 9,
+  );
   const mesh = new THREE.Mesh(g, material);
   mesh.receiveShadow = true;
   group.add(mesh);
@@ -1183,7 +1232,11 @@ function meshOf(
 
 export const ribbon = defineSteppedRecipe({
   name: "ribbon",
-  *steps(features: ChunkFeature[], spec: RenderSpec, ctx: RecipeContext): Generator<number, Built> {
+  *steps(
+    features: ChunkFeature[],
+    spec: RenderSpec,
+    ctx: RecipeContext,
+  ): Generator<number | RecipeStep, Built> {
     const road: Strip = { pos: [], uv: [], owners: [] };
     const walk: Strip = { pos: [], uv: [], owners: [] };
     const curb: Strip = { pos: [], uv: [], owners: [] };
@@ -1455,9 +1508,9 @@ export const ribbon = defineSteppedRecipe({
       }
       return mat;
     };
-    meshOf(road, scaled("pave", "#5d5f61", 6), pickables, group, "road");
-    meshOf(walk, scaled("walk", "#c2bbae", 1.5), pickables, group, "sidewalk");
-    meshOf(
+    yield* meshOf(road, scaled("pave", "#5d5f61", 6), pickables, group, "road");
+    yield* meshOf(walk, scaled("walk", "#c2bbae", 1.5), pickables, group, "sidewalk");
+    yield* meshOf(
       curb,
       new THREE.MeshLambertMaterial({ color: "#b9b3a8", vertexColors: true }),
       pickables,
