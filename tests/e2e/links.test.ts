@@ -422,3 +422,72 @@ test("a link with only a building's id opens its card with the building in view,
   );
   expect(await visible(unknown, "inspect")).toBe(false);
 }, 480_000);
+
+test("picking a saved place during the wait for a far house ends the wait: the visitor stays, with no missing-place sentence and no other card", async () => {
+  const data = (url: string) => JSON.parse(readFileSync(join(out, "data", url), "utf8"));
+  const release = data(data("testville/live.json").manifest.url);
+  const { spots } = data(release.pyramid.url) as { spots: { shards: Record<string, { url: string }> } };
+  const start = release.areas.find((a: { slug: string }) => a.slug === "wide").start_camera.position;
+  const all: Record<string, [number, number]> = {};
+  for (const ref of Object.values(spots.shards)) Object.assign(all, data(ref.url));
+  const reach = (at: [number, number]) => Math.hypot(at[0] - start.e, at[1] - start.n);
+  const far = Object.entries(all).sort(([, a], [, b]) => reach(b) - reach(a))[0]![0];
+  const isSpotFile = (u: string) => Object.values(spots.shards).some((r) => u.endsWith(r.url));
+
+  // Place B: the page's own opening spot, out of reach of the far house's square.
+  const list = { places: [{ id: "b", name: "B", camera: SPEC, view: "street" }], openId: null };
+  const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  await page.addInitScript(
+    (l) => localStorage.setItem("opentown.saved-places.testville", JSON.stringify(l)),
+    list,
+  );
+  // Every file asked for after the spot file is held until the test lets it go: the far square's files are slow.
+  let spotSeen = false;
+  let letGo!: () => void;
+  const gate = new Promise<void>((r) => (letGo = r));
+  let held = 0;
+  await page.route("**/data/**", async (route) => {
+    const url = route.request().url();
+    if (isSpotFile(url)) spotSeen = true;
+    else if (spotSeen) {
+      held++;
+      await gate;
+    }
+    await route.continue().catch(() => {});
+  });
+  await page.goto(
+    `${base}/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
+  );
+  await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 60_000 });
+  // The walker has been moved towards the far house, and its card is not open.
+  await page.waitForFunction(
+    (s) => {
+      const [e, n] = window.__opentownWhere!();
+      return Math.hypot(e! - s.e, n! - s.n) > 50;
+    },
+    start,
+    { timeout: 60_000 },
+  );
+  expect(held).toBeGreaterThan(0);
+  expect(await visible(page, "inspect")).toBe(false);
+
+  await page.locator("#place-open").click();
+  await page.locator(".places li .go").first().click();
+  await page.waitForFunction(
+    (s) => {
+      const [e, n] = window.__opentownWhere!();
+      return Math.hypot(e! - s.e, n! - s.n) < 1;
+    },
+    start,
+    { timeout: 30_000 },
+  );
+  letGo();
+  // The far square's files come; the old wait has a few of its 200 ms turns to act on them, and must not.
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 2000)));
+  const [e, n] = await page.evaluate(() => window.__opentownWhere!());
+  expect(Math.hypot(e! - start.e, n! - start.n)).toBeLessThan(1);
+  expect(await visible(page, "inspect")).toBe(false);
+  // The page's own walking hint may show; the sentence for a house that is not there must not.
+  expect(await page.evaluate(() => document.getElementById("hint")!.textContent)).not.toBe(SAID_NOTHING_HERE);
+  await page.close();
+}, 240_000);

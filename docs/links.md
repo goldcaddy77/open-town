@@ -18,6 +18,8 @@ An address holds an id and never a house number, a street or a person. Opening o
 | A year of the town | setting | `?year=<four-digit year>` |  |
 | Night | setting | `?light=dark` |  |
 | The speed page | page | `?perf=1` |  |
+| Saved places | panel | none | The list is kept on the device only, one per town, and is never in an address. A place that is a house opens with `?thing=` and its view with `?camera=`, as any link does. |
+| Saved places carried in a link | setting | #places=<the list> | Written by Copy my places and carried after the #, which a browser never sends to a server; opening it offers to add the places. |
 | Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
 | Rowing | mode | none | A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls. |
 | The round map | panel | none | It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map). |
@@ -39,5 +41,6 @@ An address holds an id and never a house number, a street or a person. Opening o
 - `?thing=` with no `camera` stands the walker where the thing can be seen, wherever it is in town (the release says where a published building stands, in files read only for such a link); with a camera, the camera wins.
 - A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.
 - An unknown town or area says so and links to the list of towns.
+- A link with its own camera, house, area or map view wins over the saved place the town opens on.
 - A link the page writes keeps `time` and `light` and drops the test switches and `perf`.
 - A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.

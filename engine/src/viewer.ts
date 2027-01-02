@@ -11,7 +11,6 @@ import {
 } from "@opentown/contracts";
 import * as THREE from "three";
 import { materials as carriedMaterials, sky as carriedSky } from "../oc/finishes.js";
-import { createNavigator } from "../oc/navigation.mjs";
 import { createWalls } from "../oc/roam.mjs";
 import { runSlices } from "../oc/slices.mjs";
 import { ringToTenths, toEngine, toMetres } from "./adapters/frame";
@@ -83,6 +82,7 @@ import { type ImageLoader, loadSky } from "./render/sky";
 import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH, WAVE_FULL } from "./render/time-texture";
 import { setWindowSky, windowSkyFor } from "./render/window-glass";
 import { setWireView } from "./render/wire";
+import { roadFinder } from "./road-point";
 import {
   type BufferDesc,
   FPS_WINDOW_MS,
@@ -828,17 +828,18 @@ export async function createViewer(opts: ViewerOptions) {
     loaded.streamed
       ? (streetAt(e, n)?.ground.height(e, n) ?? land?.height(e, n) ?? 0)
       : groundModel.height(e, n);
-  const nodes = new Map<string, number>();
-  const node = (p: [number, number]) => {
-    const k = `${Math.round(p[0] * 2)},${Math.round(p[1] * 2)}`;
-    if (!nodes.has(k)) nodes.set(k, nodes.size);
-    return nodes.get(k)!;
+  // The nearest street to a point. A streamed town's streets are those of the squares drawn as a full street now,
+  // so the finder is made again when they change; an area opened whole has one for good.
+  let roadFinderFor: unknown = null;
+  let findRoad: ReturnType<typeof roadFinder> = null;
+  const roadNear = (e: number, n: number) => {
+    const key = loaded.streamed ? streets : walkways;
+    if (roadFinderFor !== key) {
+      roadFinderFor = key;
+      findRoad = roadFinder(loaded.streamed ? streets.flatMap((s) => s.walkways) : walkways, areaRings);
+    }
+    return findRoad ? findRoad(e, n) : null;
   };
-  const nav = walkways.length
-    ? createNavigator(
-        walkways.map((w) => [w.name, ringToTenths(w.line), 0, node(w.line[0]!), node(w.line.at(-1)!)]),
-      )
-    : null;
 
   const pickables = built.flatMap(({ layer, result }) =>
     result.pickables.map((p) => ({ ...p, layer, features: result.features })),
@@ -911,20 +912,7 @@ export async function createViewer(opts: ViewerOptions) {
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
-      nearestRoadPoint(e, n) {
-        if (!nav) return null;
-        const at = nav.nearest(toEngine(e), toEngine(n));
-        if (!at) return null;
-        const s = nav.sample({ i: at.i, d: at.d, dir: 1 });
-        // A street stretch drawn past the area's edge is not a place to put a visitor.
-        if (areaRings.length && !insideArea([toMetres(s.x), toMetres(s.y)], areaRings)) return null;
-        return {
-          e: toMetres(s.x),
-          n: toMetres(s.y),
-          bearing_deg: (Math.atan2(s.dx, s.dy) * 180) / Math.PI,
-          name: s.name,
-        };
-      },
+      nearestRoadPoint: (e, n) => roadNear(e, n),
       pick(x, y): Hit | null {
         const r = opts.canvas.getBoundingClientRect();
         ray.setFromCamera(new THREE.Vector2((x / r.width) * 2 - 1, -(y / r.height) * 2 + 1), camera);
@@ -2016,7 +2004,6 @@ export async function createViewer(opts: ViewerOptions) {
       const near = nearOf.get(t);
       return isSettled(t) && (!near || near.ready(camera.position.x, -camera.position.z));
     };
-    let quietFrames = 0;
     // The first view is drawn when the land is in (or given up on) and the rough houses and streets in view are shown.
     void landReady.then(() => gate.landIn());
     streamStep = () => {
@@ -2037,6 +2024,7 @@ export async function createViewer(opts: ViewerOptions) {
       quietFrames = !s.next && !s.pending && ready(s.current) ? quietFrames + 1 : 0;
       if (quietFrames >= REST_FRAMES) {
         restResolve();
+        for (const done of restWaiters.splice(0)) done();
         // Everything asked for is in: a view with no town tile in it (the sky, past the edge) has nothing more to wait for.
         gate.open();
       }
@@ -2107,6 +2095,8 @@ export async function createViewer(opts: ViewerOptions) {
       color.dispose();
     };
   };
+  // Frames in a row the shown town has been complete for; a jump starts the count again.
+  let quietFrames = 0;
   let streamStep: (() => void) | null = null;
   let stopStreaming: (() => void) | null = null;
   // Resolves once the town has drawn everything it was asked for and nothing more is coming: a proof render waits on it.
@@ -2115,6 +2105,7 @@ export async function createViewer(opts: ViewerOptions) {
     restResolve = resolve;
   });
   if (!loaded.streamed) restResolve();
+  const restWaiters: (() => void)[] = [];
   // Resolves once a streamed town's land and its rough houses and streets in view are drawn together: the page keeps
   // its loading picture until then. At once for an area opened whole.
   const gate = firstViewGate(FIRST_VIEW_WAIT_MS);
@@ -2290,6 +2281,9 @@ export async function createViewer(opts: ViewerOptions) {
     firstView,
     /** Resolves when a streamed town is at rest; at once for an area opened whole. */
     atRest,
+    /** Resolves the next time a streamed town is at rest (after a jump, once the squares round the new spot are in); at once for an area opened whole. */
+    nextRest: (): Promise<void> =>
+      loaded.streamed ? new Promise<void>((resolve) => restWaiters.push(resolve)) : Promise.resolve(),
     ctx,
     /** Resolves once the sky picture is drawn (with its credit), or null when the painted sky stays. */
     sky,
@@ -2390,6 +2384,43 @@ export async function createViewer(opts: ViewerOptions) {
       });
       invalidate();
       return true;
+    },
+    /** Where the walker stands to see a loaded building straight on, or null for an id that is not one. */
+    standingSpot(id: string): CameraSpec | null {
+      const info = ctx.query.inspect(id);
+      if (!info?.layer || manifest.layers.find((l) => l.key === info.layer)?.render?.recipe !== "building")
+        return null;
+      const box = reporter().boxOf(id);
+      if (!box) return null;
+      const road = ctx.query.nearestRoadPoint((box.min.x + box.max.x) / 2, -(box.min.z + box.max.z) / 2);
+      return spotBefore(box, road, groundAt, camera.fov);
+    },
+    /**
+     * Moves to exactly this camera, in street level or in the map view, as a link with `exact=1` opens. The view it
+     * ends in is returned, or null when the move was refused (a boat is out, or the view switch is busy): nothing
+     * has changed then.
+     */
+    async goTo(spec: CameraSpec, to: "street" | "map"): Promise<"street" | "map" | null> {
+      if (modeId !== def.id) return null;
+      if (view !== to) await setView(to);
+      if (view !== to) return null;
+      if (to === "map") {
+        applyPose(camera, spec);
+        (map as MapMode | null)?.sync();
+      } else {
+        // A walk toward a tapped spot must not carry on after the jump.
+        mode.exit();
+        mode.enter(spec);
+        if (loaded.streamed) {
+          // The far square's street has not loaded: the eye is seated on the coarse land now, and again on the street as it comes in.
+          const stand = streamedStand(camera.position.x, -camera.position.z);
+          seat = { x: camera.position.x, z: camera.position.z, stand, above: camera.position.y - stand };
+          quietFrames = 0;
+        }
+      }
+      shadowFollowDirty();
+      invalidate();
+      return view;
     },
     /** Outlines one thing by its id, or clears the outline with null; false for an id not drawn now. */
     highlight(id: string | null): boolean {

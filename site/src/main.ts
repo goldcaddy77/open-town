@@ -14,7 +14,9 @@ import {
   perfText,
   type ViewerStats,
 } from "@opentown/engine";
-import { readAddress, type Where, writeAddress } from "./places";
+import { forgetSavedPlacesInAddress, readAddress, savedPlacesLink, type Where, writeAddress } from "./places";
+import { decodeList, loadList, openingPlace, type Store } from "./saved-places";
+import { mountSavedPlaces } from "./saved-places-panel";
 import { openScene } from "./scenes";
 
 // The town's data: beside the page, or at the address the page was built with (always read as a folder).
@@ -70,6 +72,15 @@ declare global {
     __opentownLook?: (u: number, pitchDeg: number) => void;
     __opentownSettle?: () => void;
     __opentownShowcase?: () => number[];
+  }
+}
+
+/** The browser's storage, or null where the browser blocks it (reading the name can throw). */
+function browserStore(): Store | null {
+  try {
+    return localStorage;
+  } catch {
+    return null;
   }
 }
 
@@ -225,6 +236,11 @@ async function openTown(slug: string) {
   $("town").hidden = false;
   const det = params.get("render") === "1";
   const camera = address.camera;
+  // The town opens on the saved place marked "Open here", unless the link has its own camera, house, area or map view.
+  const opening =
+    det || areaSlug || address.camera || address.thing || address.view === "map"
+      ? null
+      : openingPlace(loadList(browserStore(), slug).list);
   const hint = $("hint");
   const perfOn = params.get("perf") === "1";
   const perf = $("perf");
@@ -282,13 +298,19 @@ async function openTown(slug: string) {
   // the step's state, so closing it goes back rather than adding another); walking only replaces the step.
   let viewerNow: Awaited<ReturnType<typeof createViewer>> | null = null;
   let shownThing: string | null = null;
+  let shownTitle = "";
   let fixAddressAfterBack = false;
+  // Picking a saved place is a jump; each step remembers how many jumps came before it, so Back and Forward
+  // know when the walker must be carried too (a short walk and a closed card do not).
+  const jumpOf = (st: unknown) => (st as { jump?: number } | null)?.jump ?? 0;
+  let jump = jumpOf(history.state);
   const nowView = () => viewerNow?.view ?? address.view;
   const addressNow = () => readAddress();
   const writeStep = (
     mode: "push" | "replace",
     state: { card?: true; panel?: true } | null,
     over: Partial<Where> = {},
+    jumpTo = jump,
   ) => {
     const a = addressNow();
     const url = writeAddress({
@@ -299,8 +321,8 @@ async function openTown(slug: string) {
       year: a.year,
       ...over,
     });
-    if (mode === "push") history.pushState(state, "", url);
-    else history.replaceState(state ?? history.state, "", url);
+    if (mode === "push") history.pushState({ ...state, jump: jumpTo }, "", url);
+    else history.replaceState({ ...(state ?? history.state), jump: jumpTo }, "", url);
   };
   const closeCard = () => {
     const wasShown = shownThing;
@@ -317,6 +339,7 @@ async function openTown(slug: string) {
   const cardShown = (i: Inspection | null) => {
     if (!i) return closeCard();
     showInspection(i);
+    shownTitle = i.title;
     const already = shownThing;
     shownThing = i.entityId;
     if (addressNow().thing === i.entityId) return;
@@ -390,9 +413,9 @@ async function openTown(slug: string) {
       walking = base;
       syncRound();
     },
-    start: det ? null : parseCamera(camera),
-    startExact: !det && address.exact,
-    startView: address.view,
+    start: det ? null : (opening?.camera ?? parseCamera(camera)),
+    startExact: !det && (!!opening || address.exact),
+    startView: opening?.view ?? address.view,
     time: address.time,
     deterministic: det
       ? {
@@ -537,33 +560,101 @@ async function openTown(slug: string) {
   // A link to a card or panel opens it. A thing the page did not load gets one sentence, the same whether it never
   // existed or is held back. With a camera in the link the camera wins; without one the walker stands where it is seen.
   // A streamed town loads its squares after the first frame, so the thing is looked for until they are in, up to a limit.
+  // Asking for another place cancels the wait for the one before.
+  let thingAsk = 0;
   const openLinkedThing = async (id: string, stand: boolean) => {
+    const mine = ++thingAsk;
     const until = performance.now() + STREAM_WAIT_MS;
     let settled = false;
-    void viewer.atRest.then(() => {
+    // The next rest, not the first: a far square is asked for when the walker jumps, and only then is it in.
+    void viewer.nextRest().then(() => {
       settled = true;
     });
     for (;;) {
+      if (mine !== thingAsk) return;
       if (viewer.openThing(id, stand)) return;
       if (settled || performance.now() >= until) break;
       await new Promise((r) => setTimeout(r, 200));
     }
+    if (mine !== thingAsk) return;
     if (viewer.openThing(id, stand)) return;
     // A building in a square far from the walker is not loaded: the release says where it stands, the walker goes
     // there, and the card opens once the square is in. Only a link with no camera moves the walker (the camera wins).
     const spot = stand ? await viewer.whereIs(id).catch(() => null) : null;
+    if (mine !== thingAsk) return;
     if (spot && viewer.standAt(spot[0], spot[1])) {
       const limit = performance.now() + STREAM_WAIT_MS;
       while (performance.now() < limit) {
+        if (mine !== thingAsk) return;
         if (viewer.openThing(id, true)) return;
         await new Promise((r) => setTimeout(r, 200));
       }
     }
+    if (mine !== thingAsk) return;
     shownThing = null;
     hint.hidden = false;
     hint.textContent = MISSING_THING;
   };
   if (address.thing && !det) void openLinkedThing(address.thing, !address.camera);
+  else if (opening?.thing) void openLinkedThing(opening.thing, false);
+  // The address names the place the town opened on, so the first step back stays where it is.
+  if (opening) writeStep("replace", null, { view: viewer.view, camera: opening.camera });
+  if (det) {
+    $("place-open").hidden = true;
+    $("places-list").hidden = true;
+  } else {
+    const carried = address.savedPlaces ? decodeList(address.savedPlaces) : null;
+    mountSavedPlaces({
+      town: slug,
+      store: browserStore(),
+      button: $("place-open"),
+      root: $("places-list"),
+      here: {
+        get house() {
+          return shownThing ? { id: shownThing, title: shownTitle } : null;
+        },
+        standingSpot: (id) => viewer.standingSpot(id),
+        camera: () => cameraSpecOf(viewer.ctx.camera),
+        roadName: () => {
+          const { x, z } = viewer.ctx.camera.position;
+          return viewer.ctx.query.nearestRoadPoint(x, -z)?.name || null;
+        },
+        view: () => viewer.view,
+      },
+      async goTo(place) {
+        // Another pick, or this one, ends any wait for a house a moment ago.
+        thingAsk++;
+        // Where the walker stands now goes into the step they leave, so Back can bring them here.
+        writeStep("replace", null, { camera: cameraSpecOf(viewer.ctx.camera) });
+        // An open card is left by the pick itself: without this, leaving for the overhead view would close it with a
+        // Back of its own, on top of the step pushed below.
+        const cardBefore = shownThing;
+        shownThing = null;
+        const now = await viewer.goTo(place.camera, place.view);
+        if (!now) {
+          shownThing = cardBefore;
+          hint.hidden = false;
+          hint.textContent = "This place cannot be opened right now.";
+          return;
+        }
+        showView(now);
+        // The step is added without a card; a house's own card adds its step when it opens.
+        shownThing = null;
+        showInspection(null);
+        jump += 1;
+        writeStep(
+          "push",
+          null,
+          { view: now, thing: null, camera: now === place.view ? place.camera : null },
+          jump,
+        );
+        if (place.thing && now === "street") await openLinkedThing(place.thing, false);
+      },
+      linkFor: (encoded) => savedPlacesLink(encoded),
+      carried: address.savedPlaces ? { list: carried, unreadable: !carried } : null,
+      onCarriedOffered: forgetSavedPlacesInAddress,
+    });
+  }
   if (address.panel && !det) dialog.showModal();
   // Back and forward: the page follows the address.
   window.addEventListener("popstate", async () => {
@@ -571,11 +662,26 @@ async function openTown(slug: string) {
       fixAddressAfterBack = false;
       shownThing = null;
       showInspection(null);
-      writeStep("replace", null, { thing: null, camera: cameraSpecOf(viewer.ctx.camera) });
+      writeStep(
+        "replace",
+        null,
+        { thing: null, camera: cameraSpecOf(viewer.ctx.camera) },
+        jumpOf(history.state),
+      );
     }
     const a = addressNow();
     viewer.timeLapse?.applyYear(a.year);
-    if (a.view !== viewer.view) {
+    const stepJump = jumpOf(history.state);
+    const target = a.camera ? parseCamera(a.camera) : null;
+    const jumped = stepJump !== jump;
+    jump = stepJump;
+    if (jumped && target) {
+      // A different jump: carry the walker to where this step was, before its card opens.
+      thingAsk++;
+      const now = await viewer.goTo(target, a.view);
+      if (now) showView(now);
+      else writeStep("replace", null, { view: viewer.view });
+    } else if (a.view !== viewer.view) {
       const now = await viewer.setView(a.view);
       // The switch is refused while a boat is out: keep the page as it is and put the address back.
       if (now === viewer.view && now !== a.view) writeStep("replace", null, { view: now });
