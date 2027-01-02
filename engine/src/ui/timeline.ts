@@ -705,9 +705,10 @@ export class TimeLapse {
 const SHOWN_INCARNATIONS = 5;
 
 /**
- * The controls: a compact bar along the bottom, closed to one button at the top right (clear of the walking stick and
- * the map button). While open, the page gets the class `timelapse-open` and the variable `--timelapse-height`, which
- * its style sheet uses to put the stick and map button away and to lift the building card clear of the bar.
+ * The controls: a compact bar along the bottom, shown only while the time-lapse is open (a link with `?year=` opens
+ * it; the page has no button for it). While open, the page gets the class `timelapse-open` and the variable
+ * `--timelapse-height`, which its style sheet uses to put the stick and map button away and to lift the building
+ * card clear of the bar.
  * Built with the page's own DOM and no style sheet of its own.
  */
 export function mountTimelinePanel(parent: HTMLElement, tl: TimeLapse): () => void {
@@ -722,14 +723,6 @@ export function mountTimelinePanel(parent: HTMLElement, tl: TimeLapse): () => vo
   const root = el("div", "pointer-events:none;");
   const btn =
     "min-height:44px;min-width:44px;padding:0 12px;border:1px solid rgba(255,255,255,.6);border-radius:8px;background:rgba(20,20,24,.82);color:#fff;font:inherit;pointer-events:auto;";
-  // Under the loading picture (z-index 10) and clear of the top bar's own button (44px at 10px).
-  const opener = el(
-    "button",
-    `${btn}${font}position:fixed;z-index:5;right:10px;top:calc(env(safe-area-inset-top) + 62px);`,
-    "Time-lapse",
-  );
-  opener.type = "button";
-  opener.dataset.timeLapseOpen = "";
   const panel = el(
     "div",
     `${font}position:fixed;z-index:5;left:0;right:0;bottom:0;display:none;flex-direction:column;gap:6px;max-height:60vh;padding:8px 10px max(8px,env(safe-area-inset-bottom));background:rgba(20,20,24,.88);pointer-events:auto;`,
@@ -776,8 +769,7 @@ export function mountTimelinePanel(parent: HTMLElement, tl: TimeLapse): () => vo
   row2.append(slider);
   more.append(caption, loading, list, card);
   panel.append(row1, row2, more);
-  opener.addEventListener("click", () => tl.open());
-  root.append(panel, opener);
+  root.append(panel);
   parent.append(root);
 
   const body = doc.body;
@@ -785,7 +777,6 @@ export function mountTimelinePanel(parent: HTMLElement, tl: TimeLapse): () => vo
   const paint = () => {
     const s = tl.state;
     panel.style.display = s.open ? "flex" : "none";
-    opener.style.display = s.open ? "none" : "";
     body.classList.toggle("timelapse-open", s.open);
     clockBtn.textContent = s.clock === "built" ? "Through the years" : "How we built it";
     playBtn.style.display = modeBtn.style.display = speed.style.display = s.clock === "built" ? "" : "none";

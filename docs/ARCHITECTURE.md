@@ -466,6 +466,9 @@ costs under 1 ms a frame (`features/minimap/test/feature.test.ts`). A town turns
 `town.features`; the viewer starts it after the first picture and the far detail (`PANEL_FEATURE_IDS`), and a proof
 render has none. While a card is open on a phone held sideways the disc waits. Boxes at three screen sizes, with a card open, and its cost in a browser: `tests/e2e/round-map.test.ts`.
 
+The time-lapse (`engine/src/ui/timeline.ts`) has no button on the page. A streamed town opens it from a link with `?year=`
+(`opts.year`), or from code with `viewer.timeLapse.open()`; its bar has Close, and closed it shows nothing. A town opened whole has none.
+
 The viewer has a deterministic mode (`?render=1&time=...&camera=...`): fixed time, fixed camera,
 device pixel ratio one, no animation. The golden-image test uses it, and so will proof renders.
 

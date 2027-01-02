@@ -100,6 +100,7 @@ declare global {
     __opentownCameraY?: () => number;
     __opentownAim?: () => [number, number, number];
     __opentownInside?: (e: number, n: number) => boolean;
+    __opentownOpenTimeLapse?: () => Promise<void>;
     __opentownLook?: (u: number, pitchDeg: number) => void | Promise<void>;
     __opentownSettle?: () => void;
     __opentownShowcase?: () => number[];
@@ -545,7 +546,7 @@ async function openTown(slug: string) {
     longTasks = undefined;
   }
   viewerNow = viewer;
-  // The time-lapse controls: one button until opened. The address carries the year while they are open.
+  // The time-lapse controls: no button, a link with `?year=` opens them. The address carries the year while they are open.
   if (!det)
     void viewer.timeLapseReady.then((lapse) => {
       if (!lapse) return;
@@ -908,6 +909,8 @@ async function openTown(slug: string) {
     return [-m[8]!, -m[9]!, -m[10]!];
   };
   window.__opentownInside = (e, n) => viewer.ctx.query.inside(e, n);
+  // Opens the time-lapse as a link with `?year=` does, for a test that first needs the page without it.
+  window.__opentownOpenTimeLapse = async () => void (await viewer.timeLapseReady)?.open();
   // The version each compiled house is drawn in, in the order they stand.
   window.__opentownShowcase = () => (showcase ?? []).map((s) => s.house.tier);
 }

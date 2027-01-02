@@ -675,21 +675,20 @@ button {
   display: flex;
   flex-direction: column;
   max-width: 460px;
-  /* The table starts 52px lower, below the time-lapse button, so it ends 52px lower too and keeps its height.
-     The bottom reserve must clear the map button (ends 204px up); see the rule after the sideways block for the action button. */
+  /* The table starts below the mode switcher. The bottom reserve must clear the map button (ends 204px up); see the rule after the sideways block for the action button. */
   max-height: calc(100% - var(--safe-t) - var(--safe-b) - 116px - 218px);
   padding: 6px 8px;
   border-radius: 6px;
   background: rgb(0 0 0 / 0.6);
   color: #fff;
 }
-/* On a short sideways screen the speed table and the walk hint go back up to the top, standing between the map
-   button on the left and the time-lapse button on the right. The table ends above the walking stick. */
+/* On a short sideways screen the speed table and the walk hint go back up to the top, standing to the right of the map
+   button. The table ends above the walking stick. */
 @media (max-height: 480px) and (min-width: 480px) {
   .hint {
     top: calc(var(--safe-t) + 64px);
     left: 114px;
-    right: 170px;
+    right: 62px;
     width: auto;
     max-width: 360px;
     margin-inline: auto;
@@ -698,9 +697,17 @@ button {
   .perf {
     top: calc(var(--safe-t) + 64px);
     left: 114px;
-    right: 170px;
+    right: 62px;
     max-width: 460px;
     max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 156px);
+  }
+  /* While the mode row is open, the hint and the table start below it, whatever the number of modes: the row's width
+     changes with the modes a town lists, but it stays one line (44px) high on these screens. */
+  body:has(#mode-menu:not([hidden])) :is(.hint, .perf) {
+    top: calc(var(--safe-t) + 64px + 44px + 8px);
+  }
+  body:has(#mode-menu:not([hidden])) .perf {
+    max-height: calc(100% - var(--safe-t) - var(--safe-b) - 116px - 156px);
   }
 }
 /* While the Leave boat button shows on an upright screen, the table ends above it and its numbers scroll. */
@@ -860,13 +867,6 @@ dialog form button {
   flex-wrap: wrap;
   justify-content: flex-end;
   gap: 8px;
-}
-/* The Time-lapse opener sits to the left of the switcher while the switcher shows, and steps aside while its row is open. */
-body:has(#mode-switch:not([hidden])) [data-time-lapse-open] {
-  right: 62px !important;
-}
-body:has(#mode-menu:not([hidden])) [data-time-lapse-open] {
-  display: none !important;
 }
 .mode-menu button[aria-pressed="true"] {
   background: var(--accent);
