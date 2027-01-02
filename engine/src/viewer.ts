@@ -673,6 +673,13 @@ export async function createViewer(opts: ViewerOptions) {
     lots: lots.map(([, l]) => l),
     cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
   });
+  // A town with no heights keeps its roads on a flat base for `onWay` only: they shape nothing, but a walker on a bridge keeps going.
+  if (!field)
+    for (const l of manifest.layers)
+      if (l.render?.recipe === "ribbon")
+        groundModel.addWayStrips([
+          ...roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, () => 0, CROWN_M).values(),
+        ]);
   // The light looks at the ground under the middle of the area, not at the datum.
   const rise = groundModel.baseHeight(cx, cn);
   light.target.position.y = rise;

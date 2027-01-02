@@ -637,12 +637,9 @@ export class Way {
   /** Whether a point lies in the way's mitered strip in plan view, a straight way (a bridge deck) as well. */
   covers(e: number, n: number): boolean {
     if (this.line.length < 2) return false;
-    return this.quads().some(({ q, lo, hi }) => {
-      const pad = WAY_BLEND_M;
-      return (
-        e >= lo[0] + pad && e <= hi[0] - pad && n >= lo[1] + pad && n <= hi[1] - pad && insideSimple(q, e, n)
-      );
-    });
+    return this.quads().some(
+      ({ q, lo, hi }) => e >= lo[0] && e <= hi[0] && n >= lo[1] && n <= hi[1] && insideSimple(q, e, n),
+    );
   }
 
   /** Convex pieces of the strip's outline, from the same mitered quads the strips are drawn in. */

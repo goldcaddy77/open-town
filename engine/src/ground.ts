@@ -478,6 +478,11 @@ export class Ground {
     }
   }
 
+  /** Takes in ways that only answer `onWay`: they shape nothing (a town with no heights is flat, and draws as it does). */
+  addWayStrips(ways: readonly Way[]): void {
+    for (const w of ways) if (w.line.length >= 2) this.deckIndex.add(w, w.lo, w.hi);
+  }
+
   /** Takes in waters after the ground is made, as `addWays` does. */
   addWaters(waters: readonly Water[]): void {
     for (const w of waters) {
