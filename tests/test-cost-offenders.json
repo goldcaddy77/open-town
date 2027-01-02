@@ -1,0 +1,13 @@
+{
+  "files": {
+    "core/test/house-scripts.test.ts": { "subprocesses": 4, "waitMs": 0 },
+    "core/test/pack-versions.test.ts": { "subprocesses": 45, "waitMs": 0 },
+    "engine/test/house-pages.test.ts": { "subprocesses": 11, "waitMs": 0 },
+    "tests/e2e/links.test.ts": { "subprocesses": 2, "waitMs": 6000 },
+    "tests/e2e/round-map.test.ts": { "subprocesses": 2, "waitMs": 4000 },
+    "tests/e2e/streamed-lake.test.ts": { "subprocesses": 2, "waitMs": 20000 },
+    "tests/e2e/testville.test.ts": { "subprocesses": 2, "waitMs": 90000 },
+    "tests/guards/ci-parts.test.ts": { "subprocesses": 17, "waitMs": 0 },
+    "tests/guards/db-test-timeout.test.ts": { "subprocesses": 3, "waitMs": 0 }
+  }
+}
