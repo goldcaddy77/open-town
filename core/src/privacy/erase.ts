@@ -66,14 +66,100 @@ export const purgeManifest = (hashes: string[]): string =>
 
 const ADDRESS_SQL = ADDRESS_KEY.source;
 
+/** The address claims of a town's entities that read as the normalized address `want`, and the entities holding them. */
+export async function claimsReadingAddress(
+  t: Sql,
+  townId: string,
+  want: string,
+): Promise<{ claimIds: string[]; entities: Set<string> }> {
+  const addressClaims = await t<
+    { id: string; entity_id: string; key: string; value: unknown }[]
+  >`SELECT c.id, c.entity_id, c.key, c.value
+    FROM claims c JOIN entities e ON e.id = c.entity_id AND e.town_id = ${townId}
+    WHERE c.key ~* ${ADDRESS_SQL}`;
+  const byEntity = new Map<string, { id: string; entity_id: string; key: string; value: unknown }[]>();
+  for (const c of addressClaims) {
+    const list = byEntity.get(c.entity_id) ?? [];
+    list.push(c);
+    byEntity.set(c.entity_id, list);
+  }
+  const claimIds: string[] = [];
+  const entities = new Set<string>();
+  for (const [entity, cs] of byEntity) {
+    // A point is the address when its label, or any one number of its range with the street, reads as it.
+    if (!claimsReadAs(want, cs)) continue;
+    for (const c of cs) claimIds.push(c.id);
+    entities.add(entity);
+  }
+  return { claimIds, entities };
+}
+
+/** The entities a source issued this id for (a source id is stored with its layer in front, so the id alone or with the layer names it), and the alias rows that say so. */
+export async function entitiesNamedByAlias(
+  t: Sql,
+  townId: string,
+  namespace: string,
+  externalId: string,
+): Promise<{ entities: Set<string>; aliases: { id: string; entity_id: string }[] }> {
+  const named = (ns: string, ext: string | null) =>
+    ext !== null &&
+    normalizeText(ns) === normalizeText(namespace) &&
+    (normalizeText(ext) === normalizeText(externalId) ||
+      (ext.includes("/") && normalizeText(ext.slice(ext.indexOf("/") + 1)) === normalizeText(externalId)));
+  const aliases = await t<
+    { id: string; entity_id: string; source_namespace: string; external_id: string }[]
+  >`SELECT a.id, a.entity_id,
+      a.source_namespace, a.external_id FROM entity_aliases a JOIN entities e ON e.id = a.entity_id AND e.town_id = ${townId}`;
+  const hit = aliases.filter((a) => named(a.source_namespace, a.external_id));
+  const entities = new Set(hit.map((a) => a.entity_id));
+  // Layers that never conflate leave no alias: the claims and outlines carry the source id themselves.
+  const ext = normalizeText(externalId);
+  const tail = ext.replace(/[\\%_]/g, "\\$&");
+  for (const tbl of ["claims", "geometry_claims"] as const)
+    for (const r of await t<
+      { entity_id: string; source_namespace: string; external_id: string }[]
+    >`SELECT x.entity_id, x.source_namespace, x.external_id FROM ${t(tbl)} x
+        JOIN entities e ON e.id = x.entity_id AND e.town_id = ${townId}
+        WHERE x.external_id IS NOT NULL AND x.source_namespace IS NOT NULL AND (lower(x.external_id) = lower(${ext})
+          OR lower(x.external_id) LIKE '%/' || lower(${tail}))`)
+      if (named(r.source_namespace, r.external_id)) entities.add(r.entity_id);
+  return { entities, aliases: hit.map((a) => ({ id: a.id, entity_id: a.entity_id })) };
+}
+
+/** Kinds of entity that are a home or hold one: erase refuses them, `hide` keeps them. */
+export const HOME_KINDS = ["home", "building", "address"] as const;
+
+/** Thrown when erase is asked for a home, a building or an address. Nothing was deleted. */
+export class EraseRefusedError extends Error {
+  constructor(what: string) {
+    super(
+      `erase refuses ${what}: a home is hidden, never erased. Use \`opentown hide\` (and \`opentown show\` to undo it).`,
+    );
+    this.name = "EraseRefusedError";
+  }
+}
+
 /** Deletes a fact for good. Needs the redaction key: a hash is all that is kept. */
 export async function eraseTarget(
   sql: Sql,
-  opts: { townId: string; target: EraseTarget; reason: string; key?: string },
+  opts: {
+    townId: string;
+    target: EraseTarget;
+    reason: string;
+    key?: string;
+    /** Lets a test erase an address or a home to prove the ingest block. No command sets it: a home is hidden, never erased. */
+    includingHomes?: boolean;
+  },
 ): Promise<EraseResult> {
-  const key = opts.key ?? redactionKey();
-  if (!key) throw new RedactionKeyMissing("erase keeps only a keyed hash of what it removes");
   const { townId, target } = opts;
+  if (target.kind === "address" && !opts.includingHomes) throw new EraseRefusedError("an address");
+  const key = opts.key ?? redactionKey();
+  const needKey = () => {
+    if (!key) throw new RedactionKeyMissing("erase keeps only a keyed hash of what it removes");
+    return key;
+  };
+  // An alias may name a home, which is refused whatever the key: its key is asked for once that is settled.
+  if (target.kind !== "alias") needKey();
   return sql.begin(async (tx) => {
     const t = tx as unknown as Sql;
     // The one door through the append-only triggers, shut again when this transaction ends.
@@ -122,19 +208,9 @@ export async function eraseTarget(
       scope = "address_key";
       canonical = canon.address_key(target.address);
       const want = normalizeAddress(target.address);
-      const addressClaims = await claimsMatching(null, ADDRESS_SQL);
-      const byEntity = new Map<string, { id: string; entity_id: string; key: string; value: unknown }[]>();
-      for (const c of addressClaims) {
-        const list = byEntity.get(c.entity_id) ?? [];
-        list.push(c);
-        byEntity.set(c.entity_id, list);
-      }
-      for (const [entity, cs] of byEntity) {
-        // A point is the address when its label, or any one number of its range with the street, reads as it.
-        if (!claimsReadAs(want, cs)) continue;
-        for (const c of cs) roots.push(c.id);
-        entities.add(entity);
-      }
+      const found = await claimsReadingAddress(t, townId, want);
+      roots.push(...found.claimIds);
+      for (const e of found.entities) entities.add(e);
       // A value composed from address points (a building's homes) holds the address too, whatever it was derived from.
       for (const c of await claimsMatching("homes", null))
         if (jsonHoldsAddress(want, c.value)) {
@@ -144,30 +220,15 @@ export async function eraseTarget(
     } else {
       scope = "alias";
       canonical = canon.alias(target.namespace, target.externalId);
-      // A source id is stored with its layer in front ("layer/id"), so the id alone or with the layer both name it.
-      const named = (ns: string, ext: string | null) =>
-        ext !== null &&
-        normalizeText(ns) === normalizeText(target.namespace) &&
-        (normalizeText(ext) === normalizeText(target.externalId) ||
-          (ext.includes("/") &&
-            normalizeText(ext.slice(ext.indexOf("/") + 1)) === normalizeText(target.externalId)));
-      const aliases = await t<
-        { id: string; entity_id: string; source_namespace: string; external_id: string }[]
-      >`SELECT a.id, a.entity_id,
-          a.source_namespace, a.external_id FROM entity_aliases a JOIN entities e ON e.id = a.entity_id AND e.town_id = ${townId}`;
-      const hit = aliases.filter((a) => named(a.source_namespace, a.external_id));
-      for (const a of hit) entities.add(a.entity_id);
-      // Layers that never conflate leave no alias: the claims and outlines carry the source id themselves.
-      const ext = normalizeText(target.externalId);
-      const tail = ext.replace(/[\\%_]/g, "\\$&");
-      for (const tbl of ["claims", "geometry_claims"] as const)
-        for (const r of await t<
-          { entity_id: string; source_namespace: string; external_id: string }[]
-        >`SELECT x.entity_id, x.source_namespace, x.external_id FROM ${t(tbl)} x
-            JOIN entities e ON e.id = x.entity_id AND e.town_id = ${townId}
-            WHERE x.external_id IS NOT NULL AND x.source_namespace IS NOT NULL AND (lower(x.external_id) = lower(${ext})
-              OR lower(x.external_id) LIKE '%/' || lower(${tail}))`)
-          if (named(r.source_namespace, r.external_id)) entities.add(r.entity_id);
+      const named = await entitiesNamedByAlias(t, townId, target.namespace, target.externalId);
+      const hit = named.aliases;
+      for (const e of named.entities) entities.add(e);
+      if (!opts.includingHomes && entities.size) {
+        const homes = await t<{ kind: string }[]>`SELECT DISTINCT kind FROM entities
+          WHERE id = ANY(${[...entities]}::uuid[]) AND kind IN ${t([...HOME_KINDS])}`;
+        if (homes.length) throw new EraseRefusedError(`a ${homes.map((h) => h.kind).sort()[0]}`);
+      }
+      needKey();
       const ids = [...entities];
       if (ids.length) {
         roots = (await t<{ id: string }[]>`SELECT id FROM claims WHERE entity_id = ANY(${ids}::uuid[])`).map(
@@ -221,7 +282,7 @@ export async function eraseTarget(
     }
     if (linkRoots.length) await t`DELETE FROM entity_links WHERE id = ANY(${linkRoots}::uuid[])`;
     await t`INSERT INTO claim_redactions (town_id, value_hmac, scope_rule, reason)
-      VALUES (${townId}, ${redactionHmac(key, scope, canonical)}, ${scope}, ${opts.reason})
+      VALUES (${townId}, ${redactionHmac(needKey(), scope, canonical)}, ${scope}, ${opts.reason})
       ON CONFLICT (town_id, scope_rule, value_hmac) DO UPDATE SET erased_at = now()`;
     return {
       claims: claimIds.length,

@@ -46,7 +46,7 @@ export const strengthSql = (column: string): string =>
 
 /** What `compareEvidence` weighs. `as_of` is the day the fact was true, or null when unknown. */
 export interface Evidence {
-  /** Set by hand, or spoken by Dan: outranks every strength. */
+  /** Set by hand, or spoken by the owner: outranks every strength. */
   pinned?: boolean;
   method: string;
   as_of: string | null;
