@@ -1,7 +1,7 @@
 // The list for a person: houses whose outline or facts are older than the house (to be replaced by newer
 // aerial photos or laser scans; marked when the house carries a hand-set fact), a newer outline a finished
-// house keeps out of its shape, corrections a newer town record disagrees with, and corrections
-// the town has caught up with. Read-only: it edits nothing.
+// house keeps out of its shape, a hand-set top replaced because it sat below the eave, corrections a newer
+// town record disagrees with, and corrections the town has caught up with. Read-only: it edits nothing.
 import type { Sql } from "./db";
 import { claimCounts, linkCounts } from "./db/intervals";
 import { reviewedHouses, spokenSources, townReview, townSettings } from "./resolve";
@@ -28,6 +28,16 @@ export interface FlaggedFact {
   hand_set: boolean;
 }
 
+/** A top set by hand that sits below the eave, so the published top is another value. */
+export interface ReplacedTop {
+  stable_key: string;
+  key: string;
+  /** What the person set. */
+  set_value: number;
+  /** What is published instead. */
+  value: number;
+}
+
 /** A house with an approved model or description keeps its outline; this newer one competes with it. */
 export interface CompetingOutline {
   stable_key: string;
@@ -52,6 +62,7 @@ export interface CorrectionLine {
 export interface FlaggedReport {
   outlines: FlaggedOutline[];
   facts: FlaggedFact[];
+  replaced_tops: ReplacedTop[];
   competing_outlines: CompetingOutline[];
   conflicts: CorrectionLine[];
   retired: CorrectionLine[];
@@ -84,6 +95,10 @@ export async function flaggedReport(sql: Sql, townId: string): Promise<FlaggedRe
     FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId}
     WHERE r.flags->>'why' = 'before_built' ORDER BY e.stable_key, r.key`;
   const facts: FlaggedFact[] = factRows.map(({ id, ...f }) => ({ ...f, reviewed: reviewed(id) }));
+  const replaced_tops = await sql<ReplacedTop[]>`
+    SELECT e.stable_key, r.key, (r.flags->>'set_value')::float8 AS set_value, (r.value #>> '{}')::float8 AS value
+    FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId}
+    WHERE r.flags->>'why' = 'below_eave' ORDER BY e.stable_key, r.key`;
   const competing_outlines = await sql<CompetingOutline[]>`
     SELECT e.stable_key, to_char(${storedTrueDate(sql, "kept", "kv")}, 'YYYY-MM-DD') AS kept_recorded,
       rg.flags->'newer_outline'->>'geometry_as_of' AS newer_recorded, rg.flags->'newer_outline'->>'source' AS newer_source
@@ -123,6 +138,7 @@ export async function flaggedReport(sql: Sql, townId: string): Promise<FlaggedRe
   return {
     outlines,
     facts,
+    replaced_tops,
     competing_outlines,
     conflicts: review.conflicts.map((c) => line(c, { town_value: c.record_value })).sort(byKey),
     retired: review.retired.map((c) => line(c, { note: c.note })).sort(byKey),
@@ -177,6 +193,8 @@ const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
  * A thing stands when it is not ended, not suppressed, still has a current fact (an outline, or a current
  * claim of a pack that is not a seeder, for a kind with no outline) and no resolved fact says it is gone.
  * A record its source dropped keeps its row here with both columns null, but loses its outline and claims.
+ * A current claim of any other enabled pack keeps a thing standing, so a thing its own source dropped still
+ * counts (and is unjoined) while a hand-kept or key pack still speaks of it: some source still does.
  */
 const standingEntity = (
   sql: Sql,
@@ -190,6 +208,11 @@ const standingEntity = (
       WHERE sc.entity_id = ${sql(e)}.id AND ${claimCounts(sql, "sc", "stp")}))
   AND NOT EXISTS (SELECT 1 FROM resolved sr WHERE sr.entity_id = ${sql(e)}.id AND sr.value = 'false'::jsonb
     AND sr.key IN ('thing.present', 'building.standing')))`;
+
+/** The ids of the things that stand, worked out once per query as a CTE named `standing`. */
+const standingCte = (sql: Sql, townId: string) => sql`standing AS MATERIALIZED (
+  SELECT e.id FROM entities e WHERE e.town_id = ${townId} AND ${standingEntity(sql, "e")})`;
+const isStanding = (sql: Sql, e: string) => sql`${sql(e)}.id IN (SELECT id FROM standing)`;
 
 /** What the town's packs declare: the kinds of their layers, the links those layers make, the attributes they define. */
 async function declared(sql: Sql, townId: string) {
@@ -233,15 +256,15 @@ const standingLinks = (sql: Sql, townId: string) => sql`
   SELECT l.from_entity_id AS "from", l.to_entity_id AS "to", l.rel, l.confidence FROM entity_links l
   JOIN pack_versions lv ON lv.id = l.pack_version_id AND lv.status <> 'revoked'
   JOIN town_packs tp ON tp.town_id = ${townId} AND tp.pack_id = lv.pack_id AND tp.enabled AND ${linkCounts(sql, "l", "tp")}
-  JOIN entities fe ON fe.id = l.from_entity_id AND fe.town_id = ${townId} AND ${standingEntity(sql, "fe")}
-  JOIN entities te ON te.id = l.to_entity_id AND te.town_id = ${townId} AND ${standingEntity(sql, "te")}
+  JOIN entities fe ON fe.id = l.from_entity_id AND fe.town_id = ${townId} AND ${isStanding(sql, "fe")}
+  JOIN entities te ON te.id = l.to_entity_id AND te.town_id = ${townId} AND ${isStanding(sql, "te")}
   WHERE l.rel <> 'contains' OR EXISTS (
     SELECT 1 FROM resolved_geometry ga JOIN resolved_geometry gb ON ST_Contains(ga.geom, gb.geom)
     WHERE ga.entity_id = l.from_entity_id AND gb.entity_id = l.to_entity_id)`;
 
 /** The subject things with no standing link of the relation to or from a standing thing of the other kind. */
 const unjoinedWhere = (sql: Sql, townId: string, u: Unjoined) => sql`
-  e.town_id = ${townId} AND e.kind = ${u.subject} AND ${standingEntity(sql, "e")}
+  e.town_id = ${townId} AND e.kind = ${u.subject} AND ${isStanding(sql, "e")}
   AND NOT EXISTS (
     SELECT 1 FROM links l JOIN entities o ON o.id = ${u.end === "from" ? sql`l."to"` : sql`l."from"`}
       AND o.kind = ${u.other}
@@ -257,8 +280,9 @@ export async function scorecard(sql: Sql, townId: string, only?: string): Promis
   const settings = await townSettings(sql, townId);
   const splitBy = (settings["scorecard.split_by"] ?? {}) as Record<string, string>;
   const totalRows = await sql<{ kind: string; n: number }[]>`
+    WITH ${standingCte(sql, townId)}
     SELECT e.kind, count(*)::int AS n FROM entities e
-    WHERE e.town_id = ${townId} AND ${standingEntity(sql, "e")} AND e.kind IN ${sql(d.kinds.length ? d.kinds : [""])}
+    WHERE e.town_id = ${townId} AND ${isStanding(sql, "e")} AND e.kind IN ${sql(d.kinds.length ? d.kinds : [""])}
     GROUP BY e.kind`;
   const totals: Record<string, number> = {};
   for (const k of d.kinds) totals[k] = totalRows.find((r) => r.kind === k)?.n ?? 0;
@@ -277,7 +301,7 @@ export async function scorecard(sql: Sql, townId: string, only?: string): Promis
     );
     const union = parts.reduce((acc, p) => sql`${acc} UNION ALL ${p}`);
     const rows = await sql<{ name: string; part: string | null; n: number }[]>`
-      WITH links AS MATERIALIZED (${standingLinks(sql, townId)}) ${union}`;
+      WITH ${standingCte(sql, townId)}, links AS MATERIALIZED (${standingLinks(sql, townId)}) ${union}`;
     for (const u of unjoined) {
       const mine = rows.filter((r) => r.name === u.name);
       const line: ScoreLine = { count: mine.reduce((n, r) => n + r.n, 0), of: totals[u.subject] ?? 0 };
@@ -285,8 +309,9 @@ export async function scorecard(sql: Sql, townId: string, only?: string): Promis
       if (split) {
         // Every value the attribute has among the kind's standing things, 0 where none miss, and always `unknown`.
         const values = await sql<{ part: string | null }[]>`
+          WITH ${standingCte(sql, townId)}
           SELECT DISTINCT r.value #>> '{}' AS part FROM resolved r
-          JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND e.kind = ${u.subject} AND ${standingEntity(sql, "e")}
+          JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND e.kind = ${u.subject} AND ${isStanding(sql, "e")}
           WHERE r.key = ${split}`;
         const by: Record<string, number> = { unknown: 0 };
         for (const v of values) by[v.part ?? "unknown"] = 0;
@@ -299,7 +324,7 @@ export async function scorecard(sql: Sql, townId: string, only?: string): Promis
 
   if (wanted("disputed_link")) {
     const linkRows = await sql<{ rel: string; n: number; disputed: number }[]>`
-      WITH links AS (${standingLinks(sql, townId)})
+      WITH ${standingCte(sql, townId)}, links AS (${standingLinks(sql, townId)})
       SELECT rel, count(*)::int AS n, (count(*) FILTER (WHERE confidence = 'disputed'))::int AS disputed
       FROM links GROUP BY rel`;
     for (const rel of d.rels) {
@@ -310,8 +335,9 @@ export async function scorecard(sql: Sql, townId: string, only?: string): Promis
 
   if (wanted("disputed_value")) {
     const valueRows = await sql<{ key: string; n: number; disputed: number }[]>`
+      WITH ${standingCte(sql, townId)}
       SELECT r.key, count(*)::int AS n, (count(*) FILTER (WHERE r.confidence = 'disputed'))::int AS disputed
-      FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${standingEntity(sql, "e")}
+      FROM resolved r JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${isStanding(sql, "e")}
       GROUP BY r.key`;
     for (const key of [...new Set([...d.attributeKeys, ...valueRows.map((r) => r.key)])].sort(byText)) {
       const r = valueRows.find((x) => x.key === key);
@@ -348,14 +374,14 @@ export async function scorecardKeys(
     const u = (await declared(sql, townId)).unjoined.find((x) => x.name === name)!;
     keys = (
       await sql<{ stable_key: string }[]>`
-        WITH links AS (${standingLinks(sql, townId)})
+        WITH ${standingCte(sql, townId)}, links AS (${standingLinks(sql, townId)})
         SELECT e.stable_key FROM entities e WHERE ${unjoinedWhere(sql, townId, u)}
         ORDER BY e.stable_key LIMIT ${limit}`
     ).map((r) => r.stable_key);
   } else if (kind === "disputed_link") {
     keys = (
       await sql<{ from_key: string; to_key: string }[]>`
-        WITH links AS (${standingLinks(sql, townId)})
+        WITH ${standingCte(sql, townId)}, links AS (${standingLinks(sql, townId)})
         SELECT f.stable_key AS from_key, t.stable_key AS to_key FROM links l
         JOIN entities f ON f.id = l."from" JOIN entities t ON t.id = l."to"
         WHERE l.rel = ${rest} AND l.confidence = 'disputed' ORDER BY f.stable_key, t.stable_key LIMIT ${limit}`
@@ -363,8 +389,9 @@ export async function scorecardKeys(
   } else {
     keys = (
       await sql<{ stable_key: string }[]>`
+        WITH ${standingCte(sql, townId)}
         SELECT e.stable_key FROM resolved r
-        JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${standingEntity(sql, "e")}
+        JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId} AND ${isStanding(sql, "e")}
         WHERE r.key = ${rest} AND r.confidence = 'disputed' ORDER BY e.stable_key LIMIT ${limit}`
     ).map((r) => r.stable_key);
   }

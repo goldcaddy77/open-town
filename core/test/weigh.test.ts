@@ -439,6 +439,19 @@ test("a top below the eave comes out as an estimate at or above the eave, never 
     method: "estimated",
     flags: { why: "below_eave", set_value: 25 },
   });
+  // a top set by hand below the eave, and an estimate that clears the eave: the estimate stands and the flag stays
+  const f = win([
+    row(H.eave, 26, { method: "measured", source_key: "A" }),
+    row(H.top, 25, { spoken: true }),
+    row(H.top, 28, { method: "estimated", source_key: "est" }),
+  ]);
+  expect(top(f)).toMatchObject({
+    value: 28,
+    method: "estimated",
+    flags: { why: "below_eave", set_value: 25 },
+  });
+  // a top not set by hand and replaced by an estimate leaves no flag
+  expect(top(b).flags).toBeUndefined();
   // a top already above the eave is left alone
   const d = win([row(H.eave, 8), row(H.top, 9)]);
   expect(top(d)).toMatchObject({ value: 9, method: "recorded" });

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { freshDatabase, type TestDb } from "../../tests/support/db";
 import { linkOpen } from "../src/db/intervals";
-import { formatScorecard, type Scorecard, scorecard, scorecardKeys } from "../src/report";
+import { flaggedReport, formatScorecard, type Scorecard, scorecard, scorecardKeys } from "../src/report";
 import { resolveTown } from "../src/resolve";
 import { syncPacks } from "../src/sync";
 
@@ -171,8 +171,65 @@ test("a suppressed thing and a record its source dropped are not counted", async
   expect(after.counts[BUILDING]!.count).toBe(before.counts[BUILDING]!.count - 1);
   expect(after.counts[ADDRESS]!.count).toBe(before.counts[ADDRESS]!.count - 1);
   expect(after.totals.building).toBe(before.totals.building! - 1);
+  expect(after.totals.address).toBe(before.totals.address! - 1);
   expect(await keysOf(BUILDING)).not.toContain(planted.building);
   expect(await keysOf(ADDRESS)).not.toContain(planted.address);
+});
+
+test("a thing resolved as gone is left out of its total and its unjoined count", async () => {
+  const before = await scorecard(db.sql, townId);
+  await plant("building", "ZZ-SC-GONE");
+  const standing = await scorecard(db.sql, townId);
+  expect(standing.totals.building).toBe(before.totals.building! + 1);
+  expect(standing.counts[BUILDING]!.count).toBe(before.counts[BUILDING]!.count + 1);
+  // The resolved fact `building.standing = false`, reusing an existing claim and run.
+  await db.sql`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, resolve_run_id)
+    SELECT e.id, 'building.standing', r.claim_id, 'false'::jsonb, r.method, r.confidence, r.resolve_run_id
+    FROM entities e, (SELECT * FROM resolved LIMIT 1) r WHERE e.town_id = ${townId} AND e.stable_key = 'ZZ-SC-GONE'`;
+  const gone = await scorecard(db.sql, townId);
+  expect(gone.totals.building).toBe(before.totals.building!);
+  expect(gone.counts[BUILDING]!.count).toBe(before.counts[BUILDING]!.count);
+  expect(await keysOf(BUILDING)).not.toContain("ZZ-SC-GONE");
+  // The same for `thing.present = false`.
+  await plant("building", "ZZ-SC-ABSENT");
+  await db.sql`INSERT INTO resolved (entity_id, key, claim_id, value, method, confidence, resolve_run_id)
+    SELECT e.id, 'thing.present', r.claim_id, 'false'::jsonb, r.method, r.confidence, r.resolve_run_id
+    FROM entities e, (SELECT * FROM resolved LIMIT 1) r WHERE e.town_id = ${townId} AND e.stable_key = 'ZZ-SC-ABSENT'`;
+  expect((await scorecard(db.sql, townId)).totals.building).toBe(before.totals.building!);
+});
+
+test("a real record its source drops loses its claims and its outline, and leaves the total after a resolve", async () => {
+  const before = await scorecard(db.sql, townId);
+  const [record] = await db.sql<{ id: string; stable_key: string }[]>`
+    SELECT e.id, e.stable_key FROM entities e JOIN resolved_geometry g ON g.entity_id = e.id
+    WHERE e.town_id = ${townId} AND e.kind = 'address' AND e.stable_key NOT LIKE 'ZZ-SC-%'
+      AND e.valid_to_window IS NULL AND e.suppressed_by IS NULL ORDER BY e.stable_key LIMIT 1`;
+  expect(record).toBeDefined();
+  await db.sql`INSERT INTO claim_retractions (claim_id, retracted_seq, reason, pack_version_id)
+    SELECT c.id, 1000000, 'dropped', ${versionId} FROM claims c WHERE c.entity_id = ${record!.id}
+    ON CONFLICT DO NOTHING`;
+  await db.sql`INSERT INTO geometry_claim_retractions (geometry_claim_id, retracted_seq, reason, pack_version_id)
+    SELECT g.id, 1000000, 'dropped', ${versionId} FROM geometry_claims g WHERE g.entity_id = ${record!.id}
+    ON CONFLICT DO NOTHING`;
+  await resolveTown(db.sql, TOWN);
+  const [left] = await db.sql<{ n: number }[]>`
+    SELECT count(*)::int AS n FROM resolved_geometry WHERE entity_id = ${record!.id}`;
+  expect(left!.n).toBe(0);
+  expect((await scorecard(db.sql, townId)).totals.address).toBe(before.totals.address! - 1);
+});
+
+test("a hand-set top below the eave is listed by the flagged report", async () => {
+  const [row] = await db.sql<{ entity_id: string; key: string; stable_key: string; value: number }[]>`
+    SELECT r.entity_id, r.key, e.stable_key, (r.value #>> '{}')::float8 AS value FROM resolved r
+    JOIN entities e ON e.id = r.entity_id AND e.town_id = ${townId}
+    WHERE r.key = 'height.top_elevation_m' ORDER BY e.stable_key LIMIT 1`;
+  expect(row).toBeDefined();
+  expect((await flaggedReport(db.sql, townId)).replaced_tops).toEqual([]);
+  await db.sql`UPDATE resolved SET flags = '{"why": "below_eave", "set_value": 1.5}'::jsonb
+    WHERE entity_id = ${row!.entity_id} AND key = ${row!.key}`;
+  expect((await flaggedReport(db.sql, townId)).replaced_tops).toEqual([
+    { stable_key: row!.stable_key, key: row!.key, set_value: 1.5, value: row!.value },
+  ]);
 });
 
 test("a town with none of those misses scores zero on every count", async () => {
