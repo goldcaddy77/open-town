@@ -31,7 +31,8 @@ test("the site finds features with a lazy glob, never an eager one", () => {
   expect(main).toContain(
     'import.meta.glob<{ default: FeatureDefinition }>("../../features/*/src/feature.ts")',
   );
-  expect(main).not.toMatch(/eager\s*:\s*true/);
+  // The one eager glob is the switcher's small `mode.ts` files; the feature code itself is never read eagerly.
+  expect(main.match(/eager\s*:\s*true/g)?.length).toBe(1);
 });
 
 test("no code outside a feature's own folder imports it, so none is in the opening download", () => {
@@ -69,4 +70,34 @@ test("a feature never imports another feature's folder, so a tap fetches only it
           offenders.push(`${f.slice(ROOT.length + 1)} names the ${other} feature`);
     }
   expect(offenders).toEqual([]);
+});
+
+// The switcher lists a mode without loading its code, from a small file of its own that loads with the page.
+test("a mode's switcher file is small and imports nothing of the mode, so the mode's code still waits for a pick", () => {
+  const offenders: string[] = [];
+  for (const id of featureIds) {
+    const file = join(ROOT, "features", id, "src/mode.ts");
+    if (!existsSync(file)) continue;
+    const text = readFileSync(file, "utf8");
+    if (text.length > 2000) offenders.push(`${id}/src/mode.ts is over 2000 characters`);
+    const imports = [...text.matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
+    if (imports.some((i) => i !== "@opentown/engine")) offenders.push(`${id}/src/mode.ts imports ${imports}`);
+  }
+  expect(offenders).toEqual([]);
+});
+
+test("the site reads the switcher files with an eager glob and the code with a lazy one", () => {
+  const main = readFileSync(join(ROOT, "site/src/main.ts"), "utf8");
+  expect(main).toContain('"../../features/*/src/mode.ts", { eager: true }');
+  expect(main).not.toMatch(/features\/\*\/src\/feature\.ts",\s*\{\s*eager/);
+});
+
+test("every mode feature has its switcher file beside its code, and walking has both", () => {
+  const modes = featureIds.filter((id) => {
+    const text = readFileSync(join(ROOT, "features", id, "src/feature.ts"), "utf8");
+    return /kind:\s*"mode"/.test(text);
+  });
+  expect(modes).toContain("walk");
+  expect(modes).toContain("row");
+  expect(modes.filter((id) => !existsSync(join(ROOT, "features", id, "src/mode.ts")))).toEqual([]);
 });

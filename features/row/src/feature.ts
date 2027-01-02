@@ -2,7 +2,7 @@
 // thumbs on a phone, A and D (or the arrow keys) on a computer; hold both to go straight, one to turn.
 // The boat stays on the water: the town's drawn water (its islands are holes in it) is the only place it
 // floats. Where you can start is the town's own data (setting `row.start_points`, see the engine's
-// start-points), and the code loads only when someone taps the button there; in a streamed town the pond's whole
+// start-points), and the code loads only when someone picks it in the mode switcher; in a streamed town the pond's whole
 // outline is read on that tap too (`water`), and the boat floats only on water that is known. Leaving the boat puts you on
 // the nearest shore. Uses only the feature context, so it works in any town.
 // The boat's movement is Open Cambridge's own sculling and stroke code (MIT, credited in NOTICE.md), through ./boat.
@@ -140,6 +140,8 @@ export default defineFeature({
         ctx.ui.setAction(null);
         ctx.ui.setHint(null);
       },
+      // The switcher's person ends the row the way the boat's own button does: on the nearest shore.
+      leave,
     };
   },
 });

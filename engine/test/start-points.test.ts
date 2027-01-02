@@ -14,15 +14,15 @@ test("a town's data lists where a mode starts, with the defaults filled in", () 
     "row",
     {
       "row.start_points": [
-        { lon: 1, lat: 2, label: "Row", yaw_deg: 90, radius_m: 20 },
+        { lon: 1, lat: 2, yaw_deg: 90, radius_m: 20 },
         { lon: 3, lat: 4 },
       ],
     },
     toLocal,
   );
   expect(pts).toEqual([
-    { featureId: "row", label: "Row", e: 100, n: 200, yaw_deg: 90, radius_m: 20 },
-    { featureId: "row", label: "Row", e: 300, n: 400, yaw_deg: 0, radius_m: START_RADIUS_M },
+    { featureId: "row", e: 100, n: 200, yaw_deg: 90, radius_m: 20 },
+    { featureId: "row", e: 300, n: 400, yaw_deg: 0, radius_m: START_RADIUS_M },
   ]);
 });
 

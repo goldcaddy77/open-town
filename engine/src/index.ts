@@ -7,6 +7,7 @@ export { WALK_INTENT } from "./input";
 export { inspectFeature } from "./inspect";
 export { loadTown, PageOutOfDate } from "./loader";
 export type { TilePattern } from "./materials";
+export { listModes, type ModeEntry } from "./modes";
 export { defineRecipe, recipes } from "./recipes";
 export { ERA_EXTRAS, ERA_LOOK, ERA_MAX, ERA_MIN, EraRamp, eraUniform } from "./render/eras";
 export { setEraLevel, sharedUniforms } from "./render/shared";

@@ -21,6 +21,8 @@ export async function buildSite(opts: {
   town?: string;
   dataUrl?: string;
   reviewed?: string[];
+  /** Extra `VITE_` settings for the page's build (a browser test's invented modes). */
+  viteEnv?: Record<string, string>;
 }) {
   const out = resolve(opts.out);
   mkdirSync(out, { recursive: true });
@@ -52,6 +54,7 @@ export async function buildSite(opts: {
     cwd: import.meta.dir,
     env: {
       ...process.env,
+      ...opts.viteEnv,
       OPENTOWN_SITE_OUT: out,
       ...(opts.dataUrl ? { VITE_DATA_BASE: opts.dataUrl } : {}),
     },

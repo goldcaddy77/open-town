@@ -8,7 +8,7 @@ const ROOT = join(import.meta.dir, "..");
 // The parts are balanced by the time each file of tests/e2e took on GitHub. A new file needs no line here: its
 // name puts it in a part. List it in the shortest part when the parts drift apart.
 export const BROWSER_PARTS: string[][] = [
-  ["testville", "first-frame", "hill", "year-filter", "bike"],
+  ["testville", "first-frame", "hill", "year-filter", "bike", "mode-switcher"],
   ["uneven-block", "speed", "paint", "view-report", "yard-house"],
   [
     "links",
@@ -24,7 +24,7 @@ export const BROWSER_PARTS: string[][] = [
 ];
 
 export const PICTURE_PARTS: string[][] = [
-  ["uneven-block", "testville", "wires", "first-frame", "links", "speed"],
+  ["uneven-block", "testville", "wires", "first-frame", "links", "speed", "mode-switcher"],
   [
     "house-blocks",
     "backdrop",

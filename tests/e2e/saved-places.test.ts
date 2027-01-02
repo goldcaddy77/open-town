@@ -266,8 +266,14 @@ test("Settings opens from the places list, changes the round map at once, is kep
   const page = await browser.newPage({ viewport: { width: 390, height: 669 } });
   await ready(page, `/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
   await page.waitForFunction(() => !document.getElementById("round-map")!.hidden, null, { timeout: 30_000 });
-  const label = () => page.locator("#round-map").getAttribute("aria-label");
-  expect(await label()).toContain("200 metres");
+  // The round map names its radius once it has drawn, which can be a moment after it shows.
+  const labelHas = (text: string) =>
+    page.waitForFunction(
+      (t) => document.getElementById("round-map")?.getAttribute("aria-label")?.includes(t),
+      text,
+      { timeout: 30_000 },
+    );
+  await labelHas("200 metres");
   await page.locator("#place-open").click();
   await page.getByRole("button", { name: "Settings" }).click();
   const radius = page.getByLabel("Map shows");
@@ -308,7 +314,7 @@ test("Settings opens from the places list, changes the round map at once, is kep
   // Kept on the device: a reload opens with the same radius.
   await ready(page, `/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
   await page.waitForFunction(() => !document.getElementById("round-map")!.hidden, null, { timeout: 30_000 });
-  expect(await label()).toContain("300 metres");
+  await labelHas("300 metres");
   await page.locator("#place-open").click();
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Reset to normal" }).click();

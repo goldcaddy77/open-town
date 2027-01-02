@@ -1,5 +1,5 @@
 // The mode switcher lists a mode from its own small file, `features/<id>/src/mode.ts`. This checks the files the
-// bike, car, drone and canoe bring, and that every mode feature has one (walk and row wait for the switcher's branch).
+// bike, car, drone and canoe bring, and that every mode feature has one.
 import { expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -55,12 +55,11 @@ test("the path check refuses a broken path", () => {
   expect(pathParses("L3 14")).toBe(false);
 });
 
-test("every mode feature with a feature.ts has a mode.ts beside it (walk and row wait for the switcher)", () => {
-  const waiting = new Set(["walk", "row"]);
+test("every mode feature with a feature.ts has a mode.ts beside it", () => {
   const missing: string[] = [];
   for (const d of readdirSync(join(ROOT, "features"))) {
     const dir = join(ROOT, "features", d);
-    if (!statSync(dir).isDirectory() || waiting.has(d)) continue;
+    if (!statSync(dir).isDirectory()) continue;
     const feature = join(dir, "src/feature.ts");
     if (!existsSync(feature) || !/\bkind:\s*"mode"/.test(readFileSync(feature, "utf8"))) continue;
     if (!existsSync(join(dir, "src/mode.ts"))) missing.push(d);

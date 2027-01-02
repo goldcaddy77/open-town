@@ -1,5 +1,5 @@
-// The bike on the invented town, in a browser: the town's data lists a start point on its main street, the button
-// shows there, and picking it puts the handlebars and the Brake button on the screen. By the thumb stick on a phone
+// The bike on the invented town, in a browser: the town's data lists a start point on its main street, Bike is listed
+// in the mode switcher, and picking it puts the handlebars and the Brake button on the screen. By the thumb stick on a phone
 // (390 x 669) and by the keys on a computer: pedal along the street, turn, brake to a stop and get off where the
 // bike stands. The bike's code is fetched only on the tap. The speed, lean and stopping distance against Open
 // Cambridge's file, and the walls and the slope, are in features/bike/test; this is what only a browser shows.
@@ -108,14 +108,18 @@ async function stopped(page: Page) {
   );
 }
 
-/** Picks the bike from its button and returns how many scripts had been fetched just before the tap. */
+/** Picks the bike in the mode switcher and returns how many scripts had been fetched just before the tap. */
 async function pick(page: Page, scripts: string[]) {
   const action = page.locator("#action");
-  await action.waitFor({ state: "visible", timeout: 30_000 });
-  expect(await action.textContent()).toBe("Bike");
+  const open = page.locator("#mode-open");
+  await open.waitFor({ state: "visible", timeout: 30_000 });
+  await open.click();
+  const bike = page.locator("#mode-menu button[data-mode=bike]");
+  await bike.waitFor({ state: "visible", timeout: 30_000 });
+  expect(await bike.getAttribute("aria-label")).toBe("Bike");
   // Nothing of the bike is fetched before the tap: its script is a file of its own, asked for by the tap.
   const before = scripts.length;
-  await action.click();
+  await bike.click();
   await page.locator(".bike-rig").waitFor({ state: "attached", timeout: 60_000 });
   expect(scripts.length).toBeGreaterThan(before);
   expect(await action.textContent()).toBe("Get off");
@@ -125,6 +129,9 @@ test("by keys: pick the bike, ride along the street, turn, brake to a stop and g
   const { page, errors, scripts } = await open({ width: 1000, height: 560 }, false);
   await pick(page, scripts);
   const start = await where(page);
+  // Space brakes and must not press the switcher: the row stays closed.
+  await page.keyboard.press("Space");
+  expect(await page.locator("#mode-menu").isHidden()).toBe(true);
   await page.keyboard.down("w");
   await page.waitForFunction((x) => window.__opentownWhere!()[0] > x + 8, start[0], { timeout: 30_000 });
   // Turn right (south): the bike leaves the street's line and heads south.

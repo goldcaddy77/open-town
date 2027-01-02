@@ -1,18 +1,16 @@
 // Where a mode other than the base one can be entered by walking there. The town's data lists the places, in the
-// setting `<feature id>.start_points`: a list of `{ lon, lat, label?, yaw_deg?, radius_m? }`. Nothing about a
+// setting `<feature id>.start_points`: a list of `{ lon, lat, yaw_deg?, radius_m? }`. Nothing about a
 // place is in code, so another town (or another pond) needs only data. The mode's code is not loaded until
-// someone taps the button this gives.
+// someone picks the mode in the switcher.
 
 export interface StartPoint {
   featureId: string;
-  /** The button's words, e.g. "Row". The feature's id with a capital when the data gives none. */
-  label: string;
   /** Local metres. */
   e: number;
   n: number;
   /** Which way the mode faces when it starts, degrees clockwise from north. */
   yaw_deg: number;
-  /** How close the walker must be for the button to show, metres. */
+  /** How close the walker must be for the mode to be listed, metres. */
   radius_m: number;
 }
 
@@ -55,10 +53,6 @@ export function startPointsOf(
     const radius = num(r.radius_m);
     out.push({
       featureId,
-      label:
-        typeof r.label === "string" && r.label
-          ? r.label
-          : featureId.charAt(0).toUpperCase() + featureId.slice(1),
       e,
       n,
       yaw_deg: num(r.yaw_deg) ?? 0,

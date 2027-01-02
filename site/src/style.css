@@ -426,7 +426,7 @@ button {
     --round-right: calc(14px + 380px + 14px);
   }
 }
-/* A phone held sideways has no room beside an open card for the map and the Row button: the map waits until it is closed. */
+/* A phone held sideways has no room beside an open card for the map: the map waits until it is closed. */
 @media (max-height: 480px) and (min-width: 720px) {
   #town:has(#inspect:not([hidden])) .round-map {
     visibility: hidden;
@@ -678,7 +678,7 @@ button {
   .hint {
     top: calc(var(--safe-t) + 64px);
     left: 114px;
-    right: 118px;
+    right: 170px;
     width: auto;
     max-width: 360px;
     margin-inline: auto;
@@ -687,12 +687,12 @@ button {
   .perf {
     top: calc(var(--safe-t) + 64px);
     left: 114px;
-    right: 118px;
+    right: 170px;
     max-width: 460px;
     max-height: calc(100% - var(--safe-t) - var(--safe-b) - 64px - 156px);
   }
 }
-/* While the Row or Leave boat button shows on an upright screen, the table ends above it and its numbers scroll. */
+/* While the Leave boat button shows on an upright screen, the table ends above it and its numbers scroll. */
 @media not all and (max-height: 480px) and (min-width: 480px) {
   .action:not([hidden]) ~ .perf {
     max-height: calc(100% - var(--safe-t) - var(--safe-b) - 116px - 270px);
@@ -814,4 +814,65 @@ dialog form button {
   margin: 0 0 6px;
   font-size: 15px;
   font-weight: 600;
+}
+
+/* The way-of-getting-around switcher: one round button under the info button at the top right, and the other modes in a
+   row to its left at the same height. Below the bar and above the hint, so it covers neither. */
+.mode-switch {
+  position: absolute;
+  top: calc(var(--safe-t) + 10px + 44px + 8px);
+  right: 10px;
+  max-width: calc(100% - 20px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  gap: 8px;
+  /* Under the bar and the saved places list that hangs from it. */
+  z-index: 2;
+}
+.mode-open,
+.mode-menu button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  color: inherit;
+  background: color-mix(in srgb, var(--card) 92%, transparent);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.25);
+  cursor: pointer;
+}
+.mode-menu {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+/* The Time-lapse opener sits to the left of the switcher while the switcher shows, and steps aside while its row is open. */
+body:has(#mode-switch:not([hidden])) [data-time-lapse-open] {
+  right: 62px !important;
+}
+body:has(#mode-menu:not([hidden])) [data-time-lapse-open] {
+  display: none !important;
+}
+.mode-menu button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--card);
+}
+.mode-open svg,
+.mode-menu svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.mode-open:focus-visible,
+.mode-menu button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
