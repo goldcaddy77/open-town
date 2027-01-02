@@ -15,18 +15,33 @@ const shaderOf = (lib: { vertexShader: string; fragmentShader: string }): Sh => 
 });
 const run = (m: THREE.Material, sh: Sh) => m.onBeforeCompile(sh as never, undefined as never);
 
+// Only a crown picture's empty pixels are discarded, in the crown branch: the time test is all in the vertex shader.
+const crownOnlyDiscard = (src: string) => {
+  expect(src.match(/discard/g)?.length).toBe(1);
+  expect(src).toContain("if (leaf.a < 0.5) discard;");
+};
+
 test("three's lambert shader still has every target the building colour patch replaces", () => {
   const lib = THREE.ShaderLib.lambert;
   for (const t of ["#include <common>", "#include <begin_vertex>"]) expect(lib.vertexShader).toContain(t);
   for (const t of ["#include <common>", "#include <map_fragment>"]) expect(lib.fragmentShader).toContain(t);
   const sh = shaderOf(lib);
   const tex = new THREE.Texture();
-  run(chunkMaterial({ time: tex, color: tex, facades: tex, shared: sharedUniforms }), sh);
+  run(
+    chunkMaterial({
+      time: tex,
+      color: tex,
+      facades: tex,
+      crowns: { texture: tex, lowPower: false },
+      shared: sharedUniforms,
+    }),
+    sh,
+  );
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
   expect(sh.vertexShader).toContain("vVersion = aVersionIdx;");
   expect(sh.fragmentShader).toContain("uniform highp sampler2D uColor;");
   expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
-  expect(sh.fragmentShader).not.toContain("discard");
+  crownOnlyDiscard(sh.fragmentShader);
   expect(sh.fragmentShader).not.toContain("#include <map_fragment>");
 });
 

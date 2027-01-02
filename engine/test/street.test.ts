@@ -1027,7 +1027,7 @@ describe("the squares drawn as a full street", () => {
   });
 });
 
-const EXPECTED_SQUARE = { meshes: 31, triangles: 25621, instances: 50, shape: "10762901.68" };
+const EXPECTED_SQUARE = { meshes: 31, triangles: 25475, instances: 25, shape: "10762710.87" };
 
 describe("a square built as before", () => {
   /** A named road, so streets of one name are joined and the others cross at their own heights. */

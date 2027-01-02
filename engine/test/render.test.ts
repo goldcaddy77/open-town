@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import * as THREE from "three";
 import { BLANK, ROOF, WALL } from "../oc/building-geometry.mjs";
 import { surfaceLayer } from "../src/recipes/building";
-import { compactNormals, indexArray, narrowest, unitBytes } from "../src/render/compact";
 import {
   ANISOTROPY,
   type AtlasLayer,
@@ -25,6 +24,7 @@ import {
   FRAGMENT_DECL,
   VERTEX_DECL,
 } from "../src/render/chunk-mesh";
+import { compactNormals, indexArray, narrowest, unitBytes } from "../src/render/compact";
 import {
   clampEra,
   ERA_GLSL,
@@ -184,7 +184,8 @@ test("every shader says highp and the colour and shadow passes share one time fi
   expect(TIME_FILTER_GLSL).toContain("(uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y");
   expect(TIME_FILTER_GLSL).toContain("texelFetch(uTime");
   expect(VERTEX_TIME_TEST).toContain("versionVisible(versionAt(aVersionIdx))");
-  expect(FRAGMENT_COLOR).not.toContain("discard");
+  expect(FRAGMENT_COLOR.match(/discard/g)?.length).toBe(1);
+  expect(FRAGMENT_COLOR).toContain("if (leaf.a < 0.5) discard;");
   expect(FRAGMENT_DECL).toContain(TIME_FILTER_GLSL);
   expect(FRAGMENT_DECL).toContain("flat in highp uint vVersion");
   // The era test reads only the level byte, so extras in the upper bits never change which versions show.
@@ -200,7 +201,8 @@ test("every shader says highp and the colour and shadow passes share one time fi
 });
 
 test("the colour pass is three's Lambert shader with the version test and era colour patched in", () => {
-  const shared = { time: new THREE.Texture(), color: new THREE.Texture(), facades: new THREE.Texture() };
+  const tex = new THREE.Texture();
+  const shared = { time: tex, color: tex, facades: tex, crowns: { texture: tex, lowPower: false } };
   const m = chunkMaterial({ ...shared, shared: sharedUniforms });
   expect(m).toBeInstanceOf(THREE.MeshLambertMaterial);
   const sh = {
@@ -211,7 +213,7 @@ test("the colour pass is three's Lambert shader with the version test and era co
   m.onBeforeCompile(sh as never, undefined as never);
   // Lights, fog and shadows stay three's own chunks; only the colour source is replaced.
   expect(sh.fragmentShader).not.toContain("#include <map_fragment>");
-  expect(sh.fragmentShader).not.toContain("discard");
+  expect(sh.fragmentShader.match(/discard/g)?.length).toBe(1);
   expect(sh.vertexShader).toContain(VERTEX_TIME_TEST);
   expect(sh.vertexShader).toContain("in uint aVersionIdx");
   expect(sh.uniforms.uSeq).toBe(sharedUniforms.seq);
@@ -293,10 +295,13 @@ test("colour and shadow materials carry the one time test, and no building mater
     fragmentShader: "#include <common>\nvoid main() {\n#include <map_fragment>\n}",
   };
   const depth = { uniforms: {}, vertexShader: colour.vertexShader, fragmentShader: "void main() {}" };
-  chunkMaterial({ time: tex, color: tex, facades: tex, shared: sharedUniforms }).onBeforeCompile(
-    colour as never,
-    undefined as never,
-  );
+  chunkMaterial({
+    time: tex,
+    color: tex,
+    facades: tex,
+    crowns: { texture: tex, lowPower: false },
+    shared: sharedUniforms,
+  }).onBeforeCompile(colour as never, undefined as never);
   chunkDepthMaterial({ time: tex, seq: sharedUniforms.seq, era: sharedUniforms.era }).onBeforeCompile(
     depth as never,
     undefined as never,
@@ -304,13 +309,20 @@ test("colour and shadow materials carry the one time test, and no building mater
   for (const sh of [colour, depth]) {
     expect(sh.vertexShader).toContain("versionVisible(versionAt(aVersionIdx))");
     expect(sh.vertexShader).toContain("gl_Position = vec4(2.0, 2.0, 2.0, 1.0);");
-    expect(sh.fragmentShader).not.toContain("discard");
+    // The colour pass discards only a crown picture's empty pixels; the shadow depth pass never discards.
+    expect(sh.fragmentShader.match(/discard/g)?.length ?? 0).toBe(sh === colour ? 1 : 0);
   }
 });
 
 test("an earlier onBeforeCompile on a building material still runs, first, after ours is added", () => {
   const tex = new THREE.Texture();
-  const shared = { time: tex, color: tex, facades: tex, shared: sharedUniforms };
+  const shared = {
+    time: tex,
+    color: tex,
+    facades: tex,
+    crowns: { texture: tex, lowPower: false },
+    shared: sharedUniforms,
+  };
   const depthShared = { time: tex, seq: sharedUniforms.seq, era: sharedUniforms.era };
   const sources = [
     [

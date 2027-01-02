@@ -63,6 +63,7 @@ import {
 import { createMapMode, type MapMode } from "./map-mode";
 import { addShapes, emptyShapes } from "./map-shapes";
 import { type Built, recipes } from "./recipes";
+import { crownTexture } from "./recipes/crown-sheet";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
@@ -1841,6 +1842,7 @@ export async function createViewer(opts: ViewerOptions) {
       time,
       color,
       facades: facadeTextures(undefined, lowPower).facades,
+      crowns: { texture: crownTexture(lowPower), lowPower },
       shared: sharedUniforms,
     };
     let packedRevision = -1;
@@ -2140,6 +2142,7 @@ export async function createViewer(opts: ViewerOptions) {
   const backdrop = attachBackdrop({
     scene,
     camera,
+    lowPower,
     dataBase: opts.dataBase,
     // A streamed town's pyramid already draws all of it: nothing is drawn twice.
     ref: loaded.streamed ? undefined : area.backdrop,

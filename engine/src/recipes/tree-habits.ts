@@ -1,14 +1,9 @@
-// Tree shapes as pure functions: unit-sized crown and trunk geometry per habit and seeded variant,
-// the species-to-habit lookup, and the size a tree is drawn at. Crowns span exactly one unit across
-// and one unit up, so an instance scaled by (spread, crown height, spread) has exactly that size.
+// Tree shapes as pure functions: unit-sized trunk geometry, the crown outline of each habit (read by the near
+// model), the species-to-habit lookup, and the size a tree is drawn at. A unit shape scaled by
+// (spread, height, spread) has exactly that size.
 import { type ChunkFeature, type RenderSpec, TREE_HABITS, type TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
 import { num } from "./types";
-
-export const VARIANTS = 3;
-/** Triangle caps per level. */
-export const NEAR_TRIANGLE_CAP = 400;
-export const FAR_TRIANGLE_CAP = 24;
 
 const isHabit = (v: unknown): v is TreeHabit =>
   typeof v === "string" && (TREE_HABITS as readonly string[]).includes(v);
@@ -192,39 +187,6 @@ export const PROFILE: Record<TreeHabit, [number, number][]> = {
   ],
 };
 
-const RING = 8;
-
-/** Scales a geometry so it spans exactly one unit across and one up, standing on y = 0. */
-function fitToUnit(g: THREE.BufferGeometry): THREE.BufferGeometry {
-  g.computeBoundingBox();
-  const b = g.boundingBox!;
-  const wx = b.max.x - b.min.x;
-  const wz = b.max.z - b.min.z;
-  const cx = (b.max.x + b.min.x) / 2;
-  const cz = (b.max.z + b.min.z) / 2;
-  const pos = g.getAttribute("position") as THREE.BufferAttribute;
-  for (let i = 0; i < pos.count; i++) {
-    pos.setXYZ(
-      i,
-      (pos.getX(i) - cx) / wx,
-      (pos.getY(i) - b.min.y) / (b.max.y - b.min.y),
-      (pos.getZ(i) - cz) / wz,
-    );
-  }
-  g.computeVertexNormals();
-  g.computeBoundingBox();
-  return g;
-}
-
-/** A lathe of the habit's profile with a seeded wobble, then fitted to exactly 1 wide and 1 high. */
-export function crownGeometry(habit: TreeHabit, variant: number, far = false): THREE.BufferGeometry {
-  const rand = rng(TREE_HABITS.indexOf(habit) * 97 + variant * 31 + 7);
-  const g = far
-    ? new THREE.ConeGeometry(0.5, 1, 4, 1, true).translate(0, 0.5, 0)
-    : lathe(PROFILE[habit], rand);
-  return fitToUnit(g);
-}
-
 /** Crown radius (0..0.5) at height y (0..1) from the habit's profile. */
 export function radiusAt(habit: TreeHabit, y: number): number {
   const p = PROFILE[habit];
@@ -239,64 +201,7 @@ export function radiusAt(habit: TreeHabit, y: number): number {
   return 0;
 }
 
-export const MID_SIDES = 12;
-const MID_HEIGHTS = [0, 0.3, 0.6, 0.8, 0.93, 0.99];
 export const POINTED: ReadonlySet<TreeHabit> = new Set(["conifer", "pyramidal"]);
-
-/**
- * The middle level: the habit's outline smoothed and drawn with shared vertices, so it shades as a
- * round crown instead of facets. Broadleaf crowns end in an elliptical dome above their widest point,
- * conifer and pyramidal ones keep their point. It has a floor, so it is solid from below.
- * 144 triangles, one unit across and one up.
- */
-export function midCrownGeometry(habit: TreeHabit): THREE.BufferGeometry {
-  const smooth = (y: number) =>
-    (radiusAt(habit, Math.max(0, y - 0.12)) +
-      2 * radiusAt(habit, y) +
-      radiusAt(habit, Math.min(1, y + 0.12))) /
-    4;
-  let widest = 0.5;
-  if (!POINTED.has(habit)) {
-    let best = 0;
-    for (let y = 0.5; y <= 0.8; y += 0.02) {
-      if (smooth(y) > best) {
-        best = smooth(y);
-        widest = y;
-      }
-    }
-  }
-  const r0 = Math.max(0.12, smooth(widest));
-  const rings = MID_HEIGHTS.map((y) => {
-    if (POINTED.has(habit)) return { y, r: radiusAt(habit, y) };
-    if (y <= widest) return { y, r: Math.max(0.12, smooth(y)) };
-    const t = (y - widest) / (1 - widest);
-    return { y, r: r0 * Math.sqrt(Math.max(0, 1 - t * t)) };
-  });
-  const pos: number[] = [];
-  for (const { y, r } of rings)
-    for (let k = 0; k < MID_SIDES; k++) {
-      const a = (k / MID_SIDES) * Math.PI * 2;
-      pos.push(Math.cos(a) * r, y, Math.sin(a) * r);
-    }
-  const apex = rings.length * MID_SIDES;
-  pos.push(0, 1, 0);
-  const floor = apex + 1;
-  pos.push(0, 0, 0);
-  const index: number[] = [];
-  for (let i = 0; i + 1 < rings.length; i++)
-    for (let k = 0; k < MID_SIDES; k++) {
-      const a = i * MID_SIDES + k;
-      const b = i * MID_SIDES + ((k + 1) % MID_SIDES);
-      index.push(a, a + MID_SIDES, b, b, a + MID_SIDES, b + MID_SIDES);
-    }
-  const top = (rings.length - 1) * MID_SIDES;
-  for (let k = 0; k < MID_SIDES; k++) index.push(top + k, apex, top + ((k + 1) % MID_SIDES));
-  for (let k = 0; k < MID_SIDES; k++) index.push(floor, k, (k + 1) % MID_SIDES);
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(index);
-  return fitToUnit(g);
-}
 
 /** Middle-level trunk: four sides, radius 1 at the base, height 1. */
 export function midTrunkGeometry(): THREE.BufferGeometry {
@@ -316,39 +221,6 @@ export function treeColor(seed: number, conifer: boolean): THREE.Color {
     l + (rand() - 0.5) * 0.12,
     THREE.SRGBColorSpace,
   );
-}
-
-function lathe(profile: [number, number][], rand: () => number): THREE.BufferGeometry {
-  const rings = profile.map(([y, r]) => ({
-    y,
-    pts: Array.from({ length: RING }, (_, k) => {
-      const a = (k / RING) * Math.PI * 2;
-      const rr = r === 0 ? 0 : r * (0.85 + rand() * 0.3);
-      return [Math.cos(a) * rr, Math.sin(a) * rr] as const;
-    }),
-  }));
-  const pos: number[] = [];
-  const v = (ring: (typeof rings)[number], k: number) => [
-    ring.pts[k % RING]![0],
-    ring.y,
-    ring.pts[k % RING]![1],
-  ];
-  for (let i = 0; i + 1 < rings.length; i++) {
-    for (let k = 0; k < RING; k++) {
-      const a = v(rings[i]!, k);
-      const b = v(rings[i]!, k + 1);
-      const c = v(rings[i + 1]!, k + 1);
-      const d = v(rings[i + 1]!, k);
-      pos.push(...a, ...c, ...b);
-      if (rings[i + 1]!.pts[0]![0] !== 0 || rings[i + 1]!.pts[0]![1] !== 0) pos.push(...a, ...d, ...c);
-    }
-  }
-  // Underside cap so the crown reads as solid from below.
-  const first = rings[0]!;
-  for (let k = 0; k < RING; k++) pos.push(0, first.y, 0, ...v(first, k), ...v(first, k + 1));
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  return g;
 }
 
 /** Unit trunk: radius 1, height 1, base at the ground. Scaled per tree. */

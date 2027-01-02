@@ -1,6 +1,7 @@
 // Browser page for the year-filter test: two buildings and a ground plane, drawn with the engine's own chunk
 // materials. One building is born after the year shown, the other was demolished before it.
 import * as THREE from "three";
+import { crownTexture } from "../src/recipes/crown-sheet";
 import { LAYER_COUNT, rgbaAtlas, rgbaLayer } from "../src/render/atlas";
 import { chunkDepthMaterial, chunkGeometry, chunkMaterial } from "../src/render/chunk-mesh";
 import { sharedUniforms } from "../src/render/shared";
@@ -41,7 +42,16 @@ function cube(x: number, v: number): THREE.Mesh {
     aShade: new Float32Array(n).fill(1),
   });
   geo.computeVertexNormals();
-  const mesh = new THREE.Mesh(geo, chunkMaterial({ time, color, facades, shared: sharedUniforms }));
+  const mesh = new THREE.Mesh(
+    geo,
+    chunkMaterial({
+      time,
+      color,
+      facades,
+      crowns: { texture: crownTexture(false), lowPower: false },
+      shared: sharedUniforms,
+    }),
+  );
   mesh.customDepthMaterial = chunkDepthMaterial({ time, seq: sharedUniforms.seq, era: sharedUniforms.era });
   mesh.castShadow = true;
   mesh.position.set(x, 3, 0);

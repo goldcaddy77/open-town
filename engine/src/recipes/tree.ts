@@ -1,19 +1,28 @@
 // The `tree` recipe: each tree is drawn in summer leaf from its habit (a shape from a closed set)
 // at its own height, crown spread and trunk size, at one of three levels by distance from the camera:
-// near (a forking trunk and alpha-tested leaf cards, from a few seeded models), middle (a smooth round
-// crown) and far (a trunk and a four-sided cone). Everything is instanced, so draw calls follow the
+// near (a forking trunk and alpha-tested leaf cards, from a few seeded models), and middle and far (two crossed
+// pictures of a leafy crown from the crown sheet, 4 triangles, read at the viewing angle nearest the camera's; a
+// bare tree, with `tree.in_leaf: false`, is a trunk alone). Everything is instanced, so draw calls follow the
 // number of habits in use, never the number of trees. Trees are moved between levels only when the
 // camera has moved or turned (leaves go to the trees in view first), with a wider drop distance than
 // pick-up distance so none flicker at an edge.
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
-import { withSeqFilter } from "../render/shared";
+import { withCrownLight, withSeqFilter } from "../render/shared";
+import {
+  angleRow,
+  anglesFor,
+  bakeCrownSheet,
+  CROWN_KINDS,
+  type CrownKind,
+  crownCards,
+  crownKindOf,
+  crownTexture,
+} from "./crown-sheet";
 import { INSTANCE_SLICE, inSlices } from "./slices";
 import {
-  crownGeometry,
   habitFor,
-  midCrownGeometry,
   midTrunkGeometry,
   POINTED,
   treeColor,
@@ -123,13 +132,17 @@ type Put = {
   color: THREE.Color;
   /** In leaf: a crown that casts a shadow. Only a claim of `tree.in_leaf: false` makes a tree bare. */
   leafy: boolean;
+  /** Which crown picture of the sheet the tree is drawn as past the near trees. */
+  kind: CrownKind;
 };
 
 type Level = {
   mesh: THREE.InstancedMesh;
   members: number[];
   matrices: THREE.Matrix4[];
-  tier: Tier;
+  tiers: Tier[];
+  /** The viewing-angle row of the crown sheet this level draws; null for a level that reads no row. */
+  row: number | null;
   colors: THREE.Color[] | null;
   chosen: number[];
   owner: (n: number) => number;
@@ -144,11 +157,15 @@ export class TreeLevels extends THREE.LOD {
   private levelList: Level[] = [];
   private last: THREE.Vector3 | null = null;
   private tiers: Uint8Array | null = null;
+  /** The crown-sheet row of every tree for the camera now. */
+  private rows: Uint8Array | null = null;
   private lastHeading: [number, number] | null = null;
   private lastAt = -Infinity;
   constructor(
     private spots: [number, number][],
     private lowPower = false,
+    /** Height of the middle of each tree's crown, metres: the viewing angle to it picks the crown picture's row. */
+    private crownMid: ArrayLike<number> | null = null,
   ) {
     super();
   }
@@ -156,15 +173,17 @@ export class TreeLevels extends THREE.LOD {
     mesh: THREE.InstancedMesh,
     members: number[],
     matrices: THREE.Matrix4[],
-    tier: Tier,
+    tier: Tier | Tier[],
     ownerOf: (tree: number) => number,
     colors: THREE.Color[] | null = null,
+    row: number | null = null,
   ): Level {
     const level: Level = {
       mesh,
       members,
       matrices,
-      tier,
+      tiers: Array.isArray(tier) ? tier : [tier],
+      row,
       colors,
       chosen: [],
       owner: (n) => (level.chosen[n] === undefined ? -1 : ownerOf(level.chosen[n]!)),
@@ -177,6 +196,7 @@ export class TreeLevels extends THREE.LOD {
   reset() {
     this.last = null;
     this.tiers = null;
+    this.rows = null;
     this.lastHeading = null;
     this.lastAt = -Infinity;
   }
@@ -206,8 +226,19 @@ export class TreeLevels extends THREE.LOD {
         )
       : new Uint8Array(this.spots.length).fill(2);
     const tiers = this.tiers;
+    // The crown picture's viewing angle: from the camera up (or level) to the middle of each crown.
+    const rows = new Uint8Array(this.spots.length);
+    if (cam && this.crownMid)
+      this.spots.forEach(([x, z], i) => {
+        const d = Math.hypot(x - cam.x, z - cam.z);
+        const deg = (Math.atan2(cam.y - this.crownMid![i]!, Math.max(d, 1e-6)) * 180) / Math.PI;
+        rows[i] = angleRow(deg, this.lowPower);
+      });
+    this.rows = rows;
     for (const l of this.levelList) {
-      l.chosen = l.members.filter((i) => tiers[i] === l.tier);
+      l.chosen = l.members.filter(
+        (i) => l.tiers.includes(tiers[i] as Tier) && (l.row === null || rows[i] === l.row),
+      );
       l.chosen.forEach((i, n) => {
         l.mesh.setMatrixAt(n, l.matrices[i] as THREE.Matrix4);
         if (l.colors) l.mesh.setColorAt(n, l.colors[i] as THREE.Color);
@@ -225,8 +256,13 @@ export class TreeLevels extends THREE.LOD {
    */
   *partitionSteps(batch: number): Generator<RecipeStep, void> {
     this.tiers = new Uint8Array(this.spots.length).fill(2);
+    const tiers = this.tiers;
+    const rows = new Uint8Array(this.spots.length);
+    this.rows = rows;
     for (const l of this.levelList) {
-      l.chosen = l.members.filter((i) => this.tiers![i] === l.tier);
+      l.chosen = l.members.filter(
+        (i) => l.tiers.includes(tiers[i] as Tier) && (l.row === null || rows[i] === l.row),
+      );
       yield* inSlices("layer instances", l.chosen, batch, (i, n) => {
         l.mesh.setMatrixAt(n, l.matrices[i] as THREE.Matrix4);
         if (l.colors) l.mesh.setColorAt(n, l.colors[i] as THREE.Color);
@@ -269,14 +305,22 @@ export class TreeLevels extends THREE.LOD {
     this.lastHeading = heading;
     this.lastAt = now;
     const before = this.tiers;
+    const rowsBefore = this.rows;
     const persp = camera as THREE.PerspectiveCamera;
     const viewHalf = persp.isPerspectiveCamera
       ? (Math.atan(persp.aspect * Math.tan((persp.fov * Math.PI) / 360)) * 180) / Math.PI
       : VIEW_HALF_DEG;
     this.partition(at, heading, viewHalf);
     const after = this.tiers as Uint8Array | null;
+    const rowsAfter = this.rows as Uint8Array | null;
     const changed =
-      !before || !after || before.length !== after.length || before.some((t, i) => t !== after[i]);
+      !before ||
+      !after ||
+      before.length !== after.length ||
+      before.some((t, i) => t !== after[i]) ||
+      !rowsBefore ||
+      !rowsAfter ||
+      rowsBefore.some((r, i) => r !== rowsAfter[i]);
     if (changed) this.version++;
     return changed;
   }
@@ -313,6 +357,7 @@ export const tree = defineSteppedRecipe({
         variant: seed % NEAR_VARIANTS,
         color: treeColor(seed, habit === "conifer"),
         leafy: f.properties["tree.in_leaf"] !== false,
+        kind: crownKindOf(habit),
       });
       yield 1;
     }
@@ -322,9 +367,19 @@ export const tree = defineSteppedRecipe({
     const up = new THREE.Vector3(0, 1, 0);
     const bark = (side?: THREE.Side) =>
       withSeqFilter(new THREE.MeshLambertMaterial({ color: BARK, ...(side === undefined ? {} : { side }) }));
-    // The leaf colour of each tree comes from instance colours, so these are white.
-    const crownMat = (flat: boolean) =>
-      withSeqFilter(new THREE.MeshLambertMaterial({ color: "#ffffff", flatShading: flat }));
+    // The leaf colour of each tree comes from instance colours; the sheet's gain brings its mean shade to the near leaves', so a far
+    // tree's mean colour is the same as a near one's.
+    const sheet = bakeCrownSheet(ctx.lowPower);
+    const pictureMat = withCrownLight(
+      withSeqFilter(
+        new THREE.MeshLambertMaterial({
+          color: new THREE.Color(sheet.gain, sheet.gain, sheet.gain),
+          map: crownTexture(ctx.lowPower),
+          alphaTest: 0.5,
+          side: THREE.DoubleSide,
+        }),
+      ),
+    );
     const cardMat = withSeqFilter(
       new THREE.MeshLambertMaterial({
         color: "#ffffff",
@@ -371,12 +426,17 @@ export const tree = defineSteppedRecipe({
       return new THREE.Matrix4().compose(at, rot, new THREE.Vector3(p.size.spread, crownH(p), p.size.spread));
     };
     const crownM = yield* matricesOf((p) => crownAt(p, q));
+    // The whole tree, ground to top, for its picture (which draws its own trunk).
+    const wholeM = yield* matricesOf((p) =>
+      new THREE.Matrix4().compose(base(p), q, new THREE.Vector3(p.size.spread, p.size.height, p.size.spread)),
+    );
     const nearM = yield* matricesOf((p) => crownAt(p, spin.setFromAxisAngle(up, (p.seed % 6283) / 1000)));
     const colors = all.map((p) => p.color);
 
     const layer = new TreeLevels(
       all.map((p) => [p.at[0], -p.at[1]] as [number, number]),
       ctx.lowPower,
+      all.map((p) => ctx.groundHeight(p.at[0], p.at[1]) + p.size.crownBase + crownH(p) / 2),
     );
     layer.name = "tree";
     const pickables: Built["pickables"] = [];
@@ -385,9 +445,10 @@ export const tree = defineSteppedRecipe({
       material: THREE.Material,
       members: number[],
       matrices: THREE.Matrix4[],
-      tier: Tier,
+      tier: Tier | Tier[],
       shadow: boolean,
       tinted = false,
+      row: number | null = null,
     ): Generator<RecipeStep, void> {
       if (!members.length) return;
       const mesh = new THREE.InstancedMesh(geometry, material, members.length);
@@ -402,6 +463,7 @@ export const tree = defineSteppedRecipe({
         tier,
         (i) => all[i]!.owner,
         tinted ? colors : null,
+        row,
       );
       pickables.push({ mesh, owner: level.owner });
       // The instanced mesh is allocated in one go: its size is the step's.
@@ -412,13 +474,19 @@ export const tree = defineSteppedRecipe({
     const trunk = bark();
     const branchMat = bark(THREE.DoubleSide);
     yield* add(boleGeometry(), trunk, every, boleM, 0, true);
-    yield* add(midTrunkGeometry(), trunk, every, trunkM, 1, false);
-    yield* add(trunkGeometry(true), trunk, every, trunkM, 2, false);
-    const smooth = crownMat(false);
+    // Past the near trees a leafy tree is its crown picture (trunk drawn in it); only a bare tree needs a trunk.
+    const bare = every.filter((i) => !all[i]!.leafy);
+    yield* add(midTrunkGeometry(), trunk, bare, trunkM, 1, false);
+    yield* add(trunkGeometry(true), trunk, bare, trunkM, 2, false);
+    const leafyAll = every.filter((i) => all[i]!.leafy);
+    for (const kind of CROWN_KINDS) {
+      const ofKind = leafyAll.filter((i) => all[i]!.kind === kind);
+      for (let row = 0; row < anglesFor(ctx.lowPower).length; row++)
+        yield* add(crownCards(kind, row, ctx.lowPower), pictureMat, ofKind, wholeM, [1, 2], false, true, row);
+    }
     for (const habit of TREE_HABITS) {
       const ofHabit = every.filter((i) => all[i]!.habit === habit);
       if (!ofHabit.length) continue;
-      yield* add(midCrownGeometry(habit), smooth, ofHabit, crownM, 1, false, true);
       for (let v = 0; v < NEAR_VARIANTS; v++) {
         const members = ofHabit.filter((i) => all[i]!.variant === v);
         if (!members.length) continue;
@@ -460,7 +528,6 @@ export const tree = defineSteppedRecipe({
         leafy.filter((i) => POINTED.has(all[i]!.habit)),
       );
     }
-    yield* add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
     yield* layer.partitionSteps(INSTANCE_SLICE);
     return { object: layer, pickables, features };
   },

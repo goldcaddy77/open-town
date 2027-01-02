@@ -21,7 +21,7 @@ import {
   ROOF_PYRAMID,
   sectorOf,
   sectorTriangles,
-  treeTriangles,
+  TREE_TRIANGLES,
 } from "@opentown/contracts";
 import type { Sql } from "../db";
 import { townSettings } from "../resolve";
@@ -467,7 +467,7 @@ export function buildBackdrop(input: BackdropInput): BackdropResult {
         kind: "tree",
         dist,
         size: 2 * r,
-        tris: treeTriangles(!!t.conifer),
+        tris: TREE_TRIANGLES,
         key: t.id,
         nums: [dm(t.at[0] - at[0]), dm(t.at[1] - at[1]), dm(h), dm(r), t.conifer ? 1 : 0],
       },

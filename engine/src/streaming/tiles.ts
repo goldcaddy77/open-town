@@ -16,6 +16,7 @@ import {
 } from "3d-tiles-renderer/core";
 import { TilesRenderer } from "3d-tiles-renderer/three";
 import * as THREE from "three";
+import { CROWN_LAYER_BASE } from "../render/atlas";
 import { chunkGeometry } from "../render/chunk-mesh";
 import { eraFlags, sweepOffset, type Version } from "../render/time-texture";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
@@ -140,6 +141,10 @@ export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
   const built = buildChunk(tris, [0, 0, 0], deps.pool ?? sharedPool);
   const geometry = chunkGeometry(built.opaque);
   geometry.computeVertexNormals();
+  // A crown picture is lit from straight up, as the tree recipe's and the backdrop's are, so a card is no darker edge-on to the sun than face-on.
+  const normal = geometry.getAttribute("normal");
+  const layer = geometry.getAttribute("aLayer");
+  for (let i = 0; i < normal.count; i++) if (layer.getX(i) >= CROWN_LAYER_BASE) normal.setXYZ(i, 0, 0, 1);
   geometry.computeBoundingSphere();
   const material = typeof deps.material === "function" ? deps.material() : deps.material;
   const mesh = new THREE.Mesh(geometry, material);

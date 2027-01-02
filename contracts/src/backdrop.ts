@@ -84,8 +84,8 @@ export function nearTriangles(k: number, roof: number): number {
   return 2 * k + top;
 }
 export const farTriangles = (gabled: boolean) => (gabled ? 14 : 10);
-/** A four-sided trunk (8) under a crown of 4 (conifer) or 36 (leafy). */
-export const treeTriangles = (conifer: boolean) => (conifer ? 12 : 44);
+/** A tree is two crossed pictures of a leafy crown (the crown sheet), trunk included: 4 triangles, whatever it is. */
+export const TREE_TRIANGLES = 4;
 export const ROAD_TRIANGLES = 2;
 export const LAND_CELL_TRIANGLES = 2;
 
@@ -119,7 +119,7 @@ export function sectorTriangles(file: Pick<Backdrop, "land" | "sectors">, s: num
     i += 7 + 2 * k;
   }
   for (let i = 0; i < w.far.length; i += 9) n += farTriangles(w.far[i + 8] === 1);
-  for (let i = 0; i < w.trees.length; i += 5) n += treeTriangles(w.trees[i + 4] === 1);
+  for (let i = 0; i < w.trees.length; i += 5) n += TREE_TRIANGLES;
   n += (w.roads.length / 5) * ROAD_TRIANGLES;
   for (const sides of woodSides(w.wood)) n += 2 + 2 * bits(sides);
   return n;

@@ -7,6 +7,13 @@ export const VARIANTS = 4;
 export const ROOF_LAYER = FACADE_KINDS.length * VARIANTS * 2;
 export const LAYER_COUNT = ROOF_LAYER + 1;
 export const ANISOTROPY = 4;
+/**
+ * A crown picture is not in the facade array: a triangle whose layer is `CROWN_LAYER_BASE + kind * CROWN_ROWS + row`
+ * reads the crown sheet at that picture, with its uv 0 to 1 across the picture. Its kind and row are the sheet's
+ * (`crown-sheet.ts`), so a tile's bytes do not depend on whether the device carries the sheet's higher rows.
+ */
+export const CROWN_LAYER_BASE = LAYER_COUNT;
+export const CROWN_ROWS = 4;
 
 /** A facade layer is about 157 px to the metre. */
 export const FACADE_FULL = { width: 384, height: 512 } as const;

@@ -38,6 +38,11 @@ rooms are made by rule here; none of its data, photos or building models are inc
 The daylight colours (`engine/src/viewer.ts`: sky fill, ground bounce and sun) start from the trial values of Open Cambridge's lighting, read at commit `fca54b05`
 (MIT License, the same credit as above). Colours only; none of its data is included.
 
+The crown sheet (`engine/src/recipes/crown-sheet.ts`) follows the approach of Open Cambridge's distant trees (a sheet of
+leafy crown pictures, one for each kind of crown and viewing angle, drawn on crossed upright quads), MIT License, the
+same credit as above. The sheet is baked here from a seeded pile of leaf clumps when the page starts; none of Open
+Cambridge's pictures, data, photos, film, soundtrack or building models are included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.

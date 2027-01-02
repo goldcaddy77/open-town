@@ -9,6 +9,7 @@ import { chromium, type Page } from "playwright-core";
 import { buildSite } from "../site/build";
 import { freshDatabase } from "../tests/support/db";
 import { steadyIds } from "../tests/support/picture";
+import { VIEWS } from "../tests/support/speed-views";
 import { serve } from "./serve";
 
 const ROOT = join(import.meta.dir, "..");
@@ -197,12 +198,7 @@ export async function onFourG(page: Page): Promise<void> {
   });
 }
 
-/** Three fixed views on the invented town: along its street, back the other way from the far end, and up high looking down. */
-export const VIEWS: Record<string, { e: number; u: number; yaw_deg: number; pitch_deg: number }> = {
-  street: { e: -150, u: 1.6, yaw_deg: 90, pitch_deg: 2 },
-  back: { e: -15, u: 1.6, yaw_deg: 270, pitch_deg: 2 },
-  above: { e: -150, u: 30, yaw_deg: 90, pitch_deg: -30 },
-};
+export { VIEWS } from "../tests/support/speed-views";
 
 /**
  * `exact=1` keeps the camera at the height given; without it the walker drops to eye height. `stable` waits for the town past the area, so two counts agree; a timing load leaves it off, as a visitor's page is.

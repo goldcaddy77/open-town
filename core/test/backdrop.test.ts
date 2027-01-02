@@ -9,9 +9,13 @@ import {
   BACKDROP_SECTORS,
   BACKDROP_WOOD_CELL_M,
   Backdrop,
+  sectorOf,
   sectorTriangles,
+  TREE_TRIANGLES,
 } from "@opentown/contracts";
+import { nearTreeTriangles } from "../../engine/test/near-trees";
 import { AREA_HALF, inventedTown } from "../../tests/support/backdrop-town";
+import { VIEWS } from "../../tests/support/speed-views";
 import { buildBackdrop } from "../src/publish/backdrop";
 
 const text = (f: unknown) => JSON.stringify(f);
@@ -101,27 +105,59 @@ test("a town of 6,000 buildings: under 25,000 triangles in 6 draw calls from any
   expect(gzipSync(text(file)).length).toBeLessThan(BACKDROP_MAX_GZIP_BYTES);
 });
 
-// Measured on the invented town of 6,000 buildings and 2,500 trees, before the trunks (a crown alone:
-// 4 or 8 triangles a tree) and after (a trunk under it: 12 or 44). Each wedge is full at its cap either
-// way, so a trunk makes room for fewer trees, not for more triangles or a bigger file.
-const BEFORE_TRUNKS = { triangles: 49_138, rawBytes: 136_158, gzipBytes: 55_944, trees: 1_083 };
+// Measured on the invented town of 6,000 buildings and 2,500 trees with the code before the crown sheet (a tree was
+// a trunk under a crown: 12 or 44 triangles). Counted for the wedges each of the speed check's three phone views sees.
+const BEFORE_CROWN_SHEET = {
+  trees: 667,
+  // Triangles of trees, and of everything the wedges hold, in the wedges each view sees.
+  views: {
+    street: { treeTriangles: 3904, triangles: 8196 },
+    back: { treeTriangles: 3620, triangles: 8168 },
+    above: { treeTriangles: 3904, triangles: 8196 },
+  },
+};
+// Measured the same way with the code before the crown sheet: the triangles the tree recipe drew for 400 trees of
+// every size in the area (`nearTreeTriangles`), at the phone settings, in each of the speed check's views.
+const NEAR_TREES_BEFORE_CROWN_SHEET = { street: 45232, back: 47646, above: 46084 };
+const PHONE_SHAPE = 390 / 780;
 
-test("trunks cost trees, not triangles or bytes: the far view is no bigger than before them", () => {
+/** The wedges a view sees: those the camera's left and right edges and everything between pass over. */
+function wedgesSeenFrom(at: [number, number], e: number, yawDeg: number): number[] {
+  const half = (Math.atan(Math.tan(Math.PI / 6) * PHONE_SHAPE) * 180) / Math.PI;
+  const seen = new Set<number>();
+  for (let k = 0; k <= 20; k++) {
+    const a = ((yawDeg - half + (2 * half * k) / 20) * Math.PI) / 180;
+    seen.add(sectorOf(e + 3000 * Math.sin(a) - at[0], 3000 * Math.cos(a) - at[1]));
+  }
+  return [...seen].sort((a, b) => a - b);
+}
+
+test("triangles do not rise in any of the speed check's views: the area's trees and the backdrop together are never more than before the crown sheet", () => {
   const { file } = buildBackdrop(inventedTown(6000, 2500));
-  const raw = text(file);
-  const triangles = Array.from({ length: BACKDROP_SECTORS }, (_, s) => sectorTriangles(file, s)).reduce(
-    (a, b) => a + b,
-    0,
-  );
+  const near = nearTreeTriangles();
   const trees = file.sectors.reduce((a, s) => a + s.trees.length / 5, 0); // 5 numbers a tree
-  const gzipBytes = gzipSync(raw).length;
-  console.log(
-    `far view after trunks: ${triangles} triangles, ${raw.length} bytes, ${gzipBytes} gzipped, ${trees} trees`,
-  );
-  expect(triangles).toBeLessThanOrEqual(BEFORE_TRUNKS.triangles);
-  expect(raw.length).toBeLessThanOrEqual(BEFORE_TRUNKS.rawBytes);
-  expect(gzipBytes).toBeLessThanOrEqual(BEFORE_TRUNKS.gzipBytes);
-  expect(trees).toBeLessThan(BEFORE_TRUNKS.trees);
+  expect(trees).toBeGreaterThan(BEFORE_CROWN_SHEET.trees);
+  expect(TREE_TRIANGLES).toBe(4);
+  expect(gzipSync(text(file)).length).toBeLessThan(BACKDROP_MAX_GZIP_BYTES);
+  for (const w of file.sectors.keys())
+    expect(sectorTriangles(file, w)).toBeLessThanOrEqual(BACKDROP_SECTOR_TRIANGLES);
+  for (const [name, view] of Object.entries(VIEWS)) {
+    const wedges = wedgesSeenFrom(file.at, view.e, view.yaw_deg);
+    const before = BEFORE_CROWN_SHEET.views[name as keyof typeof BEFORE_CROWN_SHEET.views];
+    const treeTriangles = wedges.reduce(
+      (a, w) => a + (file.sectors[w]!.trees.length / 5) * TREE_TRIANGLES,
+      0,
+    );
+    const triangles = wedges.reduce((a, w) => a + sectorTriangles(file, w), 0);
+    // A tree is 4 triangles now, so a view's trees are far fewer triangles than before.
+    expect(treeTriangles, `trees at the ${name} view`).toBeLessThan(before.treeTriangles);
+    // A wedge fills to its cap with whatever else the cheaper trees made room for, so the backdrop alone may move a
+    // few triangles; the view's whole, the area's trees and the backdrop together, never rises at all.
+    const whole = near[name]! + triangles;
+    const wasWhole =
+      NEAR_TREES_BEFORE_CROWN_SHEET[name as keyof typeof NEAR_TREES_BEFORE_CROWN_SHEET] + before.triangles;
+    expect(whole, `trees of the area and the backdrop at the ${name} view`).toBeLessThanOrEqual(wasWhole);
+  }
 });
 
 test("what does not fit goes farthest and smallest first", () => {

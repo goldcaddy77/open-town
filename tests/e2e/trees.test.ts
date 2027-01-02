@@ -22,6 +22,12 @@ const ROUND_AT: [number, number] = [120, -200];
 const CONIFER_AT: [number, number] = [200, -200];
 const WOOD_AT: [number, number] = [310, 0];
 const WOOD_HALF_M = 30;
+/** Where the walker stands for the street of trees: the town's limits lie 399 m east and west and 300 m north and south of its middle, and a tree past them is not in the town. */
+const ROW_FROM: [number, number] = [-250, -290];
+/** Level gaze down the street: the frame holds trees and ground, little flat night sky. */
+const ROW_PITCH_DEG = 2;
+/** Trees straight ahead of ROW_FROM at these distances (metres): near, middle, far and past 400 m, close enough together that a dark frame is full of tones. There are two trees at each distance, one on each side of the line, so none hides the next. */
+const ROW_DISTANCES_M = [12, 22, 30, 45, 60, 90, 120, 180, 250, 330, 420, 520];
 /** Close to a tree: the camera stands this far south of it, looking north: near enough for the near level (35 m), far enough that a 14 m tree fits the phone frame. */
 const NEXT_TO_M = 18;
 
@@ -68,6 +74,22 @@ beforeAll(async () => {
     treeFeature("T-round", ROUND_AT, "round", 11, 9),
     treeFeature("T-conifer", CONIFER_AT, "conifer", 14, 5.5),
   ];
+  // Two trees at each distance, one each side, of every habit and several heights, so a dark frame is full of tones.
+  const rowHabits = ["round", "oval", "conifer", "spreading", "vase"];
+  for (const [i, d] of ROW_DISTANCES_M.entries())
+    for (const [side, offset] of [-1, 1].entries()) {
+      const habit = rowHabits[(i + side * 2) % rowHabits.length]!;
+      const height = 9 + ((i * 5 + side * 3) % 8);
+      features.push(
+        treeFeature(
+          `T-row-${d}-${side}`,
+          [ROW_FROM[0] + offset * (i % 2 ? 13 : 6), ROW_FROM[1] + d + side * 7],
+          habit,
+          height,
+          Math.round(height * (habit === "conifer" ? 0.4 : 0.7) * 10) / 10,
+        ),
+      );
+    }
   const habits = ["round", "oval", "conifer", "spreading", "vase"];
   for (let i = 0; i < 150; i++) {
     const habit = habits[Math.floor(rand() * habits.length)]!;
@@ -164,6 +186,11 @@ beforeAll(async () => {
   );
   process.env.DATABASE_URL = db.url;
   await buildSite({ out, packs: [...PACKS, pack, areaPack] });
+  // Every tree planted here is in the town: one left out would leave its picture empty.
+  const [{ n }] = (await db.sql`SELECT count(*)::int AS n FROM entities WHERE kind = 'tree'`) as unknown as [
+    { n: number },
+  ];
+  expect(n).toBe(features.length);
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 240_000);
@@ -176,18 +203,18 @@ afterAll(async () => {
 }, 60_000);
 
 /** A phone-size render with the walker at (e, n), eye height, looking north. */
-async function render(e: number, n: number): Promise<PNG> {
+async function render(e: number, n: number, light: "light" | "dark" = "light", pitch = 10): Promise<PNG> {
   const camera = JSON.stringify({
     position: { e, n, u: 1.6 },
     yaw_deg: 0,
-    pitch_deg: 10,
+    pitch_deg: pitch,
     roll_deg: 0,
     vfov_deg: 60,
   });
   const page: Page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  const q = `render=1&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`;
+  const q = `render=1&time=2026-01-15T00:00:00Z&light=${light}&camera=${encodeURIComponent(camera)}`;
   await page.goto(`http://localhost:${server.port}/testville/trees?${q}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 60_000,
@@ -203,3 +230,6 @@ pictureTest("trees-next-to-round.png", () => render(ROUND_AT[0], ROUND_AT[1] - N
 pictureTest("trees-next-to-conifer.png", () => render(CONIFER_AT[0], CONIFER_AT[1] - NEXT_TO_M));
 pictureTest("trees-wood-60m.png", () => render(WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 60));
 pictureTest("trees-wood-200m.png", () => render(WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 200));
+// A street with trees at every distance, in light and in dark: each is leafy, none a blob, a cone or a lump.
+pictureTest("trees-street-light.png", () => render(ROW_FROM[0], ROW_FROM[1], "light", ROW_PITCH_DEG));
+pictureTest("trees-street-dark.png", () => render(ROW_FROM[0], ROW_FROM[1], "dark", ROW_PITCH_DEG));

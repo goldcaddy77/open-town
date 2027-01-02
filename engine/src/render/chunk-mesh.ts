@@ -3,10 +3,11 @@
 // narrowest of 8, 16 or 32 bits that holds them) and a wall shade as a normalized byte.
 // Lights, fog and shadows come from three's MeshLambertMaterial; only the colour and the time test are patched in.
 import * as THREE from "three";
-import { ATLAS_GLSL, ROOF_LAYER } from "./atlas";
+import { anglesFor, bakeCrownSheet, CROWN_KINDS } from "../recipes/crown-sheet";
+import { ATLAS_GLSL, CROWN_LAYER_BASE, CROWN_ROWS, ROOF_LAYER } from "./atlas";
 import { narrowest, unitBytes } from "./compact";
 import { ERA_GLSL } from "./eras";
-import { addShaderPatch, type SharedUniforms, sharedUniforms } from "./shared";
+import { addShaderPatch, keepNormalUpShader, type SharedUniforms, sharedUniforms } from "./shared";
 import { PRECISION_GLSL, TIME_FILTER_GLSL, VERTEX_TIME_TEST } from "./time-texture";
 
 export interface ChunkArrays {
@@ -63,6 +64,8 @@ ${TIME_FILTER_GLSL}
 ${ATLAS_GLSL}
 ${ERA_GLSL}
 uniform highp sampler2D uColor; // sRGB8_ALPHA8: fetched as linear
+uniform sampler2D uCrowns; // the crown sheet
+uniform vec3 uCrownGrid; // pictures across, pictures up, and the gain that makes the sheet's mean shade the near leaves'
 flat in highp uint vVersion;
 in vec2 vFacadeUv;
 in float vShade;
@@ -74,29 +77,47 @@ export const FRAGMENT_COLOR = /* glsl */ `
   highp uint w = uint(textureSize(uColor, 0).x);
   vec4 tint = texelFetch(uColor, ivec2(int(vVersion % w), int(vVersion / w)), 0);
   bool isRoof = vLayer == ${ROOF_LAYER}u;
+  if (vLayer >= ${CROWN_LAYER_BASE}u) {
+    // A crown picture: a leaf pixel is its tint times the sheet's shade; the rest is not drawn.
+    uint pic = vLayer - ${CROWN_LAYER_BASE}u;
+    vec2 cell = vec2(float(pic / ${CROWN_ROWS}u), float(min(pic % ${CROWN_ROWS}u, uint(uCrownGrid.y) - 1u)));
+    vec4 leaf = texture(uCrowns, (cell + clamp(vFacadeUv, 0.01, 0.99)) / uCrownGrid.xy);
+    if (leaf.a < 0.5) discard;
+    diffuseColor.rgb = tint.rgb * leaf.rgb * uCrownGrid.z;
+  } else
   diffuseColor.rgb = eraColor(uEra, tint.rgb, facade(vFacadeUv).rgb, isRoof) * (isRoof ? 1.0 : vShade);
   if ((t.w & 1u) != 0u) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.85, 0.3), 0.35);
   diffuseColor.a *= tint.a;
 `;
 
+/** GLSL: this pixel belongs to a crown picture. */
+export const CROWN_PIXEL = `vLayer >= ${CROWN_LAYER_BASE}u`;
+
 export interface ChunkUniforms {
   time: THREE.Texture;
   color: THREE.Texture;
   facades: THREE.Texture;
+  /** The crown sheet and whether it is the phone's: a caller must say, or a phone would read the desktop sheet. */
+  crowns: { texture: THREE.Texture; lowPower: boolean };
   /** Uniform objects shared by every chunk material and shadow depth material, so one write reaches them all. */
   shared: SharedUniforms;
 }
 
 /** three's Lambert material with the version test and the era colour patched in. */
 export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
+  const { lowPower, texture: crowns } = u.crowns;
+  const sheet = bakeCrownSheet(lowPower);
+  const grid = new THREE.Vector3(CROWN_KINDS.length, anglesFor(lowPower).length, sheet.gain);
   const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
   // The patch binds these on the compiled program only, so the speed page finds them here.
-  m.userData.textures = [u.time, u.color, u.facades];
+  m.userData.textures = [u.time, u.color, u.facades, crowns];
   return addShaderPatch(m, "chunk-building", (sh) => {
     Object.assign(sh.uniforms, {
       uTime: { value: u.time },
       uColor: { value: u.color },
       uFacades: { value: u.facades },
+      uCrowns: { value: crowns },
+      uCrownGrid: { value: grid },
       uSeq: u.shared.seq,
       uWave: u.shared.wave,
       uEra: u.shared.era,
@@ -109,6 +130,8 @@ export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>\n${FRAGMENT_DECL}`)
       .replace("#include <map_fragment>", FRAGMENT_COLOR);
+    // A crown picture's normal is straight up on both faces, not flipped on the back one.
+    sh.fragmentShader = keepNormalUpShader(sh.fragmentShader, CROWN_PIXEL);
   });
 }
 

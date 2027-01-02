@@ -99,3 +99,21 @@ export function withSeqFilter<M extends THREE.Material>(
     );
   });
 }
+
+/**
+ * Three flips a double-sided surface's normal on its back face, so "up" would be "down" there. A crown picture is lit from straight
+ * up on both faces (a leafy mass has no underside), so this puts the flip back. `when` limits it to some pixels (a GLSL condition).
+ */
+export function keepNormalUpShader(fragmentShader: string, when = "true"): string {
+  return fragmentShader.replace(
+    "#include <normal_fragment_begin>",
+    `#include <normal_fragment_begin>\n  if (${when}) normal *= faceDirection;`,
+  );
+}
+
+/** A material whose every pixel is a crown picture: lit the same from either face. */
+export function withCrownLight<M extends THREE.Material>(material: M): M {
+  return addShaderPatch(material, "crown-light", (sh) => {
+    sh.fragmentShader = keepNormalUpShader(sh.fragmentShader);
+  });
+}

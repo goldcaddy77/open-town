@@ -7,7 +7,7 @@ import {
   type Backdrop,
   type BlobRef,
   sectorTriangles,
-  treeTriangles,
+  TREE_TRIANGLES,
   visibleSectors,
 } from "@opentown/contracts";
 import * as THREE from "three";
@@ -30,7 +30,8 @@ const camera = (e: number, n: number, bearing: number, aspect = 16 / 9) => {
 
 test("each wedge draws the triangles the publisher counted", () => {
   for (let s = 0; s < BACKDROP_SECTORS; s++) {
-    const drawn = sectorSoup(file, s, haze).positions.length / 9;
+    const soup = sectorSoup(file, s, haze);
+    const drawn = (soup.positions.length + soup.crowns.positions.length) / 9;
     const counted = sectorTriangles(file, s);
     // A roof the page cannot cut into the full count only ever draws fewer.
     expect(drawn).toBeLessThanOrEqual(counted);
@@ -360,16 +361,15 @@ test("every far tree stands on the land: its lowest drawn point is at or below t
         ),
       };
       const ys: number[] = [];
-      const { positions } = sectorSoup(one, s, haze);
-      for (let p = 1; p < positions.length; p += 3) ys.push(positions[p]!);
-      expect(ys.length).toBe(treeTriangles(w.trees[i + 4] === 1) * 3);
+      const { positions, crowns } = sectorSoup(one, s, haze);
+      // A tree is its crown pictures alone: nothing in the plain soup, and 4 triangles in the pictures.
+      expect(positions.length).toBe(0);
+      for (let p = 1; p < crowns.positions.length; p += 3) ys.push(crowns.positions[p]!);
+      expect(ys.length).toBe(TREE_TRIANGLES * 3);
       const land = landAt(file, w.trees[i]!, w.trees[i + 1]!);
       expect(Math.min(...ys)).toBeLessThanOrEqual(land - LAND_DROP_M);
       // The crown is still as tall as the file says.
       expect(Math.max(...ys)).toBeCloseTo(land + w.trees[i + 2]! / 10, 5);
-      // A rounded crown ends in one apex: no flat ring of vertices sits at the full height.
-      const top = Math.max(...ys);
-      expect(ys.filter((y) => Math.abs(y - top) < 1e-6).length).toBe(w.trees[i + 4] === 1 ? 4 : 6);
       checked++;
       if (w.trees[i + 4] === 1) conifers++;
     }
@@ -403,8 +403,9 @@ const heightsOf = (
 ): number[] => {
   const ys: number[] = [];
   for (let s = only1 ?? 0; s < (only1 === undefined ? BACKDROP_SECTORS : only1 + 1); s++) {
-    const { positions } = sectorSoup(f, s, haze, groundHeight);
+    const { positions, crowns } = sectorSoup(f, s, haze, groundHeight);
     for (let p = 1; p < positions.length; p += 3) ys.push(positions[p]!);
+    for (let p = 1; p < crowns.positions.length; p += 3) ys.push(crowns.positions[p]!);
   }
   return ys;
 };
@@ -460,19 +461,21 @@ const blank = (k: number, patch: Partial<Backdrop["sectors"][number]>): Backdrop
   ),
 });
 
-test("a leafy tree, a conifer and a trunk at the area's edge have the area's own far tree colours, with no haze baked in", () => {
+test("a leafy tree and a conifer at the area's edge have the area's own far tree colours, with no haze baked in", () => {
   const lin = (hex: string) => new THREE.Color(hex).toArray();
   const palette = {
     leaves: ["#5e803c", "#5d723b", "#5c8f3d", "#4c6a34", "#739744"].map(lin),
     conifers: ["#2d583e", "#2a4b33", "#2f654b"].map(lin),
-    bark: [lin("#5b4a3a")],
   };
   const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 0.004);
   // One tree 0.1 m past the edge, on land with no cells so the soup holds the tree alone: [east dm, north dm, height dm, radius dm, conifer].
   const coloursOf = (conifer: 0 | 1) => {
     const f = blank(0, { trees: [file.radius_m * 10 + 1, 0, 100, 30, conifer] });
     const bareLand = { ...f, land: { ...f.land, cells: f.land.cells.map(() => [] as number[]) } };
-    const { colors } = sectorSoup(bareLand, 0, haze);
+    const soup = sectorSoup(bareLand, 0, haze);
+    // The tree is in the crown pictures, tinted with the leaf colour; the picture itself holds the trunk.
+    expect(soup.colors.length).toBe(0);
+    const colors = soup.crowns.colors;
     expect(colors.length).toBeGreaterThan(0);
     return [
       ...new Set(
@@ -490,10 +493,9 @@ test("a leafy tree, a conifer and a trunk at the area's edge have the area's own
     [1, palette.conifers],
   ] as const) {
     const seen = coloursOf(conifer);
-    // Every colour is the tree's crown or its trunk, each in the area's palette.
-    for (const c of seen) expect([...crown, ...palette.bark].some((p) => near(p, c))).toBe(true);
-    expect(seen.some((c) => crown.some((p) => near(p, c)))).toBe(true);
-    expect(seen.some((c) => near(palette.bark[0]!, c))).toBe(true);
+    // Every colour is one of the area's own leaf colours for the kind.
+    expect(seen.length).toBe(1);
+    for (const c of seen) expect(crown.some((p) => near(p, c))).toBe(true);
   }
 });
 

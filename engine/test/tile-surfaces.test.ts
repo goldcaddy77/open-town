@@ -10,7 +10,8 @@ import {
   type PyramidBlob,
   type PyramidFeature,
 } from "../../core/src/publish/lod";
-import { ROOF_LAYER } from "../src/render/atlas";
+import { CROWN_KINDS } from "../src/recipes/crown-sheet";
+import { CROWN_LAYER_BASE, CROWN_ROWS, ROOF_LAYER } from "../src/render/atlas";
 import { TownLand } from "../src/streaming/land";
 import { PLAIN_LAYER, surfaceKindOf, trianglesOf } from "../src/streaming/tile-triangles";
 import { tileMeshOf, VersionTable } from "../src/streaming/tiles";
@@ -201,25 +202,82 @@ for (const level of LEVELS) {
 }
 
 for (const level of LEVELS) {
-  test(`at ${level} a tree is a trunk and a crown on the ground, never a building with a facade`, () => {
+  test(`at ${level} a tree is two crossed crown pictures on the ground, 4 triangles, never a building with a facade`, () => {
     const t = of(level).map(draw);
     const v = t.flatMap((d) => vertices(d, "tree"));
-    expect(v.length).toBeGreaterThan(0);
-    // No roof and no wall facade: every triangle uses the plain layer.
-    expect(v.every((p) => p.layer === PLAIN_LAYER)).toBe(true);
+    // Two pictures of two triangles: no smooth, cone or six-sided crown is built at any level.
+    expect(v.length).toBe(4 * 3);
+    // A crown picture's layer is past the facades', so it is never read as a wall or a roof.
+    expect(
+      v.every(
+        (p) => p.layer >= CROWN_LAYER_BASE && p.layer < CROWN_LAYER_BASE + CROWN_KINDS.length * CROWN_ROWS,
+      ),
+    ).toBe(true);
     const base = ground(90, 30);
     const [lo, hi] = [Math.min(...v.map((p) => p.z)), Math.max(...v.map((p) => p.z))];
-    // The trunk starts on the ground and the crown tops out ten metres up: it is not extruded from the ground like a wall.
+    // It stands on the ground and tops out ten metres up: it is not extruded from the ground like a wall.
     expect(Math.abs(lo - base)).toBeLessThan(0.1);
     expect(hi - lo).toBeGreaterThan(9.5);
     expect(hi - lo).toBeLessThan(10.5);
-    // The crown is wide where the trunk is not: most of the height is a crown 3 m round.
-    const wide = v.filter((p) => p.z > lo + 4 && Math.hypot(p.e - 90, p.n - 30) > 1.5);
-    expect(wide.length).toBeGreaterThan(20);
-    const trunk = v.filter((p) => p.z < lo + 2);
-    expect(trunk.every((p) => Math.hypot(p.e - 90, p.n - 30) < 0.4)).toBe(true);
-    // Green, never the wall's colour.
+    // Each picture is as wide as a circle of the crown's area, centred on the tree.
+    const across = Math.max(...v.map((p) => Math.hypot(p.e - 90, p.n - 30)));
+    expect(across).toBeGreaterThan(1);
+    expect(across).toBeLessThan(3.2);
+    // Leaf green: the tint the picture's shade multiplies.
     expect(v.some((p) => p.tint[1]! > p.tint[0]! && p.tint[1]! > p.tint[2]!)).toBe(true);
+  });
+}
+
+for (const level of ["lod1", "lod2"] as const) {
+  test(`at ${level} a stand of a short tree then a tall one in one cell rises from the ground to the tall one's top`, () => {
+    const crown = (id: string, e: number, n: number, height: number): PyramidFeature => ({
+      id,
+      cls: "canopy",
+      states: [
+        {
+          born_seq: 0,
+          parts: [
+            Array.from({ length: 8 }, (_, k): [number, number] => [
+              e + 2 * Math.cos((k * Math.PI) / 4),
+              n + 2 * Math.sin((k * Math.PI) / 4),
+            ]),
+          ],
+          z: ground(e, n),
+          top: ground(e, n) + height,
+        },
+      ],
+    });
+    // Short first, tall second: the picture must not depend on which tree leads the cell.
+    for (const [short, tall] of [
+      [5, 20],
+      [6, 14],
+      [20, 5],
+    ] as const) {
+      const list = [crown("a-first", 90, 30, short), crown("b-second", 93, 31, tall)];
+      const pyramid = compilePyramid({
+        features: list,
+        groundAt: ground,
+        land: { originH: 20 },
+        ids: numericIds(list.map((f) => f.id)),
+        epochStarts: [],
+      });
+      const v = pyramid
+        .filter((b) => b.role === level)
+        .flatMap((b) => {
+          const mesh = tileMeshOf(b.bytes, {
+            material: new THREE.MeshBasicMaterial(),
+            versions: new VersionTable(),
+            landAt: (e, n) => (land.height(e, n) ?? 0) + 20,
+          });
+          const pos = mesh.geometry.getAttribute("position");
+          return Array.from({ length: pos.count }, (_, i) => ({ z: pos.getZ(i) + mesh.position.z }));
+        });
+      // One stand: two crossed pictures, 4 triangles, standing on the first tree's ground.
+      expect(v.length).toBe(4 * 3);
+      const foot = ground(90, 30);
+      expect(Math.min(...v.map((p) => p.z))).toBeCloseTo(foot, 1);
+      expect(Math.max(...v.map((p) => p.z))).toBeCloseTo(foot + Math.max(short, tall), 1);
+    }
   });
 }
 

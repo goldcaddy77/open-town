@@ -36,6 +36,7 @@ import {
 } from "../surface";
 import { BufferPool, buildChunk, type Triangles } from "../worker/chunk-builder";
 import type { RoofForm } from "./building-form";
+import { crownTexture } from "./crown-sheet";
 import { entranceMeshSteps } from "./entrances";
 import { type Door, floorOf, skirtOf } from "./footing";
 import { HouseLevels, type LevelledHouse } from "./house-levels";
@@ -598,7 +599,13 @@ export const building = defineSteppedRecipe({
           | undefined,
         ctx.lowPower,
       );
-      const textures = { time, color, facades: atlas.facades, shared: sharedUniforms };
+      const textures = {
+        time,
+        color,
+        facades: atlas.facades,
+        crowns: { texture: crownTexture(ctx.lowPower), lowPower: ctx.lowPower },
+        shared: sharedUniforms,
+      };
       const material = chunkMaterial(textures);
       const depth = chunkDepthMaterial({ time, seq: sharedUniforms.seq, era: sharedUniforms.era });
       // One mesh per 50 m cell, each with its own bounds, so a shadow camera skips the cells outside its box.

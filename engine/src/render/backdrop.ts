@@ -13,6 +13,11 @@ import {
 } from "@opentown/contracts";
 import * as THREE from "three";
 import { triangulate } from "../driveway";
+import { bakeCrownSheet, type CrownKind, crownCell, crownTexture } from "../recipes/crown-sheet";
+import { withCrownLight } from "./shared";
+
+/** The viewing-angle row of the crown sheet the background's trees are drawn at: a low one, which every device carries. */
+export const BACKDROP_CROWN_ROW = 1;
 
 type V3 = [number, number, number];
 /** East, north, up: metres. */
@@ -29,7 +34,6 @@ const ROOFS = ["#7b6a63", "#6d6f74", "#8a6b5a", "#5f6670", "#7d7b72", "#74605a"]
 const LEAVES = ["#5e803c", "#5d723b", "#5c8f3d", "#4c6a34", "#739744"];
 const CONIFERS = ["#2d583e", "#2a4b33", "#2f654b"];
 const WOOD = "#587048";
-const TRUNK = "#5b4a3a";
 const LAND = "#7c9a5a";
 const ROAD = "#85827c";
 
@@ -38,6 +42,8 @@ export interface Soup {
   positions: number[];
   /** Three numbers a vertex, linear. */
   colors: number[];
+  /** The trees: two crossed crown pictures each, in the same axes, with the picture's uv in the sheet (two numbers a vertex) and a tint. */
+  crowns: { positions: number[]; uvs: number[]; colors: number[] };
 }
 
 type P2 = [number, number];
@@ -239,8 +245,9 @@ export function sectorSoup(
   haze: readonly [number, number, number],
   /** The area's own ground height at a local position (east, north metres), when the town has ground heights. */
   groundHeight?: (e: number, n: number) => number,
+  lowPower = false,
 ): Soup {
-  const out: Soup = { positions: [], colors: [] };
+  const out: Soup = { positions: [], colors: [], crowns: { positions: [], uvs: [], colors: [] } };
   const w = file.sectors[s]!;
   const [ae, an] = file.at;
   const lin = (hex: string) => new THREE.Color(hex).toArray() as [number, number, number];
@@ -407,51 +414,27 @@ export function sectorSoup(
       away(w.trees[i]!, w.trees[i + 1]!),
       0,
     );
-    const p = (dx: number, dy: number, z: number): P3 => [x + dx, y + dy, g + z];
-    const top = p(0, 0, h);
-    // A trunk from under the land up into the crown: nothing hangs in the air.
-    const trunkBaseM = -LAND_DROP_M - 0.5;
-    const crownBaseM = h * (conifer ? 0.2 : 0.3);
-    // The trunk runs on up into the crown, so its open top is hidden inside it.
-    const trunkTopM = h * (conifer ? 0.4 : 0.55);
-    const t = Math.max(0.15, Math.min(0.5, r * 0.12));
-    const bark = tone(TRUNK, away(w.trees[i]!, w.trees[i + 1]!), 0);
-    const corners = [
-      [t, t],
-      [-t, t],
-      [-t, -t],
-      [t, -t],
-    ] as const;
-    const stem = (k: number, z: number): P3 => p(corners[k % 4]![0], corners[k % 4]![1], z);
-    for (let j = 0; j < 4; j++)
-      quad(stem(j, trunkBaseM), stem(j + 1, trunkBaseM), stem(j + 1, trunkTopM), stem(j, trunkTopM), bark);
-    if (conifer) {
-      const ring = [
-        p(r * 0.8, 0, crownBaseM),
-        p(0, r * 0.8, crownBaseM),
-        p(-r * 0.8, 0, crownBaseM),
-        p(0, -r * 0.8, crownBaseM),
-      ];
-      for (let j = 0; j < 4; j++) tri(ring[j]!, ring[(j + 1) % 4]!, top, col);
-    } else {
-      // A rounded crown of six sides: a narrow flat-ish base, a full middle, and a low dome, as the area draws its own.
-      const span = h - crownBaseM;
-      const ringAt = (k: number, rad: number, z: number) =>
-        p(rad * Math.cos((k * Math.PI) / 3), rad * Math.sin((k * Math.PI) / 3), z);
-      const rings = [
-        [0.6, 0],
-        [1, 0.45],
-        [0.55, 0.85],
-      ].map(([f, u]) => [0, 1, 2, 3, 4, 5].map((k) => ringAt(k, r * f!, crownBaseM + span * u!)));
-      const base = p(0, 0, crownBaseM);
-      for (let j = 0; j < 6; j++) {
-        const n = (j + 1) % 6;
-        tri(rings[0]![n]!, rings[0]![j]!, base, col);
-        for (let b = 0; b < 2; b++)
-          quad(rings[b]![j]!, rings[b]![n]!, rings[b + 1]![n]!, rings[b + 1]![j]!, col);
-        tri(rings[2]![j]!, rings[2]![n]!, top, col);
+    // Two crossed pictures of a leafy crown, trunk included, from the ground under the land up to the top: a trunk
+    // runs from under the land, so nothing hangs in the air.
+    const kind: CrownKind = conifer ? "conifer" : r * 2 < h * 0.3 ? "tall" : "broad";
+    const [u0, v0, u1, v1] = crownCell(kind, BACKDROP_CROWN_ROW, lowPower);
+    const low = g - LAND_DROP_M - 0.5;
+    for (const [ax, ay] of [
+      [1, 0],
+      [0, 1],
+    ] as const)
+      for (const [s, z, u, v] of [
+        [-1, low, u0, v0],
+        [1, low, u1, v0],
+        [1, g + h, u1, v1],
+        [-1, low, u0, v0],
+        [1, g + h, u1, v1],
+        [-1, g + h, u0, v1],
+      ] as const) {
+        out.crowns.positions.push(ae + x + s * r * ax, z, -(an + y + s * r * ay));
+        out.crowns.uvs.push(u, v);
+        out.crowns.colors.push(col[0], col[1], col[2]);
       }
-    }
   }
 
   const sides = woodSides(w.wood);
@@ -506,12 +489,51 @@ export function backdropGroup(
   camera: THREE.PerspectiveCamera,
   haze: THREE.Color,
   groundHeight?: (e: number, n: number) => number,
-): THREE.Group & { sectors: (THREE.Mesh | null)[] } {
-  const group = new THREE.Group() as THREE.Group & { sectors: (THREE.Mesh | null)[] };
+  lowPower = false,
+): THREE.Group & { sectors: (THREE.Mesh | null)[]; crowns: (THREE.Mesh | null)[] } {
+  const group = new THREE.Group() as THREE.Group & {
+    sectors: (THREE.Mesh | null)[];
+    crowns: (THREE.Mesh | null)[];
+  };
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  // The trees' pictures: the leaf colour is the vertex colour, times the sheet's shade (the gain brings its mean to the near leaves').
+  const gain = bakeCrownSheet(lowPower).gain;
+  const crownMaterial = withCrownLight(
+    new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      color: new THREE.Color(gain, gain, gain),
+      map: crownTexture(lowPower),
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+    }),
+  );
   group.sectors = [];
+  group.crowns = [];
   for (let s = 0; s < BACKDROP_SECTORS; s++) {
-    const soup = sectorSoup(file, s, [haze.r, haze.g, haze.b], groundHeight);
+    const soup = sectorSoup(file, s, [haze.r, haze.g, haze.b], groundHeight, lowPower);
+    if (soup.crowns.positions.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.Float32BufferAttribute(soup.crowns.positions, 3));
+      g.setAttribute("uv", new THREE.Float32BufferAttribute(soup.crowns.uvs, 2));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(soup.crowns.colors, 3));
+      // Lit from above like a leafy mass, whichever way a picture faces.
+      g.setAttribute(
+        "normal",
+        new THREE.Float32BufferAttribute(
+          soup.crowns.positions.map((_, k) => (k % 3 === 1 ? 1 : 0)),
+          3,
+        ),
+      );
+      const mesh = new THREE.Mesh(g, crownMaterial);
+      mesh.frustumCulled = false;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      mesh.matrixAutoUpdate = false;
+      mesh.raycast = () => {};
+      mesh.visible = false;
+      group.add(mesh);
+      group.crowns.push(mesh);
+    } else group.crowns.push(null);
     if (!soup.positions.length) {
       group.sectors.push(null);
       continue;
@@ -545,6 +567,8 @@ export function backdropGroup(
     );
     group.sectors.forEach((m, s) => {
       if (m) m.visible = show.has(s);
+      const c = group.crowns[s];
+      if (c) c.visible = show.has(s);
     });
     update(force);
   };
@@ -564,6 +588,8 @@ export interface BackdropHost {
   fetcher?: typeof fetch;
   /** The area's own ground height at a local position, when the town has ground heights. */
   groundHeight?: (e: number, n: number) => number;
+  /** A phone: the crown sheet carries only its two low viewing angles. */
+  lowPower?: boolean;
   /** Called with the file once it is read and before it is drawn: the area adds the far roads that lie on its ground. */
   onFile?: (file: Backdrop) => void;
   /** Called once the background is in the scene, so a frame is drawn. */
@@ -593,6 +619,7 @@ export async function attachBackdrop(host: BackdropHost): Promise<THREE.Group | 
       host.camera,
       fog ? fog.color : new THREE.Color("#cfe0ea"),
       host.groundHeight,
+      host.lowPower ?? false,
     );
     host.scene.add(group);
     host.onLoaded?.();

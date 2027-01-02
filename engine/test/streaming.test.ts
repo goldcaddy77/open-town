@@ -39,6 +39,7 @@ import {
   STREAM_DEFAULTS,
   saveResume,
   startSeq,
+  type TilePart,
   TileSession,
   type TownTiles,
   tileMeshOf,
@@ -1380,4 +1381,133 @@ describe("the street ahead of a bike or a car is asked for along the roads", () 
       ],
     ]);
   });
+});
+
+describe("a town of 18,000 buildings and 60,000 trees, every tree in", () => {
+  // 120 squares of 20 m east by 150 north: one building in each, three trees in each and a fourth in every third one.
+  const COLS = 120;
+  const ROWS = 150;
+  const treeAt = (id: string, e: number, n: number, heightM: number): PyramidFeature => ({
+    id,
+    cls: "canopy",
+    p: JSON.stringify({}),
+    facade: { floors: heightM },
+    states: [
+      {
+        born_seq: 0,
+        parts: [
+          Array.from({ length: 6 }, (_, k): [number, number] => [
+            e + 2.5 * Math.cos((k * Math.PI) / 3),
+            n + 2.5 * Math.sin((k * Math.PI) / 3),
+          ]),
+        ],
+        z: 20,
+        top: 20 + heightM,
+      },
+    ],
+  });
+  const bigTown = (): PyramidFeature[] => {
+    const out: PyramidFeature[] = [];
+    for (let i = 0; i < COLS; i++)
+      for (let j = 0; j < ROWS; j++) {
+        out.push(house(`b-${i}-${j}`, i * 20 + 2, j * 20 + 2));
+        const e = i * 20;
+        const n = j * 20;
+        const spots: [number, number][] = [
+          [e + 17, n + 3],
+          [e + 17, n + 9],
+          [e + 6, n + 17],
+        ];
+        if ((i * ROWS + j) % 3 === 0) spots.push([e + 13, n + 17]);
+        spots.forEach(([x, y], k) => out.push(treeAt(`t-${i}-${j}-${k}`, x, y, 6 + ((i + j + k) % 9))));
+      }
+    return out;
+  };
+  /** Triangles of trees, and bytes of every attribute, in the tiles drawn now. */
+  const counted = (t: TownTiles) => {
+    let treeTriangles = 0;
+    let bytes = 0;
+    for (const m of drawn(t)) {
+      for (const p of m.userData.town.parts as TilePart[]) if (p.kind === "tree") treeTriangles += p.count;
+      bytes += Object.values(m.geometry.attributes).reduce((n, a) => n + a.array.byteLength, 0);
+    }
+    return { treeTriangles, bytes };
+  };
+  let town: Published;
+  beforeAll(() => {
+    town = publish("big", bigTown());
+  });
+
+  // A phone held upright: 390 by 640 pixels.
+  const phone = (at: [number, number, number], look: [number, number, number]) => {
+    const c = new THREE.PerspectiveCamera(60, 390 / 640, 1, 200000);
+    c.position.set(...at);
+    c.lookAt(...look);
+    c.updateMatrixWorld(true);
+    return c;
+  };
+  const settleOn = async (tiles: TownTiles, view: THREE.PerspectiveCamera) => {
+    tiles.renderer.setCamera(view);
+    tiles.renderer.setResolution(view, 390, 640);
+    let still = 0;
+    for (let i = 0; i < 600 && still < 10; i++) {
+      view.updateMatrixWorld(true);
+      tiles.renderer.update();
+      still = isSettled(tiles) ? still + 1 : 0;
+      await settle();
+    }
+  };
+
+  test("no view at phone size draws more than 120,000 triangles of trees, and the square underfoot has its full street within the byte limit", async () => {
+    const { tiles } = await open(town, "big", {});
+    // The street underfoot in the middle of the town, a road's length along, and the whole town from above.
+    const mid: [number, number] = [COLS * 10 + 10, ROWS * 10 + 10];
+    const views: [string, THREE.PerspectiveCamera][] = [
+      ["street", phone([mid[0], 22, -mid[1]], [mid[0] + 80, 22, -mid[1] - 40])],
+      ["rooftops", phone([mid[0], 60, -mid[1]], [mid[0] + 300, 10, -mid[1] - 300])],
+      ["town", phone([mid[0], 3000, -mid[1] + 1500], [mid[0], 0, -mid[1]])],
+    ];
+    for (const [name, view] of views) {
+      await settleOn(tiles, view);
+      const { treeTriangles, bytes } = counted(tiles);
+      expect({ name, treeTriangles: Math.min(treeTriangles, 120_001) <= 120_000 }).toEqual({
+        name,
+        treeTriangles: true,
+      });
+      expect({ name, ok: bytes <= STREAM_DEFAULTS.maxBytes }).toEqual({ name, ok: true });
+      expect({ name, ok: tiles.renderer.lruCache.cachedBytes <= STREAM_DEFAULTS.maxBytes }).toEqual({
+        name,
+        ok: true,
+      });
+      if (name !== "street") continue;
+      // The square underfoot is drawn at full detail: the library has not stopped asking for finer squares.
+      const underfoot = [
+        ...(
+          tiles.renderer as unknown as {
+            visibleTiles: Set<{ extras: { lod: number }; boundingVolume: { box: number[] } }>;
+          }
+        ).visibleTiles,
+      ].filter(
+        (x) =>
+          Math.abs(mid[0] - x.boundingVolume.box[0]!) <= x.boundingVolume.box[3]! &&
+          Math.abs(mid[1] - x.boundingVolume.box[1]!) <= x.boundingVolume.box[7]!,
+      );
+      expect(underfoot.map((x) => x.extras.lod)).toContain(0);
+    }
+    tiles.renderer.dispose();
+  }, 120_000);
+
+  test("the cause: a cache already full of what is in view asks for nothing finer, so the street underfoot stays rough", async () => {
+    // The town's own coarse tiles fill a cap this small, so the library (which requests only while the cache is not full) stops.
+    const small = { maxBytes: 1_500_000, minBytes: 1_000_000 };
+    const { tiles, mem } = await open(town, "big", {
+      config: small,
+      cache: createStreamCache({ ...STREAM_DEFAULTS, ...small }),
+    });
+    const mid: [number, number] = [COLS * 10 + 10, ROWS * 10 + 10];
+    await settleOn(tiles, phone([mid[0], 22, -mid[1]], [mid[0] + 80, 22, -mid[1] - 40]));
+    const fine = [...mem.asked].filter((u) => town.byUrl.get(u)?.role === "lod0");
+    expect(fine.length).toBe(0);
+    tiles.renderer.dispose();
+  }, 60_000);
 });
