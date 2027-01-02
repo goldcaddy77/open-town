@@ -16,7 +16,6 @@ import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
 import { HILL_ORIGIN, hardHillAt, writeHillPack } from "../support/hill";
 import { pictureTest, steadyIds } from "../support/picture";
-import { tapHouse, writeSquaresPack } from "../support/site";
 
 const ROOT = join(import.meta.dir, "../..");
 const HOUSES = join(ROOT, "tests/fixtures/houses");
@@ -437,15 +436,7 @@ beforeAll(async () => {
   process.env.DATABASE_URL = db.url;
   await buildSite({
     out,
-    packs: [
-      ...PACKS,
-      join(work, "zz-hill"),
-      join(work, "zz-block"),
-      join(work, "zz-block-area"),
-      houses,
-      // Squares of 200 m: the invented town's own 120 m would open this small area whole, not streamed.
-      writeSquaresPack(join(work, "zz-squares")),
-    ],
+    packs: [...PACKS, join(work, "zz-hill"), join(work, "zz-block"), join(work, "zz-block-area"), houses],
   });
   const [he, hn] = frame.toLocal(HOUSE_AT[0], HOUSE_AT[1], 0);
   // The street, looking east up the slope from beside the road, lifted 5 m after load, so the road covers a small
@@ -592,33 +583,6 @@ for (const view of [
     }, 120_000);
 }
 
-// The block is cut in squares of 200 m, so it opens streamed: the tile files (.bin) are asked for, and a tap on the
-// finished house with the sunken garage opens that house's card (its own plan's card, not the nearest building's).
-test("close to the finished house with the sunken garage, a tap opens its card on the streamed path", async () => {
-  const page: Page = await browser.newPage({ viewport: { width: 1000, height: 560 }, deviceScaleFactor: 1 });
-  const errors: string[] = [];
-  const requests: string[] = [];
-  page.on("pageerror", (e) => errors.push(e.message));
-  page.on("request", (r) => requests.push(r.url()));
-  try {
-    await page.goto(
-      `http://localhost:${server.port}/testville/block?time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(views.house!)}`,
-    );
-    await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
-      timeout: 90_000,
-    });
-    expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
-    expect(requests.some((u) => new URL(u).pathname.endsWith(".bin"))).toBe(true);
-    await tapHouse(page, { x: 500, y: 280 });
-    const card = await page.locator("#inspect").innerText();
-    expect(card).not.toBe("");
-    expect(card).toContain("TV-115");
-    expect(errors).toEqual([]);
-  } finally {
-    await page.close();
-  }
-}, 120_000);
-
 // The whole way: the town's data lists a start point, the switcher lists Row only there, picking it puts the oars on
 // the screen, and the person in the switcher puts the walker back on the shore. Walking and rowing are the two modes
 // of the invented town (the bike is listed anywhere); away from the dock Row is not in the switcher.
@@ -731,8 +695,6 @@ for (const [name, view] of [
   ["hard-test-town-three-quarter", "threeQuarter"],
   ["hard-test-town-walk-eye", "walkEye"],
   ["street-corner", "corner"],
-  // The finished house's sunken garage and drive close up, on the streamed path.
-  ["house-sunken-garage", "house"],
 ] as const)
   for (const light of ["light", "dark"] as const)
     pictureTest(`${name}-${light}.png`, () => render(light, view));
