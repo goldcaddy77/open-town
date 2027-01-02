@@ -1,5 +1,5 @@
-// The bike mode through a fake feature context: the camera follows the ground, the stick, keys and Brake button
-// reach their file, and getting off leaves where the bike stands (the button, or one press of Escape).
+// The bike mode through a fake feature context: the camera follows the ground, the stick and keys
+// reach their file, and getting off leaves where the bike stands (the button, or one press of Escape). The Brake button is covered only by the browser test.
 import { expect, test } from "bun:test";
 import { CRUISE_SPEED } from "../../../viewer/bike.mjs";
 import feature from "../src/feature";

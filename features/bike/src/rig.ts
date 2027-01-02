@@ -5,7 +5,7 @@ import { rigPose, ringBell, treadPath } from "../../../viewer/bike.mjs";
 import type { BikeState } from "./ride";
 import { RIG_SVG } from "./rig-svg";
 
-// Their rig's layout (walk.html), less what this page owns. The bell steps in from the round map on a phone.
+// Their rig's layout (walk.html), less what this page owns. The bell steps in on a phone, as theirs does on a narrow screen.
 const STYLE = `
 .bike-rig{position:fixed;left:50%;bottom:0;width:min(840px,94vw);transform:translate3d(-50%,0,0);transform-origin:50% 100%;pointer-events:none;z-index:1;will-change:transform}
 .bike-rig svg{display:block;width:100%;height:auto;overflow:visible;filter:drop-shadow(0 3px 6px #0a232830)}
@@ -20,7 +20,9 @@ const STYLE = `
 @keyframes bikeChime{0%{opacity:0;transform:scale(.84) translateY(3px)}24%{opacity:.95;transform:scale(1) translateY(0)}100%{opacity:0;transform:scale(1.16) translateY(-5px)}}
 @media(max-width:500px){.bike-rig{width:135vw;bottom:32px}.bike-rig #bikeBell{transform:translateX(-118px)}}
 @media(max-height:530px){.bike-rig{width:min(520px,70vw);bottom:22px}}
-.bike-brake{position:fixed;right:22px;bottom:calc(env(safe-area-inset-bottom,0px) + 160px);width:64px;height:64px;padding:0;border:0;border-radius:50%;font:inherit;font-weight:600;color:inherit;background:color-mix(in srgb,var(--card,#fff) 55%,transparent);outline:2px solid color-mix(in srgb,var(--card,#fff) 70%,transparent);touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer;z-index:1}
+/* Held sideways the Get off button sits where the front wheel is: paint it above the rig so its label reads. */
+@media(max-height:480px) and (min-width:480px){#action{z-index:2}}
+.bike-brake{position:fixed;right:22px;bottom:calc(env(safe-area-inset-bottom,0px) + 160px);width:64px;height:64px;padding:0;border:0;border-radius:50%;font:inherit;font-weight:600;color:inherit;background:color-mix(in srgb,var(--card,#fff) 55%,transparent);outline:2px solid color-mix(in srgb,var(--card,#fff) 70%,transparent);touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer;z-index:2}
 .bike-brake.held{background:color-mix(in srgb,var(--card,#fff) 92%,transparent)}
 @media(max-height:480px) and (min-width:480px){.bike-brake{bottom:calc(env(safe-area-inset-bottom,0px) + 26px);right:150px}}
 `;
@@ -32,7 +34,7 @@ export interface Rig {
   remove(): void;
 }
 
-/** Puts the rig on the page. `onBrake` gets true while a thumb holds the button, false when it lets go. */
+/** Puts the rig on the page. `on.brake` gets true while a thumb holds the button, false when it lets go. */
 export function mountRig(doc: Document, on: { bell(): void; brake(down: boolean): void }): Rig {
   const style = doc.createElement("style");
   style.textContent = STYLE;
