@@ -156,11 +156,12 @@ test("by touch at 390 x 669: the stick pedals and turns, the Brake button stops,
   expect(bell.x).toBeGreaterThanOrEqual(0);
   expect(bell.x + bell.width).toBeLessThanOrEqual(390);
   const start = await where(page);
-  // Up and a little to the right: pedal, and turn gently right.
+  // Straight up: pedal along the street. Then up and to the right: the bike turns right (south).
   await page.mouse.move(centre.x, centre.y);
   await page.mouse.down();
-  await page.mouse.move(centre.x + 30, centre.y - 50);
+  await page.mouse.move(centre.x, centre.y - 55);
   await page.waitForFunction((x) => window.__opentownWhere!()[0] > x + 8, start[0], { timeout: 30_000 });
+  await page.mouse.move(centre.x + 30, centre.y - 50);
   await page.waitForFunction((n) => window.__opentownWhere!()[1] < n - 1, start[1], { timeout: 30_000 });
   await page.mouse.up();
   // The bell rings on a tap (it sets `ringing` for a moment).
