@@ -673,13 +673,6 @@ export async function createViewer(opts: ViewerOptions) {
     lots: lots.map(([, l]) => l),
     cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
   });
-  // A town with no heights keeps its roads on a flat base for `onWay` only: they shape nothing, but a walker on a bridge keeps going.
-  if (!field)
-    for (const l of manifest.layers)
-      if (l.render?.recipe === "ribbon")
-        groundModel.addWayStrips([
-          ...roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, () => 0, CROWN_M).values(),
-        ]);
   // The light looks at the ground under the middle of the area, not at the datum.
   const rise = groundModel.baseHeight(cx, cn);
   light.target.position.y = rise;
@@ -959,9 +952,22 @@ export async function createViewer(opts: ViewerOptions) {
     const [i, j] = cellOf(e, n, manifest.chunk_size_m);
     return obstacleStreets.some((s) => s.cell[0] === i && s.cell[1] === j);
   };
-  /** Whether a point is on a way (a road, a walk or a bridge deck), which water under it does not make water. */
-  const onWay = (e: number, n: number): boolean =>
-    loaded.streamed ? (streetAt(e, n)?.ground.onWay(e, n) ?? false) : groundModel.onWay(e, n);
+  /** A town with no heights keeps its roads on a flat base for `onWay` only: made at the first step near water, so standing still and starting cost nothing more. */
+  let wayStripsMade = field != null;
+  const makeWayStrips = () => {
+    if (wayStripsMade) return;
+    wayStripsMade = true;
+    for (const l of manifest.layers)
+      if (l.render?.recipe === "ribbon")
+        groundModel.addWayStrips([
+          ...roadWays(loaded.layers.get(l.key) ?? [], l.render, frame, () => 0, CROWN_M).values(),
+        ]);
+  };
+  /** Whether a point is on a way (a road, a sidewalk or a bridge deck), which water under it does not make water. */
+  const onWay = (e: number, n: number): boolean => {
+    if (!loaded.streamed) makeWayStrips();
+    return loaded.streamed ? (streetAt(e, n)?.ground.onWay(e, n) ?? false) : groundModel.onWay(e, n);
+  };
   /** Water for a walker: drawn water that no way crosses. */
   const isWater = (e: number, n: number): boolean => ctx.query.waterHeightAt(e, n) != null && !onWay(e, n);
   const ctx: FeatureContext = {
