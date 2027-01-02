@@ -42,7 +42,7 @@ engine/      the renderer: loader, recipes, viewer, input, inspect, sun
 engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
 engine/pascal/ Pascal's part code (walls, openings, roofs, fences, plants), copied from one pinned commit; see docs/pascal-parts.md
 engine/src/house/model.ts  a finished mesh drawn in place of a building's estimated shape; see docs/house-models.md
-features/    code features, one folder each (walk, row, drone, minimap)
+features/    code features, one folder each (walk, row, paddle, drone, minimap)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site
 tests/       guards, the invented test town, end-to-end and golden-image tests
@@ -446,6 +446,15 @@ round the boat as round the walker. Tests: `features/row/test/streamed-pond.test
 `tests/e2e/row-streamed.test.ts` (the whole way in a browser). A new pond needs a `row.start_points` entry and
 its `surface` layer drawn with `render.look` water (only that look answers how high the water is), in a town
 whose pack lists `row` in `town.features` (the Arlington pack does; with no start point set the town looks as before).
+
+Paddle mode (`features/paddle`): a canoe or a kayak, one mode with the choice inside it (the `paddle.boat` setting names the
+first; a tap on the picture or B swaps them where the boat lies). It moves on Open Cambridge's boat code, at its own paths
+(`river/sculling.mjs`, `viewer/rowing-stroke.mjs`): `features/paddle/src/boats.ts` gives each boat's length, weight, drag, stroke
+and turn, in metres, to `rowQuad`'s optional last argument (the one marked change inside their file, whose defaults are theirs
+so the crew boat moves as before; `features/paddle/test/boats.test.ts` holds that). The hull and paddle are plain shapes made in
+code (`look.ts`). Water, shore and islands are asked with `query.waterHeightAt` alone; its places to get in are the setting
+`paddle.start_points`, the same shape as rowing's. Three pads (Left, Paddle, Right); S or Left with Right together back water,
+Shift sprints. The shore helpers are a copy of row's, since a feature never imports another. Test in a browser: `tests/e2e/paddle.test.ts`.
 
 Round map (`features/minimap`, a panel, not a mode): normally a 120 px disc (held smaller where the screen has no room for it beside the stick, `fitMapSize`) in the bottom right corner, the mirror of the
 walking stick (the stylesheet's `--round-size`, `--round-in` and `--round-up` are the stick's and its own). Walking, it normally shows

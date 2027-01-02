@@ -10,6 +10,13 @@ const clamp = (v, a = 0, b = 1) => min(b, max(a, v));
 
 export const STEADY = 20, SPRINT = 32, BACK = 16;
 const PACE = 14, DRAG = 0.0071, PUSH = (DRAG * PACE * PACE * 60) / STEADY; // ft/s gained in each stroke
+// OPEN TOWN CHANGE (CAD-3790), 1 of 3: the numbers above, gathered as the default of rowQuad's optional last argument.
+// Each is the value this file had before, so a call without it moves the boat exactly as it did. A smaller boat
+// (a canoe, a kayak) passes its own. Feet, seconds and degrees, as everything here.
+export const CREW = {
+  pace: PACE, drag: DRAG, rolling: 0.03, steady: STEADY, sprint: SPRINT, back: BACK,
+  rudder: 4, rudderPerSpeed: 0.42, rudderTopSpeed: 16, turnLag: 0.8,
+};
 export const REST = 0.62; // Sitting up after the finish, blades flat on the water.
 const RAD = PI / 180;
 
@@ -18,10 +25,12 @@ export const createQuad = ({ at, heading }) => ({
 });
 
 // keys: { row, sprint, back, left, right }. drive is the share of a stroke spent pulling.
-export function rowQuad(q, keys, dt, drive) {
+// OPEN TOWN CHANGE (CAD-3790), 2 of 3: `tune` is new and optional; any key of CREW it names replaces that default.
+export function rowQuad(q, keys, dt, drive, tune = CREW) {
+  const t = tune === CREW ? CREW : { ...CREW, ...tune }, push1 = (t.drag * t.pace * t.pace * 60) / t.steady;
   const steer = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), slow = abs(q.speed) < 2;
   const mode = keys.row ? "row" : keys.back ? (q.speed > 1.5 ? "hold" : "back") : steer && slow ? "spin" : "rest";
-  const wanted = { row: keys.sprint ? SPRINT : STEADY, back: BACK, spin: BACK, hold: 26, rest: 24 }[mode];
+  const wanted = { row: keys.sprint ? t.sprint : t.steady, back: t.back, spin: t.back, hold: 26, rest: 24 }[mode];
   // The first strokes are quick to take, and then the rate builds.
   let rate = q.rate < 14 ? 14 : q.rate;
   rate += clamp(wanted - rate, -9 * dt, 5 * dt);
@@ -38,13 +47,14 @@ export function rowQuad(q, keys, dt, drive) {
   const settled = step === 0;
   // The pull through the water, strongest in the middle of the drive.
   const pulling = phase < drive ? sin((PI * phase) / drive) * (PI / 2) : 0;
-  const push = mode === "row" ? pulling * PUSH * (rate / 60) / drive : mode === "back" ? -pulling * PUSH * 0.24 * (rate / 60) / drive : 0;
+  const push = mode === "row" ? pulling * push1 * (rate / 60) / drive : mode === "back" ? -pulling * push1 * 0.24 * (rate / 60) / drive : 0;
   const brake = mode === "hold" && settled ? 2.2 + 0.3 * q.speed : 0;
   let speed = q.speed + push * dt;
-  speed -= sign(speed) * min(abs(speed), (DRAG * speed * speed + 0.03 + brake) * dt);
+  speed -= sign(speed) * min(abs(speed), (t.drag * speed * speed + t.rolling + brake) * dt);
   // A rudder bites harder with speed. At rest the crew pulls on one side instead.
-  const most = (4 + 0.42 * min(abs(speed), 16)) * RAD, aim = steer * most * (mode === "back" ? -1 : 1);
-  const turn = q.turn + (aim - q.turn) * (1 - exp(-dt / 0.8));
+  // OPEN TOWN CHANGE (CAD-3790), 3 of 3: the rudder and its lag from `t`.
+  const most = (t.rudder + t.rudderPerSpeed * min(abs(speed), t.rudderTopSpeed)) * RAD, aim = steer * most * (mode === "back" ? -1 : 1);
+  const turn = q.turn + (aim - q.turn) * (1 - exp(-dt / t.turnLag));
   const heading = q.heading + turn * dt, moved = speed * dt;
   return {
     ...q, mode, phase, strokes, speed, heading, turn: abs(turn) < 1e-5 ? 0 : turn, rate: settled ? 0 : rate,
