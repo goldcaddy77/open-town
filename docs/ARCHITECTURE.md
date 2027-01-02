@@ -419,11 +419,19 @@ Row mode (`features/row`): the boat floats only where the drawn water is (`query
 hole in the water), with its whole hull on it. Two held pads, Left oar and Right oar (keys A and D or the arrows):
 both drive it straight, one swings it away from that oar, and with the oars up it glides and slows
 (`features/row/src/boat.ts`). It launches on the nearest water to the start point, and Leave boat (or Escape)
-puts the walker on the nearest dry spot, an island's included, clear of buildings. Rowing needs an area that
-loads whole (the published area does, before the first picture): a streamed area builds only the squares near the
-walker, so it offers no start point. A new pond needs a `row.start_points` entry and
+puts the walker on the nearest dry spot, an island's included, clear of buildings. An area that loads whole
+answers `waterHeightAt` from its drawn water. A streamed area offers its start points too, but builds only the squares
+near the walker and draws a pond only in the square that owns it, so a mode that moves on water (`FeatureDefinition.water`)
+has the whole pond read on the tap, not before (`engine/src/streaming/pond.ts`): the button says "Loading pond", the
+`surface` layer files of the squares within three of the start's square are read four at a time, with the ground files of
+the squares the outlines' corners lie in (for the water's level, as the street finds it), and nothing else (no roads,
+houses or meshes). `waterHeightAt` then answers only where that outline is known, islands being holes, so the boat never
+floats on water not known yet; a pond whose middle is further off than three squares is not found. A read that fails or
+takes over 20 s leaves the walker on foot with "Pond did not load. Try again." and the button back. Squares keep loading
+round the boat as round the walker. Tests: `features/row/test/streamed-pond.test.ts` (shores, an island, a failing read),
+`tests/e2e/row-streamed.test.ts` (the whole way in a browser). A new pond needs a `row.start_points` entry and
 its `surface` layer drawn with `render.look` water (only that look answers how high the water is), in a town
-whose pack lists `row` in `town.features`.
+whose pack lists `row` in `town.features` (the Arlington pack does; with no start point set the town looks as before).
 
 Round map (`features/minimap`, a panel, not a mode): a 120 px disc in the bottom right corner, the mirror of the
 walking stick (the stylesheet's `--round-size`, `--round-in` and `--round-up` are the stick's and its own). Walking, it shows

@@ -2,7 +2,7 @@
 // street is published whole in front of it), so the edge is held by the walker, not by what is drawn.
 type Pt = [number, number];
 
-function inRing(p: Pt, ring: readonly Pt[]): boolean {
+export function inRing(p: Pt, ring: readonly Pt[]): boolean {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const a = ring[i]!;

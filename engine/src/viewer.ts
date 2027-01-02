@@ -106,6 +106,7 @@ import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./str
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
 import { TownOutlines } from "./streaming/outlines";
+import { type Pond, readPond } from "./streaming/pond";
 import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
 import {
   createStreamCache,
@@ -354,6 +355,9 @@ function bufferDescs(scene: THREE.Scene): BufferDesc[] {
 const WALL_CLEARANCE_M = 0.6;
 /** How long a tile waits for the land before it is made without it, milliseconds. */
 const LAND_WAIT_MS = 8000;
+/** The start button's words while a water mode's pond is read, and the walker's message when it cannot be. */
+export const POND_LOADING_LABEL = "Loading pond";
+export const POND_FAILED_HINT = "Pond did not load. Try again.";
 /** The longest the page keeps its loading picture for the first houses and streets, milliseconds: a town that cannot show them is shown as it is. */
 const FIRST_VIEW_WAIT_MS = 20000;
 /** Frames in a row a streamed town must be complete for before it counts as at rest. */
@@ -906,6 +910,11 @@ export async function createViewer(opts: ViewerOptions) {
           const h = result.waterHeightAt?.(e, n);
           if (h != null) return h;
         }
+        // A streamed town's squares draw only the ponds they own: the boat floats on the outlines read for it.
+        for (const pond of ponds) {
+          const h = pond.heightAt(e, n);
+          if (h !== null) return h;
+        }
         return null;
       },
       move: (e, n, de, dn) =>
@@ -987,6 +996,10 @@ export async function createViewer(opts: ViewerOptions) {
     return [l[0], l[1]];
   };
   let outlines: TownOutlines | null = null;
+  // A streamed town's ponds read for a water mode, and the way to read one (set once the town's files are known).
+  const ponds: Pond[] = [];
+  const pondReads = new Map<string, Promise<Pond>>();
+  let readPondAt: ((at: StartPoint) => Promise<Pond>) | null = null;
   let wholeShapes: MapShapes | null = null;
   const mapShapes = (): MapShapes => {
     if (loaded.streamed) return outlines?.shapes() ?? emptyShapes();
@@ -1059,9 +1072,8 @@ export async function createViewer(opts: ViewerOptions) {
   };
 
   // Other enabled modes start where the town's data says (a dock): found from data alone, their code loads on the tap.
-  // A streamed area builds only the squares near the walker, so it has no whole pond to row on: no start is offered.
+  // A streamed area offers them too: a water mode reads the whole pond on the tap (`readPondOnce`).
   const startPoints = startPointsFor(
-    loaded.streamed,
     enabled,
     baseId,
     manifest.settings,
@@ -1070,6 +1082,21 @@ export async function createViewer(opts: ViewerOptions) {
   // While another mode runs, a reload would start walking at the boat: keep where the walker boarded instead.
   let walkerSpec: ReturnType<typeof cameraSpecOf> | null = null;
   let changing = false;
+  // The pond round a start point, read once: a read that failed is asked for again on the next tap.
+  const readPondOnce = (at: StartPoint): Promise<Pond> => {
+    const key = `${at.e},${at.n}`;
+    let made = pondReads.get(key);
+    if (!made) {
+      if (!readPondAt) return Promise.reject(new Error("the town's files are not known yet"));
+      made = readPondAt(at).then((pond) => {
+        ponds.push(pond);
+        return pond;
+      });
+      made.catch(() => pondReads.delete(key));
+      pondReads.set(key, made);
+    }
+    return made;
+  };
   const startMode = async (at: StartPoint) => {
     if (changing || switching || view !== "street" || modeId !== def.id) return;
     changing = true;
@@ -1077,6 +1104,23 @@ export async function createViewer(opts: ViewerOptions) {
       const other = await opts.features[at.featureId]!();
       // The walker may have moved on or the viewer closed while the code loaded.
       if (disposed || switching || view !== "street" || modeId !== def.id) return;
+      if (other.water && loaded.streamed) {
+        // The boat is put on the water only once the whole pond is known; until then the walker keeps walking.
+        opts.onAction?.({ label: POND_LOADING_LABEL, run() {} });
+        try {
+          await readPondOnce(at);
+        } catch (e) {
+          console.warn("the pond did not load", e);
+          if (!disposed && modeId === def.id) {
+            opts.ui.setHint(POND_FAILED_HINT);
+            offered = null;
+            offerStart();
+          }
+          return;
+        }
+        // The walker may have walked off the start point, or the viewer closed, while the pond loaded.
+        if (disposed || switching || view !== "street" || modeId !== def.id || offered !== at) return;
+      }
       const next = other.setup(ctx, settingsOf(other));
       walkerSpec = cameraSpecOf(camera);
       baseMode.exit();
@@ -1914,6 +1958,7 @@ export async function createViewer(opts: ViewerOptions) {
       return made;
     };
     // The round map's outlines, read from the layer files of the squares it asks for, when it asks.
+    readPondAt = async (at) => readPond(await filesOf(p), at);
     outlines = new TownOutlines({
       files: () => filesOf(p),
       size: chunkM,
