@@ -3,7 +3,7 @@ import { driveShare } from "../../../viewer/rowing-stroke.mjs";
 
 // How the boat moves is Open Cambridge's own: `rowQuad` in river/sculling.mjs (a stroke, drag that grows with
 // the square of the speed, a rudder that bites with speed) and `driveShare` in viewer/rowing-stroke.mjs. Their
-// code works in feet, so this file is the adapter: metres in and out, our two oars turned into their keys, and
+// code counts in 0.3048 m units, so this file is the adapter: metres in and out, our two oars turned into their keys, and
 // the shore below, which is ours because it reads the town's water.
 const FEET_PER_M = 1 / 0.3048;
 

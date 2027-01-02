@@ -20,15 +20,15 @@ test("both oars drive the boat straight along its bow (north at yaw 0)", () => {
 });
 
 test("the boat moves exactly as Open Cambridge's rowQuad does, in metres", () => {
-  const ft = 0.3048;
+  const unit = 0.3048;
   let ours = boatAt(0, 0, 0);
   let theirs = createQuad({ at: [0, 0], heading: 0 });
   for (let i = 0; i < 600; i++) {
     ours = stepBoat(ours, { left: true, right: true }, 1 / 60);
     theirs = rowQuad(theirs, { row: true }, 1 / 60, driveShare(theirs.rate));
   }
-  expect(ours.n / ft).toBeCloseTo(theirs.y, 6);
-  expect(ours.speed / ft).toBeCloseTo(theirs.speed, 6);
+  expect(ours.n / unit).toBeCloseTo(theirs.y, 6);
+  expect(ours.speed / unit).toBeCloseTo(theirs.speed, 6);
 });
 
 test("our two oars become their keys: both row, one rows and steers away from that oar, none rests", () => {
@@ -65,7 +65,7 @@ test("a turn dies away on its own once the oar is up", () => {
 
 test("speed levels off: thirty seconds of rowing is not much faster than twenty, and stays near their pace", () => {
   expect(run(both, 30).speed - run(both, 20).speed).toBeLessThan(0.5);
-  // Their quad holds about 14 feet a second at twenty strokes a minute.
+  // Their quad holds about 14 of their units a second at twenty strokes a minute.
   expect(run(both, 30).speed).toBeLessThan(6);
   expect(run(both, 30).speed).toBeGreaterThan(3);
 });

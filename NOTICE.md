@@ -20,7 +20,7 @@ Open Cambridge (MIT License, the same credit as above) and not rewritten.
 The `row` feature (`features/row`) moves its boat with Open Cambridge's own code, MIT License, the same credit as
 above: `river/sculling.mjs` (`createQuad`, `rowQuad`, the stroke, drag and rudder) and `viewer/rowing-stroke.mjs`
 (`driveShare`), at their own paths as of commit `fca54b05363205497a44dc854a9fa12e75c84433`, called from
-`features/row/src/boat.ts`, which turns feet into metres and our two oars into their keys. The shore, the start and the
+`features/row/src/boat.ts`, which turns their unit into metres and our two oars into their keys. The shore, the start and the
 pads are written here. None of Open Cambridge's data, photos, film, soundtrack or building models are included.
 
 The round map (`features/minimap`) follows the idea of Open Cambridge's small map of where you are (a disc that
