@@ -21,6 +21,7 @@ An address holds an id and never a house number, a street or a person. Opening o
 | Walking | mode | none | Walking is how every page opens, so it needs no link; where the walker stands is in the camera. |
 | Rowing | mode | none | A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls. |
 | The round map | panel | none | It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map). |
+| Drone | mode | `?go=drone or ?go=drone&camera=<spot>&exact=1` |  |
 | Test switch render | test switch | `?render=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch phone | test switch | `?phone=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch showcase | test switch | `?showcase=…` | A switch for tests and proofs; a link the page writes never carries it. |
@@ -40,4 +41,8 @@ An address holds an id and never a house number, a street or a person. Opening o
 - A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.
 - An unknown town or area says so and links to the list of towns.
 - A link the page writes keeps `time` and `light` and drops the test switches and `perf`.
-- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.
+- `?go=drone` opens the town with the drone in the air at the `camera` in the link, or ready to take off at the usual
+  start when there is none. A spot too low or too close to a house is moved up to the drone's set limits,
+  and a spot past the area's edge is moved to the nearest road inside it (the flight also stops at the edge). Landing
+  takes `go` out of the address. An address without `go` loads none of the drone's code.
+- Another way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.

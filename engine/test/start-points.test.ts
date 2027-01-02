@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test";
-import { baseFeatureId, START_RADIUS_M, startPointNear, startPointsFor, startPointsOf } from "../src/start-points";
+import {
+  baseFeatureId,
+  buttonModes,
+  entersAtStartPoint,
+  START_RADIUS_M,
+  startPointNear,
+  startPointsFor,
+  startPointsOf,
+  useNowOrAfterLoad,
+} from "../src/start-points";
 
 const toLocal = (lon: number, lat: number): [number, number] => [lon * 100, lat * 100];
 
@@ -60,4 +69,33 @@ test("a streamed area offers no start point, and the base mode never starts from
   expect(startPointsFor(true, ["walk", "row"], "walk", settings, toLocal)).toEqual([]);
   const whole = startPointsFor(false, ["walk", "row"], "walk", settings, toLocal);
   expect(whole.map((p) => p.featureId)).toEqual(["row"]);
+});
+
+test("a button or ?go= is offered for the drone, never for a mode that starts at a start point (row)", () => {
+  const enabled = ["drone", "row", "walk"];
+  expect(buttonModes(enabled, "walk", {})).toEqual(["drone"]);
+  // A mode the town gives start points for is one too, whatever its name.
+  expect(buttonModes([...enabled, "bike"], "walk", { "bike.start_points": [] })).toEqual(["drone"]);
+  expect(entersAtStartPoint("drone", {})).toBe(false);
+  expect(entersAtStartPoint("row", {})).toBe(true);
+});
+
+test("a mode already made is used in the same call, a new one after its code loads", async () => {
+  const used: string[] = [];
+  expect(
+    useNowOrAfterLoad(
+      "walk",
+      async () => "x",
+      (v) => used.push(v),
+    ),
+  ).toBeUndefined();
+  expect(used).toEqual(["walk"]);
+  const p = useNowOrAfterLoad<string>(
+    null,
+    async () => "drone",
+    (v) => used.push(v),
+  );
+  expect(used).toEqual(["walk"]);
+  await p;
+  expect(used).toEqual(["walk", "drone"]);
 });

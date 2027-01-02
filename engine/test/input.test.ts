@@ -210,3 +210,24 @@ test("turned off (overhead), the round map holds nothing", () => {
   round.fire("pointerup", 1, 300, 500);
   expect(input.roundTaps()).toBe(0);
 });
+
+test("a key is held from its press to its release, by the name the browser gives it", () => {
+  const on: Record<string, (e: unknown) => void> = {};
+  Object.assign(globalThis, {
+    addEventListener: (type: string, fn: (e: unknown) => void) => {
+      on[type] = fn;
+    },
+    removeEventListener() {},
+  });
+  const input = createInput(fakeCanvas(), null, () => {});
+  expect(input.held("q")).toBe(false);
+  on.keydown!({ key: "Q", target: null });
+  expect(input.held("q")).toBe(true);
+  on.keydown!({ key: " ", target: null });
+  expect(input.held("space")).toBe(true);
+  on.keyup!({ key: "q" });
+  expect(input.held("q")).toBe(false);
+  expect(input.held("space")).toBe(true);
+  // A look, the stick and a tap are not keys.
+  expect(input.held("shift")).toBe(false);
+});

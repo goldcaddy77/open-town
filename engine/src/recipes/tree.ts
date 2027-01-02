@@ -22,7 +22,14 @@ import {
   trunkGeometry,
 } from "./tree-habits";
 import { boleGeometry, boleShare, leafMask, NEAR_VARIANTS, nearModel, SKELETON_TRUNK } from "./tree-near";
-import { type Built, defineSteppedRecipe, pointOf, type RecipeContext, type RecipeStep } from "./types";
+import {
+  type Built,
+  defineSteppedRecipe,
+  type Obstacle,
+  pointOf,
+  type RecipeContext,
+  type RecipeStep,
+} from "./types";
 
 /** Trees within this far of the camera are drawn near. */
 export const NEAR_M = 35;
@@ -462,6 +469,21 @@ export const tree = defineSteppedRecipe({
     }
     yield* add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
     yield* layer.partitionSteps(INSTANCE_SLICE);
-    return { object: layer, pickables, features };
+    // A flyer keeps out of each crown: its footprint as an eight-sided outline, up to the tree's top.
+    const obstacles: Obstacle[] = all.map((p) => {
+      const [e, n] = p.at;
+      const r = Math.max(0.3, p.size.spread / 2);
+      const ring = Array.from({ length: 9 }, (_, k) => {
+        const a = ((k % 8) * Math.PI) / 4;
+        return [e + r * Math.cos(a), n + r * Math.sin(a)] as [number, number];
+      });
+      return {
+        id: features[p.owner]?.properties._id ?? "",
+        kind: "tree",
+        ring,
+        top: ctx.groundHeight(e, n) + p.size.height,
+      };
+    });
+    return { object: layer, pickables, features, obstacles };
   },
 });

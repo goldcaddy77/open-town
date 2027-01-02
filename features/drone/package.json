@@ -1,0 +1,14 @@
+{
+  "name": "@opentown/feature-drone",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/feature.ts",
+    "./*": "./*"
+  },
+  "dependencies": {
+    "@opentown/contracts": "workspace:*",
+    "@opentown/engine": "workspace:*",
+    "zod": "^4"
+  }
+}

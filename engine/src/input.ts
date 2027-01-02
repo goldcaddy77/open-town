@@ -20,7 +20,7 @@ export interface Pad {
 
 export interface Input {
   look(): [number, number];
-  /** True while the pad `id` is held by a thumb or one of its keys; a bare key name works too. */
+  /** True while the pad `id` is held by a thumb or one of its keys; a bare key name works too ("q", "shift", "space", "arrowup"). */
   held(name: string): boolean;
   /** Shows these pads in place of the stick, or the stick again with null. */
   setPads(pads: Pad[] | null): void;
@@ -225,7 +225,7 @@ export function createInput(
   };
   const held = (name: string) => {
     const pad = pads.find((p) => p.id === name);
-    if (!pad) return keys.has(name.toLowerCase());
+    if (!pad) return keys.has(name === "space" ? " " : name.toLowerCase());
     return !!touched.get(pad.id)?.size || pad.keys.some((k) => keys.has(k));
   };
 

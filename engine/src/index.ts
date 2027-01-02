@@ -13,6 +13,8 @@ export { setEraLevel, sharedUniforms } from "./render/shared";
 export * from "./scene";
 export {
   baseFeatureId,
+  buttonModes,
+  entersAtStartPoint,
   PANEL_FEATURE_IDS,
   START_RADIUS_M,
   type StartPoint,

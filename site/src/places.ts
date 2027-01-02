@@ -88,7 +88,14 @@ export const PLACES: Place[] = [
     reason:
       "It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map).",
   },
-  // Each way of getting around adds its own entry with its `?go=` link when it is built (bike, car, drone, row).
+  {
+    name: "Drone",
+    kind: "mode",
+    address: "?go=drone or ?go=drone&camera=<spot>&exact=1",
+    key: "go",
+    covers: ["mode:drone", "panel:modes", "panel:controls"],
+  },
+  // Each other way of getting around adds its own entry with its `?go=` link when it is built (bike, car).
   ...[
     "render",
     "phone",
@@ -140,7 +147,11 @@ export function linksDoc(): string {
     "- A thing the page did not load, whether it never existed or is held back, gets one sentence: the same for both.",
     "- An unknown town or area says so and links to the list of towns.",
     "- A link the page writes keeps `time` and `light` and drops the test switches and `perf`.",
-    "- A way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
+    "- `?go=drone` opens the town with the drone in the air at the `camera` in the link, or ready to take off at the usual",
+    "  start when there is none. A spot too low or too close to a house is moved up to the drone's set limits,",
+    "  and a spot past the area's edge is moved to the nearest road inside it (the flight also stops at the edge). Landing",
+    "  takes `go` out of the address. An address without `go` loads none of the drone's code.",
+    "- Another way of getting around (`?go=`) adds its entry when it is built. `?year=` opens the time-lapse on that year; leaving the controls drops it.",
     "",
   ].join("\n");
 }
@@ -160,6 +171,8 @@ export interface Address {
   view: "street" | "map";
   thing: string | null;
   panel: "sources" | null;
+  /** The mode feature the page opens in (`?go=<feature id>`), when the address names one. */
+  go: string | null;
   time: string | null;
   /** The calendar year the time-lapse opens on, or null. */
   year: number | null;
@@ -180,6 +193,7 @@ export function readAddress(search = location.search, pathname = location.pathna
     view: p.get("view") === "map" ? "map" : "street",
     thing: p.get("thing") || null,
     panel: p.get("panel") === "sources" ? "sources" : null,
+    go: /^[a-z][a-z0-9_-]{0,31}$/.test(p.get("go") ?? "") ? p.get("go") : null,
     time: p.get("time"),
     year: readYear(p.get("year")),
     light: p.get("light") === "dark" ? "dark" : "light",
@@ -193,6 +207,8 @@ export interface Where {
   panel?: "sources" | null;
   camera?: CameraSpec | null;
   year?: number | null;
+  /** The mode feature the visitor is in, when it is not walking; left out, the address has no `go`. */
+  go?: string | null;
 }
 
 /** The address for a state of the page: this town and area, `time` and `light` kept, test switches dropped. */
@@ -209,6 +225,7 @@ export function writeAddress(where: Where, search = location.search, pathname = 
   if (where.thing) out.set("thing", where.thing);
   if (where.panel) out.set("panel", where.panel);
   if (where.year) out.set("year", String(where.year));
+  if (where.go) out.set("go", where.go);
   const q = out.toString();
   return `${pathname}${q ? `?${q}` : ""}`;
 }

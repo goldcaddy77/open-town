@@ -34,6 +34,28 @@ export function baseFeatureId(enabled: readonly string[]): string | undefined {
     : enabled.find((id) => !PANEL_FEATURE_IDS.includes(id));
 }
 
+/** Modes that begin at a start point in the town's data (on the water), never where the visitor stands. */
+const START_POINT_MODES = ["row"];
+
+/**
+ * Whether a mode is entered at a start point: a button or `?go=` must never start it elsewhere (rowing on dry land),
+ * and the map is not for it. Known from ids and data alone, so nothing is loaded to ask.
+ */
+export function entersAtStartPoint(featureId: string, settings: Record<string, unknown>): boolean {
+  return START_POINT_MODES.includes(featureId) || Array.isArray(settings[`${featureId}.start_points`]);
+}
+
+/** The modes a page offers a button for (and `?go=` opens): every enabled one but the base and the start-point ones. */
+export function buttonModes(
+  enabled: readonly string[],
+  baseId: string | undefined,
+  settings: Record<string, unknown>,
+): string[] {
+  return enabled.filter(
+    (id) => id !== baseId && !PANEL_FEATURE_IDS.includes(id) && !entersAtStartPoint(id, settings),
+  );
+}
+
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
 /** The start points a town lists for one feature; an entry with no usable position is left out. */
@@ -95,4 +117,20 @@ export function startPointsFor(
 ): StartPoint[] {
   if (streamed) return [];
   return enabled.filter((id) => id !== baseId).flatMap((id) => startPointsOf(id, settings, toLocal));
+}
+
+/**
+ * Runs `use` on a made value at once, or after `load` makes it. A mode that is already made is switched to in the same
+ * call, so what the leaving mode says after asking to leave is not written over by the one it leaves to.
+ */
+export function useNowOrAfterLoad<T>(
+  made: T | null,
+  load: () => Promise<T>,
+  use: (value: T) => void,
+): Promise<void> | void {
+  if (made) {
+    use(made);
+    return;
+  }
+  return load().then(use);
 }

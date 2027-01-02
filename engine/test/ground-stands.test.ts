@@ -400,3 +400,39 @@ test("a foundation stops at the edge of a garage opening, not a node short of it
   }
   expect(fp.skirt.length).toBeGreaterThan(0);
 });
+
+test("a flyer is told of every building's roof and every tree's crown, at the height they stand to", () => {
+  const all = buildings();
+  const built = headless(() =>
+    building.build(
+      all.map((b) => b.f),
+      { recipe: "building" },
+      ctx as never,
+    ),
+  );
+  expect(built.obstacles?.map((o) => o.id)).toEqual(all.map((b) => b.f.properties._id as string));
+  for (const [i, o] of built.obstacles!.entries()) {
+    const p = all[i]!.f.properties;
+    const rise = (p["height.top_elevation_m"] as number) - (p["height.base_elevation_m"] as number);
+    // The roof stands its own height above the floor it is built at, which is at or near the ground under the door.
+    const floorY = Math.min(...all[i]!.ring.map(([e, n]) => ground(e, n)));
+    expect(o.kind).toBe("building");
+    expect(o.top).toBeGreaterThanOrEqual(floorY + rise - 1e-6);
+    expect(o.top).toBeLessThan(floorY + rise + 6);
+  }
+  const [e, n] = all[0]!.ring[0]!;
+  const grown = tree.build(
+    [
+      {
+        type: "Feature",
+        geometry: { type: "Point", coordinates: at(e + 30, n) },
+        properties: { _id: "t0", "tree.height_m": 12, "tree.crown_spread_m": 6, "tree.habit": "oval" },
+      } as unknown as ChunkFeature,
+    ],
+    { recipe: "tree" },
+    ctx as never,
+  );
+  const crown = grown.obstacles!.find((o) => o.id === "t0")!;
+  expect(crown.kind).toBe("tree");
+  expect(crown.top).toBeCloseTo(ground(e + 30, n) + 12, 3);
+});
