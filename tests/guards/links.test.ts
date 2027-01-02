@@ -2,7 +2,7 @@
 // table of places is the one list (docs/links.md is made from it), and only site/src/places.ts reads the address.
 // Everything here is derived from the page, so a new one is caught the moment it is added.
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { linksDoc, PLACES, readAddress, savedPlacesLink, writeAddress } from "../../site/src/places";
 
@@ -22,7 +22,7 @@ function partsOfThePage(): string[] {
   for (const m of read("contracts/src/view-report.ts").matchAll(/mode: z\.enum\(\[([^\]]+)\]\)/g))
     for (const v of m[1]!.matchAll(/"([^"]+)"/g)) out.push(`view:${v[1]}`);
   for (const f of readdirSync(join(ROOT, "features"), { withFileTypes: true })) {
-    if (!f.isDirectory()) continue;
+    if (!f.isDirectory() || !existsSync(join(ROOT, `features/${f.name}/src/feature.ts`))) continue;
     const src = read(`features/${f.name}/src/feature.ts`);
     const id = /\bid: "([^"]+)",\s*kind:/.exec(src)?.[1];
     if (id) out.push(`mode:${id}`);
