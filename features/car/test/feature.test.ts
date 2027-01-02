@@ -1,9 +1,10 @@
 // The car mode through a fake feature context: the pads and keys, driving on, the car saying where it is so the engine
 // draws the streets ahead, stopping short of a square whose street and walls are not in,
 // getting out beside it (and only when it is stopped), and leaving nothing behind. The engine's side of the streets
-// ahead (the squares drawn in time at the top speed) is `engine/test/ahead-streets.test.ts`.
+// ahead (the squares drawn in time at the top speed) is `engine/test/streaming.test.ts`, and `squareIn` is tested in `engine/test/street.test.ts`.
 import { expect, test } from "bun:test";
-import { pointsAhead } from "../src/ahead";
+import { Ground } from "../../../engine/src/ground";
+import { closedWays, pointsAhead } from "../src/ahead";
 import { chase } from "../src/chase";
 import feature, { EXITS, PADS, STOPPED_MPS } from "../src/feature";
 
@@ -16,6 +17,8 @@ function rig(
   world: {
     streetIn?: (e: number, n: number) => boolean;
     move?: (e: number, n: number, de: number, dn: number) => [number, number];
+    blocks?: (from: [number, number], to: [number, number]) => boolean;
+    past?: () => boolean;
   } = {},
 ) {
   const held = new Set<string>();
@@ -63,6 +66,7 @@ function rig(
       groundHeight: () => 0,
       inside: solid,
       inArea: () => true,
+      blocks: world.blocks ?? (() => false),
       move: world.move ?? ((e: number, n: number, de: number, dn: number) => [e + de, n + dn]),
       nearestRoadPoint: () => ({ e: 0, n: 0, bearing_deg: 0, name: "" }),
     },
@@ -70,6 +74,7 @@ function rig(
       revision: () => 0,
       shapes: () => ({ roads, buildings: [], water: [] }),
       streetIn: world.streetIn ?? (() => true),
+      past: world.past ?? (() => false),
       lookAhead: (r: never) => riders.push(r),
     },
     ui: {
@@ -167,8 +172,8 @@ test("the car slows and stops short of a square whose street is not in, and the 
   expect(north).toBeGreaterThan(60);
   expect(north).toBeLessThan(100 - 2.3);
   expect(r.hints.at(-1)).toBe("The street ahead is still being drawn.");
-  // Held the whole time: it does not creep on, and Brake does not put it in reverse.
-  r.run(3, "w", "s");
+  // Held the whole time: it does not creep on.
+  r.run(3, "w");
   expect(-r.camera.position.z + chase(0, 0, 0, 0).position[2]).toBeCloseTo(north, 1);
 });
 
@@ -282,4 +287,72 @@ test("a start inside a building is moved to the nearest street; a second enter s
   expect(r.children.size).toBe(1);
   // The view is behind a car that has moved on from the street's start.
   expect(-r.camera.position.z).toBeGreaterThan(-chase(0, 0, 0, 0).position[2] + 2);
+});
+
+/** Where the car is, read from what it tells the engine each frame. */
+const at = (r: ReturnType<typeof rig>) => r.riders.at(-1)!;
+
+test("a square that is missing is closed only on the way into it: a car in one, or beside one, may drive or reverse away", () => {
+  // The street is missing from n = 100 on.
+  const hole = (_e: number, n: number) => n > 100;
+  const open = (pose: { speedMps: number; n: number }) =>
+    closedWays({ e: 0, n: pose.n, yaw: 0, speedMps: pose.speedMps }, (e, n) => !hole(e, n));
+  // Inside the missing square, at a stand, both ways are open: the car may drive away from it.
+  expect(open({ n: 150, speedMps: 0 })).toEqual({ forward: false, back: false });
+  // Just short of it, at a stand: forward is the way in; back is free.
+  expect(open({ n: 95, speedMps: 0 })).toEqual({ forward: true, back: false });
+  // Moving, the car is stopped short of a missing square as before.
+  expect(open({ n: 95, speedMps: 8 }).forward).toBe(true);
+  // A car beside a missing square reverses out with Brake, and Gas does nothing.
+  const r = rig(() => false, { streetIn: (_e, n) => !hole(_e, n) });
+  r.inst.enter({ ...start, position: { e: 0, n: 95, u: 0 } });
+  r.run(2, "w");
+  expect(at(r).n).toBeCloseTo(95, 1);
+  r.run(3, "s");
+  expect(at(r).n).toBeLessThan(92);
+});
+
+test("a past year ends the drive where the car stands and says why, and the mode is today's only", () => {
+  expect((feature as { todayOnly?: boolean }).todayOnly).toBe(true);
+  let past = false;
+  const r = rig(() => false, { past: () => past });
+  r.inst.enter(start);
+  r.run(1, "w");
+  expect(r.left).toHaveLength(0);
+  past = true;
+  r.run(0.1, "w");
+  expect(r.left.length).toBeGreaterThan(0);
+  expect(r.hints.at(-1)).toBe("This is not available in a past year.");
+});
+
+test("a deep retaining wall stops the car at the near wall, and it backs away", () => {
+  // A drive 3 m wide and 2.4 m deep at the house end, as the engine cuts it; the car crosses its width at n = 9.
+  const ground = new Ground({
+    cuts: [
+      {
+        polygon: [
+          [2, 0],
+          [5, 0],
+          [5, 10],
+          [2, 10],
+        ],
+        from: [3.5, 0],
+        to: [3.5, 10],
+        sill_m: -2.4,
+      },
+    ],
+  });
+  const r = rig(() => false, { blocks: (a, b) => ground.blocks(a, b) });
+  r.inst.enter({ ...start, position: { e: -20, n: 9, u: 0 }, yaw_deg: 90 });
+  r.run(8, "w");
+  // Its nose is at the wall, not through it, and it is not moving.
+  expect(at(r).e).toBeGreaterThan(-4);
+  expect(at(r).e).toBeLessThan(2 - 2.3 + 0.01);
+  expect(at(r).speedMps).toBe(0);
+  const stoppedAt = at(r).e;
+  // Gas again does not take it through; Brake reverses it away.
+  r.run(2, "w");
+  expect(at(r).e).toBeCloseTo(stoppedAt, 1);
+  r.run(2, "s");
+  expect(at(r).e).toBeLessThan(stoppedAt - 1);
 });

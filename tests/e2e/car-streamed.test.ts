@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { projector } from "@opentown/contracts";
 import { chase } from "../../features/car/src/chase";
 import { HILL_ORIGIN, writeHillPack } from "../support/hill";
+import { pickCar } from "../support/pick-car";
 import { startTown, type TestTown, waitForReady } from "../support/site";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -149,10 +150,7 @@ test("at its top speed in the streamed town, each square the car enters has its 
   expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
   // Really streamed: the town's tile files (.bin) are read only then.
   expect(files.some((u) => new URL(u).pathname.endsWith(".bin"))).toBe(true);
-  await page.waitForFunction(() => document.getElementById("action")?.textContent === "Car", null, {
-    timeout: 60_000,
-  });
-  await page.locator("#action").click();
+  await pickCar(page);
   await page.locator("#pads").waitFor({ state: "visible", timeout: 60_000 });
   // The view sits this far behind the car (facing east), so the car is that far east of it.
   const behindM = -chase(0, 0, 0, Math.PI / 2).position[0];

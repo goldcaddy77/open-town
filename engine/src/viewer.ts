@@ -106,6 +106,7 @@ import {
   type StartPoint,
   startPointNear,
   startPointsFor,
+  startRefused,
 } from "./start-points";
 import { areaIndexFile, EarlyFiles, openingStreetFiles, roughFiles } from "./streaming/early";
 import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land";
@@ -380,6 +381,8 @@ const LAND_WAIT_MS = 8000;
 /** The words while a water mode's pond is read, and the walker's message when it cannot be. */
 export const POND_LOADING_LABEL = "Loading pond";
 export const POND_FAILED_HINT = "Pond did not load. Try again.";
+/** Said when a mode that knows only today's town is picked while a past moment is shown. */
+export const PAST_HINT = "This is not available in a past year.";
 /** The longest the page keeps its loading picture for the first houses and streets, milliseconds: a town that cannot show them is shown as it is. */
 const FIRST_VIEW_WAIT_MS = 20000;
 /** Frames in a row a streamed town must be complete for before it counts as at rest. */
@@ -1008,6 +1011,7 @@ export async function createViewer(opts: ViewerOptions) {
           dn,
         ),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
+      blocks: (from, to) => blocked(from, to),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
       obstacleTop: (e, n, radiusM, kind) => obstaclesNow().topWithin(e, n, radiusM, kind),
       obstaclesKnown: obstaclesKnownAt,
@@ -1071,6 +1075,7 @@ export async function createViewer(opts: ViewerOptions) {
       outline: () => areaRings,
       lookAhead: (rider) => lookAheadOf?.(rider),
       streetIn: (e, n) => (loaded.streamed ? (streetInOf?.(e, n) ?? false) : true),
+      past: () => pastOf(),
       extent: () => ({ minE, maxE, minN, maxN }),
       view: () => view,
       focus: () => mapFocus(),
@@ -1221,6 +1226,10 @@ export async function createViewer(opts: ViewerOptions) {
           if (!disposed && modeId === def.id) opts.onAction?.(null);
           return;
         }
+      }
+      if (startRefused(other, pastOf())) {
+        opts.ui.setHint(PAST_HINT);
+        return;
       }
       const next = other.setup(ctx, settingsOf(other));
       walkerSpec = cameraSpecOf(camera);
@@ -1977,8 +1986,10 @@ export async function createViewer(opts: ViewerOptions) {
   const aheadOf = new Map<TownTiles, RoadLookAhead>();
   let lookAheadOf: ((rider: Rider | null) => void) | null = null;
   let streetInOf: ((e: number, n: number) => boolean) | null = null;
+  // Whether the town shows a past moment: the time-lapse is open on any moment but today.
+  let pastOf: () => boolean = () => false;
   /** Each release's chunk index once read: a square it lists nothing for holds nothing. */
-  const indexOfRelease = new Map<string, ReadonlyMap<string, readonly unknown[]>>();
+  const indexOfRelease = new Map<string, ReadonlyMap<string, readonly { layers: object }[]>>();
   let aheadKey = "";
   let tilesMade = 0;
   let tilesOriginH = 0;
@@ -2162,6 +2173,10 @@ export async function createViewer(opts: ViewerOptions) {
       chunkWorker: () => chunkWorker,
       waters: streetWaters,
     };
+    const pastNow = () =>
+      !!timeLapse?.state.open &&
+      (sharedUniforms.seq.value !== highWater || sharedUniforms.wave.value !== WAVE_FULL);
+    pastOf = pastNow;
     const makeTiles = (q: NonNullable<Awaited<typeof pyramidAsked>>): TownTiles => {
       const t = createTownTiles({
         tilesetUrl: q.tilesetUrl,
@@ -2186,15 +2201,17 @@ export async function createViewer(opts: ViewerOptions) {
             size: chunkM,
             empty: (cell) => {
               const index = indexOfRelease.get(q.release);
-              return !!index && !index.get(`${cell[0]}_${cell[1]}`)?.length;
+              // A square that holds only ground has no street tile: it is empty, as the outlines count it.
+              return (
+                !!index &&
+                !(index.get(`${cell[0]}_${cell[1]}`) ?? []).some((c) => Object.keys(c.layers).length)
+              );
             },
             reach: opts.streetReachM,
             originH: q.manifest.origin_enu_f64[2],
             shown: (site) => shownIn(site.root),
             // The full streets know only today's town: at any other moment the squares show their simple, dated form.
-            past: () =>
-              !!timeLapse?.state.open &&
-              (sharedUniforms.seq.value !== highWater || sharedUniforms.wave.value !== WAVE_FULL),
+            past: pastNow,
             changed: () => {
               // The shadow map is drawn only when asked: a street that arrives or leaves casts a new shadow.
               renderer.shadowMap.needsUpdate = true;
@@ -2377,6 +2394,7 @@ export async function createViewer(opts: ViewerOptions) {
       aheadOf.clear();
       lookAheadOf = null;
       streetInOf = null;
+      pastOf = () => false;
       townLand.dispose();
       session = null;
       time.dispose();

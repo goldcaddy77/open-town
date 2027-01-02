@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { projector } from "@opentown/contracts";
 import type { CDPSession, Page } from "playwright-core";
 import { HILL_ORIGIN } from "../support/hill";
+import { carOffered, pickCar } from "../support/pick-car";
 import { startTown, type TestTown, waitForReady } from "../support/site";
 
 const ROOT = join(import.meta.dir, "../..");
@@ -70,7 +71,7 @@ async function open(away: number, phone = false) {
 
 const where = (page: Page) => page.evaluate(() => window.__opentownWhere!());
 
-/** Waits until the button says `label`. */
+/** Waits until the button says `label` (the car's own is waited for through `carOffered`, on either side of the switcher). */
 const button = (page: Page, label: string) =>
   page.waitForFunction((l) => document.getElementById("action")?.textContent === l, label, {
     timeout: 60_000,
@@ -139,12 +140,12 @@ test("pick the car, drive along the street, turn at the corner, brake to a stop 
   // Nothing of the car's code is fetched before the pick.
   await page.keyboard.down("w");
   try {
-    await button(page, "Car");
+    await carOffered(page);
   } finally {
     await page.keyboard.up("w");
   }
   const before = scripts.length;
-  await page.locator("#action").click();
+  await pickCar(page);
   await page.locator("#pads").waitFor({ state: "visible", timeout: 60_000 });
   expect(scripts.length).toBeGreaterThan(before);
   await button(page, "Get out");
@@ -191,8 +192,7 @@ test("pick the car, drive along the street, turn at the corner, brake to a stop 
 
 test("on a phone, 390 x 669, the four pads drive the car by touch: gas moves it, brake stops it, Get out leaves it", async () => {
   const { page, errors } = await open(0, true);
-  await button(page, "Car");
-  await page.locator("#action").tap();
+  await pickCar(page, true);
   await page.locator("#pads").waitFor({ state: "visible", timeout: 60_000 });
   const boxes = await page.locator("#pads .pad").evaluateAll((els) =>
     els.map((el) => {

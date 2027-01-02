@@ -116,6 +116,8 @@ export interface FeatureContext {
     /** The drawn height of the water at a point (its level plus the ripple now), metres; null where there is no water. */
     waterHeightAt(e: number, n: number): number | null;
     inside(e: number, n: number): boolean;
+    /** Whether a straight step from one point to another crosses a deep retaining wall (the walls that stop a walker), metres. */
+    blocks(from: [number, number], to: [number, number]): boolean;
     /** Whether a point is inside the town's published area (a town with no outline is all area). */
     inArea(e: number, n: number): boolean;
     /**
@@ -177,7 +179,7 @@ export interface FeatureContext {
     /**
      * Says where a fast rider is, at their speed and heading, or null when they are walking. A streamed town then asks
      * for the tiles of the squares they can reach in the next seconds along its roads, and draws each of them as a full
-     * street (with its walls) before they arrive. The roads are the outlines `need` has read. Cheap to call every frame;
+     * street (with its walls) before they arrive. The roads it follows are read for it. Cheap to call every frame;
      * a town loaded whole ignores it.
      */
     lookAhead(rider: Rider | null): void;
@@ -187,6 +189,8 @@ export interface FeatureContext {
      * nothing, and in one whose street cannot be had. A fast rider stops short of a square where this is false.
      */
     streetIn(e: number, n: number): boolean;
+    /** Whether the town shows a past moment, not today: its full streets are hidden then. */
+    past(): boolean;
     /** The area's extent in local metres. */
     extent(): { minE: number; maxE: number; minN: number; maxN: number };
     /** The view now: street level, or the overhead map. */
@@ -259,6 +263,8 @@ export interface FeatureDefinition<S extends z.ZodTypeAny = z.ZodTypeAny> {
    * point when the button is tapped, before `enter`, and `query.waterHeightAt` answers only where that outline is known.
    */
   water?: boolean;
+  /** The mode knows only today's town: it cannot start while a past moment is shown, and ends when one is opened (`map.past`). */
+  todayOnly?: boolean;
   setup(ctx: FeatureContext, settings: z.infer<S>): FeatureInstance;
 }
 

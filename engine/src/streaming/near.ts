@@ -171,15 +171,18 @@ export class NearStreets {
   }
 
   /**
-   * Whether the square holding a point has what a car must not meet without: its full street, and so its walls. True too
-   * when that street cannot be had (its build failed, and it is not tried again) or the square is known to hold nothing.
+   * Whether the square holding a point has what a car must not meet without: its full street, and so its walls, shown
+   * as `streets()` shows it. True too when that street cannot be had (its build failed, and it is not tried again), the
+   * square is known to hold nothing, or the streets are hidden on purpose for a past moment: none is on its way then.
    * A square whose tile has not come in yet is not there, unless it is known to hold nothing.
    */
   squareIn(e: number, n: number): boolean {
     const cell: [number, number] = [Math.floor(e / this.o.size), Math.floor(n / this.o.size)];
     for (const site of this.o.sites())
       if (site.cell[0] === cell[0] && site.cell[1] === cell[1])
-        return (site.street !== null && !this.hidden) || this.failed.has(site);
+        return (
+          this.hidden || (site.street !== null && (this.o.shown?.(site) ?? true)) || this.failed.has(site)
+        );
     return this.o.empty?.(cell) ?? false;
   }
 

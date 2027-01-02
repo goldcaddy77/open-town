@@ -1122,6 +1122,43 @@ describe("the squares drawn as a full street", () => {
     expect(near.squareIn(1100, 100)).toBe(true);
   });
 
+  test("a square is known to hold nothing when its entries have no layer, as a square of ground only; streets hidden on purpose or not shown are never waited for", async () => {
+    // Publish writes ground for every square of the box: such a square is listed with no layers, and has no tile.
+    const index = new Map<string, { layers: object }[]>([
+      ["2_0", [{ layers: {} }]],
+      ["3_0", [{ layers: {} }, { layers: { roads: {} } }]],
+    ]);
+    const holds = (cell: readonly [number, number]) =>
+      (index.get(`${cell[0]}_${cell[1]}`) ?? []).some((c) => Object.keys(c.layers).length);
+    let past = false;
+    let shown = false;
+    const list = sites(1);
+    const near = new NearStreets({
+      sites: () => list,
+      build: async (c) => fake(c),
+      size: 200,
+      originH: 0,
+      empty: (cell) => !holds(cell),
+      shown: () => shown,
+      past: () => past,
+      onError: () => {},
+    });
+    expect(near.squareIn(410, 10)).toBe(true);
+    expect(near.squareIn(610, 10)).toBe(false);
+    // Built, but in a tile the library is not showing: the walls are not there.
+    near.update(10, 10);
+    await turn();
+    near.update(10, 10);
+    expect(near.squareIn(10, 10)).toBe(false);
+    shown = true;
+    expect(near.squareIn(10, 10)).toBe(true);
+    // A past moment hides the streets on purpose: none is on its way, so nothing waits.
+    list[0]!.street = null;
+    past = true;
+    near.update(10, 10);
+    expect(near.squareIn(10, 10)).toBe(true);
+  });
+
   test("the distance to a square is 0 inside it and the straight way to its nearest edge outside", () => {
     expect(distanceToCell(100, 100, [0, 0], 200)).toBe(0);
     expect(distanceToCell(300, 100, [0, 0], 200)).toBe(100);

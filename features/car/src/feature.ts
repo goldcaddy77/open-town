@@ -5,10 +5,11 @@
 // shape made in `body.ts`, and the view is their following camera. Where you can start is the town's data (setting
 // `car.start_points`, see the engine's start-points); the code loads only when someone taps the button there.
 import { defineFeature } from "@opentown/engine";
-import { streetMissing } from "./ahead";
+import { closedWays } from "./ahead";
 import { BODY, type CarBody, makeBody } from "./body";
 import { chase, rideHeading } from "./chase";
 import { type Car, type Controls, type Pose, startCar, stepCar, theirWorld } from "./drive";
+import { meetsWall } from "./walls";
 
 export const PADS = [
   { id: "left", label: "Left", keys: ["a", "arrowleft"] },
@@ -19,6 +20,8 @@ export const PADS = [
 
 /** The car is taken to be stopped below this, metres a second. */
 export const STOPPED_MPS = 1;
+/** Said when a past year is opened while driving, as the engine says it when the car is picked in one. */
+const PAST_HINT = "This is not available in a past year.";
 /** How far from the car's middle a person stands after getting out, metres: beside it, clear of the body. */
 const BESIDE_M = BODY.width / 2 + 1.2;
 /** The places to try, as a turn from the car's nose (radians) and a distance from its middle (metres), best first. */
@@ -48,6 +51,8 @@ export default defineFeature({
   id: "car",
   kind: "mode",
   title: "Car",
+  // The full streets, with their walls, are today's: in a past year they are hidden on purpose and nothing is on its way.
+  todayOnly: true,
   setup(ctx) {
     const cam = ctx.camera;
     // A house, a wall the town draws as solid, or the edge of the published area.
@@ -57,6 +62,7 @@ export default defineFeature({
     let pose: Pose = { e: 0, n: 0, u: 0, yaw: 0, speedMps: 0 };
     let view = 0;
     let hinting = false;
+    let hintText: string | null = null;
     let escapeWas = false;
     let waitingWas = false;
     // Their street model is made again only when the town's outlines change (a square came in).
@@ -74,6 +80,9 @@ export default defineFeature({
     };
     const hint = (text: string | null) => {
       hinting = text !== null;
+      // Said once: a hint held across frames is not set again each frame.
+      if (text === hintText) return;
+      hintText = text;
       ctx.ui.setHint(text);
     };
     const place = () => {
@@ -91,8 +100,8 @@ export default defineFeature({
       cam.lookAt(view3.target[0], view3.target[1], view3.target[2]);
       ctx.invalidate();
     };
-    const leave = () => {
-      if (Math.abs(pose.speedMps) > STOPPED_MPS) {
+    const leave = (force = false) => {
+      if (!force && Math.abs(pose.speedMps) > STOPPED_MPS) {
         hint("Stop the car to get out.");
         return;
       }
@@ -129,7 +138,8 @@ export default defineFeature({
         ctx.scene.add(body.object);
         escapeWas = ctx.input.held("escape");
         ctx.input.setPads(PADS);
-        ctx.ui.setAction({ label: "Get out", run: leave });
+        ctx.ui.setAction({ label: "Get out", run: () => leave() });
+        hintText = null;
         hint("Hold Gas to go and Brake to stop. Steer with Left and Right, or W, S, A and D.");
         ctx.map.lookAhead({ e, n, headingRad: yaw, speedMps: 0 });
         place();
@@ -154,12 +164,35 @@ export default defineFeature({
         const pressing = held.gas || held.brake || held.left || held.right;
         if (pressing && hinting) hint(null);
         refreshWorld();
-        // Until the street ahead is drawn with its walls, the car slows and stops short of it: it never meets a house without one.
-        const waiting = streetMissing(pose, ctx.map.streetIn);
+        // The streets are today's: in a past year the drive ends where the car stands.
+        if (ctx.map.past()) {
+          leave(true);
+          ctx.ui.setHint(PAST_HINT);
+          return true;
+        }
+        // Until the street ahead is drawn with its walls, the car slows and stops short of it: it never meets a house
+        // without one. Only the way into a missing square is closed: a car at a stand may drive away from one.
+        const closed = closedWays(pose, ctx.map.streetIn);
+        const waiting = closed.forward || closed.back;
         if (waiting) hint("The street ahead is still being drawn.");
         else if (waitingWas && !pressing) hint(null);
         waitingWas = waiting;
-        pose = stepCar(car, waiting ? { ...held, gas: false, brake: pose.speedMps > 0.5 } : held, dt, their);
+        const steered: Controls = { ...held };
+        if (closed.forward) {
+          steered.gas = false;
+          if (pose.speedMps > 0.5) steered.brake = true;
+        }
+        // Brake at a stand is reverse.
+        if (closed.back) steered.brake = steered.brake && pose.speedMps > 0.5;
+        const before = { ...pose };
+        const snapshot = { ...car };
+        pose = stepCar(car, steered, dt, their);
+        // A deep retaining wall stops the car where it is, the walls of a sunken drive as the walker's are.
+        if (meetsWall(before, pose, ctx.query.blocks)) {
+          Object.assign(car, snapshot, { vx: 0, vy: 0, speed: 0, spin: 0 });
+          car.race.player.speed = 0;
+          pose = { ...before, speedMps: 0 };
+        }
         // The squares it can reach along the streets are drawn as full streets, with their walls, before it gets there.
         ctx.map.lookAhead({ e: pose.e, n: pose.n, headingRad: pose.yaw, speedMps: pose.speedMps });
         view = rideHeading(view, pose.yaw, dt);
@@ -176,6 +209,7 @@ export default defineFeature({
         ctx.input.setPads(null);
         ctx.ui.setAction(null);
         ctx.ui.setHint(null);
+        hintText = null;
       },
     };
   },
