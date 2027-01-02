@@ -57,13 +57,19 @@ export function northOn(l: Lens, ringPx: number): Pt {
   return [l.cx - Math.sin(h) * ringPx, l.cy - Math.cos(h) * ringPx];
 }
 
-/** The look of the whole town, north up, so the whole extent lies inside the rim. */
+/** The share of the town's half-width left free between the town and the rim overhead. */
+export const WHOLE_MARGIN = 0.06;
+
+/** The look of the whole town, north up, so the whole extent lies inside the rim with a small margin. */
 export function wholeTown(extent: { minE: number; maxE: number; minN: number; maxN: number }): Look {
   return {
     e: (extent.minE + extent.maxE) / 2,
     n: (extent.minN + extent.maxN) / 2,
     headingRad: 0,
-    radiusM: Math.max(1, Math.hypot(extent.maxE - extent.minE, extent.maxN - extent.minN) / 2),
+    radiusM: Math.max(
+      1,
+      (Math.hypot(extent.maxE - extent.minE, extent.maxN - extent.minN) / 2) * (1 + WHOLE_MARGIN),
+    ),
   };
 }
 

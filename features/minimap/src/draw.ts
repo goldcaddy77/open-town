@@ -33,6 +33,8 @@ export type Surface = Pick<
 /** The map's colours: the ground, street, building and water colours of the full map's own scene. */
 export interface Palette {
   ground: string;
+  /** The ground beyond the town's outline, seen overhead: paler than the town's own. */
+  outside: string;
   road: string;
   building: string;
   water: string;
@@ -44,6 +46,7 @@ export interface Palette {
 
 export const LIGHT: Palette = {
   ground: "#7c9a5a",
+  outside: "#dbe3cf",
   road: "#8d8b86",
   building: "#b9b3a8",
   water: "#6f9fc2",
@@ -53,6 +56,7 @@ export const LIGHT: Palette = {
 };
 export const DARK: Palette = {
   ground: "#3e4d2f",
+  outside: "#596a47",
   road: "#474644",
   building: "#5d5a55",
   water: "#34506a",
@@ -71,6 +75,8 @@ interface Road extends Shape {
 
 /** The shapes with their boxes taken once, so each frame can skip what is far without looking at a point. */
 export interface Prepared {
+  /** The town's outline, one shape for each part; empty when the town has none. */
+  outline: Shape[];
   roads: Road[];
   buildings: Shape[];
   water: Shape[];
@@ -90,9 +96,10 @@ const boxOf = (pts: readonly Pt[]): Box => {
   return [a, b, c, d];
 };
 
-export function prepare(shapes: MapShapes): Prepared {
+export function prepare(shapes: MapShapes, outline: readonly (readonly Pt[])[] = []): Prepared {
   const shape = (pts: Pt[]): Shape => ({ pts, box: boxOf(pts) });
   return {
+    outline: outline.filter((r) => r.length > 2).map((r) => shape([...r])),
     roads: shapes.roads.filter((r) => r.line.length > 1).map((r) => ({ ...shape(r.line), width: r.width })),
     buildings: shapes.buildings.filter((r) => r.length > 2).map(shape),
     water: shapes.water.filter((r) => r.length > 2).map(shape),
@@ -101,14 +108,24 @@ export function prepare(shapes: MapShapes): Prepared {
 
 const THIN_PX = 1;
 const EDGE_PX = 2;
+/** Overhead a street is shown this many times wider than its true width, so the main streets read on a disc of 120 px. */
+const WHOLE_ROAD_BOOST = 3;
+/** Whole town, when even the boosted width is under a pixel: the widest streets (at least this share of the widest) get MAIN_PX, the rest SIDE_PX. */
+const MAIN_SHARE = 0.75;
+const MAIN_PX = 1.25;
+const SIDE_PX = 0.3;
 
-/** Draws the map for one lens. `mark` is where you stand on the disc: the middle while walking. */
+/**
+ * Draws the map for one lens. `mark` is where you stand on the disc: the middle while walking. With `whole`, the town's
+ * outline is filled with the town's ground and what lies beyond it is the paler ground; walking has no outline.
+ */
 export function drawRound(
   g: Surface,
   data: Prepared,
   lens: Lens,
   palette: Palette,
   mark: { x: number; y: number; headingRad: number },
+  whole = false,
 ): void {
   const { cx, cy, rimPx, k } = lens;
   const size = rimPx * 2;
@@ -117,7 +134,8 @@ export function drawRound(
   g.beginPath();
   g.arc(cx, cy, rimPx, 0, Math.PI * 2);
   g.clip();
-  g.fillStyle = palette.ground;
+  const outlined = whole && data.outline.length > 0;
+  g.fillStyle = outlined ? palette.outside : palette.ground;
   g.fillRect(0, 0, size, size);
 
   const p: Pt = [0, 0];
@@ -134,16 +152,38 @@ export function drawRound(
   const seen = (s: Shape) =>
     boxesMeet(s.box, lens.box) && Math.max(s.box[2] - s.box[0], s.box[3] - s.box[1]) * k >= THIN_PX;
 
+  if (outlined) {
+    g.fillStyle = palette.ground;
+    g.beginPath();
+    for (const o of data.outline) trace(o.pts, true);
+    g.fill();
+  }
+
   g.fillStyle = palette.water;
   g.beginPath();
   for (const w of data.water) if (boxesMeet(w.box, lens.box)) trace(w.pts, true);
   g.fill();
+  // A pond under a pixel across is still a dot: its edge is stroked as a street is.
+  if (whole) {
+    g.strokeStyle = palette.water;
+    g.lineWidth = THIN_PX;
+    g.beginPath();
+    for (const w of data.water) if (boxesMeet(w.box, lens.box)) trace(w.pts, true);
+    g.stroke();
+  }
 
   // Roads of one width on screen are one path, stroked once.
   const byWidth = new Map<number, Road[]>();
+  let widest = 0;
+  if (whole) for (const r of data.roads) if (boxesMeet(r.box, lens.box) && r.width > widest) widest = r.width;
   for (const r of data.roads) {
     if (!boxesMeet(r.box, lens.box)) continue;
-    const w = Math.max(THIN_PX, Math.round(r.width * k * 2) / 2);
+    let w = Math.round(r.width * k * (whole ? WHOLE_ROAD_BOOST : 1) * 2) / 2;
+    if (whole && w < THIN_PX) {
+      // Too fine to keep its own width at town scale: the widest streets stay visible, the rest fall to a hairline so
+      // the ground shows between them.
+      w = r.width >= widest * MAIN_SHARE ? MAIN_PX : SIDE_PX;
+    } else w = Math.max(THIN_PX, w);
     const list = byWidth.get(w);
     if (list) list.push(r);
     else byWidth.set(w, [r]);
@@ -151,7 +191,8 @@ export function drawRound(
   g.strokeStyle = palette.road;
   g.lineJoin = "round";
   g.lineCap = "round";
-  for (const [w, list] of byWidth) {
+  // Narrow first, so the wider streets lie on top.
+  for (const [w, list] of [...byWidth].sort((a, b) => a[0] - b[0])) {
     g.lineWidth = w;
     g.beginPath();
     for (const r of list) trace(r.pts, false);

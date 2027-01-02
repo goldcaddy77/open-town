@@ -21,6 +21,7 @@ export default defineFeature({
     let shown: Shown | null = null;
     let data: Prepared | null = null;
     let dataRevision = -1;
+    let dataWhole: boolean | null = null;
     let labelledWhole: boolean | null = null;
     let labelledRadiusM = 0;
     // The size, radius and turning the last drawing used: a change in any is drawn at once, past the redraw gap.
@@ -87,12 +88,15 @@ export default defineFeature({
           ? wholeTown(ctx.map.extent())
           : { e: focus.e, n: focus.n, headingRad: fixedNorth ? 0 : focus.headingRad, radiusM };
         // A streamed town reads the outlines of what the disc shows, nearest first, and the disc fills in as they come.
+        // Overhead it reads the town's rough files and nothing nearer, so the picture is the same before and after near
+        // squares arrive; its revision is the rough files', not the near squares'.
         ctx.map.need(whole ? "whole" : { e: look.e, n: look.n, radiusM });
+        const overview = whole ? ctx.map.overview() : null;
         const next: Shown = {
           look,
           whole,
           mark: focus,
-          revision: ctx.map.revision(),
+          revision: overview ? overview.revision : ctx.map.revision(),
           dark: ctx.map.dark,
           fixedNorth,
         };
@@ -107,9 +111,10 @@ export default defineFeature({
         )
           return false;
         sinceDrawSec = 0;
-        if (!data || dataRevision !== next.revision) {
-          data = prepare(ctx.map.shapes());
+        if (!data || dataRevision !== next.revision || dataWhole !== whole) {
+          data = overview ? prepare(overview.shapes, ctx.map.outline()) : prepare(ctx.map.shapes());
           dataRevision = next.revision;
+          dataWhole = whole;
         }
         const lens = lensFor(look, sizePx);
         // Walking, the mark is the middle and points up (the map turns under it); overhead it stands where you are.
@@ -119,11 +124,18 @@ export default defineFeature({
         const dy = at[1]! - lens.cy;
         const out = Math.hypot(dx, dy);
         const kept = out > limit ? limit / out : 1;
-        drawRound(g, data, lens, ctx.map.dark ? DARK : LIGHT, {
-          x: lens.cx + dx * kept,
-          y: lens.cy + dy * kept,
-          headingRad: whole || fixedNorth ? focus.headingRad : 0,
-        });
+        drawRound(
+          g,
+          data,
+          lens,
+          ctx.map.dark ? DARK : LIGHT,
+          {
+            x: lens.cx + dx * kept,
+            y: lens.cy + dy * kept,
+            headingRad: whole || fixedNorth ? focus.headingRad : 0,
+          },
+          whole,
+        );
         shown = next;
         return false;
       },

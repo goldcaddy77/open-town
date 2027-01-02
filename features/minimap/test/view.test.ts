@@ -80,3 +80,12 @@ test("overhead, the mark moving redraws, and the map's own look does not", () =>
 test("the normal radius is 200 m", () => {
   expect(ROUND_RADIUS_M).toBe(200);
 });
+
+test("the whole town leaves a small margin between its corners and the rim", () => {
+  const extent = { minE: 0, maxE: 3000, minN: 0, maxN: 4000 };
+  const l = lensFor(wholeTown(extent), 120);
+  const [x, y] = project(l, 0, 0);
+  const reach = Math.hypot(x - 60, y - 60);
+  expect(reach).toBeLessThan(60);
+  expect(reach).toBeGreaterThan(50);
+});
