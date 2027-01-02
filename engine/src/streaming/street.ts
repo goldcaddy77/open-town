@@ -137,6 +137,8 @@ export interface Street {
 /** How coarse the ground's triangles are, metres. */
 export const STREET_GROUND_STEP_M = 4;
 export const STREET_GROUND_STEP_LOW_M = 6;
+/** How near a line the pieces meet on a point is taken to lie on it, metres: clip points on a grid line are exact to far less. */
+const SEAM_LINE_M = 1e-5;
 /** How near an edge a line point is taken to lie on it, metres: far under what a map holds. */
 const EDGE_SNAP_M = 1e-6;
 
@@ -446,6 +448,8 @@ export async function buildStreet(
     walls: [] as number[],
     paving: new Map<number, number[]>(),
   };
+  // The lines the pieces meet on (east, and minus north as the scene has it).
+  const seamLines = { x: new Set<number>(), z: new Set<number>() };
   for (let j0 = 0; j0 < cellsAcross[1]; j0 += GROUND_PIECE_CELLS)
     for (let i0 = 0; i0 < cellsAcross[0]; i0 += GROUND_PIECE_CELLS) {
       const [i1, j1] = [
@@ -457,6 +461,8 @@ export async function buildStreet(
         i1 === cellsAcross[0] ? box[2] : box[0] + i1 * spacing[0],
         j1 === cellsAcross[1] ? box[3] : box[1] + j1 * spacing[1],
       ];
+      for (const v of [lo[0], hi[0]]) seamLines.x.add(v);
+      for (const v of [lo[1], hi[1]]) seamLines.z.add(-v);
       await step("ground mesh", (i1 - i0) * (j1 - j0), () => {
         const piece = ground.mesh(lo, hi, spacing[0]);
         for (const k of ["ground", "floor", "walls"] as const) for (const v of piece[k]) gm[k].push(v);
@@ -467,21 +473,25 @@ export async function buildStreet(
         }
       });
     }
-  // Pieces meet on the lattice, but a clip point on a piece's edge is a vertex the piece beside it does not hold: grass and
-  // paving take each other's points, so no hairline shows between them.
-  const pavingPos = [...gm.paving.values()].flat();
-  if (pavingPos.length) {
-    // Each paving layer and the lawn is a step of its own, so the page gets a turn between them.
-    for (const [g, list] of gm.paving) {
-      const healed = await step("ground seams", (list.length + gm.ground.length) / 9, () =>
-        healSeams(list, gm.ground),
-      );
-      gm.paving.set(g, healed);
-    }
-    gm.ground = await step("ground seams", (gm.ground.length + pavingPos.length) / 9, () =>
-      healSeams(gm.ground, pavingPos),
+  // Pieces meet on the lattice, but a clip point on a piece's edge is a vertex the piece beside it does not hold: the
+  // lawn and every paving layer take each other's points, so no hairline shows between them. A square with no paving
+  // is healed too, at the points on the lines its pieces meet on: a road or a corner cuts its lawn pieces the same way.
+  const onSeam = (x: number, z: number) =>
+    [...seamLines.x].some((v) => Math.abs(x - v) < SEAM_LINE_M) ||
+    [...seamLines.z].some((v) => Math.abs(z - v) < SEAM_LINE_M);
+  const pavingLists = [...gm.paving];
+  const pavingPos = pavingLists.flatMap(([, list]) => list);
+  // Each paving layer and the lawn is a step of its own, so the page gets a turn between them.
+  for (const [g, list] of pavingLists) {
+    const beside = gm.ground.concat(...pavingLists.filter(([other]) => other !== g).map(([, l]) => l));
+    const healed = await step("ground seams", (list.length + beside.length) / 9, () =>
+      healSeams(list, beside),
     );
+    gm.paving.set(g, healed);
   }
+  gm.ground = await step("ground seams", (gm.ground.length + pavingPos.length) / 9, () =>
+    healSeams(gm.ground, pavingPos, pavingPos.length ? undefined : onSeam),
+  );
   const drawn = [
     [gm.ground, look.grass, true],
     [gm.floor, look.concrete, false],

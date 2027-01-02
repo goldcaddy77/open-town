@@ -217,6 +217,8 @@ export interface ViewerOptions {
   streamOver?: number;
   /** How far from the walker a square shows its full street, metres; unset, `STREET_REACH_M`. A test sets it low, so a small invented town has squares out of reach. */
   streetReachM?: number;
+  /** A flat sky of this colour in place of the painted one (a `#rrggbb`): a test sees where the ground lets the sky through. */
+  skyColor?: string;
   /** Called, and then the open fails with `WebGL2Unavailable`, when the browser cannot draw: the page shows its 2D map. */
   onNoWebGL2?: () => void;
 }
@@ -581,7 +583,8 @@ export async function createViewer(opts: ViewerOptions) {
   // The map controls ray-cast the scene to find what is under a finger; the sky is not a surface.
   skyDome.raycast = () => {};
   skyDome.scale.setScalar(1.6);
-  skyDome.visible = !dark;
+  skyDome.visible = !dark && !opts.skyColor;
+  if (opts.skyColor) scene.background = new THREE.Color(opts.skyColor);
   const mats = carriedMaterials() as Record<string, { mat: THREE.Material; w: number; h: number }>;
   // The ground is one height function with local cuts; everything stands on it.
   const roadLines = manifest.layers
@@ -1825,7 +1828,7 @@ export async function createViewer(opts: ViewerOptions) {
           settleCells();
         });
     });
-  const skySetting = dark ? null : readSkySetting(manifest.settings);
+  const skySetting = dark || opts.skyColor ? null : readSkySetting(manifest.settings);
   const sky: Promise<{ credit: string } | null> = skySetting
     ? loadSky(skySetting, opts.skyLoader, lowPower).then(
         (dome) => {
@@ -2164,7 +2167,7 @@ export async function createViewer(opts: ViewerOptions) {
       if (now !== usedStreets) {
         usedStreets = now;
         useStreets(near?.streets() ?? []);
-        townLand.cover(near?.covered() ?? []);
+        townLand.cover(near?.covered() ?? [], near?.streets() ?? []);
         renderer.shadowMap.needsUpdate = true;
         invalidate();
       }

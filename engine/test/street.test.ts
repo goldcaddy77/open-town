@@ -803,7 +803,8 @@ describe("a square is built in small steps and appears whole", () => {
     };
     const whole = street.ground.mesh([0, 0], [200, 200], 200 / Math.ceil(200 / cellM - 1e-9));
     const drawn = street.groundMeshes[0]!.geometry.getAttribute("position").array;
-    expect(drawn.length).toBe(whole.ground.length);
+    // Healing the pieces' shared sides adds no more than 1% of triangles (and drops the flat ones the whole mesh holds).
+    expect(drawn.length).toBeLessThanOrEqual(whole.ground.length * 1.01);
     expect(nodes(drawn)).toEqual(nodes(whole.ground));
   });
 
@@ -1101,7 +1102,7 @@ describe("the squares drawn as a full street", () => {
   });
 });
 
-const EXPECTED_SQUARE = { meshes: 31, triangles: 25621, instances: 50, shape: "10762901.68" };
+const EXPECTED_SQUARE = { meshes: 31, triangles: 25594, instances: 50, shape: "10750412.80" };
 
 describe("a square built as before", () => {
   /** A named road, so streets of one name are joined and the others cross at their own heights. */

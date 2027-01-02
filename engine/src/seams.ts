@@ -15,15 +15,21 @@ const CELL_SPAN = 2 ** 26;
  * Splits every triangle of a flat list (x, y, z per vertex, three vertices a triangle) at the vertices that lie on its
  * edges, in the plane of x and z, and returns the new list. The split keeps each triangle's winding. A list with no
  * such vertex comes back as it was. The vertices of `also` (a neighbouring list that is not returned) count as well: both
- * lists then hold the points where they meet.
+ * lists then hold the points where they meet. With `only`, just the vertices it accepts (east, minus north) are put in:
+ * a list that needs only the points along some lines is split at those and no others.
  */
-export function healSeams(pos: readonly number[], also: readonly number[] = []): number[] {
+export function healSeams(
+  pos: readonly number[],
+  also: readonly number[] = [],
+  only?: (x: number, z: number) => boolean,
+): number[] {
   const count = Math.floor(pos.length / 9);
   if (count === 0) return pos as number[];
   // Cells are keyed by one number, and each holds its points flat (x, y, z): no string is made per vertex.
   const cells = new Map<number, number[]>();
   const cellId = (cx: number, cz: number) => (cx + CELL_OFFSET) * CELL_SPAN + (cz + CELL_OFFSET);
   const known = (x: number, y: number, z: number) => {
+    if (only && !only(x, z)) return;
     const id = cellId(Math.floor(x / CELL_M), Math.floor(z / CELL_M));
     const bucket = cells.get(id);
     if (!bucket) {

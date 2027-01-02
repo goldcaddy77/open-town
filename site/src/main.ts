@@ -446,6 +446,10 @@ async function openTown(slug: string) {
     },
     // A browser test sets the size at which an area streams, so a small invented town can take that path.
     streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
+    // `sky_color=ff00ff` draws a flat sky of that colour, so a browser test finds the ground's gaps.
+    ...(/^[0-9a-f]{6}$/i.test(params.get("sky_color") ?? "")
+      ? { skyColor: `#${params.get("sky_color")}` }
+      : {}),
     streetReachM: params.get("stream_reach") ? Number(params.get("stream_reach")) : undefined,
     features,
     year: address.year,

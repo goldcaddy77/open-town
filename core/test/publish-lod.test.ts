@@ -769,7 +769,8 @@ test("a square's box holds its whole ground, not only the houses in it: a walker
   const ts = buildTileset([sc]);
   const leaf = ts.root.children![0]!.children![0]!.children![0]!;
   const b = leaf.boundingVolume.box;
-  expect([b[0]! - b[3]!, b[1]! - b[7]!, b[0]! + b[3]!, b[1]! + b[7]!]).toEqual([400, 200, 600, 400]);
+  expect([b[0]! - b[3]!, b[1]! - b[7]!, b[0]! + b[3]!, b[1]! + b[7]!]).toEqual([385, 185, 615, 415]);
+  // The whole ground and 15 m round it, as a road along the line between two squares is drawn by one of them.
   // Down to the lowest thing nearby, up to the roof.
   expect([b[2]! - b[11]!, b[2]! + b[11]!]).toEqual([3, 29]);
   // Every parent still holds it, and what the first street view fetches is told by the houses, as before.
