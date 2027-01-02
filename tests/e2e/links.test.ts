@@ -84,8 +84,29 @@ afterAll(async () => {
 }, 60_000);
 
 /** A fresh page at phone size, opened at an address and waited until the page says it is ready. */
-async function open(path: string, asked?: string[]): Promise<Page> {
+async function open(path: string, asked?: string[], record = false): Promise<Page> {
   const page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
+  // `record` keeps every usage event, with whether the cover had lifted when it went out.
+  if (record)
+    await page.addInitScript(() => {
+      const seen: unknown[] = [];
+      (window as unknown as { __usage: unknown[] }).__usage = seen;
+      // A watcher's callback runs as soon as the task that lifted the cover yields, so an event sent
+      // in that same task is seen before it has run, and one sent after any later wait is seen after.
+      let liftSeen = false;
+      new MutationObserver((changes) => {
+        for (const c of changes)
+          if ((c.target as HTMLElement).id === "cover" && (c.target as HTMLElement).hidden) liftSeen = true;
+      }).observe(document, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+      window.addEventListener("opentown:usage", (e) =>
+        seen.push({
+          ...(e as CustomEvent).detail,
+          coverGone: document.getElementById("cover")?.hidden ?? false,
+          // True when the event went out after the task that lifted the cover had already finished.
+          later: liftSeen,
+        }),
+      );
+    });
   page.on("request", (r) => asked?.push(r.url()));
   await page.goto(`${base}${path}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
@@ -493,4 +514,101 @@ test("picking a saved place during the wait for a far house ends the wait: the v
   // The page's own walking hint may show; the sentence for a house that is not there must not.
   expect(await page.evaluate(() => document.getElementById("hint")!.textContent)).not.toBe(SAID_NOTHING_HERE);
   await page.close();
+}, 240_000);
+
+type Seen = { name: string; props: Record<string, number>; coverGone: boolean; later: boolean };
+const usageSeen = (page: Page) => page.evaluate(() => (window as unknown as { __usage: Seen[] }).__usage);
+const note = (page: Page) => page.evaluate(() => !document.getElementById("usage-note")!.hidden);
+const mark = (page: Page, on: boolean) =>
+  page.evaluate((v) => {
+    if (v) document.documentElement.dataset.usage = "on";
+    else delete document.documentElement.dataset.usage;
+  }, on);
+
+test("the page tells the listener what the visitor does: loaded once, a walk not a look, a card with no id, the dialog each time with its line only when marked", async () => {
+  const page = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`, undefined, true);
+  // Loaded once, by the time the cover has lifted, with whole seconds only.
+  const loaded = (await usageSeen(page)).filter((u) => u.name === "town_loaded");
+  expect(loaded.length).toBe(1);
+  expect(loaded[0]!.coverGone).toBe(true);
+  // It goes out in the task that lifts the cover, not after the wait for the far detail.
+  expect(loaded[0]!.later).toBe(false);
+  expect(Object.keys(loaded[0]!.props)).toEqual(["seconds_to_load"]);
+  expect(Number.isInteger(loaded[0]!.props.seconds_to_load)).toBe(true);
+
+  // Dragging to look around is not a walk (the page checks the walker's place every quarter second).
+  await page.mouse.move(195, 200);
+  await page.mouse.down();
+  await page.mouse.move(120, 200, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(800);
+  expect((await usageSeen(page)).some((u) => u.name === "first_walk")).toBe(false);
+
+  // A walk sends one, and a second walk sends no more.
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.down("w");
+    await page.waitForTimeout(800);
+    await page.keyboard.up("w");
+  }
+  const walks = (await usageSeen(page)).filter((u) => u.name === "first_walk");
+  expect(walks.length).toBe(1);
+  expect(Object.keys(walks[0]!.props)).toEqual(["seconds_since_load"]);
+
+  // A card sends the count only: no id, no title, no address.
+  await tapOpensCard(page);
+  const id = (await search(page)).get("thing")!;
+  const title = await page.locator("#inspect-title").innerText();
+  const opened = (await usageSeen(page)).filter((u) => u.name === "building_opened");
+  expect(opened.map((u) => u.props)).toEqual([{ buildings_opened: 1 }]);
+  const all = JSON.stringify(await usageSeen(page));
+  expect(all).not.toContain(id);
+  expect(all).not.toContain(title);
+
+  // The dialog by click, without then with the mark; the line follows the mark each time.
+  const dialogOpen = () =>
+    page.evaluate(() => (document.getElementById("credits") as HTMLDialogElement).open);
+  const credits = async () => (await usageSeen(page)).filter((u) => u.name === "credits_opened");
+  await page.click("#credits-open");
+  expect(await note(page)).toBe(false);
+  expect((await credits()).length).toBe(1);
+  expect(Object.keys((await credits())[0]!.props)).toEqual([]);
+  await page.goBack();
+  await page.waitForFunction(() => !(document.getElementById("credits") as HTMLDialogElement).open);
+  // Let the close event of the dialog run before forward opens it again.
+  await page.evaluate(() => new Promise((r) => setTimeout(r, 0)));
+  await mark(page, true);
+  // Forward opens it again with the mark now set.
+  await page.goForward();
+  await page.waitForFunction(() => (document.getElementById("credits") as HTMLDialogElement).open);
+  expect(await dialogOpen()).toBe(true);
+  expect(await note(page)).toBe(true);
+  expect((await credits()).length).toBe(2);
+  await page.close();
+
+  // By an address, with and without the mark set while the town loads.
+  for (const on of [false, true]) {
+    const linked = await browser.newPage({ viewport: { width: 390, height: 640 } });
+    await linked.addInitScript((v) => {
+      (window as unknown as { __usage: unknown[] }).__usage = [];
+      window.addEventListener("opentown:usage", (e) =>
+        (window as unknown as { __usage: unknown[] }).__usage.push((e as CustomEvent).detail),
+      );
+      // The script runs before the page has a root element: set the mark the moment one exists.
+      const setMark = () => {
+        if (!document.documentElement) return false;
+        document.documentElement.dataset.usage = "on";
+        return true;
+      };
+      if (v && !setMark()) {
+        const watch = new MutationObserver(() => setMark() && watch.disconnect());
+        watch.observe(document, { childList: true });
+      }
+    }, on);
+    await linked.goto(`${base}/testville?panel=sources`);
+    await linked.waitForFunction(() => window.__opentown?.ready, null, { timeout: 60_000 });
+    expect(await note(linked)).toBe(on);
+    const seen = (await usageSeen(linked)).filter((u) => u.name === "credits_opened");
+    expect(seen.length).toBe(1);
+    await linked.close();
+  }
 }, 240_000);
