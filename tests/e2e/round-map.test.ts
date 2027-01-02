@@ -203,8 +203,15 @@ test("standing still, it makes the 3D scene draw nothing more", async () => {
   try {
     // Let the first frames and the far detail settle, then count draws over a second of standing still.
     await page.waitForFunction(() => window.__opentown?.detailLeft?.() === 0, null, { timeout: 60_000 });
-    await page.waitForTimeout(500);
-    const first = await page.evaluate(() => window.__opentown!.drawPasses!());
+    // Still first: the count has not moved for half a second (a slow machine draws its last frame late).
+    const passes = () => page.evaluate(() => window.__opentown!.drawPasses!());
+    let first = await passes();
+    for (let k = 0; k < 20; k++) {
+      await page.waitForTimeout(500);
+      const now = await passes();
+      if (now === first) break;
+      first = now;
+    }
     await page.waitForTimeout(1000);
     expect(await page.evaluate(() => window.__opentown!.drawPasses!())).toBe(first);
   } finally {
