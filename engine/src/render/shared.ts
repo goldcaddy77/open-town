@@ -9,6 +9,10 @@ export interface SharedUniforms {
   seq: { value: number };
   /** How far across its moment a sweep is, 0 to WAVE_FULL: a version born at `seq` shows once this reaches its wave offset. */
   wave: { value: number };
+  /** The calendar year of "Through the years", or 0 when it is off: a building shows from its year on. */
+  year: { value: number };
+  /** How far across its year a building's rise is, 0 to WAVE_FULL: a building of the year shows once this reaches its wave offset. */
+  yearWave: { value: number };
   era: { value: number };
   eraFrom: { value: number };
   eraBlend: { value: number };
@@ -17,6 +21,8 @@ export interface SharedUniforms {
 export const sharedUniforms: SharedUniforms = {
   seq: { value: 0 },
   wave: { value: WAVE_FULL },
+  year: { value: 0 },
+  yearWave: { value: WAVE_FULL },
   era: { value: eraUniform(ERA_MAX) },
   eraFrom: { value: eraUniform(ERA_MAX) },
   eraBlend: { value: 1 },

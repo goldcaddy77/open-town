@@ -1339,6 +1339,7 @@ export async function createViewer(opts: ViewerOptions) {
   let afterFrame: (() => void) | null = null;
   let movingNow = false;
   let shadowSeq = sharedUniforms.seq.value;
+  let shadowYear = sharedUniforms.year.value + sharedUniforms.yearWave.value / (WAVE_FULL + 1);
   let shadowEra = sharedUniforms.era.value;
   /** Frames drawn, and the count when far detail was last added: the page says it is built only after a frame drew the last. */
   let draws = 0;
@@ -1547,8 +1548,14 @@ export async function createViewer(opts: ViewerOptions) {
       dirty = true;
     }
     // The shadow map is only redrawn on request: a new sequence number or era changes who casts.
-    if (sharedUniforms.seq.value !== shadowSeq || sharedUniforms.era.value !== shadowEra) {
+    const yearNow = sharedUniforms.year.value + sharedUniforms.yearWave.value / (WAVE_FULL + 1);
+    if (
+      sharedUniforms.seq.value !== shadowSeq ||
+      sharedUniforms.era.value !== shadowEra ||
+      yearNow !== shadowYear
+    ) {
       shadowSeq = sharedUniforms.seq.value;
+      shadowYear = yearNow;
       shadowEra = sharedUniforms.era.value;
       renderer.shadowMap.needsUpdate = true;
       dirty = true;
@@ -1868,6 +1875,12 @@ export async function createViewer(opts: ViewerOptions) {
       },
       readPast: (id, signal) => p.past(id, signal),
       pastSuperchunks: () => p.pastSuperchunks,
+      buildingYears: p.manifest.building_years,
+      setYear: (year, wave = WAVE_FULL) => {
+        sharedUniforms.year.value = year ?? 0;
+        sharedUniforms.yearWave.value = wave;
+        invalidate();
+      },
       frame: (cb) => {
         const h = requestAnimationFrame(cb);
         return () => cancelAnimationFrame(h);
@@ -2017,7 +2030,9 @@ export async function createViewer(opts: ViewerOptions) {
             // The full streets know only today's town: at any other moment the squares show their simple, dated form.
             past: () =>
               !!timeLapse?.state.open &&
-              (sharedUniforms.seq.value !== highWater || sharedUniforms.wave.value !== WAVE_FULL),
+              (sharedUniforms.seq.value !== highWater ||
+                sharedUniforms.wave.value !== WAVE_FULL ||
+                sharedUniforms.year.value !== 0),
             changed: () => {
               // The shadow map is drawn only when asked: a street that arrives or leaves casts a new shadow.
               renderer.shadowMap.needsUpdate = true;
@@ -2115,6 +2130,7 @@ export async function createViewer(opts: ViewerOptions) {
           beats: beatsOf(next.manifest.world_events),
           readPast: (id, signal) => next.past(id, signal),
           pastSuperchunks: () => next.pastSuperchunks,
+          buildingYears: next.manifest.building_years,
         });
         invalidate();
         session?.offer(() => makeTiles(next));

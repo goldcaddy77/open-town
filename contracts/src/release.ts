@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { GroundSummary } from "./ground";
 import { CameraSpec, InspectSpec, RenderSpec } from "./pack";
+import { BuildingYears } from "./standing";
 import { CONFIDENCE, GEOMETRY_TYPES, METHODS } from "./vocab";
 
 export const RELEASE_SCHEMA = 1;
@@ -171,8 +172,15 @@ export const PyramidManifest = z.object({
       occurred_at: z.string(),
       era_level: z.number().int(),
       era_extras: z.unknown().nullable(),
+      /**
+       * What the step says in plain words ("Added 14,469 trees"); absent when nothing in it can be seen, so the page
+       * leaves it out. A release from before this field has none, and the page then has no words for its steps.
+       */
+      caption: z.string().optional(),
     }),
   ),
+  /** How many buildings start to stand in each year: what "Through the years" counts. Absent in an older release. */
+  building_years: BuildingYears.optional(),
   tileset: BlobRef,
   /** The files the first street view fetches: the tile index, the start superchunk's coarser files, and the chunks near the camera. */
   first_view: z.object({ radius_m: z.number(), files: z.number().int(), urls: z.array(z.string()) }),

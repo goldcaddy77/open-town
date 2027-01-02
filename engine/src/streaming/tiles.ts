@@ -6,7 +6,7 @@
 // Tile meshes stay in the tile's own frame, near the origin, with the offset on the mesh. The tile group turns
 // the index's east-north-up frame to the engine's (x east, y up, z minus north) with one rotation.
 
-import { CameraSpec, decodeBinary, unpackCellId } from "@opentown/contracts";
+import { CameraSpec, decodeBinary, unpackCellId, unpackStanding } from "@opentown/contracts";
 import {
   DEFAULT_DOWNLOAD_QUEUE,
   DEFAULT_LRU_CACHE,
@@ -17,7 +17,7 @@ import {
 import { TilesRenderer } from "3d-tiles-renderer/three";
 import * as THREE from "three";
 import { chunkGeometry } from "../render/chunk-mesh";
-import { eraFlags, sweepOffset, type Version } from "../render/time-texture";
+import { eraFlags, FLAG_STANDING_SHIFT, sweepOffset, type Version } from "../render/time-texture";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { Street } from "./street";
 import { type LandAt, type TilePart, trianglesOf } from "./tile-triangles";
@@ -126,9 +126,14 @@ export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
         born: r?.born_seq ?? 0,
         died: r?.died_seq ?? 0xffffffff,
         // A version published without an offset gets a fixed one, so a slow time-lapse brings a pack in part by part.
+        // A building born by its year (not by a world event) rises with the same wave, from its year.
         wave:
-          r?.wave_offset || sweepOffset(blob.features[r?.geom_idx ?? -1]?.entity_id ?? row, r?.born_seq ?? 0),
-        flags: eraFlags(1),
+          r?.wave_offset ||
+          sweepOffset(
+            blob.features[r?.geom_idx ?? -1]?.entity_id ?? row,
+            r?.born_seq || unpackStanding(r?.flags ?? 0).year || 0,
+          ),
+        flags: (eraFlags(1) | ((r?.flags ?? 0) << FLAG_STANDING_SHIFT)) >>> 0,
         tint: tints[tint]!,
       });
       made.set(key, at);

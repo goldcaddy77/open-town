@@ -1,6 +1,7 @@
 // The GPU time filter: one RGBA32UI texel per building version, (born_seq, died_seq, wave_offset, flags),
 // read with texelFetch so a seq above 65,535 is never rounded through a float. A second RGBA8 texture
 // carries each version's tint.
+import { STANDING_BUILDING, STANDING_YEAR_BASE, STANDING_YEAR_MASK } from "@opentown/contracts";
 import * as THREE from "three";
 
 /** died_seq of a version that is still standing. */
@@ -9,6 +10,8 @@ export const TIME_TEXTURE_WIDTH = 1024;
 export const FLAG_HIGHLIGHT = 1;
 /** Bits 8..15 of the flags hold the lowest era level that shows the version. */
 export const FLAG_ERA_SHIFT = 8;
+/** Bits 16..31 of the flags hold the version row's own flags: a building's year of standing (`packStanding`). */
+export const FLAG_STANDING_SHIFT = 16;
 
 export interface Version {
   born: number;
@@ -32,6 +35,18 @@ export const WAVE_FULL = 0xffff;
 export function visibleAt(born: number, died: number, seq: number, wave = WAVE_FULL, bornWave = 0): boolean {
   const [s, b] = [u32(seq), u32(born)];
   return (s > b || (s === b && wave >= bornWave)) && s < u32(died);
+}
+
+/**
+ * The year rule the shaders apply, on the same bits (a version's flags as the texture holds them, its wave offset, the
+ * year on screen or 0 for off, and how far across the year its new buildings have risen). A building shows from its
+ * year on; a version without a building bit, or without a year, is never moved by the year.
+ */
+export function shownInYear(flags: number, wave: number, year: number, yearWave = WAVE_FULL): boolean {
+  const f = u32(flags) >>> FLAG_STANDING_SHIFT;
+  if (year === 0 || (f & STANDING_BUILDING) === 0 || (f & STANDING_YEAR_MASK) === 0) return true;
+  const from = (f & STANDING_YEAR_MASK) + STANDING_YEAR_BASE;
+  return year > from || (year === from && yearWave >= wave);
 }
 
 /** How many distinct wave offsets a version can get: few enough that the version table grows with colours, not buildings. */
@@ -117,14 +132,29 @@ uniform highp usampler2D uTime;
 uniform highp uint uSeq;
 uniform highp uint uWave;
 uniform highp uint uEra;
+uniform highp uint uYear;
+uniform highp uint uYearWave;
 highp uvec4 versionAt(highp uint idx) {
   highp uint w = uint(textureSize(uTime, 0).x);
   highp ivec2 at = ivec2(int(idx % w), int(idx / w));
   return texelFetch(uTime, at, 0);
 }
+// The calendar year ("Through the years"; uYear 0 is off): a building, whose row carries the standing bits in flag
+// bits 16..29 (see contracts/standing.ts), shows from its year on, and a new one rises with the same wave as a pack.
+bool yearVisible(highp uvec4 t) {
+  highp uint f = t.w >> 16u;
+  if (uYear == 0u || (f & 0x2000u) == 0u || (f & 0xfffu) == 0u) return true;
+  highp uint from = (f & 0xfffu) + ${STANDING_YEAR_BASE}u;
+  return uYear > from || (uYear == from && uYearWave >= t.z);
+}
 bool versionVisible(highp uvec4 t) {
   highp uint level = uEra & 255u;
-  return (uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y && level >= ((t.w >> 8u) & 255u);
+  return (uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y && level >= ((t.w >> 8u) & 255u) && yearVisible(t);
+}
+/** A building whose year is an estimate or not known is drawn lighter while a year is set. */
+bool versionLight(highp uvec4 t) {
+  highp uint f = t.w >> 16u;
+  return uYear != 0u && (f & 0x2000u) != 0u && ((f & 0x1000u) != 0u || (f & 0xfffu) == 0u);
 }
 `;
 

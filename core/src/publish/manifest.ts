@@ -2,6 +2,7 @@
 // It is the directory the tile index is built from, and the one file a loader reads before the tile index.
 import {
   type BlobRef,
+  type BuildingYears,
   CHUNK_M,
   ENGINE_VERSION,
   FORMAT_VERSION,
@@ -27,6 +28,8 @@ export interface WorldEventRow {
   occurred_at: string;
   era_level: number;
   era_extras: unknown;
+  /** What the step says in plain words; absent when nothing in it can be seen. */
+  caption?: string;
 }
 
 export const blobUri = (ref: { url: string }) => ref.url.replace(/^blobs\//, "");
@@ -118,6 +121,7 @@ export function buildPyramidManifest(args: {
   highWaterSeq: number;
   originH: number;
   worldEvents: readonly WorldEventRow[];
+  buildingYears?: BuildingYears;
   startAt: [number, number] | null;
 }): PyramidManifest {
   const uris = args.startAt
@@ -132,6 +136,7 @@ export function buildPyramidManifest(args: {
     chunk_m: CHUNK_M,
     superchunk_m: SUPERCHUNK_M,
     world_events: [...args.worldEvents].sort((a, b) => a.seq - b.seq),
+    ...(args.buildingYears?.total ? { building_years: args.buildingYears } : {}),
     tileset: args.tilesetRef,
     first_view: { radius_m: FIRST_VIEW_RADIUS_M, files: uris.length, urls: uris },
     superchunks: args.plan.entries,

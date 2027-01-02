@@ -540,9 +540,10 @@ button {
 }
 
 /* While the time-lapse bar is open it owns the bottom of the screen: the walking stick and map button step aside
-   and the building card sits above it. */
+   and the building card sits above it. The walk hint is put away too: it is about walking. */
 .timelapse-open .stick,
-.timelapse-open .view-switch {
+.timelapse-open .view-switch,
+.timelapse-open .hint {
   display: none;
 }
 

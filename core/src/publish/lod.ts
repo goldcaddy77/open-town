@@ -57,6 +57,8 @@ export interface PyramidState extends HistoryState {
   z: number;
   /** Mean roof elevation, absolute metres (buildings and canopy). */
   top?: number;
+  /** The version row's flags: a building's year of standing (see `packStanding`). Absent on anything that is not a building. */
+  flags?: number;
 }
 
 export interface PyramidFeature {
@@ -383,6 +385,8 @@ interface Piece {
   top: number | undefined;
   born_seq: number;
   died_seq: number | undefined;
+  /** The version row's flags, as `PyramidState.flags`. */
+  flags?: number;
   facade: Partial<Facade>;
   p: string | undefined;
   /** Held in this chunk only to collide with: its owner chunk is another. */
@@ -435,6 +439,7 @@ function piecesOf(
     entity_id: entityId,
     born_seq: s.born_seq,
     died_seq: s.died_seq,
+    ...(s.flags ? { flags: s.flags } : {}),
     facade: { ...f.facade, ...canopyFlag(f, s) },
     p: f.p,
   };
@@ -504,7 +509,10 @@ function piecesOf(
   return out;
 }
 
-function inputOf(p: Piece, withP: boolean): FeatureInput & { born_seq: number; died_seq?: number } {
+function inputOf(
+  p: Piece,
+  withP: boolean,
+): FeatureInput & { born_seq: number; died_seq?: number; flags?: number } {
   return {
     entity_id: p.entity_id,
     part_idx: p.part_idx,
@@ -517,6 +525,7 @@ function inputOf(p: Piece, withP: boolean): FeatureInput & { born_seq: number; d
     ...(withP && p.p !== undefined ? { _p: p.p } : {}),
     born_seq: p.born_seq,
     ...(p.died_seq !== undefined ? { died_seq: p.died_seq } : {}),
+    ...(p.flags ? { flags: p.flags } : {}),
   };
 }
 

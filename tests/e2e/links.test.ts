@@ -282,6 +282,20 @@ test("the time-lapse opens from one button clear of the stick, follows its year 
   expect(await stick()).not.toBe("none");
 }, 240_000);
 
+test("a link with ?year=1900 opens the town in 1900 at phone size, counts its buildings in plain words and puts the walk hint away", async () => {
+  const page = await open(`/testville?stream_over=1&year=1900&camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  await page.getByRole("slider", { name: "Year" }).waitFor({ timeout: 90_000 });
+  // The caption is the year, how many buildings stand, and that the rest stays as it is: no pack name or release number.
+  const caption = page.getByText(/^1900\. /);
+  await caption.waitFor();
+  const said = (await caption.textContent())!;
+  expect(said).toMatch(/^1900\. [\d,]+ of [\d,]+ buildings? stands?\./);
+  expect(said.split("Roads, land, trees and poles stay as they are today.").length).toBe(2);
+  expect(said.toLowerCase()).not.toContain("release");
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById("hint")!).display)).toBe("none");
+  expect((await search(page)).get("year")).toBe("1900");
+}, 240_000);
+
 test("on a sideways phone the speed table and its copy button stay clear of the time-lapse button, the map button and the stick", async () => {
   const page = await open("/testville?perf=1&stream_over=1");
   await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });

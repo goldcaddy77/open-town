@@ -18,7 +18,7 @@ export function roofShapeOf(form: unknown, riseM: number | undefined): RoofShape
   return riseM !== undefined && riseM >= 1 ? "gable" : "flat";
 }
 
-const isEstimate = (p: unknown, key: string) => {
+export const isEstimate = (p: unknown, key: string) => {
   const lead = (p as Record<string, unknown> | undefined)?.[key];
   return Array.isArray(lead) && lead[0] === "estimated";
 };

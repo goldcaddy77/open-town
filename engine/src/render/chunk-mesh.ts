@@ -76,6 +76,7 @@ export const FRAGMENT_COLOR = /* glsl */ `
   bool isRoof = vLayer == ${ROOF_LAYER}u;
   diffuseColor.rgb = eraColor(uEra, tint.rgb, facade(vFacadeUv).rgb, isRoof) * (isRoof ? 1.0 : vShade);
   if ((t.w & 1u) != 0u) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.85, 0.3), 0.35);
+  if (versionLight(t)) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), 0.55);
   diffuseColor.a *= tint.a;
 `;
 
@@ -99,6 +100,8 @@ export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
       uFacades: { value: u.facades },
       uSeq: u.shared.seq,
       uWave: u.shared.wave,
+      uYear: u.shared.year,
+      uYearWave: u.shared.yearWave,
       uEra: u.shared.era,
       uEraFrom: u.shared.eraFrom,
       uEraBlend: u.shared.eraBlend,
@@ -125,6 +128,8 @@ export function chunkDepthMaterial(shared: {
   era: { value: number };
   /** The sweep's place inside the moment; the scene's own unless given. */
   wave?: { value: number };
+  year?: { value: number };
+  yearWave?: { value: number };
 }) {
   const m = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking });
   m.userData.textures = [shared.time];
@@ -132,6 +137,8 @@ export function chunkDepthMaterial(shared: {
     sh.uniforms.uTime = { value: shared.time };
     sh.uniforms.uSeq = shared.seq;
     sh.uniforms.uWave = shared.wave ?? sharedUniforms.wave;
+    sh.uniforms.uYear = shared.year ?? sharedUniforms.year;
+    sh.uniforms.uYearWave = shared.yearWave ?? sharedUniforms.yearWave;
     sh.uniforms.uEra = shared.era;
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", `#include <common>\n${DEPTH_VERTEX_DECL}`)

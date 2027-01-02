@@ -1,6 +1,12 @@
 // The time-lapse's two clocks, over invented beats and an invented past sidecar. No browser, no network.
 import { describe, expect, test } from "bun:test";
-import { type DecodedBlob, LIVE_SEQ, type PastRow } from "@opentown/contracts";
+import {
+  type BuildingYears,
+  type DecodedBlob,
+  LIVE_SEQ,
+  type PastRow,
+  stepCaption,
+} from "@opentown/contracts";
 import { LINEAGE_KINDS } from "../../core/src/privacy/firewall";
 import { sweepOffset, visibleAt, WAVE_FULL } from "../src/render/time-texture";
 import {
@@ -21,6 +27,7 @@ import {
   SLOW_SPEEDS,
   shownAtSeq,
   stepPlay,
+  stepYears,
   sweptMoment,
   TimeLapse,
 } from "../src/ui/timeline";
@@ -143,10 +150,12 @@ describe("Clock 1: how we built it", () => {
       kind: "historical_correction",
       title: "Porch added",
       occurredAt: "2024-01-01T00:00:00Z",
+      say: null,
     });
-    expect(fixed).toContain("the record was corrected in 2024");
+    expect(fixed).toContain("record was corrected in 2024");
     expect(fixed).toContain("not a change that year");
-    expect(beatCaption(beats[0]!)).toBe("Event 100 (1900)");
+    // A release that does not word its steps still never shows the machine's own title.
+    expect(beatCaption(beats[0]!)).toBe("The town changed (1900)");
   });
 });
 
@@ -514,5 +523,132 @@ describe("playing", () => {
     tl.scrubTo(0.5);
     tl.play();
     expect(tl.state).toMatchObject({ seq: 42, playing: false });
+  });
+});
+
+// ---- Clock 2 moves the buildings ----
+
+const years: BuildingYears = {
+  total: 6,
+  undated: 1,
+  years: [
+    [1900, 1, 0],
+    [1950, 2, 1],
+    [2000, 1, 0],
+  ],
+};
+
+function datedLapse(reads: number[] = []) {
+  const years_: (number | null)[] = [];
+  const seqs: number[] = [];
+  const tl = new TimeLapse({
+    beats,
+    today: () => 300,
+    setSeq: (q) => seqs.push(q),
+    setYear: (y) => years_.push(y),
+    thisYear: () => 2026,
+    readPast: async (id) => {
+      reads.push(id);
+      return null;
+    },
+    pastSuperchunks: () => [1],
+    buildingYears: years,
+  });
+  return { tl, years_, seqs };
+}
+
+describe("Clock 2 moves the buildings", () => {
+  test("a link's year of 1900 opens the town in 1900, with the buildings put at it and the caption counting them", () => {
+    const { tl, years_ } = datedLapse();
+    tl.open(1900);
+    expect(tl.state).toMatchObject({ open: true, clock: "years", year: 1900 });
+    expect(years_.at(-1)).toBe(1900);
+    expect(`${tl.state.year}. ${tl.yearNote()}`).toBe(
+      "1900. 1 of 6 buildings stand. 1 building is drawn lighter because its year is estimated or not known. Roads, land, trees and poles stay as they are today.",
+    );
+    tl.setYear(1950);
+    expect(years_.at(-1)).toBe(1950);
+    tl.close();
+    expect(years_.at(-1)).toBeNull();
+  });
+
+  test("with the controls closed a walk reads no past file and sets no year; Clock 1 sets none either", () => {
+    const reads: number[] = [];
+    const { tl, years_ } = datedLapse(reads);
+    expect(reads).toEqual([]);
+    expect(years_).toEqual([]);
+    tl.open();
+    tl.scrubTo(0.5);
+    expect(reads).toEqual([]);
+    expect(years_.every((y) => y === null)).toBe(true);
+  });
+
+  test("the slider runs from the town's first year to now, and Play takes about 40 seconds at 1x and rises the new ones with a wave", () => {
+    const { tl, years_ } = datedLapse();
+    tl.open(2026);
+    expect(tl.yearRange()).toEqual([1900, 2026]);
+    const end = stepYears([1900, 2026], 1900, 1, 40);
+    expect(end).toMatchObject({ year: 2026, ended: true });
+    const half = stepYears([1900, 2026], 1900, 1, 20.5);
+    expect(half.year).toBe(1964);
+    expect(half.wave).toBeGreaterThan(0);
+    expect(half.wave).toBeLessThan(WAVE_FULL);
+    // A fast speed stands on the whole year.
+    expect(stepYears([1900, 2026], 1900, 10, 1.5).wave).toBe(WAVE_FULL);
+    tl.play();
+    expect(tl.state.playing).toBe(true);
+    for (let i = 0; i < 40 * 60; i++) {
+      tl.tick(1 / 60);
+    }
+    expect(tl.state).toMatchObject({ playing: false, year: 2026 });
+    expect(years_.length).toBeGreaterThan(50);
+  });
+
+  test("no caption holds a pack's short name, a version, a hash or the word release", () => {
+    const titles = [
+      "core-estimates 0.0.0-us-ma-arlington.daf7af9e8f625216 (2026)",
+      "ma-arlington-assessor 1.0.1",
+      "release 2",
+      "ma-arlington-trees 3.2.0",
+    ];
+    const made = beatsOf([
+      {
+        ...event(1, "2026-01-01T00:00:00Z", "pack_ingest", titles[0]),
+        caption: stepCaption("pack_ingest", [{ kind: "tree", count: 14469 }])!,
+      },
+      {
+        ...event(2, "2026-02-01T00:00:00Z", "pack_ingest", titles[1]),
+        caption: stepCaption("pack_ingest", [{ kind: "building", count: 18480 }])!,
+      },
+      {
+        ...event(3, "2026-03-01T00:00:00Z", "era_upgrade", titles[2]),
+        caption: stepCaption("era_upgrade", [])!,
+      },
+      event(4, "2026-04-01T00:00:00Z", "historical_correction", titles[3]),
+    ]);
+    expect(made.map(beatCaption)).toEqual([
+      "Added 14,469 trees (2026)",
+      "Added 18,480 buildings (2026)",
+      "Improved how the town looks (2026)",
+      "The town's record was corrected in 2026; this is not a change that year",
+    ]);
+    // Also for a release from before the steps were worded.
+    const old = beatsOf(titles.map((t, i) => event(i + 1, "2026-01-01T00:00:00Z", "pack_ingest", t)));
+    for (const c of [...made, ...old].map(beatCaption)) {
+      for (const t of titles) expect(c).not.toContain(t);
+      expect(c.toLowerCase()).not.toContain("release");
+      expect(c).not.toMatch(/\d+\.\d+\.\d+|[0-9a-f]{12,}/);
+    }
+  });
+
+  test("a step with nothing visible in it is not shown", () => {
+    const steps = beatsOf([
+      { ...event(1, "2026-01-01T00:00:00Z"), caption: "Added 5 trees" },
+      event(2, "2026-02-01T00:00:00Z", "pack_ingest", "parcels 1.0.0"),
+      { ...event(3, "2026-03-01T00:00:00Z"), caption: "Improved how the town looks" },
+    ]);
+    expect(steps.map((b) => b.seq)).toEqual([1, 3]);
+    // A release that words nothing keeps every step, and says only that the town changed.
+    expect(beatsOf([event(1, "2026-01-01T00:00:00Z"), event(2, "2026-02-01T00:00:00Z")]).length).toBe(2);
   });
 });

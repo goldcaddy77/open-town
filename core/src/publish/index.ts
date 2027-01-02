@@ -19,6 +19,7 @@ import {
   nodesOf,
   type PackManifest,
   packLook,
+  packStanding,
   projector,
   RELEASE_SCHEMA,
   type Redistribution,
@@ -26,9 +27,14 @@ import {
   type ReleaseLayer,
   ReleaseManifest,
   readModelClaim,
+  STANDING_LAST_YEAR,
+  type Standing,
   sampleNodes,
   snapCm,
+  standingFrom,
+  stepCaption,
   superchunkIdOfChunkId,
+  tallyBuildingYears,
   type Where,
 } from "@opentown/contracts";
 import { type AreaRow, cutArea, picksEntities, resolvedCandidates } from "../areas";
@@ -107,7 +113,7 @@ import {
   roughFileSize,
   roughKeys,
 } from "./lod";
-import { lookOf } from "./look";
+import { isEstimate, lookOf } from "./look";
 import { MADE_KEY, makeHouse, PLAN_KEY } from "./made";
 import { blobUri, buildPyramidManifest, planPyramid, type WorldEventRow } from "./manifest";
 import { isBuildingFinish, modelOnGround, modelTriangles } from "./model-tris";
@@ -1827,6 +1833,8 @@ async function compileTown(a: {
   /** Where each published building stands: only what passed the firewall above is here. */
   const spots = new Map<string, [number, number]>();
   const seenIds = new Map<string, PyramidFeature>();
+  /** Each building's own `built.year`, and whether that year is an estimate. */
+  const builtOf = new Map<string, { year: unknown; estimated: boolean }>();
   for (const cid of [...a.chunks.keys()].sort()) {
     const byLayer = a.chunks.get(cid)!;
     for (const lk of [...byLayer.keys()].sort()) {
@@ -1939,6 +1947,7 @@ async function compileTown(a: {
         features.push(entry);
         seenIds.set(id, entry);
         if (cls === "building") {
+          builtOf.set(id, { year: props["built.year"], estimated: isEstimate(props._p, "built.year") });
           buildingIds.push(id);
           const at = spotOf(parts);
           if (at) spots.set(id, at);
@@ -1950,12 +1959,30 @@ async function compileTown(a: {
 
   // A building's earlier outlines: each closed geometry claim is a state that held from its event until it was retracted.
   const byId = new Map(features.map((f) => [f.id, f]));
+  const standings: Standing[] = [];
   for (let i = 0; i < buildingIds.length; i += 5000) {
     const part = buildingIds.slice(i, i + 5000);
     const live = await sql<{ id: string; born: string | null }[]>`
       SELECT rg.entity_id::text AS id, g.asserted_seq::text AS born FROM resolved_geometry rg
       JOIN geometry_claims g ON g.id = rg.geometry_claim_id WHERE rg.role = 'footprint' AND rg.entity_id::text = ANY(${part}::text[])`;
     for (const r of live) if (r.born !== null) byId.get(r.id)!.states[0]!.born_seq = Number(r.born);
+    // The year it starts to stand, for "Through the years" only: a recorded window of years wins over `built.year`.
+    // Read by the entities' own key, once per publish, for the buildings the release draws.
+    const windows = await sql<{ id: string; from_year: number | null; to_year: number | null }[]>`
+      SELECT e.id::text AS id, extract(year FROM lower(e.valid_from_window))::int AS from_year,
+        extract(year FROM upper(e.valid_from_window) - 1)::int AS to_year
+      FROM entities e WHERE e.id = ANY(${part}::uuid[]) AND e.valid_from_window IS NOT NULL
+        AND NOT isempty(e.valid_from_window) AND NOT lower_inf(e.valid_from_window)`;
+    const windowOf = new Map(windows.map((w) => [w.id, w]));
+    for (const id of part) {
+      const w = windowOf.get(id);
+      const standing = standingFrom(
+        builtOf.get(id) ?? null,
+        w && w.from_year !== null ? { from: w.from_year, to: w.to_year ?? STANDING_LAST_YEAR } : null,
+      );
+      standings.push(standing);
+      byId.get(id)!.states[0]!.flags = packStanding(standing);
+    }
     const closed = await sql<{ id: string; born: string; died: string; geom: string }[]>`
       SELECT g.entity_id::text AS id, g.asserted_seq::text AS born, rr.retracted_seq::text AS died, ST_AsGeoJSON(g.geom) AS geom
       FROM geometry_claims g
@@ -2030,30 +2057,44 @@ async function compileTown(a: {
     });
   }
 
-  const events = (
-    await sql<
-      {
-        seq: string;
-        kind: string;
-        title: string;
-        occurred_at: Date;
-        era_level: number;
-        era_extras: unknown;
-      }[]
-    >`
-      SELECT seq::text AS seq, kind, title, occurred_at, era_level, era_extras FROM world_events
-      WHERE town_id = ${townId} AND visible ORDER BY seq`
-  ).map(
-    (e): WorldEventRow => ({
+  const eventRows = await sql<
+    {
+      seq: string;
+      kind: string;
+      title: string;
+      occurred_at: Date;
+      era_level: number;
+      era_extras: unknown;
+      pack_version_id: string | null;
+    }[]
+  >`
+      SELECT seq::text AS seq, kind, title, occurred_at, era_level, era_extras, pack_version_id::text AS pack_version_id
+      FROM world_events WHERE town_id = ${townId} AND visible ORDER BY seq`;
+  // What each step added, for its caption: the things each pack version created, by kind. Once per publish, for the
+  // handful of pack versions the story names, through the town's own entities.
+  const stepPacks = [...new Set(eventRows.flatMap((e) => (e.pack_version_id ? [e.pack_version_id] : [])))];
+  const made = stepPacks.length
+    ? await sql<{ pv: string; kind: string; n: number }[]>`
+        SELECT e.created_by_pack_version_id::text AS pv, e.kind, count(*)::int AS n FROM entities e
+        WHERE e.town_id = ${townId} AND e.created_by_pack_version_id = ANY(${stepPacks}::uuid[])
+          AND e.suppressed_by IS NULL GROUP BY 1, 2`
+    : [];
+  const addedBy = new Map<string, { kind: string; count: number }[]>();
+  for (const m of made) addedBy.set(m.pv, [...(addedBy.get(m.pv) ?? []), { kind: m.kind, count: m.n }]);
+  const events = eventRows.map((e): WorldEventRow => {
+    const caption = stepCaption(e.kind, (e.pack_version_id && addedBy.get(e.pack_version_id)) || []);
+    return {
       seq: Number(e.seq),
       kind: e.kind,
       title: e.title,
       occurred_at: new Date(e.occurred_at).toISOString(),
       era_level: e.era_level,
       era_extras: e.era_extras ?? null,
-    }),
-  );
-  events.push(a.pendingEvent);
+      ...(caption ? { caption } : {}),
+    };
+  });
+  const releaseCaption = stepCaption(a.pendingEvent.kind, []);
+  events.push(releaseCaption ? { ...a.pendingEvent, caption: releaseCaption } : a.pendingEvent);
   events.sort((x, y) => x.seq - y.seq);
 
   const ids = numericIds([...features.map((f) => f.id), ...past.keys(), ...lineage.map((l) => l.to)]);
@@ -2092,6 +2133,7 @@ async function compileTown(a: {
     highWaterSeq: a.hw,
     originH: a.originH,
     worldEvents: events,
+    buildingYears: tallyBuildingYears(standings),
     startAt: a.startAt,
   });
   if (spots.size) {

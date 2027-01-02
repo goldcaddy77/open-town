@@ -2,11 +2,20 @@
 //   Clock 1, "How we built it": the scene's moment (a world-event number, `seq`) moves along the release's beats.
 //     A building shows while born_seq <= seq < died_seq (`visibleAt`, the same rule the shaders use). Everything it
 //     needs is already in the tiles a walk loads, so this clock downloads nothing.
-//   Clock 2, "Through the years": a calendar year. The past sidecars (demolished and replaced incarnations, and who
+//   Clock 2, "Through the years": a calendar year. A building shows from the year it starts to stand (its version row
+//     carries it, so every level of the town changes together and nothing more is downloaded); roads, land, trees and
+//     poles stay as they are. The past sidecars (demolished and replaced incarnations, and who
 //     replaced whom) are fetched only while this clock is open, and every read is cancelled when the controls close.
 // With the controls closed nothing here runs, asks for a file or touches the scene: the walk stays at today's town.
 // The logic is plain and pure; `mountTimelinePanel` is the one DOM part.
-import { type DecodedBlob, LIVE_SEQ, type PastRow } from "@opentown/contracts";
+import {
+  type BuildingYears,
+  type DecodedBlob,
+  firstYearOf,
+  LIVE_SEQ,
+  type PastRow,
+  yearFacts,
+} from "@opentown/contracts";
 import { visibleAt, WAVE_FULL } from "../render/time-texture";
 
 /** One stop on the way: a world event of the release. */
@@ -16,6 +25,8 @@ export interface Beat {
   title: string;
   /** ISO time the change happened (or was recorded, for a correction). */
   occurredAt: string;
+  /** What the step says in plain words, when the release says it. */
+  say: string | null;
 }
 
 /** The kind of world event that records a fix to history rather than a change of the town on that date. */
@@ -36,13 +47,26 @@ export const BEATS_PER_SECOND = 1;
 
 export const isFastSpeed = (speed: number): boolean => speed >= FAST_SPEEDS[0];
 
+/**
+ * The stops of the story. A release that words its steps (`caption`) names the ones in which something can be seen;
+ * the others are left out, so no step shows nothing. A release from before that has no words and keeps every step.
+ */
 export function beatsOf(
-  events: readonly { seq: number; kind: string; title: string; occurred_at: string }[],
+  events: readonly { seq: number; kind: string; title: string; occurred_at: string; caption?: string }[],
 ): Beat[] {
   const bySeq = new Map<number, Beat>();
   for (const e of [...events].sort((a, b) => a.seq - b.seq))
-    bySeq.set(e.seq, { seq: e.seq, kind: e.kind, title: e.title, occurredAt: e.occurred_at });
-  return [...bySeq.values()];
+    bySeq.set(e.seq, {
+      seq: e.seq,
+      kind: e.kind,
+      title: e.title,
+      occurredAt: e.occurred_at,
+      say: e.caption ?? null,
+    });
+  const all = [...bySeq.values()];
+  return all.some((b) => b.say !== null)
+    ? all.filter((b) => b.say !== null || b.kind === CORRECTION_KIND)
+    : all;
 }
 
 const timeOf = (b: Beat): number => Date.parse(b.occurredAt);
@@ -155,12 +179,49 @@ export function yearOf(occurredAt: string): number | null {
   return Number.isFinite(t) ? new Date(t).getUTCFullYear() : null;
 }
 
-/** How a beat is captioned. A correction says it fixes the record, so it is never read as a change that date. */
+/**
+ * How a beat is captioned, in plain words: what it added, never a pack's short name, a version or a release number
+ * (`title` holds those and is never shown). A correction says it fixes the record, so it is never read as a change
+ * that date.
+ */
 export function beatCaption(b: Beat): string {
   const when = yearOf(b.occurredAt);
   if (b.kind === CORRECTION_KIND)
-    return `${b.title}: the record was corrected${when ? ` in ${when}` : ""}; this is not a change that year`;
-  return when ? `${b.title} (${when})` : b.title;
+    return `The town's record was corrected${when ? ` in ${when}` : ""}; this is not a change that year`;
+  const said = b.say ?? "The town changed";
+  return when ? `${said} (${when})` : said;
+}
+
+/** Years Play takes to run Clock 2 from the town's first year to now, at 1x. */
+export const YEARS_PLAY_SECONDS = 40;
+
+export interface YearStep {
+  /** Place in the years, with its fraction. */
+  cursor: number;
+  year: number;
+  /** How far across the year the rise of its new buildings is, up to WAVE_FULL. */
+  wave: number;
+  ended: boolean;
+}
+
+/**
+ * One frame of playing the years, from `range[0]` to `range[1]` in YEARS_PLAY_SECONDS at speed 1. A slow speed sweeps
+ * the buildings of a year in across it, the way a pack comes in; a fast one stands on the whole year.
+ */
+export function stepYears(
+  range: readonly [number, number],
+  cursor: number,
+  speed: number,
+  dtSeconds: number,
+): YearStep {
+  const perSecond = Math.max(1, range[1] - range[0]) / YEARS_PLAY_SECONDS;
+  const to = Math.min(range[1], Math.max(range[0], cursor + Math.max(0, dtSeconds) * speed * perSecond));
+  const year = Math.floor(to);
+  const wave =
+    isFastSpeed(speed) || to === year
+      ? WAVE_FULL
+      : Math.min(WAVE_FULL - 1, Math.floor((to - year) * WAVE_FULL));
+  return { cursor: to, year, wave, ended: to >= range[1] };
 }
 
 // ---- Clock 2: the past sidecars ----
@@ -395,6 +456,10 @@ export interface TimeLapseState {
   cursor: number;
   /** The calendar year of Clock 2, or null on Clock 1. */
   year: number | null;
+  /** How far across its year the rise of a year's new buildings is, up to WAVE_FULL. */
+  yearWave: number;
+  /** Place in the years while Clock 2 plays, with its fraction. */
+  yearCursor: number;
   /** The moment the scene shows: today's on Clock 2, which never moves the scene. */
   seq: number;
   /** How far across the moment a sweep is, up to WAVE_FULL. */
@@ -413,6 +478,8 @@ export interface TimeLapseRelease {
   readPast?: (superchunkId: number, signal: AbortSignal) => Promise<DecodedBlob | null>;
   /** The superchunks that have a past sidecar. */
   pastSuperchunks?: () => number[];
+  /** How many buildings start to stand in each year; absent in a release from before the town dated them. */
+  buildingYears?: BuildingYears;
 }
 
 export interface TimeLapseDeps extends TimeLapseRelease {
@@ -420,6 +487,8 @@ export interface TimeLapseDeps extends TimeLapseRelease {
   today: () => number;
   /** Puts the scene at a moment, `wave` of the way across it. */
   setSeq(seq: number, wave?: number): void;
+  /** Puts the buildings at a calendar year (null: off, today's town), `wave` of the way across it. */
+  setYear?(year: number | null, wave?: number): void;
   /** Asks for one callback on the next frame; returns the way to cancel it. */
   frame?: (cb: (nowMs: number) => void) => () => void;
   /** The calendar year now, for the year Clock 2 opens on when no date is known. */
@@ -436,6 +505,8 @@ export class TimeLapse {
     playing: false,
     cursor: 0,
     year: null,
+    yearWave: WAVE_FULL,
+    yearCursor: 0,
     seq: 0,
     wave: WAVE_FULL,
     loadingPast: 0,
@@ -492,12 +563,24 @@ export class TimeLapse {
     this.d.setSeq(seq, wave);
   }
 
-  /** The scene back at today's moment, whole. */
+  /** The scene back at today's moment, whole, and today's buildings. */
   private showToday(): void {
     this.s.seq = this.d.today();
     this.s.wave = WAVE_FULL;
     this.s.caption = "";
     this.d.setSeq(this.s.seq, WAVE_FULL);
+    this.d.setYear?.(null);
+  }
+
+  /** How many buildings start to stand in each year, when the release says: what Clock 2 moves by. */
+  private get dated(): BuildingYears | null {
+    const t = this.release.buildingYears;
+    return t && t.total > 0 && firstYearOf(t) !== null ? t : null;
+  }
+
+  /** Puts the buildings at the year on screen, when the release dates them. */
+  private showYear(): void {
+    if (this.dated && this.s.year !== null) this.d.setYear?.(this.s.year, this.s.yearWave);
   }
 
   /** Opens the controls, at today's town. A year (from a link) opens straight on Clock 2 at that year. */
@@ -512,7 +595,10 @@ export class TimeLapse {
     if (year === null) this.moveTo(this.d.today());
     else {
       this.s.year = year;
+      this.s.yearWave = WAVE_FULL;
+      this.s.yearCursor = year;
       this.showToday();
+      this.showYear();
       this.loadPast();
     }
     this.emit();
@@ -567,7 +653,11 @@ export class TimeLapse {
       this.loadPast();
       const range = this.yearRange();
       this.s.year = this.s.year ?? range?.[1] ?? this.d.thisYear?.() ?? new Date().getUTCFullYear();
+      this.s.yearWave = WAVE_FULL;
+      this.s.yearCursor = this.s.year;
+      this.showYear();
     } else {
+      this.d.setYear?.(null);
       this.history?.cancelAll();
       this.history = null;
       this.selected = null;
@@ -605,17 +695,28 @@ export class TimeLapse {
 
   /**
    * Moves Clock 2 to a calendar year. The scene stays at today's moment: what stood in another year is the past
-   * sidecars' to say, by their dates, and the town is never cut back to a moment nobody dated.
+   * sidecars' to say, by their dates, and the town is never cut back to a moment nobody dated. The buildings that
+   * have a year start to stand from it, when the release dates them.
    */
   setYear(year: number): void {
     if (!this.s.open || this.s.clock !== "years") return;
+    this.pause();
     if (year !== this.s.year) this.selected = null;
     this.s.year = year;
+    this.s.yearWave = WAVE_FULL;
+    this.s.yearCursor = year;
+    this.showYear();
     this.emit();
   }
 
   /** The years Clock 2 can stand on: as far as the loaded past files put a date on anything. Null when none does. */
   yearRange(): [number, number] | null {
+    const dated = this.dated;
+    if (dated) {
+      // From the first year a building stands to now.
+      const first = firstYearOf(dated)!;
+      return [first, Math.max(first, this.d.thisYear?.() ?? new Date().getUTCFullYear())];
+    }
     const known = knownYears(this.history?.loaded ?? []);
     // One year before the first date: the building that went first is still standing at the slider's first stop.
     return known ? [known[0] - 1, known[1]] : null;
@@ -631,6 +732,15 @@ export class TimeLapse {
   yearNote(): string {
     const { year, loadingPast, failedPast } = this.s;
     if (this.s.clock !== "years" || year === null) return "";
+    const dated = this.dated;
+    if (dated) {
+      const gone = this.incarnations().length;
+      return `${yearFacts(dated, year)}${
+        gone
+          ? ` ${gone === 1 ? "One building that is gone stood" : `${gone} buildings that are gone stood`} or may have stood.`
+          : ""
+      }${failedPast ? " Some of the past could not be read." : ""}`;
+    }
     const range = this.yearRange();
     const gaps = failedPast ? " Some of the past could not be read." : "";
     if (!range) {
@@ -647,8 +757,24 @@ export class TimeLapse {
     return `${n} ${n === 1 ? "building" : "buildings"} that ${n === 1 ? "is" : "are"} gone stood or may have stood in ${year}.${gaps}`;
   }
 
+  /** Whether Clock 2 can play: the release dates its buildings. */
+  canPlayYears(): boolean {
+    return this.dated !== null;
+  }
+
   play(): void {
-    if (!this.s.open || this.s.clock !== "built" || this.s.playing || !this.beats.length) return;
+    if (!this.s.open || this.s.playing) return;
+    if (this.s.clock === "years") {
+      const range = this.yearRange();
+      if (!this.dated || !range) return;
+      if (this.s.yearCursor >= range[1] || this.s.yearCursor < range[0]) this.s.yearCursor = range[0];
+      this.s.playing = true;
+      this.lastMs = null;
+      this.schedule();
+      this.emit();
+      return;
+    }
+    if (!this.beats.length) return;
     if (this.s.cursor >= this.beats.length - 1) this.s.cursor = 0;
     this.s.playing = true;
     this.lastMs = null;
@@ -679,6 +805,23 @@ export class TimeLapse {
   /** One frame of playing: one change of the scene however many beats it crossed. */
   tick(dtSeconds: number): void {
     if (!this.s.open || !this.s.playing) return;
+    if (this.s.clock === "years") {
+      const range = this.yearRange();
+      if (!range) {
+        this.pause();
+        return;
+      }
+      const y = stepYears(range, this.s.yearCursor, this.s.speed, dtSeconds);
+      this.s.yearCursor = y.cursor;
+      if (y.year !== this.s.year || y.wave !== this.s.yearWave) {
+        this.s.year = y.year;
+        this.s.yearWave = y.wave;
+        this.showYear();
+      }
+      if (y.ended) this.pause();
+      else this.emit();
+      return;
+    }
     const step = stepPlay(this.beats, this.s.cursor, this.s.speed, dtSeconds);
     this.s.cursor = step.cursor;
     if (step.seq !== this.s.seq || step.wave !== this.s.wave) this.moveTo(step.seq, step.wave);
@@ -787,7 +930,9 @@ export function mountTimelinePanel(parent: HTMLElement, tl: TimeLapse): () => vo
     opener.style.display = s.open ? "none" : "";
     body.classList.toggle("timelapse-open", s.open);
     clockBtn.textContent = s.clock === "built" ? "Through the years" : "How we built it";
-    playBtn.style.display = modeBtn.style.display = speed.style.display = s.clock === "built" ? "" : "none";
+    const playable = s.clock === "built" || tl.canPlayYears();
+    playBtn.style.display = speed.style.display = playable ? "" : "none";
+    modeBtn.style.display = s.clock === "built" ? "" : "none";
     playBtn.textContent = s.playing ? "Pause" : "Play";
     modeBtn.textContent = s.mode === "story" ? "Story time" : "Calendar time";
     const years = s.clock === "years";
