@@ -274,6 +274,11 @@ button {
   flex-direction: column;
   gap: 10px;
 }
+/* The way into another mode stands above the round map, in line with it, and above the time-lapse bar while that is open. */
+.has-round #modes {
+  right: var(--round-right, var(--round-in));
+  bottom: calc(var(--safe-b) + var(--round-up) + max(var(--round-size) + 14px, var(--timelapse-height, 0px)));
+}
 .actions button {
   min-width: 88px;
   height: 52px;

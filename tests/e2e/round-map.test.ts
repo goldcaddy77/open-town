@@ -82,7 +82,10 @@ async function boxes(page: Page): Promise<Record<string, Box | null>> {
       const r = el.getBoundingClientRect();
       return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
     };
+    const lapse = [...document.querySelectorAll("button")].find((x) => x.textContent === "Time-lapse");
+    if (lapse) lapse.id ||= "time-lapse-button";
     return {
+      lapse: box("#time-lapse-button"),
       round: box("#round-map"),
       stick: box("#stick"),
       action: box("#action"),
@@ -90,6 +93,7 @@ async function boxes(page: Page): Promise<Record<string, Box | null>> {
       card: box("#inspect"),
       info: box("#credits-open"),
       back: box("#view-switch"),
+      modes: box("#modes"),
     };
   });
 }
@@ -98,10 +102,17 @@ const meet = (a: Box, b: Box) => a.left < b.right && a.right > b.left && a.top <
 
 function expectClear(b: Record<string, Box | null>, label: string) {
   const round = b.round;
-  for (const other of ["stick", "action", "place", "card", "info", "back"] as const) {
+  for (const other of ["stick", "action", "place", "card", "info", "back", "modes"] as const) {
     const o = b[other];
     if (round && o) expect([label, other, meet(round, o)]).toEqual([label, other, false]);
   }
+  // So is the way into another mode, the Drone button: of the parts and of the Time-lapse button.
+  const modes = b.modes;
+  if (modes)
+    for (const other of ["stick", "action", "place", "card", "info", "lapse"] as const) {
+      const o = b[other];
+      if (o) expect([label, "modes", other, meet(modes, o)]).toEqual([label, "modes", other, false]);
+    }
   // The back button is clear of the parts too.
   const back = b.back;
   if (back)
@@ -146,7 +157,25 @@ for (const size of SIZES) {
       expect(size.width - round!.right).toBe(stick!.left);
       // The round map takes the switch's place while walking.
       expect(walking.back).toBeNull();
+      expect(walking.modes).not.toBeNull();
       expectClear(walking, "walking");
+      // The Drone button ends where the disc begins, and nothing else lies over the disc: a tap anywhere on it is its own.
+      expect(walking.modes!.bottom).toBeLessThanOrEqual(round!.top);
+      const covered = await page.evaluate((r) => {
+        const disc = document.getElementById("round-map")!;
+        const over: string[] = [];
+        for (let k = 0; k < 16; k++) {
+          const t = (k * Math.PI) / 8;
+          const d = r.width / 2 - 6;
+          const el = document.elementFromPoint(
+            r.left + r.width / 2 + Math.cos(t) * d,
+            r.top + r.height / 2 + Math.sin(t) * d,
+          );
+          if (el !== disc && !disc.contains(el)) over.push(el?.id || el?.tagName || "nothing");
+        }
+        return over;
+      }, round!);
+      expect(covered).toEqual([]);
 
       await openOverhead(page, size);
       const over = await boxes(page);
