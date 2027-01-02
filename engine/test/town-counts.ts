@@ -4,9 +4,9 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ChunkFeature, type House, projector } from "@opentown/contracts";
 import * as THREE from "three";
+import { SHADOW_BOX_M } from "../src/lighting";
 import { building } from "../src/recipes/building";
 import type { RecipeContext } from "../src/recipes/types";
-import { SHADOW_BOX_M } from "../src/lighting";
 import { headless } from "./headless";
 
 const FIXTURE = join(import.meta.dir, "../../tests/fixtures/packs/zz-testville/data");
@@ -132,7 +132,11 @@ export function townCounts(): TownCounts {
         // The shadow pass draws only what reaches the phone's near shadow box around the eye.
         const box = new THREE.Box3().setFromObject(o);
         const h = SHADOW_BOX_M / 2;
-        const reaches = box.max.x >= east - h && box.min.x <= east + h && box.max.z >= -north - h && box.min.z <= -north + h;
+        const reaches =
+          box.max.x >= east - h &&
+          box.min.x <= east + h &&
+          box.max.z >= -north - h &&
+          box.min.z <= -north + h;
         if (o.castShadow && reaches) sum.shadowTriangles += t;
       }
       o.children.forEach(walk);

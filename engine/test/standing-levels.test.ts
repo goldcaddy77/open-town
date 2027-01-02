@@ -1,10 +1,20 @@
 // A building's year reaches every level of the published town (street, middle and rough files) and the page's
 // version table, on an invented town. No browser, no database.
 import { expect, test } from "bun:test";
-import { decodeBinary, packStanding, standingFrom, standingIn } from "@opentown/contracts";
+import {
+  decodeBinary,
+  packStanding,
+  STANDING_BUILDING,
+  STANDING_DOUBT_SHIFT,
+  STANDING_DOUBT_UNTIL_NOW,
+  STANDING_YEAR_BASE,
+  STANDING_YEAR_MASK,
+  standingFrom,
+  standingIn,
+} from "@opentown/contracts";
 import * as THREE from "three";
 import { compilePyramid, numericIds, type PyramidFeature } from "../../core/src/publish/lod";
-import { shownInYear, WAVE_FULL } from "../src/render/time-texture";
+import { shownInYear, TIME_FILTER_GLSL, WAVE_FULL } from "../src/render/time-texture";
 import { tileMeshOf, VersionTable } from "../src/streaming/tiles";
 
 const house = (id: string, e: number, flags: number | undefined): PyramidFeature => ({
@@ -67,7 +77,7 @@ function in1950(bytes: Uint8Array) {
   const blob = decodeBinary(bytes);
   const out: Record<string, { drawn: boolean; light: boolean }> = {};
   for (const v of blob.versions)
-    out[nameOf.get(blob.features[v.geom_idx]!.entity_id)!] = standingIn(v.flags, 1950);
+    out[nameOf.get(blob.features[v.geom_idx]!.entity_id)!] = standingIn(v.flags, 1950, 2027);
   return out;
 }
 
@@ -91,13 +101,26 @@ test("the page's version table keeps the year bits of each row, and the shader's
   // Every row carries its building's bits in the flags the shader reads, and the shader's rule is the published one.
   for (const row of versions.rows)
     for (const year of [1900, 1949, 1950, 1951, 2026])
-      expect(shownInYear(row.flags, WAVE_FULL, year)).toBe(standingIn(row.flags >>> 16, year).drawn);
+      expect(shownInYear(row.flags, WAVE_FULL, year)).toBe(standingIn(row.flags >>> 16, year, 2027).drawn);
   const early = versions.rows.find(
-    (r) => r.flags >>> 16 !== 0 && standingIn(r.flags >>> 16, 1948).drawn === false,
+    (r) => r.flags >>> 16 !== 0 && standingIn(r.flags >>> 16, 1948, 2027).drawn === false,
   );
   expect(early).toBeDefined();
   // A building of a year rises with a wave offset of its own, so the new ones come in part by part.
   expect(shownInYear(early!.flags, early!.wave, 0)).toBe(true);
   expect(shownInYear(early!.flags, early!.wave, 1949, WAVE_FULL)).toBe(true);
   expect(shownInYear(early!.flags, WAVE_FULL, 1949, 0)).toBe(false);
+});
+
+test("the shader is built from the same bit layout and year rules as the published rows", () => {
+  // The shader cannot run here: its text is checked for the constants and the current-year rule of `standingIn`.
+  for (const bit of [
+    STANDING_BUILDING,
+    STANDING_YEAR_MASK,
+    STANDING_YEAR_BASE,
+    STANDING_DOUBT_SHIFT,
+    STANDING_DOUBT_UNTIL_NOW,
+  ])
+    expect(TIME_FILTER_GLSL).toContain(`${bit}u`);
+  expect(TIME_FILTER_GLSL).toContain("uYear >= uYearNow");
 });

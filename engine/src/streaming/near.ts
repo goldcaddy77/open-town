@@ -2,6 +2,7 @@
 // library picks, queues and drops every square's tile; this only decides which of the tiles it holds get the real
 // street in them: at most nine, the ones nearest the walker and within reach, one built per turn so walking never
 // stalls. A square shows its simple form until its street is complete, then swaps in one step: never a hole.
+import type * as THREE from "three";
 import type { Street } from "./street";
 import type { StreetSite } from "./tiles";
 
@@ -33,6 +34,12 @@ export interface NearOptions {
    * carry no born or died moment), so while this holds they are hidden and every square shows its simple form, which does.
    */
   past?(): boolean;
+  /**
+   * True while the scene shows a calendar year other than today, and today's moment. The streets stay up, with
+   * their roads, land, trees and poles as they are; only their buildings are put away, and the square's simple
+   * form (which carries each building's year) draws the buildings alone.
+   */
+  yearOnly?(): boolean;
   onError?(e: unknown, cell: readonly [number, number]): void;
 }
 
@@ -108,22 +115,36 @@ export class NearStreets {
 
   /** Whether the streets are hidden for a past moment, as of the last frame. */
   private hidden = false;
+  /** Whether only the streets' buildings are put away, for a calendar year, as of the last frame. */
+  private buildingsAway = false;
 
-  /** Hides every built street, and gives its square back its simple form, or undoes that. */
-  private setHidden(on: boolean): void {
-    this.hidden = on;
-    for (const site of this.o.sites())
-      if (site.street) {
-        site.street.group.visible = !on;
-        site.box.geometry.setDrawRange(0, on ? Number.POSITIVE_INFINITY : 0);
-      }
+  /** Puts a square in the form the moment asks for: the street, the street without its buildings, or the simple form. */
+  private show(site: StreetSite): void {
+    const street = site.street;
+    if (street) {
+      street.group.visible = !this.hidden;
+      for (const o of street.buildingObjects ?? []) o.visible = !this.buildingsAway;
+      site.box.geometry.setDrawRange(0, this.hidden || this.buildingsAway ? Number.POSITIVE_INFINITY : 0);
+    }
+    // The simple form draws only buildings while the street beside it draws everything else.
+    const only = (site.box.material as THREE.Material).userData.buildingsOnly as
+      | { value: number }
+      | undefined;
+    if (only) only.value = street && this.buildingsAway && !this.hidden ? 1 : 0;
+  }
+
+  private setMoment(hidden: boolean, buildingsAway: boolean): void {
+    this.hidden = hidden;
+    this.buildingsAway = buildingsAway;
+    for (const site of this.o.sites()) this.show(site);
     this.changed();
   }
 
   /** Called every frame: lets go of streets that are no longer wanted and starts the next one that is. Cheap when nothing changed. */
   update(e: number, n: number, heading?: Heading): void {
     const past = this.o.past?.() ?? false;
-    if (past !== this.hidden) this.setHidden(past);
+    const yearOnly = !past && (this.o.yearOnly?.() ?? false);
+    if (past !== this.hidden || yearOnly !== this.buildingsAway) this.setMoment(past, yearOnly);
     const want = this.wanted(e, n);
     const keep = new Set(want);
     let changed = false;
@@ -143,6 +164,7 @@ export class NearStreets {
     site.street?.dispose();
     site.street = null;
     site.box.geometry.setDrawRange(0, Number.POSITIVE_INFINITY);
+    this.show(site);
     this.freed++;
   }
 
@@ -164,14 +186,13 @@ export class NearStreets {
       // Lowered by the datum the tile group is raised by, turned from east-north-up to the engine's frame.
       street.group.rotation.x = Math.PI / 2;
       street.group.position.set(0, 0, this.o.originH);
-      street.group.visible = !this.hidden;
       site.root.add(street.group);
       // The tile library works out positions only when a tile is shown or the whole town moves, never for something
       // added to a tile already shown: without this, a part with its own scale or offset is drawn somewhere else.
       street.group.updateMatrixWorld(true);
       site.street = street;
       // The simple form leaves in the same step the street arrives: the square is never empty.
-      if (!this.hidden) site.box.geometry.setDrawRange(0, 0);
+      this.show(site);
       this.built++;
       this.changed();
     } catch (err) {

@@ -1876,6 +1876,7 @@ export async function createViewer(opts: ViewerOptions) {
       readPast: (id, signal) => p.past(id, signal),
       pastSuperchunks: () => p.pastSuperchunks,
       buildingYears: p.manifest.building_years,
+      thisYear: () => sharedUniforms.yearNow.value,
       setYear: (year, wave = WAVE_FULL) => {
         sharedUniforms.year.value = year ?? 0;
         sharedUniforms.yearWave.value = wave;
@@ -2030,9 +2031,12 @@ export async function createViewer(opts: ViewerOptions) {
             // The full streets know only today's town: at any other moment the squares show their simple, dated form.
             past: () =>
               !!timeLapse?.state.open &&
-              (sharedUniforms.seq.value !== highWater ||
-                sharedUniforms.wave.value !== WAVE_FULL ||
-                sharedUniforms.year.value !== 0),
+              (sharedUniforms.seq.value !== highWater || sharedUniforms.wave.value !== WAVE_FULL),
+            // A calendar year moves only the buildings: the street keeps its roads, land, trees and poles.
+            yearOnly: () =>
+              !!timeLapse?.state.open &&
+              sharedUniforms.year.value !== 0 &&
+              sharedUniforms.year.value < sharedUniforms.yearNow.value,
             changed: () => {
               // The shadow map is drawn only when asked: a street that arrives or leaves casts a new shadow.
               renderer.shadowMap.needsUpdate = true;

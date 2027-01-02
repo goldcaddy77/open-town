@@ -91,6 +91,9 @@ export interface ChunkUniforms {
 /** three's Lambert material with the version test and the era colour patched in. */
 export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
   const m = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide });
+  // Set to 1 while a calendar year is shown over a full street: the tile then draws its buildings alone.
+  const buildingsOnly = { value: 0 };
+  m.userData.buildingsOnly = buildingsOnly;
   // The patch binds these on the compiled program only, so the speed page finds them here.
   m.userData.textures = [u.time, u.color, u.facades];
   return addShaderPatch(m, "chunk-building", (sh) => {
@@ -102,6 +105,8 @@ export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
       uWave: u.shared.wave,
       uYear: u.shared.year,
       uYearWave: u.shared.yearWave,
+      uYearNow: u.shared.yearNow,
+      uBuildingsOnly: buildingsOnly,
       uEra: u.shared.era,
       uEraFrom: u.shared.eraFrom,
       uEraBlend: u.shared.eraBlend,
@@ -139,6 +144,8 @@ export function chunkDepthMaterial(shared: {
     sh.uniforms.uWave = shared.wave ?? sharedUniforms.wave;
     sh.uniforms.uYear = shared.year ?? sharedUniforms.year;
     sh.uniforms.uYearWave = shared.yearWave ?? sharedUniforms.yearWave;
+    sh.uniforms.uYearNow = sharedUniforms.yearNow;
+    sh.uniforms.uBuildingsOnly = { value: 0 };
     sh.uniforms.uEra = shared.era;
     sh.vertexShader = sh.vertexShader
       .replace("#include <common>", `#include <common>\n${DEPTH_VERTEX_DECL}`)

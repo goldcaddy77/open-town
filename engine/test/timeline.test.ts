@@ -532,10 +532,11 @@ const years: BuildingYears = {
   total: 6,
   undated: 1,
   years: [
-    [1900, 1, 0],
-    [1950, 2, 1],
-    [2000, 1, 0],
+    [1900, 1],
+    [1950, 3],
+    [2000, 1],
   ],
+  doubtful: [[1950, 0, 1]],
 };
 
 function datedLapse(reads: number[] = []) {
@@ -564,7 +565,7 @@ describe("Clock 2 moves the buildings", () => {
     expect(tl.state).toMatchObject({ open: true, clock: "years", year: 1900 });
     expect(years_.at(-1)).toBe(1900);
     expect(`${tl.state.year}. ${tl.yearNote()}`).toBe(
-      "1900. 1 of 6 buildings stand. 1 building is drawn lighter because its year is estimated or not known. Roads, land, trees and poles stay as they are today.",
+      "1900. 1 of 6 buildings stand. 1 building is drawn lighter because its year is estimated or not known. 1 building with no year is drawn but not counted. Roads, land, trees and poles stay as they are today.",
     );
     tl.setYear(1950);
     expect(years_.at(-1)).toBe(1950);

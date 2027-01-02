@@ -1,7 +1,15 @@
 // The GPU time filter: one RGBA32UI texel per building version, (born_seq, died_seq, wave_offset, flags),
 // read with texelFetch so a seq above 65,535 is never rounded through a float. A second RGBA8 texture
 // carries each version's tint.
-import { STANDING_BUILDING, STANDING_YEAR_BASE, STANDING_YEAR_MASK } from "@opentown/contracts";
+import {
+  STANDING_BUILDING,
+  STANDING_DOUBT_MASK,
+  STANDING_DOUBT_SHIFT,
+  STANDING_DOUBT_UNTIL_NOW,
+  STANDING_DOUBT_YEARS,
+  STANDING_YEAR_BASE,
+  STANDING_YEAR_MASK,
+} from "@opentown/contracts";
 import * as THREE from "three";
 
 /** died_seq of a version that is still standing. */
@@ -134,27 +142,39 @@ uniform highp uint uWave;
 uniform highp uint uEra;
 uniform highp uint uYear;
 uniform highp uint uYearWave;
+uniform highp uint uYearNow;
+// 1: draw buildings alone (a tile beside a full street that draws everything else).
+uniform highp uint uBuildingsOnly;
 highp uvec4 versionAt(highp uint idx) {
   highp uint w = uint(textureSize(uTime, 0).x);
   highp ivec2 at = ivec2(int(idx % w), int(idx / w));
   return texelFetch(uTime, at, 0);
 }
 // The calendar year ("Through the years"; uYear 0 is off): a building, whose row carries the standing bits in flag
-// bits 16..29 (see contracts/standing.ts), shows from its year on, and a new one rises with the same wave as a pack.
+// bits 16..30 (see contracts/standing.ts), shows from its year on, and a new one rises with the same wave as a pack.
 bool yearVisible(highp uvec4 t) {
   highp uint f = t.w >> 16u;
-  if (uYear == 0u || (f & 0x2000u) == 0u || (f & 0xfffu) == 0u) return true;
-  highp uint from = (f & 0xfffu) + ${STANDING_YEAR_BASE}u;
+  if (uYear == 0u || (f & ${STANDING_BUILDING}u) == 0u || (f & ${STANDING_YEAR_MASK}u) == 0u) return true;
+  highp uint from = (f & ${STANDING_YEAR_MASK}u) + ${STANDING_YEAR_BASE}u;
   return uYear > from || (uYear == from && uYearWave >= t.z);
 }
 bool versionVisible(highp uvec4 t) {
   highp uint level = uEra & 255u;
-  return (uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y && level >= ((t.w >> 8u) & 255u) && yearVisible(t);
+  return (uSeq > t.x || (uSeq == t.x && uWave >= t.z)) && uSeq < t.y && level >= ((t.w >> 8u) & 255u) && yearVisible(t)
+    && (uBuildingsOnly == 0u || ((t.w >> 16u) & ${STANDING_BUILDING}u) != 0u);
 }
-/** A building whose year is an estimate or not known is drawn lighter while a year is set. */
+const highp uint DOUBT_YEARS[7] = uint[7](${STANDING_DOUBT_YEARS.map((y) => `${y}u`).join(", ")});
+/** A drawn building whose year is still in doubt is drawn lighter; nothing is lighter in the current year. */
 bool versionLight(highp uvec4 t) {
   highp uint f = t.w >> 16u;
-  return uYear != 0u && (f & 0x2000u) != 0u && ((f & 0x1000u) != 0u || (f & 0xfffu) == 0u);
+  if (uYear == 0u || (f & ${STANDING_BUILDING}u) == 0u || uYear >= uYearNow) return false;
+  highp uint stored = f & ${STANDING_YEAR_MASK}u;
+  if (stored == 0u) return true;
+  highp uint from = stored + ${STANDING_YEAR_BASE}u;
+  if (uYear < from) return false;
+  highp uint code = (f >> ${STANDING_DOUBT_SHIFT}u) & ${STANDING_DOUBT_MASK}u;
+  if (code == ${STANDING_DOUBT_UNTIL_NOW}u) return true;
+  return uYear < from + DOUBT_YEARS[code];
 }
 `;
 

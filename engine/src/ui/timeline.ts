@@ -652,7 +652,7 @@ export class TimeLapse {
       this.showToday();
       this.loadPast();
       const range = this.yearRange();
-      this.s.year = this.s.year ?? range?.[1] ?? this.d.thisYear?.() ?? new Date().getUTCFullYear();
+      this.s.year = this.s.year ?? range?.[1] ?? this.nowYear();
       this.s.yearWave = WAVE_FULL;
       this.s.yearCursor = this.s.year;
       this.showYear();
@@ -709,13 +709,18 @@ export class TimeLapse {
     this.emit();
   }
 
+  /** The calendar year now: the year in which every building published stands and none is drawn lighter. */
+  private nowYear(): number {
+    return this.d.thisYear?.() ?? new Date().getUTCFullYear();
+  }
+
   /** The years Clock 2 can stand on: as far as the loaded past files put a date on anything. Null when none does. */
   yearRange(): [number, number] | null {
     const dated = this.dated;
     if (dated) {
       // From the first year a building stands to now.
       const first = firstYearOf(dated)!;
-      return [first, Math.max(first, this.d.thisYear?.() ?? new Date().getUTCFullYear())];
+      return [first, Math.max(first, this.nowYear())];
     }
     const known = knownYears(this.history?.loaded ?? []);
     // One year before the first date: the building that went first is still standing at the slider's first stop.
@@ -735,7 +740,7 @@ export class TimeLapse {
     const dated = this.dated;
     if (dated) {
       const gone = this.incarnations().length;
-      return `${yearFacts(dated, year)}${
+      return `${yearFacts(dated, year, this.nowYear())}${
         gone
           ? ` ${gone === 1 ? "One building that is gone stood" : `${gone} buildings that are gone stood`} or may have stood.`
           : ""

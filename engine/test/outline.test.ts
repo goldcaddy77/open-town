@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { House } from "@opentown/contracts";
 import { buildHouse } from "../src/house/build";
-import { buildSceneHouse } from "../src/scene/geometry";
 import type { V2 } from "../src/house/frame";
 import { setBackOutline } from "../src/house/outline";
+import { buildSceneHouse } from "../src/scene/geometry";
 
 // An invented 12 by 8 m box, front on the north (bearing 0): on the front `u` runs west from the east end.
 const RING: V2[] = [

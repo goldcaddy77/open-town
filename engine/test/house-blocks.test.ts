@@ -2,9 +2,9 @@ import { expect, test } from "bun:test";
 import type { House } from "@opentown/contracts";
 import { toMetres } from "../src/adapters/frame";
 import {
+  blockProbe,
   blocksRoof,
   blocksSolid,
-  blockProbe,
   type LocalBlock,
   largestBlock,
   readBlocks,

@@ -119,6 +119,8 @@ export interface Street {
   /** The ground's meshes: what a tap on bare land hits. */
   groundMeshes: THREE.Mesh[];
   built: Built[];
+  /** The drawn layers that are buildings: put away while a calendar year is shown, when the tile draws the buildings. */
+  buildingObjects?: THREE.Object3D[];
   /** Every feature drawn, by id. */
   byId: Map<string, { layer: ReleaseManifest["layers"][number]; feature: ChunkFeature }>;
   dispose(): void;
@@ -541,6 +543,7 @@ export async function buildStreet(
   const solids: Solid[] = [];
   const walkways: Walkway[] = [];
   const byId: Street["byId"] = new Map();
+  const buildingObjects: THREE.Object3D[] = [];
   for (const layer of manifest.layers) {
     const features = byLayer.get(layer.key) ?? [];
     if (!layer.render || !features.length) continue;
@@ -559,6 +562,7 @@ export async function buildStreet(
         })()
       : await step("layer build", 1, () => recipe.build(features, layer.render!, ctx));
     group.add(result.object);
+    if (layer.render.recipe === "building") buildingObjects.push(result.object);
     built.push(result);
     solids.push(...(result.solids ?? []));
     walkways.push(...(result.walkways ?? []));
@@ -587,6 +591,7 @@ export async function buildStreet(
     pickables,
     groundMeshes,
     built,
+    buildingObjects,
     byId,
     dispose() {
       // What the street made for itself goes with it. What every street shares stays: the finishes and lawn, and

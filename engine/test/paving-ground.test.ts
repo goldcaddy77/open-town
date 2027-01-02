@@ -8,13 +8,21 @@ import { type ChunkFeature, projector } from "@opentown/contracts";
 import type * as THREE from "three";
 import { insideSimple, ringCcw } from "../src/driveway";
 import { Ground, isSimpleRing, type Paving, type Pt, segDistance, simplifyRing } from "../src/ground";
-import { PAVING_RANK, pavingsOf, SURFACE_LIFT_M, surface, surfaceTriangles } from "../src/recipes/surface";
 import { entranceMeshes } from "../src/recipes/entrances";
 import { ribbon, roadWays } from "../src/recipes/ribbon";
+import { PAVING_RANK, pavingsOf, SURFACE_LIFT_M, surface, surfaceTriangles } from "../src/recipes/surface";
 import type { RecipeContext } from "../src/recipes/types";
 import { healSeams } from "../src/seams";
-import { flatWithin, isFlat, type Leaf, NEAR_M, selectLeaves, sharedNodes, simplifyWithin } from "../src/terrain-lod";
 import { Terrain } from "../src/terrain";
+import {
+  flatWithin,
+  isFlat,
+  type Leaf,
+  NEAR_M,
+  selectLeaves,
+  sharedNodes,
+  simplifyWithin,
+} from "../src/terrain-lod";
 import { openEdges, type Tri } from "./open-edges";
 
 const frame = projector({ lon: 12, lat: 48, h_m: 0 });
@@ -506,8 +514,8 @@ function handDrawn(e: number, n: number, points: number, id: number): Pt[] {
     const len = Math.hypot(dx, dy);
     const [nx, ny] = [(-dy / len) * 0.6, (dx / len) * 0.6];
     // Only across the walk, so the corners keep their order along it and no edge can cross another.
-    const jl = 0.35 * jitter(id * 100 + k, 1) / 0.6;
-    const jr = 0.35 * jitter(id * 100 + k, 3) / 0.6;
+    const jl = (0.35 * jitter(id * 100 + k, 1)) / 0.6;
+    const jr = (0.35 * jitter(id * 100 + k, 3)) / 0.6;
     left.push([c[0] + nx * (1 + jl), c[1] + ny * (1 + jl)]);
     right.push([c[0] - nx * (1 + jr), c[1] - ny * (1 + jr)]);
   }
@@ -523,11 +531,18 @@ function drawnBlock(simplified: boolean) {
   for (let a = 0; a < 27; a++)
     for (let b = 0; b < 16; b++) {
       const id = a * 16 + b;
-      all.push({ ring: handDrawn(a * 26, b * 13, 10 + (id % 21), id), kind: id % 3 === 0 ? "driveway" : "walk" });
+      all.push({
+        ring: handDrawn(a * 26, b * 13, 10 + (id % 21), id),
+        kind: id % 3 === 0 ? "driveway" : "walk",
+      });
     }
   expect(all.every((o) => isSimpleRing(o.ring))).toBe(true);
   const g = new Ground({ base: land, pavings: paved(all, land) });
-  const [min, max, walker]: [Pt, Pt, Pt] = [[-32, -32], [742, 248], [351, 104]];
+  const [min, max, walker]: [Pt, Pt, Pt] = [
+    [-32, -32],
+    [742, 248],
+    [351, 104],
+  ];
   const leaves = selectLeaves(
     min,
     max,
@@ -540,7 +555,13 @@ function drawnBlock(simplified: boolean) {
   /** Triangles by mesh (grass, paving) and by band of the leaf's distance from the walker. */
   const table = { grass: BANDS.map(() => 0), paving: BANDS.map(() => 0) };
   const meshes = leaves.map((l, i) => {
-    const m = g.mesh(l.min, [l.min[0] + l.size, l.min[1] + l.size], l.size / l.cells, shared[i]!, l.simplify ?? 0);
+    const m = g.mesh(
+      l.min,
+      [l.min[0] + l.size, l.min[1] + l.size],
+      l.size / l.cells,
+      shared[i]!,
+      l.simplify ?? 0,
+    );
     const dist = Math.hypot(
       Math.max(l.min[0] - walker[0], 0, walker[0] - (l.min[0] + l.size)),
       Math.max(l.min[1] - walker[1], 0, walker[1] - (l.min[1] + l.size)),

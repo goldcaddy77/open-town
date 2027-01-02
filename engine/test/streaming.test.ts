@@ -37,6 +37,7 @@ import {
   readResume,
   roughTownDrawn,
   STREAM_DEFAULTS,
+  type StreetSite,
   saveResume,
   startSeq,
   TileSession,
@@ -937,6 +938,69 @@ describe("a near square's street rides in its tile", () => {
     for (const site of built) {
       expect(site.street!.group.visible).toBe(true);
       expect(site.box.geometry.drawRange.count).toBe(0);
+    }
+    tiles.renderer.dispose();
+  });
+
+  test("at a calendar year the streets stay up with their roads, trees and poles; only their buildings go, and the tile draws those alone", async () => {
+    const pub = publish("a");
+    const { tiles } = await open(pub, "a");
+    const here: [number, number, number] = [350, 30, -350];
+    await frames(tiles, camera(here, [450, 5, -450]), 400, undefined, 10);
+    let year = false;
+    const near = new NearStreets({
+      sites: () => tiles.plugin.sites.values(),
+      build: async (cell) => {
+        const group = new THREE.Group();
+        const houses = new THREE.Group();
+        const poles = new THREE.Group();
+        group.add(houses, poles);
+        return {
+          cell: [cell[0], cell[1]] as [number, number],
+          group,
+          ground: new Ground({}),
+          solids: [],
+          walkways: [],
+          pickables: [],
+          groundMeshes: [],
+          built: [],
+          buildingObjects: [houses],
+          byId: new Map(),
+          dispose: () => group.removeFromParent(),
+        };
+      },
+      size: 200,
+      originH: 0,
+      yearOnly: () => year,
+    });
+    // The tile's own material says whether it draws buildings alone, as the page's patched material does.
+    for (const site of tiles.plugin.sites.values())
+      (site.box.material as THREE.Material).userData.buildingsOnly = { value: 0 };
+    const only = (site: StreetSite) =>
+      ((site.box.material as THREE.Material).userData.buildingsOnly as { value: number }).value;
+    for (let i = 0; i < 30; i++) {
+      near.update(350, 350);
+      await settle();
+    }
+    const built = [...tiles.plugin.sites.values()].filter((site) => site.street);
+    expect(built.length).toBeGreaterThan(0);
+    year = true;
+    near.update(350, 350);
+    for (const site of built) {
+      const [houses, poles] = site.street!.group.children;
+      expect(site.street!.group.visible).toBe(true);
+      expect(poles!.visible).toBe(true);
+      expect(houses!.visible).toBe(false);
+      expect(site.box.geometry.drawRange.count).toBe(Number.POSITIVE_INFINITY);
+      expect(only(site)).toBe(1);
+    }
+    expect(near.streets().length).toBe(built.length);
+    year = false;
+    near.update(350, 350);
+    for (const site of built) {
+      expect(site.street!.group.children.every((o) => o.visible)).toBe(true);
+      expect(site.box.geometry.drawRange.count).toBe(0);
+      expect(only(site)).toBe(0);
     }
     tiles.renderer.dispose();
   });

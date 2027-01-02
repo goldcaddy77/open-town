@@ -107,12 +107,18 @@ test("entry: both windows of the second house, shutters and all, stand clear of 
   const risers = 4;
   const targets: number[][] = [];
   for (const f of [0.1, 0.5, 0.9]) {
-    for (const g of [0.1, 0.5, 0.9]) targets.push([x0 + door.u! + door.w! * f, floor + door.h! * g, -wallBack]);
-    for (const g of [0.25, 0.5, 0.75]) targets.push([x0 + porch.u! + porch.w! * f, floor + porch.h! * g, -wallBack]);
+    for (const g of [0.1, 0.5, 0.9])
+      targets.push([x0 + door.u! + door.w! * f, floor + door.h! * g, -wallBack]);
+    for (const g of [0.25, 0.5, 0.75])
+      targets.push([x0 + porch.u! + porch.w! * f, floor + porch.h! * g, -wallBack]);
   }
   for (let r = 1; r <= risers; r++)
     for (const f of [0.1, 0.5, 0.9])
-      targets.push([x0 + flight.u! + flight.w! * f, floor - (flight.rise_m! * (r - 1)) / risers, flight.landing_m ?? 0]);
+      targets.push([
+        x0 + flight.u! + flight.w! * f,
+        floor - (flight.rise_m! * (r - 1)) / risers,
+        flight.landing_m ?? 0,
+      ]);
   for (const to of targets) for (const post of posts) expect(blocked(to, post.lo, post.hi)).toBe(false);
   // The two windows are the same size, with different shutters.
   expect(part("front.w1").w).toBe(part("front.w2").w);

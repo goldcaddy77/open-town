@@ -15,11 +15,15 @@ test("every part kind with a builder has its page under docs/house", () => {
 test("two branches from one commit, each adding a part kind and its page, merge with no conflict", () => {
   const dir = mkdtempSync(join(tmpdir(), "house-merge-"));
   const git = (...args: string[]) =>
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], {
-      cwd: dir,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    execFileSync(
+      "git",
+      ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args],
+      {
+        cwd: dir,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
   try {
     git("init", "-q", "-b", "base");
     mkdirSync(join(dir, "engine/src/house/parts"), { recursive: true });
@@ -33,7 +37,10 @@ test("two branches from one commit, each adding a part kind and its page, merge 
       git("checkout", "-q", "-b", kind, "base");
       const file = join(dir, "engine/src/house/parts/index.ts");
       const src = readFileSync(file, "utf8")
-        .replace('import type { Builder } from "./types";', `import { ${kind} } from "./${kind}";\nimport type { Builder } from "./types";`)
+        .replace(
+          'import type { Builder } from "./types";',
+          `import { ${kind} } from "./${kind}";\nimport type { Builder } from "./types";`,
+        )
         .replace(/\n\};\s*$/, `\n  ${kind},\n};\n`);
       expect(src).toContain(`  ${kind},\n};`);
       expect(src).toContain(`import { ${kind} } from`);

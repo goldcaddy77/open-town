@@ -262,5 +262,12 @@ test("every side of an island meets the water at one height, and its shore has a
   // Four island edges, six vertices of three numbers each, beyond what the island's cut-out triangles add.
   expect(skirt([hole])).toBeGreaterThan(skirt([]) + 4 * 18);
   // A ring of fewer than three points is no island: it adds no sheet.
-  expect(skirt([[[50, 50], [55, 50]]])).toBe(skirt([]));
+  expect(
+    skirt([
+      [
+        [50, 50],
+        [55, 50],
+      ],
+    ]),
+  ).toBe(skirt([]));
 });

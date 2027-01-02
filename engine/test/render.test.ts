@@ -2,7 +2,6 @@ import { expect, test } from "bun:test";
 import * as THREE from "three";
 import { BLANK, ROOF, WALL } from "../oc/building-geometry.mjs";
 import { surfaceLayer } from "../src/recipes/building";
-import { compactNormals, indexArray, narrowest, unitBytes } from "../src/render/compact";
 import {
   ANISOTROPY,
   type AtlasLayer,
@@ -25,6 +24,7 @@ import {
   FRAGMENT_DECL,
   VERTEX_DECL,
 } from "../src/render/chunk-mesh";
+import { compactNormals, indexArray, narrowest, unitBytes } from "../src/render/compact";
 import {
   clampEra,
   ERA_GLSL,

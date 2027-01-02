@@ -32,7 +32,7 @@ import {
   sampleNodes,
   snapCm,
   standingFrom,
-  stepCaption,
+  stepCaptions,
   superchunkIdOfChunkId,
   tallyBuildingYears,
   type Where,
@@ -2081,8 +2081,14 @@ async function compileTown(a: {
     : [];
   const addedBy = new Map<string, { kind: string; count: number }[]>();
   for (const m of made) addedBy.set(m.pv, [...(addedBy.get(m.pv) ?? []), { kind: m.kind, count: m.n }]);
-  const events = eventRows.map((e): WorldEventRow => {
-    const caption = stepCaption(e.kind, (e.pack_version_id && addedBy.get(e.pack_version_id)) || []);
+  const pending = a.pendingEvent;
+  const steps = [
+    ...eventRows.map((e) => ({ kind: e.kind, era_level: e.era_level, pack_version_id: e.pack_version_id })),
+    { kind: pending.kind, era_level: pending.era_level, pack_version_id: null },
+  ];
+  const captions = stepCaptions(steps, addedBy);
+  const events = eventRows.map((e, i): WorldEventRow => {
+    const caption = captions[i];
     return {
       seq: Number(e.seq),
       kind: e.kind,
@@ -2093,8 +2099,8 @@ async function compileTown(a: {
       ...(caption ? { caption } : {}),
     };
   });
-  const releaseCaption = stepCaption(a.pendingEvent.kind, []);
-  events.push(releaseCaption ? { ...a.pendingEvent, caption: releaseCaption } : a.pendingEvent);
+  const releaseCaption = captions[eventRows.length];
+  events.push(releaseCaption ? { ...pending, caption: releaseCaption } : pending);
   events.sort((x, y) => x.seq - y.seq);
 
   const ids = numericIds([...features.map((f) => f.id), ...past.keys(), ...lineage.map((l) => l.to)]);
