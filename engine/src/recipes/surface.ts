@@ -78,7 +78,7 @@ function split(
 export const LEVEL_AREA_M2 = 2000;
 
 /** The height of a level body: a low quantile of the ground along its shore, so one stray low vertex does not sink it. */
-function shoreLevel(ring: readonly P[], ground: (e: number, n: number) => number): number {
+export function shoreLevel(ring: readonly P[], ground: (e: number, n: number) => number): number {
   const h = ring.map((v) => ground(v[0], v[1])).sort((a, b) => a - b);
   return h[Math.floor((h.length - 1) * 0.1)] ?? 0;
 }
@@ -95,9 +95,20 @@ const WATER_LOOK_M = [0, 0.5, 1, 1.5];
 export function waterOf(
   ring: readonly [number, number][],
   scan: (e: number, n: number) => number,
+  /** The level the release carries for this outline; without one (an older release) it is worked out from `scan`. */
+  published?: number,
 ): { polygon: P[]; level: number } {
   const polygon = planDriveway(ring, {}).ring;
-  return { polygon, level: shoreLevel(polygon, scan) };
+  return { polygon, level: published ?? shoreLevel(polygon, scan) };
+}
+
+/** The property that carries the one level a water outline stands at, metres above the datum. */
+export const WATER_LEVEL_KEY = "water.level_m";
+
+/** The level a feature carries, when it carries one. */
+export function publishedLevel(f: ChunkFeature): number | undefined {
+  const v = f.properties[WATER_LEVEL_KEY];
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
 /**
@@ -113,11 +124,13 @@ export function surfaceTriangles(
   land?: (e: number, n: number) => number,
   onRoad = false,
   holes: readonly (readonly [number, number][])[] = [],
+  /** The level a level body stands at when the release carries one; otherwise its low shore on `ground`. */
+  published?: number,
 ) {
   const fit = onRoad ? ON_ROAD : LOOSE;
   const pos: number[] = [];
   const q = planDriveway(ring, {}).ring;
-  const flatAt = level ? shoreLevel(q, ground) : 0;
+  const flatAt = level ? (published ?? shoreLevel(q, ground)) : 0;
   // A level body with islands is cut around them, so nothing floats on an island.
   const tris: (readonly [P, P, P])[] =
     level && holes.length
@@ -190,7 +203,7 @@ export function watersOf(
         }).cut &&
         isWater(ring, spec)
       )
-        out.push({ ...waterOf(ring, scan), ...(holes.length ? { holes } : {}) });
+        out.push({ ...waterOf(ring, scan, publishedLevel(f)), ...(holes.length ? { holes } : {}) });
   return out;
 }
 
@@ -245,7 +258,14 @@ export const surface = defineSteppedRecipe({
     const waters: { ring: [number, number][]; holes: [number, number][][] }[] = [];
     // A layer that names `color_from` draws each paint as its own mesh; one that does not draws one, as always.
     const painted = new Map<string, { pos: number[]; owners: number[] }>();
+    // In a streamed town a body of water is drawn once by its id, whichever squares hold it (see `streaming/waters.ts`).
+    const shared: { mesh: THREE.Mesh; index: number }[] = [];
     for (const [i, f] of features.entries()) {
+      const shareId = ctx.waters && spec.look === WATER_LOOK_NAME ? f.properties._id : undefined;
+      const mine: number[] = [];
+      // This body's own outlines, for the shore its shared water reflects.
+      const outlines: typeof waters = [];
+      let sharing = false;
       const paint = featurePaint(f, spec);
       const into = paint ? (painted.get(paint) ?? { pos: [], owners: [] }) : { pos, owners };
       if (paint) painted.set(paint, into);
@@ -257,18 +277,47 @@ export const surface = defineSteppedRecipe({
         });
         if (plan.cut) continue;
         const level = isWater(ring, spec);
-        if (level) waters.push({ ring, holes });
+        if (level) {
+          waters.push({ ring, holes });
+          outlines.push({ ring, holes });
+        }
         // On real ground the ground draws flat paving, split along the outline, so nothing here can lie above it.
         if (ctx.groundPaves && !level && !onRoad && !paint) continue;
         // Water is level at its low shore on the scan, and its skirt hangs to the land the ground draws.
         const scan = ctx.scanHeight ?? ctx.groundHeight;
+        if (level && typeof shareId === "string") {
+          sharing = true;
+          // A body some square has made is not triangulated again.
+          if (ctx.waters!.has(shareId)) continue;
+          const own = surfaceTriangles(
+            ring,
+            scan,
+            true,
+            ctx.scanHeight ? ctx.groundHeight : undefined,
+            false,
+            holes,
+            publishedLevel(f),
+          );
+          for (const v of own) mine.push(v);
+          continue;
+        }
         const tri = level
-          ? surfaceTriangles(ring, scan, true, ctx.scanHeight ? ctx.groundHeight : undefined, false, holes)
+          ? surfaceTriangles(
+              ring,
+              scan,
+              true,
+              ctx.scanHeight ? ctx.groundHeight : undefined,
+              false,
+              holes,
+              publishedLevel(f),
+            )
           : surfaceTriangles(ring, lifted ?? ctx.groundHeight, false, undefined, onRoad);
         // A loop, not `push(...tri)`: a spread of a long list overflows the call stack.
         for (const v of tri) into.pos.push(v);
         for (let k = 0; k < tri.length / 9; k++) into.owners.push(i);
       }
+      if (sharing && (mine.length || ctx.waters!.has(shareId as string)))
+        shared.push({ mesh: ctx.waters!.use(shareId as string, mine, ctx, outlines), index: i });
       yield 1;
     }
     const group = new THREE.Group();
@@ -286,7 +335,7 @@ export const surface = defineSteppedRecipe({
         waterHeightAt: water.heightAt,
       };
     }
-    const pickables: Built["pickables"] = [];
+    const pickables: Built["pickables"] = shared.map(({ mesh, index }) => ({ mesh, owner: () => index }));
     const layerColor = typeof spec.color === "string" ? spec.color : "#8d8b86";
     const parts = [
       { pos, owners, color: layerColor },

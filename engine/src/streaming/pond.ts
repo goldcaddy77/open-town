@@ -1,6 +1,6 @@
 // The whole outline of the ponds round a start point, read when a water mode (rowing) is tapped and not before. A
-// streamed town builds only the squares near the walker, and a pond is drawn only by the one square that owns it, so
-// there is no whole pond to row on until this has read it. It reads the `surface` layer files of the squares round the
+// streamed town builds only the squares near the walker, and a lake is drawn once by its id, but only once its squares are
+// built, so there is no whole pond to row on until this has read it. It reads the `surface` layer files of the squares round the
 // start (outline and holes, the islands), and the ground files of the squares the outlines' corners lie in (for the
 // water's height, as the street finds it). Nothing else: no roads, no houses, no meshes.
 import { type Chunk, type ChunkFeature, ChunkGround, type GroundNodes, nodesOf } from "@opentown/contracts";
@@ -10,8 +10,8 @@ import { SURFACE_LIFT_M, watersOf } from "../recipes/surface";
 import { cellOf, type StreetFiles } from "./street";
 
 /**
- * Squares read each way from the start's square. A pond is filed under the square of its middle, so one whose middle
- * is further off than this from where the boat starts is not found (its start point would be a lake's far edge).
+ * Squares read each way from the start's square. A lake is filed in every square it touches, so one that touches none
+ * within this of where the boat starts is not found (its start point would be a lake's far edge).
  */
 export const POND_SEARCH_SQUARES = 3;
 /** Files read at once. */
