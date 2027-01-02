@@ -17,6 +17,7 @@ import {
 import * as THREE from "three";
 import type { PickedPart } from "./feature";
 import { fillTemplate } from "./inspect";
+import { type Footprint, frontPitch, standingPlace } from "./road-point";
 
 /** The most things a report lists. */
 export const MAX_THINGS = 40;
@@ -80,38 +81,56 @@ export function viewLink(href: string, spec: CameraSpec, mode: "street" | "map")
   return u.toString();
 }
 
+/** The screen's width over its height on an upright phone, when the page's own is not given. */
+const UPRIGHT_ASPECT = 0.6;
+
+/** What a walker's spot takes into account beyond the building itself. */
+export interface SpotSurroundings {
+  /** Every other building near it. */
+  others?: THREE.Box3[];
+  /** The nearest street point to a spot, so the walker can slide along the street. */
+  snap?: (e: number, n: number) => { e: number; n: number } | null;
+  /** The screen's width over its height; an upright phone when absent. */
+  aspect?: number;
+}
+
+const footprintOf = (b: THREE.Box3): Footprint => ({
+  minE: b.min.x,
+  maxE: b.max.x,
+  minN: -b.max.z,
+  maxN: -b.min.z,
+});
+
 /**
- * Where a walker stands to see a box: on the nearest road point when it is a few metres off, else south of the
- * box; eye at standing height, looking at the middle of the box. `road` is the nearest road point to the box.
+ * Where a walker stands to see a box straight on: on the nearest street when one is near, else on the clearest side,
+ * far enough that the whole front fits the screen above the card and outside every building by a metre; eye at
+ * standing height, looking at the front so that it sits in the upper part of the screen. `road` is the nearest road
+ * point to the box.
  */
 export function spotBefore(
   box: THREE.Box3,
   road: { e: number; n: number } | null,
   groundAt: (e: number, n: number) => number,
   vfovDeg: number,
+  around: SpotSurroundings = {},
 ): CameraSpec {
   const ce = (box.min.x + box.max.x) / 2;
   const cn = -(box.min.z + box.max.z) / 2;
-  const back = 9;
-  let e = ce;
-  let n = cn - (box.max.z - box.min.z) / 2 - back;
-  if (road) {
-    const d = Math.hypot(road.e - ce, road.n - cn);
-    if (d > 1e-6) {
-      const far = Math.max(d, Math.hypot(box.max.x - box.min.x, box.max.z - box.min.z) / 2 + back);
-      e = ce + ((road.e - ce) / d) * far;
-      n = cn + ((road.n - cn) / d) * far;
-    }
-  }
-  const u = groundAt(e, n) + 1.6;
-  const run = Math.hypot(ce - e, cn - n) || 1;
+  const at = standingPlace({
+    target: footprintOf(box),
+    heightM: box.max.y - box.min.y,
+    others: (around.others ?? []).map(footprintOf),
+    road,
+    snap: around.snap,
+    lens: { vfovDeg, aspect: around.aspect ?? UPRIGHT_ASPECT },
+  });
+  const u = groundAt(at.e, at.n) + 1.6;
+  // Looking down a little puts the building in the upper part of the screen, clear of the card.
+  const aim = frontPitch(footprintOf(box), box.max.y - u, box.min.y - u, at, vfovDeg);
   return {
-    position: { e: round(e, 4), n: round(n, 4), u: round(u, 4) },
-    yaw_deg: norm360(round((Math.atan2(ce - e, cn - n) * 180) / Math.PI, 4)),
-    pitch_deg: round(
-      Math.max(-30, Math.min(30, (Math.atan2((box.min.y + box.max.y) / 2 - u, run) * 180) / Math.PI)),
-      4,
-    ),
+    position: { e: round(at.e, 4), n: round(at.n, 4), u: round(u, 4) },
+    yaw_deg: norm360(round((Math.atan2(ce - at.e, cn - at.n) * 180) / Math.PI, 4)),
+    pitch_deg: round(Math.max(-30, Math.min(30, aim)), 4),
     roll_deg: 0,
     vfov_deg: vfovDeg,
   };
@@ -556,6 +575,12 @@ export function createReporter(d: ReporterDeps) {
     /** The box a thing occupies in the world, or null when it is not drawn now. */
     boxOf(id: string): THREE.Box3 | null {
       return gather().get(id)?.box ?? null;
+    },
+    /** The boxes of the buildings drawn now, except one: what a walker must not stand in or look through. */
+    buildingBoxes(exceptId: string): THREE.Box3[] {
+      return [...gather().values()]
+        .filter((f) => f.id !== exceptId && f.pk.layer.render?.recipe === "building")
+        .map((f) => f.box);
     },
   };
 }
