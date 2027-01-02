@@ -10,7 +10,7 @@ import feature, { EXITS, PADS, STOPPED_MPS } from "../src/feature";
 
 const start = { position: { e: 0, n: 0, u: 0 }, yaw_deg: 0, pitch_deg: 0, roll_deg: 0, vfov_deg: 60 };
 type Spec = { position: { e: number; n: number; u: number }; yaw_deg: number };
-type Instance = { enter(at: unknown): void; update(dt: number): boolean; exit(): void };
+type Instance = { enter(at: unknown): void; update(dt: number): boolean; exit(): void; leave(): void };
 
 function rig(
   solid: (e: number, n: number) => boolean = () => false,
@@ -399,4 +399,25 @@ test("getting out at the shore puts the walker on land, on the side that is not 
   wet.action()!.run();
   expect(wet.left).toHaveLength(0);
   expect(wet.hints.at(-1)).toBe("There is no room to get out here.");
+});
+
+test("the switcher's way out is Get out: refused while moving, beside the car when stopped, on land at a shore", () => {
+  const moving = rig();
+  moving.inst.enter(start);
+  moving.run(4, "w");
+  moving.inst.leave();
+  expect(moving.left).toHaveLength(0);
+  expect(moving.hints.at(-1)).toBe("Stop the car to get out.");
+  moving.run(6, "s");
+  moving.run(1);
+  moving.inst.leave();
+  expect(moving.left).toHaveLength(1);
+  // Beside the car, not where the following view hangs 19 m behind it.
+  const carN = -moving.camera.position.z + chase(0, 0, 0, 0).position[2];
+  expect(Math.abs(moving.left[0]!.position.n - carN)).toBeLessThan(0.5);
+  const shore = rig(() => false, { water: (e) => e > -18.5 });
+  shore.inst.enter({ ...start, position: { e: -20, n: 0, u: 0 } });
+  shore.inst.leave();
+  expect(shore.left).toHaveLength(1);
+  expect(shore.left[0]!.position.e).toBeLessThan(-18.5);
 });

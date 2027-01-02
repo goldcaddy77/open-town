@@ -3,7 +3,7 @@
 // (`viewer/take-wheel.mjs`, credited in NOTICE.md), run on the town's own data: the ground under it, the solids it
 // cannot pass, the streets it grips. Its races, courses and rail contact are given nothing. The car is one plain
 // shape made in `body.ts`, and the view is their following camera. Where you can start is the town's data (setting
-// `car.start_points`, see the engine's start-points); the code loads only when someone taps the button there.
+// `car.start_points`, see the engine's start-points); the code loads only when the car is picked in the switcher.
 import { defineFeature } from "@opentown/engine";
 import { closedWays } from "./ahead";
 import { BODY, type CarBody, makeBody } from "./body";
@@ -203,6 +203,8 @@ export default defineFeature({
         place();
         return pressing || Math.abs(pose.speedMps) > 0.01;
       },
+      // The switcher's person ends the drive the way Get out does: beside the car, only when it is stopped.
+      leave: () => leave(),
       exit() {
         ctx.map.lookAhead(null);
         if (body) {
