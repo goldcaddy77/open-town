@@ -81,6 +81,7 @@ import { installNearShadow } from "./render/near-shadow";
 import { eraMoving, setEraLevel, sharedUniforms, stepEra } from "./render/shared";
 import { type ImageLoader, loadSky } from "./render/sky";
 import { createTimeTextures, packVersions, TIME_TEXTURE_WIDTH, WAVE_FULL } from "./render/time-texture";
+import { setWindowSky, windowSkyFor } from "./render/window-glass";
 import { setWireView } from "./render/wire";
 import {
   type BufferDesc,
@@ -548,6 +549,12 @@ export async function createViewer(opts: ViewerOptions) {
     scene.background = new THREE.Color("#18233d");
     scene.fog = makeHaze(true);
   }
+  // The glass reflects this sky, and the rooms behind it are lit by day or by their lamps.
+  const sunToward = (): [number, number, number] => {
+    const d = light.position.clone().sub(light.target.position).normalize();
+    return [d.x, d.y, d.z];
+  };
+  setWindowSky(windowSkyFor(dark, sunToward()));
 
   // The carried painted sky, centred on the camera every frame so it never shows an edge.
   let skyDome = carriedSky(scene) as THREE.Mesh;
@@ -1726,6 +1733,7 @@ export async function createViewer(opts: ViewerOptions) {
             light.position.y,
             light.target.position.z - Math.cos(a) * h,
           );
+          setWindowSky(windowSkyFor(false, sunToward(), dome.horizon));
           nearLight?.position.copy(light.position).add(nearLight.target.position).sub(light.target.position);
           renderer.shadowMap.needsUpdate = true;
           dirty = true;

@@ -4,6 +4,26 @@ import type { V2 } from "./frame";
 
 export type P3 = [number, number, number];
 
+/**
+ * One pane of glass, for the room drawn behind it up close (`render/window-glass`): where it is and how big, so the room
+ * belongs to the pane and not to a grid on the wall. `mid` is in the stored frame (east, up, south).
+ */
+export interface Pane {
+  mid: P3;
+  halfW: number;
+  halfH: number;
+  /** How far the pane's lower edge stands above the room's floor, metres. */
+  sill: number;
+  /** Picks the room's colours and furniture, 0 up to 61: the same pane always gets the same room. */
+  seed: number;
+}
+
+/** The seed of a pane at `mid` (east, up, north): a fixed function of its place, so a rebuild keeps its room. */
+export function paneSeed(mid: P3): number {
+  const h = Math.sin(mid[0] * 12.9898 + mid[2] * 78.233 + mid[1] * 37.719) * 43758.5453;
+  return (h - Math.floor(h)) * 61;
+}
+
 export class Mesher {
   pos: number[] = [];
   col: number[] = [];
@@ -11,6 +31,19 @@ export class Mesher {
   tag = -1;
   /** One tag per triangle. */
   tags: number[] = [];
+  /** The pane given to every triangle drawn from now on; null for none. */
+  pane: Pane | null = null;
+  /** One pane (or null) per triangle, next to `tags`. Adding it adds no triangle. */
+  panes: (Pane | null)[] = [];
+
+  /** Triangles drawn until `endPane` are glass of this pane. `mid` is its centre (east, up, north), metres. */
+  beginPane(mid: P3, halfW: number, halfH: number, sill: number) {
+    this.pane = { mid: [mid[0], mid[1], -mid[2]], halfW, halfH, sill, seed: paneSeed(mid) };
+  }
+
+  endPane() {
+    this.pane = null;
+  }
 
   /** A quad whose front faces the way `out` (east, up, north) points, whatever order its corners come in. */
   quad(a: P3, b: P3, c: P3, d: P3, out: P3, color: [number, number, number]) {
@@ -27,6 +60,7 @@ export class Mesher {
     const flip = n[0]! * o[0] + n[1]! * o[1] + n[2]! * o[2] < 0;
     const tris = flip ? [A, C, B, A, D, C] : [A, B, C, A, C, D];
     this.tags.push(this.tag, this.tag);
+    this.panes.push(this.pane, this.pane);
     for (const v of tris) {
       this.pos.push(v[0], v[1], v[2]);
       this.col.push(color[0], color[1], color[2]);
@@ -47,6 +81,7 @@ export class Mesher {
     ];
     const flip = n[0]! * o[0] + n[1]! * o[1] + n[2]! * o[2] < 0;
     this.tags.push(this.tag);
+    this.panes.push(this.pane);
     for (const v of flip ? [A, C, B] : [A, B, C]) {
       this.pos.push(v[0], v[1], v[2]);
       this.col.push(color[0], color[1], color[2]);

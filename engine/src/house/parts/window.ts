@@ -14,6 +14,8 @@ const FRAME_M = 0.07;
 /** Width of the shaded band inside the frame, metres. */
 const REVEAL_M = 0.04;
 const SILL_M = 0.04;
+/** A room's floor lies this far below a window's lower edge, metres (less where the window starts lower). */
+const SILL_ABOVE_FLOOR_M = 0.9;
 /** How far the frame stands in front of the glass, metres: deep enough to cast a shadow of its own. */
 export const FRAME_DEPTH_M = 0.045;
 const MUNTIN_HALF_M = 0.008;
@@ -81,7 +83,7 @@ export const window: Builder<"window"> = (part, ctx) => {
       if (!part.sill) wall(-half, y0, half, y0, [0, -1, 0]);
     }
   }
-  // Opaque sky glass: lighter toward the head. Nothing is ever seen through a window.
+  // Sky glass, lighter toward the head. Up close the pane also shows a room and the sky in it (`render/window-glass`).
   const gy0 = y0 + inset;
   const gy1 = y1 - inset;
   const gh = half - inset;
@@ -95,7 +97,16 @@ export const window: Builder<"window"> = (part, ctx) => {
   const strip = (s: number, hw: number, a: number, b: number, lo: number, hi: number, shaded: boolean) => {
     const c: [number, number] = [at[0] + tangent[0] * s, at[1] + tangent[1] * s];
     const col = (t: number) => (shaded ? deep(t) : glassAt(t));
+    // The clear glass is tagged as this window's pane; the shaded reveal band is not, so it keeps its dark paint.
+    if (!shaded)
+      ctx.mesh.beginPane(
+        [at[0], (gy0 + gy1) / 2, at[1]],
+        gh,
+        (gy1 - gy0) / 2,
+        Math.min(SILL_ABOVE_FLOOR_M, gy0),
+      );
     ctx.mesh.rectGradient(c, tangent, normal, off, hw, a, b, col(lo), col(hi));
+    ctx.mesh.endPane();
   };
   if (flat) {
     // The reveal: a shaded band inside the frame along the head and the left jamb, in the plane of the glass.
