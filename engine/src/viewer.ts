@@ -196,6 +196,11 @@ export interface ViewerOptions {
   stable?: boolean;
   /** Where to start instead of the area's start camera (a share link). */
   start?: CameraSpec | null;
+  /**
+   * A building a link names and gives no camera for. A streamed town reads where it stands before the first view and
+   * opens there, so the squares round it are the first asked for and nothing round the area's usual spot is.
+   */
+  thing?: string | null;
   /** Put the camera exactly at `start` (height and roll too), as a link made by `report()` asks. */
   startExact?: boolean;
   /** The mode a link opens in; street level when absent. */
@@ -433,7 +438,7 @@ export async function createViewer(opts: ViewerOptions) {
     }
   })();
   /** Where the page opens: one answer for the files asked for early, the street built first and the mode. */
-  const startCamera = det?.camera ?? opts.start ?? resume?.camera ?? loaded.area.start_camera;
+  const usualCamera = det?.camera ?? opts.start ?? resume?.camera ?? loaded.area.start_camera;
   // The whole town's rough files start downloading now, before the scene and its finishes are made: they are the
   // first thing shown, and the tile library takes them from here when it asks.
   const early = new EarlyFiles();
@@ -445,21 +450,27 @@ export async function createViewer(opts: ViewerOptions) {
         return null;
       })
     : Promise.resolve(null);
+  // Where a linked building stands, read before anything else is asked for by place. Only a street-level page with no
+  // camera of its own reads it; a page with no `thing=` asks for no spot file.
+  const thingSpot: Promise<[number, number] | null> =
+    loaded.streamed && opts.thing && !det && !opts.start && (opts.startView ?? "street") === "street"
+      ? pyramidAsked.then((p) => p?.spotOf(opts.thing!) ?? null).catch(() => null)
+      : Promise.resolve(null);
   if (loaded.streamed)
     pyramidAsked.then(
-      (p) => {
+      async (p) => {
         if (!p) return;
         // The area's index file and the opening square's street files go with the rough files, not after them: the
         // manifest's own list names the square's files when it holds them, and the index file names the rest once it is in.
         const area = pickArea(p.release_manifest, opts.area) ?? loaded.area;
-        const at = startCamera.position;
+        early.start([...roughFiles(p), ...areaIndexFile(p, area)], (url, init) => fetch(url, init));
+        // The square the walker opens in: the linked building's, else the usual one.
+        const spot = await thingSpot;
         const opening = openingStreetFiles(
           { base: p.base, index: areaIndexOf(p.release_manifest, area), manifest: p.release_manifest },
-          at,
+          spot ? { e: spot[0], n: spot[1] } : usualCamera.position,
         );
-        early.start([...roughFiles(p), ...areaIndexFile(p, area), ...opening], (url, init) =>
-          fetch(url, init),
-        );
+        early.start(opening, (url, init) => fetch(url, init));
       },
       () => {}, // an out-of-date page is raised below, where the pyramid is awaited
     );
@@ -474,6 +485,11 @@ export async function createViewer(opts: ViewerOptions) {
     }),
   );
   if (loaded.streamed) await pyramidAsked;
+  const linkedAt = await thingSpot;
+  /** Where the page opens: the linked building's spot when there is one (the walker is put in front of it once it is in). */
+  const startCamera: CameraSpec = linkedAt
+    ? { ...usualCamera, position: { ...usualCamera.position, e: linkedAt[0], n: linkedAt[1] } }
+    : usualCamera;
   forgetUndrawn([...loaded.layers.values()].flat(), models);
   // Building time counts from when the data has arrived, not from the request.
   const t0 = performance.now();
@@ -1962,6 +1978,8 @@ export async function createViewer(opts: ViewerOptions) {
   // The whole-town area is drawn from its tile pyramid: the land and the rough town first, then what is in view, then
   // the squares nearest the walker as the full street, built by the same recipes a small area is.
   let session: TileSession | null = null;
+  /** Whether the shown release has every square near the walker built (or given up on): set once streaming starts. */
+  let squaresNearIn = () => false;
   let pyramidRelease = "";
   /** The streets of each release's tiles: each renderer's own, so two releases never mix. */
   const nearOf = new Map<TownTiles, NearStreets>();
@@ -2190,6 +2208,7 @@ export async function createViewer(opts: ViewerOptions) {
     };
     // The first view is drawn when the land is in (or given up on) and the rough houses and streets in view are shown.
     void landReady.then(() => gate.landIn());
+    squaresNearIn = () => (session ? ready(session.current) : false);
     streamStep = () => {
       const s = session;
       if (!s) return;
@@ -2396,6 +2415,17 @@ export async function createViewer(opts: ViewerOptions) {
       href: () => location.href,
     }),
   );
+  /** Where the walker stands to see a drawn building straight on, or null when it is not drawn. */
+  const spotFor = (id: string): CameraSpec | null => {
+    const box = reporter().boxOf(id);
+    if (!box) return null;
+    const road = ctx.query.nearestRoadPoint((box.min.x + box.max.x) / 2, -(box.min.z + box.max.z) / 2);
+    return spotBefore(box, road, groundAt, camera.fov, {
+      others: reporter().buildingBoxes(id),
+      snap: (e, n) => ctx.query.nearestRoadPoint(e, n),
+      aspect: camera.aspect,
+    });
+  };
   const tapListeners = new Set<(t: ViewTap) => void>();
   let stopTaps: (() => void) | null = null;
   /** Watches taps on the canvas, only while someone listens. A tap here is what the walk calls one. */
@@ -2556,10 +2586,10 @@ export async function createViewer(opts: ViewerOptions) {
       const info = ctx.query.inspect(id);
       if (!info?.layer || manifest.layers.find((l) => l.key === info.layer)?.render?.recipe !== "building")
         return false;
-      const box = stand && view === "street" ? reporter().boxOf(id) : null;
-      if (box) {
-        const road = ctx.query.nearestRoadPoint((box.min.x + box.max.x) / 2, -(box.min.z + box.max.z) / 2);
-        mode.enter(spotBefore(box, road, groundAt, camera.fov));
+      // A spot picked before the squares round the house are built would use a part of the streets and houses.
+      const spot = stand && view === "street" && (!loaded.streamed || squaresNearIn()) ? spotFor(id) : null;
+      if (spot) {
+        mode.enter(spot);
         invalidate();
       }
       opts.ui.showInspection(info);
@@ -2571,6 +2601,20 @@ export async function createViewer(opts: ViewerOptions) {
      */
     async whereIs(id: string): Promise<[number, number] | null> {
       return (await pyramidAsked)?.spotOf(id) ?? null;
+    },
+    /**
+     * Moves the walker to where a loaded building is seen straight on, once the squares round the walker are built, or
+     * at once with `force`. Null while they are not in (nothing changes); false when there is no spot (map view, or the
+     * building is not drawn); true when the walker moved.
+     */
+    standBefore(id: string, force = false): boolean | null {
+      if (view !== "street") return false;
+      if (loaded.streamed && !force && !squaresNearIn()) return null;
+      const spot = spotFor(id);
+      if (!spot) return false;
+      mode.enter(spot);
+      invalidate();
+      return true;
     },
     /** Moves the walker to a spot, so the squares there load. False, and nothing changes, in the map view. */
     standAt(e: number, n: number): boolean {
@@ -2590,10 +2634,7 @@ export async function createViewer(opts: ViewerOptions) {
       const info = ctx.query.inspect(id);
       if (!info?.layer || manifest.layers.find((l) => l.key === info.layer)?.render?.recipe !== "building")
         return null;
-      const box = reporter().boxOf(id);
-      if (!box) return null;
-      const road = ctx.query.nearestRoadPoint((box.min.x + box.max.x) / 2, -(box.min.z + box.max.z) / 2);
-      return spotBefore(box, road, groundAt, camera.fov);
+      return spotFor(id);
     },
     /**
      * Moves to exactly this camera, in street level or in the map view, as a link with `exact=1` opens. The view it
