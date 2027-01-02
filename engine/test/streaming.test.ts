@@ -927,6 +927,8 @@ describe("a near square's street rides in its tile", () => {
     past = true;
     near.update(350, 350);
     expect(near.streets()).toEqual([]);
+    // What a flyer keeps out of stays: a past moment hides the streets, not the houses in them.
+    expect(near.held()).toEqual(built.flatMap((site) => (site.street ? [site.street] : [])));
     for (const site of built) {
       expect(site.street!.group.visible).toBe(false);
       expect(site.box.geometry.drawRange.count).toBe(Number.POSITIVE_INFINITY);

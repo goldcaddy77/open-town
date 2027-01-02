@@ -475,6 +475,11 @@ button {
 .pad.held {
   background: color-mix(in srgb, var(--card) 92%, transparent);
 }
+/* Four pads (the drone's) would not fit a phone at the size of two: they share the row. */
+.pads:has(.pad:nth-child(3)) .pad {
+  width: 80px;
+  height: 80px;
+}
 .action {
   position: absolute;
   left: 50%;
@@ -497,6 +502,10 @@ button {
   .action {
     bottom: calc(var(--safe-b) + 60px);
     max-width: calc(100% - 300px);
+  }
+  /* Four pads (the drone's) leave no gap between them on a small phone: the button rides above them. */
+  .pads:has(.pad:nth-child(3)) ~ .action {
+    bottom: calc(var(--safe-b) + 118px);
   }
 }
 .action[hidden] {
@@ -539,9 +548,11 @@ button {
   bottom: calc(var(--safe-b) + 26px);
 }
 
-/* While the time-lapse bar is open it owns the bottom of the screen: the walking stick and map button step aside
+/* While the time-lapse bar is open it owns the bottom of the screen: the walking stick, the pads (a flying drone then
+   hovers; keys still fly it) and map button step aside
    and the building card sits above it. */
 .timelapse-open .stick,
+.timelapse-open .pads,
 .timelapse-open .view-switch {
   display: none;
 }

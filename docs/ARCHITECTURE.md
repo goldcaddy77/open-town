@@ -42,7 +42,7 @@ engine/      the renderer: loader, recipes, viewer, input, inspect, sun
 engine/oc/   modules carried from Open Cambridge with their history and tests (JavaScript, engine units)
 engine/pascal/ Pascal's part code (walls, openings, roofs, fences, plants), copied from one pinned commit; see docs/pascal-parts.md
 engine/src/house/model.ts  a finished mesh drawn in place of a building's estimated shape; see docs/house-models.md
-features/    code features, one folder each (walk, row, minimap)
+features/    code features, one folder each (walk, row, drone, minimap)
 packs/       data packs, one folder each (core, and one town's packs)
 site/        the static shell (Vite) and build-site
 tests/       guards, the invented test town, end-to-end and golden-image tests

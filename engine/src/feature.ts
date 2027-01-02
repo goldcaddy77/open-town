@@ -109,6 +109,17 @@ export interface FeatureContext {
     inside(e: number, n: number): boolean;
     /** Whether a point is inside the town's published area (a town with no outline is all area). */
     inArea(e: number, n: number): boolean;
+    /**
+     * The highest roof or crown of a thing of `kind` (any kind when absent) whose outline lies within `radiusM` of the
+     * point (0 asks what stands right there), metres above the datum like `groundHeight`; null where nothing does.
+     * What a flyer keeps out of: the walker's `move` knows footprints only.
+     */
+    obstacleTop(e: number, n: number, radiusM: number, kind?: "building" | "tree"): number | null;
+    /**
+     * Whether `obstacleTop` knows this place: false where a streamed town's square has no built street yet, so a null
+     * answer there means "not known", not "nothing here". Always true in a town that is loaded whole.
+     */
+    obstaclesKnown(e: number, n: number): boolean;
     nearestRoadPoint(
       e: number,
       n: number,
