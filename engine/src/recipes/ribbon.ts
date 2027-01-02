@@ -6,6 +6,7 @@ import { FOOT_M } from "../adapters/frame";
 import { type Corner, type CornerOptions, findCornersSteps } from "../corner";
 import { type CurbPiece, MIN_SEGMENT_M, ringCcw, splitCurb, triangulate } from "../driveway";
 import { type Pt, segDistance } from "../ground";
+import { wearPaving } from "../render/paving";
 import { Buckets } from "../spatial";
 import { BEND_M, CURB_HEIGHT_M, CURB_W_M, WAY_NODE_M, WAY_SINK_M, Way, type WayInput } from "../way";
 import { geometrySteps } from "./slices";
@@ -1010,16 +1011,19 @@ function wall(
         const down = (t: number, sv: number) =>
           ground ? Math.min(y0, y1 - depthFrom(lowAt(t), sv + y1)) : y0;
         const lo: [number, number, number, number][] = [
-          [a[0], sa + down(t0, sa), -a[1], 0],
-          [b[0], sb + down(t1, sb), -b[1], 0],
+          [a[0], sa + down(t0, sa), -a[1], way.along(i, t0)],
+          [b[0], sb + down(t1, sb), -b[1], way.along(i, t1)],
         ];
         const hi: [number, number, number, number][] = [
-          [b[0], sb + y1, -b[1], 0],
-          [a[0], sa + y1, -a[1], 0],
+          [b[0], sb + y1, -b[1], way.along(i, t1)],
+          [a[0], sa + y1, -a[1], way.along(i, t0)],
         ];
         const quad = forward ? [...lo, ...hi] : [lo[1]!, lo[0]!, hi[1]!, hi[0]!];
-        for (const j of [0, 1, 2, 0, 2, 3]) out.pos.push(quad[j]![0], quad[j]![1], quad[j]![2]);
-        for (let j = 0; j < 6; j++) out.uv.push(0, 0);
+        for (const j of [0, 1, 2, 0, 2, 3]) {
+          out.pos.push(quad[j]![0], quad[j]![1], quad[j]![2]);
+          // Metres along the way, as on the curb's top: a block's joint runs on down its face.
+          out.uv.push(quad[j]![3], 0);
+        }
         out.owners.push(owner, owner);
       }
     }
@@ -1192,6 +1196,7 @@ function face(
   v: readonly [number, number, number][],
   tile: number,
   facing: readonly [number, number, number],
+  uvs?: readonly (readonly [number, number])[],
 ) {
   const p = v.map((x): [number, number, number] => [x[0], x[1], -x[2]]);
   const [u, w] = [
@@ -1202,7 +1207,8 @@ function face(
   const order = n[0] * facing[0] + n[1] * facing[1] + n[2] * facing[2] >= 0 ? [0, 1, 2] : [0, 2, 1];
   for (const j of order) {
     out.pos.push(p[j]![0], p[j]![1], p[j]![2]);
-    out.uv.push(v[j]![0] / tile, v[j]![2] / tile);
+    if (uvs) out.uv.push(uvs[j]![0], uvs[j]![1]);
+    else out.uv.push(v[j]![0] / tile, v[j]![2] / tile);
   }
   out.owners.push(owner);
 }
@@ -1224,6 +1230,19 @@ function drawCorner(
   const drop = (k: number) => DROPPED_CURB_M + c.rise(us[k]!) * (curbHeight - DROPPED_CURB_M);
   const up = [0, 1, 0] as const;
   type V = [number, number, number];
+  // The strips' uv at a corner follows the round, not the compass: along is the arc length from its start (so the curb's
+  // blocks and the slabs' joints cross squarely), across is the distance from the centre (so they run with the curb).
+  const arcLength = (j: number) => {
+    const s = [0];
+    const arc = c.arcs[j]!;
+    for (let k = 1; k < arc.length; k++)
+      s.push(s[k - 1]! + Math.hypot(arc[k]![0] - arc[k - 1]![0], arc[k]![1] - arc[k - 1]![1]));
+    return s;
+  };
+  const alongCurb = arcLength(0);
+  const alongWalk = arcLength(1);
+  const radius = (j: number, k: number) =>
+    Math.hypot(c.arcs[j]![k]![0] - c.centre[0], c.arcs[j]![k]![1] - c.centre[1]);
   const at = (j: number, k: number, y: number): V => [c.arcs[j]![k]![0], y, c.arcs[j]![k]![1]];
   // The road under the corner, at the lip: its edge along each street's road edge is that street's own surface (the
   // step down from the road's edge is drawn there), from where the crossing road's mouth ends to where the round begins.
@@ -1278,6 +1297,8 @@ function drawCorner(
       y0: (k: number) => number,
       j1: number,
       y1: (k: number) => number,
+      along: readonly number[],
+      scale: number,
     ) => {
       const [a, b, d, e] = [
         at(j0, k, y0(k)),
@@ -1285,13 +1306,15 @@ function drawCorner(
         at(j1, k + 1, y1(k + 1)),
         at(j1, k, y1(k)),
       ];
-      face(strip, owner, [a, b, d], tile, up);
-      face(strip, owner, [a, d, e], tile, up);
+      const uv = (j: number, i: number): [number, number] => [along[i]! / scale, radius(j, i) / scale];
+      const [ua, ub, ud, ue] = [uv(j0, k), uv(j0, k + 1), uv(j1, k + 1), uv(j1, k)];
+      face(strip, owner, [a, b, d], tile, up, [ua, ub, ud]);
+      face(strip, owner, [a, d, e], tile, up, [ua, ud, ue]);
     };
     const curbY = (j: number) => (i: number) => h[j]![i]! + drop(i) + lift(us[i]!);
     const walkY = (j: number) => (i: number) => h[j]![i]! + curbHeight + lift(us[i]!);
-    quad(curbStrip, 1, 0, curbY(0), 1, curbY(1));
-    quad(walkStrip, 1.5, 1, walkY(1), 2, walkY(2));
+    quad(curbStrip, 1, 0, curbY(0), 1, curbY(1), alongCurb, 1);
+    quad(walkStrip, 1.5, 1, walkY(1), 2, walkY(2), alongWalk, 1.5);
     // A wall along an arc from `low` to `high`, facing out from the centre or in to it.
     const wall = (j: number, low: (i: number) => number, high: (i: number) => number, inward: boolean) => {
       if (Math.abs(high(k) - low(k)) < 1e-6 && Math.abs(high(k + 1) - low(k + 1)) < 1e-6) return;
@@ -1302,8 +1325,10 @@ function drawCorner(
         at(j, k, high(k)),
       ];
       const f = out(j, inward);
-      face(curbStrip, owner, [a, b, d], 1, f);
-      face(curbStrip, owner, [a, d, e], 1, f);
+      const uv = (along: number): [number, number] => [along, 0];
+      const [ua, ub] = [uv(alongCurb[k]!), uv(alongCurb[k + 1]!)];
+      face(curbStrip, owner, [a, b, d], 1, f, [ua, ub, ub]);
+      face(curbStrip, owner, [a, d, e], 1, f, [ua, ub, ua]);
     };
     // The curb's face above the road, the step up to the sidewalk where the curb is lower, and the skirt that reaches the ground.
     wall(0, (i) => h[0]![i]! + CROSSING_LIP_M, curbY(0), false);
@@ -1619,11 +1644,11 @@ export const ribbon = defineSteppedRecipe({
       }
       return mat;
     };
-    yield* meshOf(road, scaled("pave", "#5d5f61", 6), pickables, group, "road");
-    yield* meshOf(walk, scaled("walk", "#c2bbae", 1.5), pickables, group, "sidewalk");
+    yield* meshOf(road, wearPaving(scaled("pave", "#5d5f61", 6), "road"), pickables, group, "road");
+    yield* meshOf(walk, wearPaving(scaled("walk", "#c2bbae", 1.5), "sidewalk"), pickables, group, "sidewalk");
     yield* meshOf(
       curb,
-      new THREE.MeshLambertMaterial({ color: "#b9b3a8", vertexColors: true }),
+      wearPaving(new THREE.MeshLambertMaterial({ color: "#b9b3a8", vertexColors: true }), "curb"),
       pickables,
       group,
       "curb",

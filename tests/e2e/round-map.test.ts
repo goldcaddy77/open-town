@@ -201,19 +201,17 @@ test("a drag that starts on it turns the view and does not open the overhead vie
 test("standing still, it makes the 3D scene draw nothing more", async () => {
   const page = await open(SIZES[0]!);
   try {
-    // Let the first frames and the far detail settle, then count draws over a second of standing still.
+    // A whole second of standing still with nothing drawn. A slow machine may bring one last frame seconds late, so the
+    // quiet second is looked for ten times; a scene that is drawn again and again never has one.
     await page.waitForFunction(() => window.__opentown?.detailLeft?.() === 0, null, { timeout: 60_000 });
-    // Still first: the count has not moved for half a second (a slow machine draws its last frame late).
     const passes = () => page.evaluate(() => window.__opentown!.drawPasses!());
-    let first = await passes();
-    for (let k = 0; k < 20; k++) {
-      await page.waitForTimeout(500);
-      const now = await passes();
-      if (now === first) break;
-      first = now;
+    const drawn: number[] = [];
+    while (drawn.at(-1) !== 0 && drawn.length < 10) {
+      const before = await passes();
+      await page.waitForTimeout(1000);
+      drawn.push((await passes()) - before);
     }
-    await page.waitForTimeout(1000);
-    expect(await page.evaluate(() => window.__opentown!.drawPasses!())).toBe(first);
+    expect(drawn.at(-1)).toBe(0);
   } finally {
     await page.close();
   }

@@ -1007,3 +1007,115 @@ test("a surveyed node on a straight street does not cut a round short, and a rea
   ];
   expect(straighten(zig)).toEqual(zig);
 });
+
+// The corner's curb and sidewalk carry uv that follow the round, so block and slab joints cross squarely wherever the
+// streets lie. Each triangle has two vertices on one arc (or one strip edge): their uv.x must differ by the distance
+// between them (over the slab or block length the uv is counted in), not by their east distance.
+test("on a crossing turned 30 degrees the curb's and sidewalk's uv grow with the length along them", () => {
+  const turn = (e: number, n: number): Pt => [
+    e * Math.cos(Math.PI / 6) - n * Math.sin(Math.PI / 6),
+    e * Math.sin(Math.PI / 6) + n * Math.cos(Math.PI / 6),
+  ];
+  const roads = [
+    road("a", [turn(-40, 0), turn(40, 0)], "First"),
+    road("b", [turn(0, -40), turn(0, 40)], "Second"),
+  ];
+  const ways = roadWays(roads, spec, frame, flat, CROWN_M, { driveways: [] });
+  const g = new Ground({ base: flat, ways: [...ways.values()] });
+  const ctx: RecipeContext = {
+    frame,
+    settings: {},
+    materials: {},
+    hash: () => 7,
+    lowPower: false,
+    groundHeight: (e, n) => g.height(e, n),
+    baseHeight: (e, n) => g.landHeight(e, n),
+    scanHeight: flat,
+    standHeight: (e, n) => g.standHeight(e, n),
+    ways,
+    driveways: [],
+  };
+  const unit = { curb: 1, sidewalk: 1.5 };
+  const seen = { curb: 0, sidewalk: 0 };
+  for (const pk of ribbon.build(roads, spec, ctx).pickables) {
+    const surface = pk.surface as keyof typeof unit;
+    if (!(surface in unit)) continue;
+    const geo = (pk.mesh as THREE.Mesh).geometry;
+    const [pos, uv] = [geo.getAttribute("position").array, geo.getAttribute("uv").array];
+    for (let t = 0; t + 2 < pos.length / 3; t += 3) {
+      // Only the corner's triangles: the crossing's middle, where no straight strip is left.
+      if (Math.hypot(pos[t * 3]!, pos[t * 3 + 2]!) > 14) continue;
+      const tri = [0, 1, 2].map((j) => t + j);
+      if (tri.every((v) => uv[v * 2] === 0 && uv[v * 2 + 1] === 0)) continue;
+      let best = 0;
+      for (const [a, b] of [
+        [0, 1],
+        [1, 2],
+        [2, 0],
+      ] as const) {
+        const [p, q] = [tri[a]!, tri[b]!];
+        const flatLen = Math.hypot(pos[p * 3]! - pos[q * 3]!, pos[p * 3 + 2]! - pos[q * 3 + 2]!);
+        if (flatLen < 0.05) continue;
+        best = Math.max(best, Math.abs(uv[p * 2]! - uv[q * 2]!) / (flatLen / unit[surface]));
+      }
+      expect(best).toBeGreaterThan(0.999);
+      seen[surface]++;
+    }
+  }
+  expect(seen.curb).toBeGreaterThan(0);
+  expect(seen.sidewalk).toBeGreaterThan(0);
+});
+
+// A curb's upright faces take their grain from the way along and the height, so a block's joint runs on from the top
+// down the face: on a straight road their uv.x rises from 0 to the road's length (a face that carried 0 would streak).
+test("on a straight road the curb's upright faces carry the metres along the way in their uv, 0 up to the road's length", () => {
+  const roads = [
+    road(
+      "a",
+      [
+        [-30, 0],
+        [30, 0],
+      ],
+      "First",
+    ),
+  ];
+  const ways = roadWays(roads, spec, frame, flat, CROWN_M, { driveways: [] });
+  const g = new Ground({ base: flat, ways: [...ways.values()] });
+  const ctx: RecipeContext = {
+    frame,
+    settings: {},
+    materials: {},
+    hash: () => 7,
+    lowPower: false,
+    groundHeight: (e, n) => g.height(e, n),
+    baseHeight: (e, n) => g.landHeight(e, n),
+    scanHeight: flat,
+    standHeight: (e, n) => g.standHeight(e, n),
+    ways,
+    driveways: [],
+  };
+  let [lo, hi, faces] = [Infinity, -Infinity, 0];
+  for (const pk of ribbon.build(roads, spec, ctx).pickables) {
+    if (pk.surface !== "curb") continue;
+    const geo = (pk.mesh as THREE.Mesh).geometry;
+    const [pos, uv] = [geo.getAttribute("position").array, geo.getAttribute("uv").array];
+    for (let t = 0; t + 2 < pos.length / 3; t += 3) {
+      // Upright: the three corners have no spread across the way (north) that a flat top would have beyond its width,
+      // and the face is taller than it is thick: its normal is level.
+      const [a, b, c] = [0, 1, 2].map((j) => (t + j) * 3);
+      const e1 = [pos[b!]! - pos[a!]!, pos[b! + 1]! - pos[a! + 1]!, pos[b! + 2]! - pos[a! + 2]!] as const;
+      const e2 = [pos[c!]! - pos[a!]!, pos[c! + 1]! - pos[a! + 1]!, pos[c! + 2]! - pos[a! + 2]!] as const;
+      const ny = e1[2] * e2[0] - e1[0] * e2[2];
+      const len = Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], ny, e1[0] * e2[1] - e1[1] * e2[0]);
+      if (len < 1e-9 || Math.abs(ny) / len > 0.1) continue;
+      faces++;
+      for (let j = 0; j < 3; j++) {
+        lo = Math.min(lo, uv[(t + j) * 2]!);
+        hi = Math.max(hi, uv[(t + j) * 2]!);
+      }
+    }
+  }
+  expect(faces).toBeGreaterThan(0);
+  expect(lo).toBeCloseTo(0, 1);
+  expect(hi).toBeCloseTo(60, 0);
+});
