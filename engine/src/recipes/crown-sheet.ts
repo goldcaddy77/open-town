@@ -76,6 +76,9 @@ function radiusAt(kind: CrownKind, t: number): number {
   }
 }
 
+/** The pixel at byte `o` is a leaf: opaque and grey (a trunk pixel is red only). */
+export const isLeaf = (img: Uint8Array, o: number): boolean => img[o + 3]! >= 128 && img[o + 1]! > 0;
+
 interface Clump {
   x: number;
   y: number;
@@ -131,12 +134,18 @@ function paintCell(
     (0.5 + x * fit) * px,
     (y * ce + (z + 0.5) * se) * fit * px,
   ];
-  // The bare trunk: a narrow dark column from the ground to the middle of the crown.
+  // The bare trunk: a narrow column from the ground to the middle of the crown.
   const base = CROWN_BASE[kind];
   const trunkTop = (base + (1 - base) * 0.35) * ce * fit * px;
-  const half = Math.max(1, Math.round(px * 0.025));
+  const half = Math.max(1, Math.round(px * 0.0125));
   const mid = Math.round(px / 2);
-  for (let y = 0; y < trunkTop; y++) for (let x = mid - half; x < mid + half; x++) put(x, y, 0.32);
+  for (let y = 0; y < trunkTop; y++)
+    for (let x = mid - half; x < mid + half; x++) {
+      put(x, y, 1);
+      // Only red: the shader reads red less green as trunk, and draws it in the bark's colour.
+      const o = ((oy + y) * width + ox + x) * 4;
+      img[o + 1] = img[o + 2] = 0;
+    }
   // Far clumps first, so near ones cover them.
   const list = clumpsOf(kind).sort((a, b) => b.z - a.z);
   const rand = rng(77 + Math.round(elevationDeg));
@@ -170,7 +179,7 @@ function paintCell(
   return meanShadeOf(img, width, ox, oy);
 }
 
-/** The mean shade (0 to 1) of the opaque pixels of the cell at (ox, oy). */
+/** The mean shade (0 to 1) of the leaf pixels (opaque, not trunk) of the cell at (ox, oy). */
 function meanShadeOf(img: Uint8Array, width: number, ox: number, oy: number): number {
   const px = CROWN_CELL_PX;
   let sum = 0;
@@ -178,7 +187,7 @@ function meanShadeOf(img: Uint8Array, width: number, ox: number, oy: number): nu
   for (let y = 0; y < px; y++)
     for (let x = 0; x < px; x++) {
       const o = ((oy + y) * width + ox + x) * 4;
-      if (img[o + 3]! >= 128) {
+      if (isLeaf(img, o)) {
         sum += img[o]! / 255;
         n++;
       }
@@ -257,6 +266,7 @@ function balanceCell(img: Uint8Array, width: number, ox: number, oy: number, mea
         img[o] = img[o + 1] = img[o + 2] = Math.round(PICTURE_MEAN_SHADE * 255);
         continue;
       }
+      if (!isLeaf(img, o)) continue;
       img[o] = img[o + 1] = img[o + 2] = Math.min(255, Math.round(img[o]! * k));
     }
 }
@@ -291,7 +301,7 @@ export function bakeCrownSheet(lowPower: boolean): CrownSheet {
   let sum = 0;
   let n = 0;
   for (let i = 0; i < rgba.length; i += 4)
-    if (rgba[i + 3]! >= 128) {
+    if (isLeaf(rgba, i)) {
       sum += rgba[i]! / 255;
       n++;
     }
@@ -379,7 +389,7 @@ export function meanCrownShade(kind: CrownKind, row: number, lowPower: boolean):
   for (let y = 0; y < CROWN_CELL_PX; y++)
     for (let x = 0; x < CROWN_CELL_PX; x++) {
       const o = ((row * CROWN_CELL_PX + y) * s.width + k * CROWN_CELL_PX + x) * 4;
-      if (s.rgba[o + 3]! >= 128) {
+      if (isLeaf(s.rgba, o)) {
         sum += s.rgba[o]! / 255;
         n++;
       }

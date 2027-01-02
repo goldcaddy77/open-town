@@ -11,6 +11,7 @@ import {
   CROWN_KINDS,
   crownKindOf,
   crownTexture,
+  isLeaf,
   meanCrownShade,
   nearLeafShade,
   sheetBytes,
@@ -21,7 +22,7 @@ import { treeColor, triangleCount } from "../src/recipes/tree-habits";
 import { leafMask } from "../src/recipes/tree-near";
 import type { RecipeContext } from "../src/recipes/types";
 import { CROWN_PIXEL, chunkMaterial } from "../src/render/chunk-mesh";
-import { keepNormalUpShader } from "../src/render/shared";
+import { crownColorGlsl } from "../src/render/shared";
 import { headless } from "./headless";
 
 const P = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
@@ -288,32 +289,57 @@ test("the crown picture's viewing angle follows the camera's height, and a phone
   }
 });
 
-test("a crown picture is lit from straight up on both faces: the back-face flip of the normal is put back", () => {
-  // three flips a double-sided surface's normal on its back face; the patch flips it again for crown pixels only.
+test("every far tree's material lights a crown picture as the near leaves and keeps its trunk out of the leaf colour", () => {
   const lib = THREE.ShaderLib.lambert.fragmentShader;
-  expect(lib).toContain("#include <normal_fragment_begin>");
+  for (const part of ["#include <normal_fragment_begin>", "#include <color_fragment>"])
+    expect(lib).toContain(part);
+  const compiled = (m: THREE.Material) => {
+    const sh = { uniforms: {}, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: lib };
+    m.onBeforeCompile(sh as never, undefined as never);
+    return sh.fragmentShader;
+  };
   const tex = new THREE.Texture();
-  const m = chunkMaterial({
-    time: tex,
-    color: tex,
-    facades: tex,
-    crowns: { texture: tex, lowPower: false },
-    shared: { seq: { value: 1 }, era: { value: 1 }, eraFrom: { value: 1 }, eraBlend: { value: 1 } },
-  } as never);
-  const sh = { uniforms: {}, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: lib };
-  m.onBeforeCompile(sh as never, undefined as never);
-  expect(sh.fragmentShader).toContain(
-    `#include <normal_fragment_begin>\n  if (${CROWN_PIXEL}) normal *= faceDirection;`,
+  const chunk = compiled(
+    chunkMaterial({
+      time: tex,
+      color: tex,
+      facades: tex,
+      crowns: { texture: tex, lowPower: false },
+      shared: { seq: { value: 1 }, era: { value: 1 }, eraFrom: { value: 1 }, eraBlend: { value: 1 } },
+    } as never),
   );
-  // A material made only of crown pictures flips it back everywhere.
-  expect(keepNormalUpShader(lib)).toContain("if (true) normal *= faceDirection;");
-  // The tree recipe's picture material and the backdrop's carry the same patch.
+  // A tile's material draws walls too: only its crown pixels are lit this way.
+  expect(chunk).toContain(`if (${CROWN_PIXEL}) {\n    vec3 crownUp`);
   const built = tree.build([feat("n", 0, { "tree.habit": "round" })], { recipe: "tree" }, ctxOf(false));
   const far = built.pickables
     .map((p) => p.mesh as THREE.InstancedMesh)
     .find((x) => triangleCount(x.geometry) === 4)!;
-  const picture = far.material as THREE.MeshLambertMaterial;
-  const treeSh = { uniforms: {}, vertexShader: THREE.ShaderLib.lambert.vertexShader, fragmentShader: lib };
-  picture.onBeforeCompile(treeSh as never, undefined as never);
-  expect(treeSh.fragmentShader).toContain("normal *= faceDirection;");
+  const picture = compiled(far.material as THREE.Material);
+  expect(picture).toContain("if (true) {\n    vec3 crownUp");
+  for (const [sh, leaf, s] of [
+    [chunk, "(tint.rgb * uCrownGrid.z)", "leaf"],
+    [picture, "crownLeaf", "sampledDiffuseColor"],
+  ] as const)
+    expect(sh).toContain(crownColorGlsl(s, leaf));
+});
+
+test("a picture's trunk is red only, narrow, and left out of the leaves' mean shade", () => {
+  const s = bakeCrownSheet(false);
+  const px = CROWN_CELL_PX;
+  for (const [col, kind] of CROWN_KINDS.entries()) {
+    let widest = 0;
+    let trunk = 0;
+    for (let y = 0; y < px; y++) {
+      let wide = 0;
+      for (let x = 0; x < px; x++) {
+        const o = (y * s.width + col * px + x) * 4;
+        if (s.rgba[o + 3]! < 128 || isLeaf(s.rgba, o)) continue;
+        expect([...s.rgba.subarray(o, o + 3)]).toEqual([255, 0, 0]);
+        wide++;
+      }
+      trunk += wide;
+      widest = Math.max(widest, wide);
+    }
+    expect({ kind, ok: trunk > 0 && widest / px < 0.06 }).toEqual({ kind, ok: true });
+  }
 });

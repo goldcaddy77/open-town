@@ -7,7 +7,13 @@ import { anglesFor, bakeCrownSheet, CROWN_KINDS } from "../recipes/crown-sheet";
 import { ATLAS_GLSL, CROWN_LAYER_BASE, CROWN_ROWS, ROOF_LAYER } from "./atlas";
 import { narrowest, unitBytes } from "./compact";
 import { ERA_GLSL } from "./eras";
-import { addShaderPatch, keepNormalUpShader, type SharedUniforms, sharedUniforms } from "./shared";
+import {
+  addShaderPatch,
+  crownColorGlsl,
+  crownPixelShader,
+  type SharedUniforms,
+  sharedUniforms,
+} from "./shared";
 import { PRECISION_GLSL, TIME_FILTER_GLSL, VERTEX_TIME_TEST } from "./time-texture";
 
 export interface ChunkArrays {
@@ -83,7 +89,7 @@ export const FRAGMENT_COLOR = /* glsl */ `
     vec2 cell = vec2(float(pic / ${CROWN_ROWS}u), float(min(pic % ${CROWN_ROWS}u, uint(uCrownGrid.y) - 1u)));
     vec4 leaf = texture(uCrowns, (cell + clamp(vFacadeUv, 0.01, 0.99)) / uCrownGrid.xy);
     if (leaf.a < 0.5) discard;
-    diffuseColor.rgb = tint.rgb * leaf.rgb * uCrownGrid.z;
+    diffuseColor.rgb = ${crownColorGlsl("leaf", "(tint.rgb * uCrownGrid.z)")};
   } else
   diffuseColor.rgb = eraColor(uEra, tint.rgb, facade(vFacadeUv).rgb, isRoof) * (isRoof ? 1.0 : vShade);
   if ((t.w & 1u) != 0u) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0, 0.85, 0.3), 0.35);
@@ -130,8 +136,8 @@ export function chunkMaterial(u: ChunkUniforms): THREE.MeshLambertMaterial {
     sh.fragmentShader = sh.fragmentShader
       .replace("#include <common>", `#include <common>\n${FRAGMENT_DECL}`)
       .replace("#include <map_fragment>", FRAGMENT_COLOR);
-    // A crown picture's normal is straight up on both faces, not flipped on the back one.
-    sh.fragmentShader = keepNormalUpShader(sh.fragmentShader, CROWN_PIXEL);
+    // A crown picture is lit as the near leaves are, and its edge-on card thins out.
+    sh.fragmentShader = crownPixelShader(sh.fragmentShader, CROWN_PIXEL);
   });
 }
 

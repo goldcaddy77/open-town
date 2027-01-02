@@ -1,7 +1,7 @@
 // Trees close to the walker, at phone size: next to a round tree, next to a conifer, and a wood at 60 m and at 200 m.
 // The trees are an invented layer on the invented town, written here so the test needs no committed data.
 // Needs a database and a browser (the pull request's check has both).
-import { afterAll, beforeAll, expect } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -202,11 +202,17 @@ afterAll(async () => {
   for (const d of [out, work]) if (d) rmSync(d, { recursive: true, force: true });
 }, 60_000);
 
-/** A phone-size render with the walker at (e, n), eye height, looking north. */
-async function render(e: number, n: number, light: "light" | "dark" = "light", pitch = 10): Promise<PNG> {
+/** A phone-size render with the walker at (e, n), eye height, looking north, or turned `yaw` degrees to the right. */
+async function render(
+  e: number,
+  n: number,
+  light: "light" | "dark" = "light",
+  pitch = 10,
+  yaw = 0,
+): Promise<PNG> {
   const camera = JSON.stringify({
     position: { e, n, u: 1.6 },
-    yaw_deg: 0,
+    yaw_deg: yaw,
     pitch_deg: pitch,
     roll_deg: 0,
     vfov_deg: 60,
@@ -225,6 +231,43 @@ async function render(e: number, n: number, light: "light" | "dark" = "light", p
   await page.close();
   return PNG.sync.read(buf);
 }
+
+/** The mean green of the middle of the lone round tree's crown (sky seen through it left out), from `away` metres, looking along `yaw`. */
+async function crownGreen(away: number, yaw: number, light: "light" | "dark"): Promise<number> {
+  const a = (yaw * Math.PI) / 180;
+  const png = await render(ROUND_AT[0] - Math.sin(a) * away, ROUND_AT[1] - Math.cos(a) * away, light, 0, yaw);
+  // The tree is 11 m high and 9 m wide; level gaze from 1.6 m, 60 degrees over the picture's 640 rows.
+  const perM = 320 / Math.tan(Math.PI / 6) / away;
+  let sum = 0;
+  let count = 0;
+  for (let y = Math.round(320 - 7.7 * perM); y <= 320 - 3.4 * perM; y++)
+    for (let x = Math.round(195 - 2.2 * perM); x <= 195 + 2.2 * perM; x++) {
+      const o = (y * png.width + x) * 4;
+      if (png.data[o + 1]! < png.data[o + 2]!) continue;
+      sum += png.data[o + 1]!;
+      count++;
+    }
+  expect(count).toBeGreaterThan(500);
+  return sum / count;
+}
+
+// Lit, not only in leaf colour: 30 m is drawn with near leaves, 42 m with the crown picture. With the sun behind the walker
+// and before them, by day and at night, the crown keeps its brightness where one hands over to the other.
+test("a tree is as bright just past the near trees as just inside them, by day and at night, from both sides", async () => {
+  for (const light of ["light", "dark"] as const)
+    for (const yaw of [0, 180]) {
+      const [near, far] = await Promise.all([crownGreen(30, yaw, light), crownGreen(42, yaw, light)]);
+      // At night the greens are few: 6 of 255 is not seen, whatever share of the whole it is.
+      const ok = Math.abs(far - near) <= Math.max(6, 0.25 * near);
+      expect({ light, yaw, ok, near: ok || near, far: ok || far }).toEqual({
+        light,
+        yaw,
+        ok: true,
+        near: true,
+        far: true,
+      });
+    }
+}, 240_000);
 
 pictureTest("trees-next-to-round.png", () => render(ROUND_AT[0], ROUND_AT[1] - NEXT_TO_M));
 pictureTest("trees-next-to-conifer.png", () => render(CONIFER_AT[0], CONIFER_AT[1] - NEXT_TO_M));

@@ -15,11 +15,12 @@ const shaderOf = (lib: { vertexShader: string; fragmentShader: string }): Sh => 
 });
 const run = (m: THREE.Material, sh: Sh) => m.onBeforeCompile(sh as never, undefined as never);
 
-// Only a crown picture's empty pixels are discarded, in the crown branch: the time test is all in the vertex shader.
-const crownOnlyDiscard = (src: string) => {
-  expect(src.match(/discard/g)?.length).toBe(1);
-  expect(src).toContain("if (leaf.a < 0.5) discard;");
-};
+/** The two pixels a chunk leaves out both belong to a crown picture (between its leaves, and its edge-on card): a wall or roof pixel always draws. */
+function crownOnlyDiscard(fragment: string): void {
+  expect(fragment.split("discard").length - 1).toBe(2);
+  expect(fragment).toMatch(/if \(vLayer >= \d+u\) \{[^}]*if \(leaf\.a < 0\.5\) discard;/);
+  expect(fragment).toMatch(/if \(vLayer >= \d+u\) \{\n {4}vec3 crownUp[^}]*crownGrain\)\) discard;/);
+}
 
 test("three's lambert shader still has every target the building colour patch replaces", () => {
   const lib = THREE.ShaderLib.lambert;

@@ -9,7 +9,7 @@
 import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
 import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
-import { withCrownLight, withSeqFilter } from "../render/shared";
+import { BARK, withCrownLight, withSeqFilter } from "../render/shared";
 import {
   angleRow,
   anglesFor,
@@ -94,8 +94,6 @@ export function chooseTiers(
   });
   return out;
 }
-
-const BARK = "#5b4636";
 
 /**
  * The shadow-only crown: a six-sided double cone, 12 triangles, one unit up like every crown and one

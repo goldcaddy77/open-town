@@ -100,20 +100,51 @@ export function withSeqFilter<M extends THREE.Material>(
   });
 }
 
+/** How far a crown picture's light leans from the viewer to straight up: measured, so a far crown is as bright as a near one by day and at night. */
+export const CROWN_UP_LEAN = 0.05;
+/** The colour of a trunk, near and in a crown picture. */
+export const BARK = "#5b4636";
+const TRUNK = new THREE.Color(BARK);
+const glslVec3 = (c: THREE.Color) => `vec3(${[c.r, c.g, c.b].map((v) => v.toFixed(5)).join(", ")})`;
+
+/** GLSL: a crown picture's pixel `s` of the sheet in its tree's leaf colour. Red less green is how much of the pixel is trunk, which no leaf colour tints. */
+export const crownColorGlsl = (s: string, leafColor: string): string =>
+  `(${leafColor} * ${s}.g + ${glslVec3(TRUNK)} * (${s}.r - ${s}.g))`;
+
 /**
- * Three flips a double-sided surface's normal on its back face, so "up" would be "down" there. A crown picture is lit from straight
- * up on both faces (a leafy mass has no underside), so this puts the flip back. `when` limits it to some pixels (a GLSL condition).
+ * What a crown picture's pixels need beside their colour. Light: the near leaves that show are those turned to the viewer, so a far
+ * crown is lit as a surface that faces the viewer, leaning a little up, the same from either side. Shape: of the two crossed
+ * pictures the one seen edge-on would squeeze into an upright band like a pole, so it thins out as it turns away. `when` limits
+ * it to some pixels (a GLSL condition).
  */
-export function keepNormalUpShader(fragmentShader: string, when = "true"): string {
+export function crownPixelShader(fragmentShader: string, when = "true"): string {
   return fragmentShader.replace(
     "#include <normal_fragment_begin>",
-    `#include <normal_fragment_begin>\n  if (${when}) normal *= faceDirection;`,
+    `#include <normal_fragment_begin>
+  vec3 crownFace = cross(dFdx(vViewPosition), dFdy(vViewPosition));
+  if (${when}) {
+    vec3 crownUp = normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    vec3 crownTo = normalize(vViewPosition);
+    vec3 crownLevel = crownTo - dot(crownTo, crownUp) * crownUp;
+    float crownTurn = abs(dot(normalize(crownFace), normalize(crownLevel + 1e-4 * crownTo)));
+    float crownGrain = fract(52.98 * fract(dot(floor(gl_FragCoord.xy), vec2(0.067, 0.0058))));
+    if (length(crownLevel) > 0.2 && crownTurn < mix(0.4, 0.5, crownGrain)) discard;
+    normal = normalize(crownTo + ${CROWN_UP_LEAN.toFixed(2)} * crownUp);
+  }`,
   );
 }
 
-/** A material whose every pixel is a crown picture: lit the same from either face. */
+/** A material whose every pixel is a crown picture, its map the crown sheet: trunk and leaves in their own colours, lit as the near leaves are. */
 export function withCrownLight<M extends THREE.Material>(material: M): M {
   return addShaderPatch(material, "crown-light", (sh) => {
-    sh.fragmentShader = keepNormalUpShader(sh.fragmentShader);
+    sh.fragmentShader = crownPixelShader(sh.fragmentShader).replace(
+      "#include <color_fragment>",
+      `vec3 crownLeaf = diffuse;
+#include <color_fragment>
+#if defined(USE_COLOR) || defined(USE_COLOR_ALPHA)
+  crownLeaf *= vColor.rgb;
+#endif
+  diffuseColor.rgb = ${crownColorGlsl("sampledDiffuseColor", "crownLeaf")};`,
+    );
   });
 }
