@@ -79,6 +79,15 @@ export const PLACES: Place[] = [
     reason:
       "A boat starts at a start point in the town's data, so the page has no link into it; leaving the boat puts the walker on the shore, and a reload opens walking there. The oar pads are the mode's own controls.",
   },
+  {
+    name: "The round map",
+    kind: "panel",
+    address: "none",
+    key: null,
+    covers: ["mode:minimap"],
+    reason:
+      "It is a small map over the street that shows where the walker is, so it needs no link of its own; a tap on it opens the map view, which has its own (?view=map).",
+  },
   // Each way of getting around adds its own entry with its `?go=` link when it is built (bike, car, drone, row).
   ...[
     "render",

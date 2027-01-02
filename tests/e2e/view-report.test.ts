@@ -82,7 +82,9 @@ test("a snapshot is not blank and matches the canvas", async () => {
   });
   const snap = PNG.sync.read(Buffer.from(base64, "base64"));
   // The screenshot is the composited page: take the overlay chrome away so only the canvas is left.
-  await page.addStyleTag({ content: ".bar, #hint, #stick, #view-switch { display: none !important; }" });
+  await page.addStyleTag({
+    content: ".bar, #hint, #stick, #view-switch, #round-map { display: none !important; }",
+  });
   const shot = PNG.sync.read(await page.locator("#scene").screenshot());
   // Not one flat colour.
   const seen = new Set<number>();

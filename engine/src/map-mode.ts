@@ -22,8 +22,11 @@ export interface MapModeOptions {
 }
 
 export interface MapMode {
-  /** Starts listening. The first time, the camera is lifted above where it stands, looking down the street. */
-  enter(): void;
+  /**
+   * Starts listening. The first time, or with `fresh`, the camera is lifted straight up from where it stands and tipped
+   * down the way it faces; otherwise the view is where the last visit left it.
+   */
+  enter(opts?: { fresh?: boolean }): void;
   /** Stops listening and keeps the map camera for the next time. */
   exit(): void;
   /** Takes the camera where it now stands as already settled, so the next frame does not move it. */
@@ -235,8 +238,8 @@ export async function createMapMode(opts: MapModeOptions): Promise<MapMode> {
       camera.updateMatrixWorld(true);
       last = { x: camera.position.x, y: camera.position.y, z: camera.position.z };
     },
-    enter() {
-      if (saved) {
+    enter(o) {
+      if (saved && !o?.fresh) {
         camera.position.copy(saved.position);
         camera.quaternion.copy(saved.quaternion);
       } else {

@@ -58,6 +58,16 @@ export interface Hit {
   part?: PickedPart;
 }
 
+/** What the round map draws, in local metres (east, north): the outlines the town's own layers hold. */
+export interface MapShapes {
+  /** Street centre lines, each with the width of its surface. */
+  roads: { line: [number, number][]; width: number }[];
+  /** One outline for each building. */
+  buildings: [number, number][][];
+  /** One outline for each body of water. */
+  water: [number, number][][];
+}
+
 /** Everything a feature may touch. */
 export interface FeatureContext {
   scene: THREE.Scene;
@@ -115,6 +125,36 @@ export interface FeatureContext {
     setHint(text: string | null): void;
     /** One button on screen beside the controls ("Leave boat"); null removes it. */
     setAction(action: { label: string; run(): void } | null): void;
+  };
+  /** What a small map on the page needs. Nothing here draws in 3D. */
+  map: {
+    /** The 2D surface the page gives the round map; null where there is none (a proof render, or a page without one). */
+    surface: HTMLCanvasElement | null;
+    /** Whether the scene is lit as night. */
+    dark: boolean;
+    /** The outlines loaded now. Cheap to call; it returns the same object until `revision` changes. */
+    shapes(): MapShapes;
+    /** A number that changes when `shapes` does (a square of a streamed town came in). */
+    revision(): number;
+    /**
+     * Says which part of the town the map draws next: a disc round a point in local metres, or "whole". A streamed
+     * town reads the outlines of those squares now (nearest first, a few files at a time) and `shapes` fills in as
+     * they arrive; a town loaded whole ignores it. Cheap to call every frame.
+     */
+    need(part: { e: number; n: number; radiusM: number } | "whole"): void;
+    /** The area's extent in local metres. */
+    extent(): { minE: number; maxE: number; minN: number; maxN: number };
+    /** The view now: street level, or the overhead map. */
+    view(): "street" | "map";
+    /**
+     * Where you are, in local metres, with the way you face (radians clockwise from north). At street level that is
+     * the walker; overhead it is the ground point in the middle of the screen.
+     */
+    focus(): { e: number; n: number; headingRad: number };
+    /** Taps on the round map since the last call. A drag that starts on it turns the view and is not counted. */
+    tapped(): number;
+    /** Opens the overhead view above where the walker stands, facing the same way. */
+    openOverhead(): void;
   };
   /** Requests a re-render (the loop renders on demand when nothing moves). */
   invalidate(): void;

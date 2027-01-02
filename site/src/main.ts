@@ -58,6 +58,8 @@ declare global {
       detailLeft?: () => number;
       /** Calls to the renderer so far, for a test that counts draws between animation frames. */
       drawPasses?: () => number;
+      /** What panels (the round map) took in frame updates, milliseconds, and the frames they ran in. */
+      panelTime?: () => { ms: number; frames: number };
       /** The far detail's slices: how many, the longest and how many passed their budget (ms). */
       sliceLog?: () => { count: number; maxMs: number; overBudget: number; budgetMs: number };
     };
@@ -324,6 +326,19 @@ async function openTown(slug: string) {
     .querySelector(".close")!
     .addEventListener("click", () => closeCard());
   const showcase = params.get("showcase") === "1" ? await showcaseHouses() : undefined;
+  // The round map shows while walking (not in a boat), when the town enables it and the page is not a picture.
+  let walking = true;
+  let roundOn = false;
+  // The disc shows, and the switch it replaces goes, only once the map is drawing: until then (or if its code cannot
+  // load) the page keeps the switch, so there is always a way up.
+  let roundReady = false;
+  const syncRound = () => {
+    const round = $("round-map");
+    // A counted run repeats exactly (the disc is drawn only once the walker has moved enough to see it, so it would not).
+    const show = !det && params.get("perfstable") !== "1" && roundOn && roundReady && walking;
+    round.hidden = !show;
+    $("town").classList.toggle("has-round", show);
+  };
   const viewer = await createViewer({
     lighting: address.light,
     showcase,
@@ -348,6 +363,16 @@ async function openTown(slug: string) {
     year: address.year,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
     stick: det ? null : $("stick"),
+    round: det ? null : $<HTMLCanvasElement>("round-map"),
+    onRoundReady: () => {
+      roundReady = true;
+      syncRound();
+    },
+    // The round map opened or closed the overhead view: the page follows, as it does for its own switch.
+    onView: (now) => {
+      showView(now);
+      writeStep("push", null, { view: now, thing: null });
+    },
     pads: det ? null : $("pads"),
     // One button: the start of another mode near its start point ("Row"), or a mode's own ("Leave boat").
     onAction(action) {
@@ -359,6 +384,8 @@ async function openTown(slug: string) {
     // The map switch suits walking only; a boat is left by its own button.
     onMode: (_id, base) => {
       $("view-switch").hidden = det || !base;
+      walking = base;
+      syncRound();
     },
     start: det ? null : parseCamera(camera),
     startExact: !det && address.exact,
@@ -390,6 +417,7 @@ async function openTown(slug: string) {
     ...window.__opentown,
     ready: window.__opentown?.ready ?? false,
     drawPasses: () => viewer.drawPasses(),
+    panelTime: () => viewer.panelTime(),
     sliceLog: () => viewer.sliceLog(),
   };
   try {
@@ -430,13 +458,17 @@ async function openTown(slug: string) {
   document.title = `${area.title}, ${manifest.town.name}`;
   $("town-name").textContent = manifest.town.name;
   $("area-title").textContent = area.title;
-  if (det) for (const id of ["stick", "hint", "view-switch"]) $(id).hidden = true;
+  if (det) for (const id of ["stick", "hint", "view-switch", "round-map"]) $(id).hidden = true;
+  roundOn = manifest.features.some((f) => f.id === "minimap") && "minimap" in features;
+  syncRound();
   // One tap switches between street level and the map; each keeps its place.
   const sw = $<HTMLButtonElement>("view-switch");
   const showView = (now: "street" | "map") => {
     sw.classList.toggle("map", now === "map");
     sw.setAttribute("aria-label", now === "map" ? "Switch to street level" : "Switch to map view");
     $("stick").hidden = now === "map";
+    // Overhead, a touch on the round map goes through to the scene, which the map's own controls read.
+    $("round-map").classList.toggle("over", now === "map");
   };
   if (viewer.view === "map") showView("map");
   // `?view=map` with no exact camera: the viewer starts at street level, so switch once it is up.

@@ -21,6 +21,10 @@ The `row` feature (`features/row`) follows the approach of Open Cambridge's rowi
 glides and slows), MIT License, the same credit as above. Its code is written here; none of Open Cambridge's
 code, photos, film, soundtrack or building models are included.
 
+The round map (`features/minimap`) follows the idea of Open Cambridge's small map of where you are (a disc that
+turns with you, north marked), MIT License, the same credit as above. Its code is written here; none of Open
+Cambridge's code, photos, film, soundtrack or building models are included.
+
 The window rules for houses nobody has described (`core/src/estimators/window-rules.ts`: the period from the
 style and year, the width and pairing per period, and the sash patterns) port the rules of Open Cambridge's
 `viewer/details.js`, read at commit `fca54b05` (MIT License, the same credit as above). Its measured houses and
