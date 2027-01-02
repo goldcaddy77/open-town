@@ -13,14 +13,15 @@ import {
   type ReleaseManifest,
 } from "@opentown/contracts";
 import * as THREE from "three";
-import { Ground, type Pt } from "../ground";
+import { Ground, type Paving, type Pt } from "../ground";
 import { heightfield } from "../heightfield";
 import { oneFeaturePerIdSteps } from "../loader";
 import { type Built, type RecipeContext, recipes, type Solid, type Walkway } from "../recipes";
 import { fnv } from "../recipes/hash";
 import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps } from "../recipes/ribbon";
 import { LAYER_INSTANCES_STEP_MAX, LAYER_MERGE_STEP_MAX, LAYER_TRIANGLES_STEP_MAX } from "../recipes/slices";
-import { watersOf } from "../recipes/surface";
+import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "../recipes/surface";
+import { healSeams } from "../seams";
 import type { Way } from "../way";
 import type { ChunkWorker } from "../worker/chunk-client";
 
@@ -81,11 +82,14 @@ export const STEP_LIMITS: Readonly<Record<string, number>> = {
   "road crossings": STEP_UNITS_MAX,
   "road corners": STEP_UNITS_MAX,
   waters: STEP_UNITS_MAX,
+  "paving outlines": STEP_UNITS_MAX,
   "ground ways": STEP_UNITS_MAX,
   "ground waters": STEP_UNITS_MAX,
   "ground mesh": GROUND_PIECE_CELLS * GROUND_PIECE_CELLS,
   // The triangles of one ground material: the lattice's two triangles a cell over the square, and what cuts add.
   "ground geometry": 2 * 50 * 50 * 4,
+  // Joining one material's seams with the triangles it meets: its own and the other side's, over the square.
+  "ground seams": 2 * 50 * 50 * 8,
   // A layer's recipe pauses after each feature, then inside each loop over what they made: its triangles or its
   // instances. The meshes (one merged mesh for each material, one instanced mesh for each kind of tree) are made a
   // slice of triangles at a time; an instanced mesh is allocated in one go, and its instances are that step's size.
@@ -220,24 +224,29 @@ export function clipFeature(
 /**
  * The index entries of a cell and the nine cells' ground files, as urls. A road is listed under the one chunk that owns
  * it but reaches into the squares beside it, so the ribbon layers of the nine cells are read: each square then carves
- * its own ground for every road that crosses it, and draws only the part inside its edge.
+ * its own ground for every road that crosses it, and draws only the part inside its edge. A paved shape is filed under
+ * the square of its middle and reaches past the edge too, so the surface layers of the nine cells are read as well:
+ * each square then paves its own side of a drive or walk that crosses its edge.
  */
 export function streetFileUrls(
   files: Pick<StreetFiles, "base" | "index" | "manifest">,
   cell: readonly [number, number],
-): { layers: { key: string; url: string }[]; ground: string[] } {
+): { layers: { key: string; url: string; own: boolean }[]; ground: string[] } {
   const at = (u: string) => new URL(u, files.base).href;
-  const ribbons = new Set(
-    files.manifest.layers.filter((l) => l.render?.recipe === "ribbon").map((l) => l.key),
+  const reaching = new Set(
+    files.manifest.layers
+      .filter((l) => l.render?.recipe === "ribbon" || l.render?.recipe === "surface")
+      .map((l) => l.key),
   );
-  const layers: { key: string; url: string }[] = [];
+  const layers: { key: string; url: string; own: boolean }[] = [];
   const ground: string[] = [];
   for (let di = -1; di <= 1; di++)
     for (let dj = -1; dj <= 1; dj++)
       for (const c of files.index.get(`${cell[0] + di}_${cell[1] + dj}`) ?? []) {
         if (c.ground) ground.push(at(c.ground.url));
         for (const [key, ref] of Object.entries(c.layers))
-          if ((di === 0 && dj === 0) || ribbons.has(key)) layers.push({ key, url: at(ref.url) });
+          if ((di === 0 && dj === 0) || reaching.has(key))
+            layers.push({ key, url: at(ref.url), own: di === 0 && dj === 0 });
       }
   return { layers, ground };
 }
@@ -260,7 +269,9 @@ export async function buildStreet(
   // The files come over the network off the main thread; what is made of them is cut into steps below.
   const [groundRaw, layerRaw] = await Promise.all([
     Promise.all(urls.ground.map((u) => files.json(u))),
-    Promise.all(urls.layers.map(async (l) => ({ key: l.key, chunk: (await files.json(l.url)) as Chunk }))),
+    Promise.all(
+      urls.layers.map(async (l) => ({ key: l.key, own: l.own, chunk: (await files.json(l.url)) as Chunk })),
+    ),
   ]);
   let sliceFrom = performance.now();
   /** Tells the ledger of a piece of work just done on the main thread, and gives the page a turn once the run of pieces has used its slice. */
@@ -292,7 +303,15 @@ export async function buildStreet(
   for (const raw of groundRaw)
     groundFiles.push(await step("read ground", 1, () => nodesOf(ChunkGround.parse(raw))));
   const byLayer = new Map<string, ChunkFeature[]>();
-  for (const { key, chunk } of layerRaw) byLayer.set(key, [...(byLayer.get(key) ?? []), ...chunk.features]);
+  // Paved shapes of the squares round this one: they shape this square's ground, but the recipes never draw them.
+  const reachingPaving = new Map<string, ChunkFeature[]>();
+  for (const { key, own, chunk } of layerRaw) {
+    const into =
+      own || manifest.layers.find((l) => l.key === key)?.render?.recipe === "ribbon"
+        ? byLayer
+        : reachingPaving;
+    into.set(key, [...(into.get(key) ?? []), ...chunk.features]);
+  }
   // Every road of the nine squares whole: a road just outside the square still cuts and sinks this square's land.
   const wholeRoads = new Map<string, ChunkFeature[]>();
   for (const [key, list] of [...byLayer]) {
@@ -356,7 +375,37 @@ export async function buildStreet(
           );
         }
       }
-  const ground = new Ground({ ...(field ? { base: field } : {}) });
+  // Flat paving on real ground is part of the ground, as on a small area: the ground's triangles are split along each
+  // outline, so the grass (4 m cells, which chord across the land where it rises to a sidewalk) never covers it.
+  const pavingLayers: { layer: ReleaseManifest["layers"][number]; features: ChunkFeature[] }[] = [];
+  const pavings: Paving[] = [];
+  if (field)
+    for (const l of manifest.layers)
+      if (l.render?.recipe === "surface") {
+        const own = byLayer.get(l.key) ?? [];
+        const ownIds = new Set(own.map((f) => f.properties._id));
+        // The square's own shapes come first, then those that reach in from the squares round it.
+        const list = [
+          ...own,
+          ...(reachingPaving.get(l.key) ?? []).filter((f) => !ownIds.has(f.properties._id)),
+        ];
+        const group = pavingLayers.length;
+        pavingLayers.push({ layer: l, features: list });
+        for (let k = 0; k < list.length; k += STEP_UNITS_MAX) {
+          const batch = list.slice(k, k + STEP_UNITS_MAX);
+          pavings.push(
+            ...(await step("paving outlines", batch.length, () =>
+              pavingsOf(batch, l.render!, frame).map((p) => ({
+                polygon: p.polygon,
+                rank: PAVING_RANK[l.entity_kind] ?? PAVING_RANK_OTHER,
+                group,
+                tag: k + p.index,
+              })),
+            )),
+          );
+        }
+      }
+  const ground = new Ground({ ...(field ? { base: field } : {}), pavings });
   const every = [...groundWays.values()];
   for (let k = 0; k < every.length; k += STEP_UNITS_MAX) {
     const batch = every.slice(k, k + STEP_UNITS_MAX);
@@ -377,7 +426,12 @@ export async function buildStreet(
     Math.max(1, Math.ceil((box[3] - box[1]) / cellM - 1e-9)),
   ];
   const spacing: [number, number] = [(box[2] - box[0]) / cellsAcross[0], (box[3] - box[1]) / cellsAcross[1]];
-  const gm = { ground: [] as number[], floor: [] as number[], walls: [] as number[] };
+  const gm = {
+    ground: [] as number[],
+    floor: [] as number[],
+    walls: [] as number[],
+    paving: new Map<number, number[]>(),
+  };
   for (let j0 = 0; j0 < cellsAcross[1]; j0 += GROUND_PIECE_CELLS)
     for (let i0 = 0; i0 < cellsAcross[0]; i0 += GROUND_PIECE_CELLS) {
       const [i1, j1] = [
@@ -392,8 +446,28 @@ export async function buildStreet(
       await step("ground mesh", (i1 - i0) * (j1 - j0), () => {
         const piece = ground.mesh(lo, hi, spacing[0]);
         for (const k of ["ground", "floor", "walls"] as const) for (const v of piece[k]) gm[k].push(v);
+        for (const [g, list] of Object.entries(piece.paving)) {
+          const into = gm.paving.get(Number(g)) ?? [];
+          gm.paving.set(Number(g), into);
+          for (const v of list) into.push(v);
+        }
       });
     }
+  // Pieces meet on the lattice, but a clip point on a piece's edge is a vertex the piece beside it does not hold: grass and
+  // paving take each other's points, so no hairline shows between them.
+  const pavingPos = [...gm.paving.values()].flat();
+  if (pavingPos.length) {
+    // Each paving layer and the lawn is a step of its own, so the page gets a turn between them.
+    for (const [g, list] of gm.paving) {
+      const healed = await step("ground seams", (list.length + gm.ground.length) / 9, () =>
+        healSeams(list, gm.ground),
+      );
+      gm.paving.set(g, healed);
+    }
+    gm.ground = await step("ground seams", (gm.ground.length + pavingPos.length) / 9, () =>
+      healSeams(gm.ground, pavingPos),
+    );
+  }
   const drawn = [
     [gm.ground, look.grass, true],
     [gm.floor, look.concrete, false],
@@ -418,6 +492,34 @@ export async function buildStreet(
       groundMeshes.push(mesh);
     });
   }
+  const paved: Street["pickables"] = [];
+  for (const [g, pos] of gm.paving) {
+    const { layer, features } = pavingLayers[g]!;
+    await step("ground geometry", pos.length / 9, () => {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(
+        geo,
+        new THREE.MeshLambertMaterial({
+          color: typeof layer.render?.color === "string" ? layer.render.color : "#8d8b86",
+          side: THREE.FrontSide,
+        }),
+      );
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      // A tap on paving names the feature whose outline holds the triangle's middle.
+      const owners: number[] = [];
+      for (let k = 0; k + 8 < pos.length; k += 9)
+        owners.push(
+          ground.pavingAt(
+            (pos[k]! + pos[k + 3]! + pos[k + 6]!) / 3,
+            -(pos[k + 2]! + pos[k + 5]! + pos[k + 8]!) / 3,
+          )?.tag ?? -1,
+        );
+      paved.push({ mesh, owner: (face) => owners[face] ?? -1, layer, features });
+    });
+  }
   await look.yieldTurn();
   const ctx: RecipeContext = {
     frame,
@@ -426,7 +528,7 @@ export async function buildStreet(
     hash: fnv,
     lowPower: look.lowPower,
     groundHeight: (e, n) => ground.height(e, n),
-    groundPaves: false,
+    groundPaves: field !== null,
     baseHeight: (e, n) => ground.landHeight(e, n),
     ...(field ? { scanHeight: (e: number, n: number) => ground.baseHeight(e, n) } : {}),
     standHeight: (e, n) => ground.standHeight(e, n),
@@ -435,7 +537,7 @@ export async function buildStreet(
     ...(look.daylight ? { daylight: look.daylight } : {}),
   };
   const built: Built[] = [];
-  const pickables: Street["pickables"] = [];
+  const pickables: Street["pickables"] = [...paved];
   const solids: Solid[] = [];
   const walkways: Walkway[] = [];
   const byId: Street["byId"] = new Map();
