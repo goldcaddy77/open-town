@@ -19,6 +19,7 @@ function rig(
     move?: (e: number, n: number, de: number, dn: number) => [number, number];
     blocks?: (from: [number, number], to: [number, number]) => boolean;
     past?: () => boolean;
+    water?: (e: number, n: number) => boolean;
   } = {},
 ) {
   const held = new Set<string>();
@@ -66,6 +67,7 @@ function rig(
       groundHeight: () => 0,
       inside: solid,
       inArea: () => true,
+      waterHeightAt: (e: number, n: number) => (world.water?.(e, n) ? -0.3 : null),
       blocks: world.blocks ?? (() => false),
       move: world.move ?? ((e: number, n: number, de: number, dn: number) => [e + de, n + dn]),
       nearestRoadPoint: () => ({ e: 0, n: 0, bearing_deg: 0, name: "" }),
@@ -355,4 +357,46 @@ test("a deep retaining wall stops the car at the near wall, and it backs away", 
   expect(at(r).e).toBeCloseTo(stoppedAt, 1);
   r.run(2, "s");
   expect(at(r).e).toBeLessThan(stoppedAt - 1);
+});
+
+test("water stops the car at a pond's edge, and it backs away", () => {
+  // A pond east of the street from e = 30, reached over open ground.
+  const r = rig(() => false, { water: (e) => e > 30 });
+  r.inst.enter({ ...start, position: { e: -20, n: 9, u: 0 }, yaw_deg: 90 });
+  r.run(10, "w");
+  expect(at(r).e).toBeGreaterThan(20);
+  expect(at(r).e).toBeLessThan(30 - 2.3 + 0.1);
+  expect(Math.abs(at(r).speedMps)).toBeLessThan(0.5);
+  const stoppedAt = at(r).e;
+  r.run(2, "s");
+  expect(at(r).e).toBeLessThan(stoppedAt - 1);
+});
+
+test("a car crosses water on a road: the street's own surface stays open, and its verge does not", () => {
+  // Water over the whole stretch n = 40 to 80, the street (12 m wide) running through it.
+  const over = rig(() => false, { water: (_e, n) => n > 40 && n < 80 });
+  over.inst.enter(start);
+  over.run(12, "w");
+  expect(at(over).n).toBeGreaterThan(120);
+  // The same water off the road stops it: driving north 10 m beside the street.
+  const beside = rig(() => false, { water: (_e, n) => n > 40 && n < 80 });
+  beside.inst.enter({ ...start, position: { e: -12, n: 0, u: 0 } });
+  beside.run(12, "w");
+  expect(at(beside).n).toBeLessThan(40);
+});
+
+test("getting out at the shore puts the walker on land, on the side that is not water", () => {
+  // The car stands on the bank; the water begins 1.5 m to its right, so the right-hand spot is in it.
+  const r = rig(() => false, { water: (e) => e > -18.5 });
+  r.inst.enter({ ...start, position: { e: -20, n: 0, u: 0 } });
+  r.action()!.run();
+  expect(r.left).toHaveLength(1);
+  expect(r.left[0]!.position.e).toBeLessThan(-20);
+  expect(r.left[0]!.position.e).toBeLessThan(-18.5);
+  // Water on both sides and nowhere to step: no room, and nobody is put in it.
+  const wet = rig(() => false, { water: (e, n) => Math.hypot(e + 20, n) > 1 });
+  wet.inst.enter({ ...start, position: { e: -20, n: 0, u: 0 } });
+  wet.action()!.run();
+  expect(wet.left).toHaveLength(0);
+  expect(wet.hints.at(-1)).toBe("There is no room to get out here.");
 });

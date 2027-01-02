@@ -112,6 +112,7 @@ async function drive(builds: boolean) {
           .flatMap((s) => s.solids)
           .some((s) => e >= s.ring[0]![0] && e <= s.ring[1]![0] && n >= s.ring[0]![1] && n <= s.ring[2]![1]),
       inArea: () => true,
+      waterHeightAt: () => null,
       blocks: () => false,
       move: (e: number, n: number, de: number, dn: number) => [e + de, n + dn],
       nearestRoadPoint: () => ({ e: 5, n: 100, bearing_deg: 90, name: "" }),

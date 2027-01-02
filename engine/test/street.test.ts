@@ -22,6 +22,7 @@ import {
   buildStreet,
   clipFeature,
   clipLine,
+  holdsStreet,
   ROAD_PAIRS_STEP_MAX,
   STEP_LIMITS,
   STEP_UNITS_MAX,
@@ -1157,6 +1158,22 @@ describe("the squares drawn as a full street", () => {
     past = true;
     near.update(10, 10);
     expect(near.squareIn(10, 10)).toBe(true);
+  });
+
+  test("a square holds a street only when a layer in it is drawn as one: ground only, or layers with no recipe, is empty", () => {
+    const layers = [
+      { key: "roads", render: { recipe: "ribbon" } },
+      { key: "notes", render: null },
+      { key: "odd", render: { recipe: "no-such-recipe" } },
+      { key: "bare" },
+    ];
+    const known = (r: string) => r in recipes;
+    expect(holdsStreet([], layers, known)).toBe(false);
+    expect(holdsStreet([{ layers: {} }], layers, known)).toBe(false);
+    expect(holdsStreet([{ layers: { notes: {}, odd: {}, bare: {} } }], layers, known)).toBe(false);
+    expect(holdsStreet([{ layers: { notes: {} } }, { layers: { roads: {} } }], layers, known)).toBe(true);
+    // A layer the manifest does not list is not drawn.
+    expect(holdsStreet([{ layers: { gone: {} } }], layers, known)).toBe(false);
   });
 
   test("the distance to a square is 0 inside it and the straight way to its nearest edge outside", () => {

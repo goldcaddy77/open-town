@@ -113,9 +113,16 @@ import { landIsWhole, landMaterial, loadLand, TownLand } from "./streaming/land"
 import { type Heading, NearStreets, nextTurn } from "./streaming/near";
 import { TownOutlines } from "./streaming/outlines";
 import { type Pond, readPond } from "./streaming/pond";
-import { RoughOutlines } from "./streaming/rough-outlines";
 import { LOOK_AHEAD_S, MIN_REACH_MPS, RoadGraph, RoadLookAhead } from "./streaming/road-prefetch";
-import { buildStreet, cellOf, type Street, type StreetFiles, type StreetLook } from "./streaming/street";
+import { RoughOutlines } from "./streaming/rough-outlines";
+import {
+  buildStreet,
+  cellOf,
+  holdsStreet,
+  type Street,
+  type StreetFiles,
+  type StreetLook,
+} from "./streaming/street";
 import {
   createStreamCache,
   createStreamQueues,
@@ -2004,15 +2011,6 @@ export async function createViewer(opts: ViewerOptions) {
     }
     return graphOfRoads;
   };
-  /** Whether a tile's group is in the scene and visible: the library takes a hidden tile out and keeps it. */
-  const shownIn = (o: THREE.Object3D): boolean => {
-    let top = o;
-    for (let n: THREE.Object3D | null = o; n; n = n.parent) {
-      if (!n.visible) return false;
-      top = n;
-    }
-    return top === scene;
-  };
   let usedStreets = "";
   const chunkM = manifest.chunk_size_m;
   const streamCache = createStreamCache();
@@ -2201,10 +2199,15 @@ export async function createViewer(opts: ViewerOptions) {
             size: chunkM,
             empty: (cell) => {
               const index = indexOfRelease.get(q.release);
-              // A square that holds only ground has no street tile: it is empty, as the outlines count it.
+              // A square of only ground, or only of layers that are never drawn as a street, has no street tile:
+              // it is empty, as the outlines count it.
               return (
                 !!index &&
-                !(index.get(`${cell[0]}_${cell[1]}`) ?? []).some((c) => Object.keys(c.layers).length)
+                !holdsStreet(
+                  index.get(`${cell[0]}_${cell[1]}`) ?? [],
+                  q.release_manifest.layers,
+                  (r) => r in recipes,
+                )
               );
             },
             reach: opts.streetReachM,

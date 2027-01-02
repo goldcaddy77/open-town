@@ -10,6 +10,7 @@ import { BODY, type CarBody, makeBody } from "./body";
 import { chase, rideHeading } from "./chase";
 import { type Car, type Controls, type Pose, startCar, stepCar, theirWorld } from "./drive";
 import { meetsWall } from "./walls";
+import { onRoad } from "./water";
 
 export const PADS = [
   { id: "left", label: "Left", keys: ["a", "arrowleft"] },
@@ -55,8 +56,14 @@ export default defineFeature({
   todayOnly: true,
   setup(ctx) {
     const cam = ctx.camera;
-    // A house, a wall the town draws as solid, or the edge of the published area.
-    const blocked = (e: number, n: number) => ctx.query.inside(e, n) || !ctx.query.inArea(e, n);
+    // The streets as the outlines give them, kept for the water test and their street model below.
+    let streets = ctx.map.shapes().roads;
+    // A house, a wall the town draws as solid, the edge of the published area, or water (a pond, a lake) that is not
+    // under a road or a bridge over it. Getting out uses the same test, so a walker is never put on water.
+    const blocked = (e: number, n: number) =>
+      ctx.query.inside(e, n) ||
+      !ctx.query.inArea(e, n) ||
+      (ctx.query.waterHeightAt(e, n) !== null && !onRoad(e, n, streets));
     let car: Car = startCar(0, 0, 0);
     let body: CarBody | null = null;
     let pose: Pose = { e: 0, n: 0, u: 0, yaw: 0, speedMps: 0 };
@@ -72,11 +79,8 @@ export default defineFeature({
       const revision = ctx.map.revision();
       if (revision === built) return;
       built = revision;
-      their = theirWorld({
-        blocked,
-        groundHeight: ctx.query.groundHeight,
-        roads: ctx.map.shapes().roads,
-      });
+      streets = ctx.map.shapes().roads;
+      their = theirWorld({ blocked, groundHeight: ctx.query.groundHeight, roads: streets });
     };
     const hint = (text: string | null) => {
       hinting = text !== null;

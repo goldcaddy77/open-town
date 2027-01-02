@@ -234,6 +234,21 @@ export function clipFeature(
 }
 
 /**
+ * Whether a square's index entries hold anything a street is built from: a layer with a recipe the town draws. A square of
+ * ground only, or of layers that are never drawn as a street, gets no street tile, so nothing waits for one.
+ */
+export function holdsStreet(
+  entries: readonly { layers: object }[],
+  manifestLayers: readonly { key: string; render?: { recipe?: string } | null }[],
+  known: (recipe: string) => boolean,
+): boolean {
+  const drawn = new Set(
+    manifestLayers.filter((l) => l.render?.recipe && known(l.render.recipe)).map((l) => l.key),
+  );
+  return entries.some((c) => Object.keys(c.layers).some((key) => drawn.has(key)));
+}
+
+/**
  * The index entries of a cell and the nine cells' ground files, as urls. A road is listed under the one chunk that owns
  * it but reaches into the squares beside it, so the ribbon layers of the nine cells are read: each square then carves
  * its own ground for every road that crosses it, and draws only the part inside its edge. A paved shape is filed under
