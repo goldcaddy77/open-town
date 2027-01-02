@@ -2,6 +2,7 @@
 // with the sun for the town's place and time, and runs the enabled mode feature (walk, for now).
 // Nothing here knows about any particular town; everything comes from the release manifest.
 import {
+  bytesOfBase64,
   type CameraSpec,
   CHUNK_M,
   decodeBinary,
@@ -56,11 +57,13 @@ import {
   areaIndexOf,
   indexLinks,
   type LoadedArea,
-  loadAreaIndex,
+  loadModelFile,
   loadPyramid,
   loadTown,
+  loadTownIndex,
   PageOutOfDate,
-  pickArea,
+  RETRY_WAITS_MS,
+  wholeTownOf,
 } from "./loader";
 import { createMapMode, type MapMode } from "./map-mode";
 import { addShapes, emptyShapes } from "./map-shapes";
@@ -220,12 +223,16 @@ export interface ViewerOptions {
   skyLoader?: ImageLoader;
   /** Measure memory, compile time and frame rate for the speed page. Off, nothing is counted. */
   perf?: boolean;
-  /** An area of more chunks than this streams from the town's tile pyramid; unset, the release's own limit. A test sets it low. */
-  streamOver?: number;
   /** How far from the walker a square shows its full street, metres; unset, `STREET_REACH_M`. A test sets it low, so a small invented town has squares out of reach. */
   streetReachM?: number;
   /** A flat sky of this colour in place of the painted one (a `#rrggbb`): a test sees where the ground lets the sky through. */
   skyColor?: string;
+  /** Called once when the first houses and streets have taken over 10 seconds: the page says the connection is slow. */
+  onSlow?: () => void;
+  /** How long the first houses and streets may take before `onSlow` is called, milliseconds; unset, 10 seconds. A test sets it short. */
+  slowMs?: number;
+  /** Waits between tries of a town file that cannot be had; unset, the loader's own. A test sets it short. */
+  retryWaitsMs?: number[];
   /** Called, and then the open fails with `WebGL2Unavailable`, when the browser cannot draw: the page shows its 2D map. */
   onNoWebGL2?: () => void;
 }
@@ -383,8 +390,8 @@ const LAND_WAIT_MS = 8000;
 /** The words while a water mode's pond is read, and the walker's message when it cannot be. */
 export const POND_LOADING_LABEL = "Loading pond";
 export const POND_FAILED_HINT = "Pond did not load. Try again.";
-/** The longest the page keeps its loading picture for the first houses and streets, milliseconds: a town that cannot show them is shown as it is. */
-const FIRST_VIEW_WAIT_MS = 20000;
+/** How long the first houses and streets may take before the page says the connection is slow, milliseconds. The loading picture stays however long they take. */
+const FIRST_VIEW_SLOW_MS = 10_000;
 /** Frames in a row a streamed town must be complete for before it counts as at rest. */
 const REST_FRAMES = 12;
 
@@ -411,16 +418,7 @@ export async function createViewer(opts: ViewerOptions) {
     opts.onNoWebGL2?.();
     throw new WebGL2Unavailable();
   }
-  const loaded: LoadedArea = await loadTown(
-    opts.dataBase,
-    opts.town,
-    opts.area,
-    fetch,
-    undefined,
-    undefined,
-    undefined,
-    opts.streamOver,
-  );
+  const loaded: LoadedArea = await loadTown(opts.dataBase, opts.town, opts.area, fetch);
   const det = opts.deterministic ?? null;
   // `stable` is for browser tests that walk: the host's cores and pointer never pick the quality, the phone's is used.
   const stable = opts.stable === true;
@@ -443,7 +441,7 @@ export async function createViewer(opts: ViewerOptions) {
   // first thing shown, and the tile library takes them from here when it asks.
   const early = new EarlyFiles();
   const pyramidAsked = loaded.streamed
-    ? loadPyramid(opts.dataBase, opts.town).catch((e) => {
+    ? loadPyramid(opts.dataBase, opts.town, undefined, opts.retryWaitsMs ?? RETRY_WAITS_MS).catch((e) => {
         // A page that cannot read the town says so, and asks for a reload; it never shows a blank sky.
         if (e instanceof PageOutOfDate) throw e;
         console.warn("the town's tile pyramid could not be read, so the town does not show", e);
@@ -462,12 +460,16 @@ export async function createViewer(opts: ViewerOptions) {
         if (!p) return;
         // The area's index file and the opening square's street files go with the rough files, not after them: the
         // manifest's own list names the square's files when it holds them, and the index file names the rest once it is in.
-        const area = pickArea(p.release_manifest, opts.area) ?? loaded.area;
-        early.start([...roughFiles(p), ...areaIndexFile(p, area)], (url, init) => fetch(url, init));
+        const indexFiles = p.release_manifest.areas.flatMap((a) => areaIndexFile(p, a));
+        early.start([...roughFiles(p), ...indexFiles], (url, init) => fetch(url, init));
         // The square the walker opens in: the linked building's, else the usual one.
         const spot = await thingSpot;
         const opening = openingStreetFiles(
-          { base: p.base, index: areaIndexOf(p.release_manifest, area), manifest: p.release_manifest },
+          {
+            base: p.base,
+            index: areaIndexOf(p.release_manifest, wholeTownOf(p.release_manifest)),
+            manifest: p.release_manifest,
+          },
           spot ? { e: spot[0], n: spot[1] } : usualCamera.position,
         );
         early.start(opening, (url, init) => fetch(url, init));
@@ -1991,7 +1993,9 @@ export async function createViewer(opts: ViewerOptions) {
     const p = await pyramidAsked;
     if (!p || disposed) {
       timeLapseReady(null);
-      gate.open();
+      // A town that cannot be read is never shown as bare grass: the page says so and offers Try again.
+      if (disposed) gate.open();
+      else gate.fail("The town's tile files could not be read.");
       return;
     }
     // Without a kept place the moment is the release's latest: a building born at or before it is live.
@@ -2078,18 +2082,22 @@ export async function createViewer(opts: ViewerOptions) {
       let made = filesOfRelease.get(q.release);
       if (!made) {
         made = (async (): Promise<StreetFiles> => {
-          const index = await loadAreaIndex(
-            q.base,
-            q.release_manifest,
-            pickArea(q.release_manifest, opts.area) ?? loaded.area,
-            viaEarly as typeof fetch,
-          );
+          const index = await loadTownIndex(q.base, q.release_manifest, viaEarly as typeof fetch);
           const pinned = new PinnedFetch(q.release, new Set(indexLinks(q.base, index)), viaEarly);
           return {
             manifest: q.release_manifest,
             frame: projector(q.release_manifest.frame.origin),
             base: q.base,
             index,
+            model: async (url) => {
+              const file = await loadModelFile(
+                url,
+                viaEarly as typeof fetch,
+                false,
+                opts.retryWaitsMs ?? RETRY_WAITS_MS,
+              );
+              return bytesOfBase64(file.data.glb).buffer as ArrayBuffer;
+            },
             json: async (url) => {
               const res = await pinned.fetch(url);
               if (!res.ok) throw new Error(`${res.status} loading ${url}`);
@@ -2156,6 +2164,12 @@ export async function createViewer(opts: ViewerOptions) {
         landAt,
         landReady,
         yieldTurn: nextTurn,
+        retryWaitsMs: opts.retryWaitsMs ?? RETRY_WAITS_MS,
+        // Before the first view is drawn, a file that cannot be had is one of the first houses' files.
+        onUnreadable: (url, reason) => {
+          console.warn(`a tile file could not be read: ${reason}`);
+          gate.fail(`${url.split("/").pop()} could not be read.`);
+        },
       });
       if (manifest.chunk_size_m === CHUNK_M)
         nearOf.set(
@@ -2314,16 +2328,17 @@ export async function createViewer(opts: ViewerOptions) {
   if (!loaded.streamed) restResolve();
   const restWaiters: (() => void)[] = [];
   // Resolves once a streamed town's land and its rough houses and streets in view are drawn together: the page keeps
-  // its loading picture until then. At once for an area opened whole.
-  const gate = firstViewGate(FIRST_VIEW_WAIT_MS);
+  // its loading picture until then, however long it takes, and says the connection is slow after 10 seconds. It
+  // rejects when the town's files cannot be read. At once for an area opened whole.
+  const gate = firstViewGate(opts.slowMs ?? FIRST_VIEW_SLOW_MS, () => opts.onSlow?.());
   const firstView = gate.opened;
   if (!loaded.streamed) gate.open();
   if (loaded.streamed)
     startStreaming().catch((e) => {
-      // A town that fails to start is shown as it is: the page never stays on its loading picture for it.
+      // A town that fails to start says so and offers Try again: it never opens on bare grass.
       console.warn("the town's streaming could not start", e);
       timeLapseReady(null);
-      gate.open();
+      gate.fail("The town's streaming could not start.");
     });
   if (!det) renderer.setAnimationLoop(frameOnce);
   // Panels (the round map) start after the first picture and the far detail, so neither comes later or larger for them.

@@ -7,6 +7,7 @@ import {
   cameraSpecOf,
   createViewer,
   type FeatureDefinition,
+  FirstViewFailed,
   fitMapSize,
   type Inspection,
   loadHouse,
@@ -73,6 +74,10 @@ const YEAR_WRITE_MS = 300;
 const STREAM_WAIT_MS = 60000;
 /** How often a linked building is looked for while the squares round it come in. */
 const LINK_POLL_MS = 100;
+/** What the loading picture says once the first houses have taken over 10 seconds. */
+const SLOW_TEXT = "The connection is slow. Still loading the town";
+/** A failure is on the screen: nothing takes it away. */
+let pageFailed = false;
 const MISSING_THING = "This place isn't available right now.";
 
 declare global {
@@ -446,13 +451,22 @@ async function openTown(slug: string) {
       viewer.dispose();
       showFailure(e);
     },
-    // A browser test sets the size at which an area streams, so a small invented town can take that path.
-    streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
     // `sky_color=ff00ff` draws a flat sky of that colour, so a browser test finds the ground's gaps.
     ...(/^[0-9a-f]{6}$/i.test(params.get("sky_color") ?? "")
       ? { skyColor: `#${params.get("sky_color")}` }
       : {}),
     streetReachM: params.get("stream_reach") ? Number(params.get("stream_reach")) : undefined,
+    // After 10 seconds on the first houses the page says so; the loading picture stays until they are drawn.
+    onSlow: () => {
+      const cover = document.getElementById("cover-text");
+      if (cover && !pageFailed) cover.textContent = SLOW_TEXT;
+    },
+    // A browser test sets how long the first houses may take before the page says so, in milliseconds.
+    slowMs: params.get("slow_ms") ? Number(params.get("slow_ms")) : undefined,
+    // A browser test sets the waits before a file that cannot be had is tried again, in milliseconds, comma between.
+    retryWaitsMs: params.get("retry_waits_ms")
+      ? params.get("retry_waits_ms")!.split(",").map(Number)
+      : undefined,
     features,
     year: address.year,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
@@ -640,7 +654,15 @@ async function openTown(slug: string) {
     else writeStep("replace", null, { panel: null });
   });
   // A streamed town keeps its loading picture until the land and the rough houses and streets in view are drawn together.
-  await viewer.firstView;
+  try {
+    await viewer.firstView;
+  } catch (e) {
+    // The files for this spot cannot be read: say so and offer Try again, never open on bare grass.
+    viewer.dispose();
+    return showFailure(e);
+  }
+  // A failure shown while this waited (the page is out of date) stays on the screen.
+  if (pageFailed) return;
   $("cover").hidden = true;
   // The town can be walked from here on.
   usage.townLoaded();
@@ -878,7 +900,8 @@ async function openTown(slug: string) {
   });
   window.__opentown = {
     ...window.__opentown,
-    ready: true,
+    // Ready says the town has everything it was asked for: a streamed town's squares come in after the first picture.
+    ready: window.__opentown?.ready ?? false,
     stats: enrich(viewer.stats),
     // For tools laid over the page: nothing runs until one of these is called.
     report: () => viewer.report(),
@@ -888,6 +911,9 @@ async function openTown(slug: string) {
     highlight: (id) => viewer.highlight(id),
     detailLeft: () => viewer.detailLeft(),
   };
+  void viewer.atRest.then(() => {
+    if (!pageFailed) window.__opentown = { ...window.__opentown!, ready: true };
+  });
   // For browser tests: where the walker stands, in local metres.
   window.__opentownWhere = () => [viewer.ctx.camera.position.x, -viewer.ctx.camera.position.z];
   // Lifts the camera to a height above the ground and tilts it (down is negative), then draws.
@@ -939,10 +965,17 @@ async function openIndex() {
 
 function showFailure(e: unknown) {
   const msg = e instanceof Error ? e.message : String(e);
+  pageFailed = true;
   window.__opentown = { ready: false, error: msg };
   $("cover").hidden = false;
   const cover = document.getElementById("cover-text");
-  if (cover) cover.textContent = `This town could not be loaded. ${msg}`;
+  if (cover) cover.textContent = e instanceof FirstViewFailed ? msg : `This town could not be loaded. ${msg}`;
+  if (cover && e instanceof FirstViewFailed) {
+    const again = document.createElement("button");
+    again.textContent = "Try again";
+    again.addEventListener("click", () => location.reload());
+    cover.append(" ", again);
+  }
   // A page too old for the data asks for a reload; it never falls back to an older release by itself.
   if (cover && e instanceof PageOutOfDate) {
     const reload = document.createElement("button");

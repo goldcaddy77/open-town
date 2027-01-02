@@ -227,11 +227,20 @@ test("back closes a card a tap opened, and a walk adds no step to the back butto
   await page.waitForFunction(() => document.getElementById("inspect")!.hidden);
   expect((await search(page)).get("thing")).toBeNull();
 
+  // A tap may have sent the walker walking: wait until the walker has stood still and the address has settled on it.
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __last?: string; __since?: number };
+      const now = `${window.__opentownWhere!().join(",")}|${location.search}`;
+      if (now !== w.__last) [w.__last, w.__since] = [now, performance.now()];
+      return performance.now() - w.__since! > 2500;
+    },
+    null,
+    { polling: 250, timeout: 30_000 },
+  );
   // Walk for a moment: the address is not written while walking, and settles on the spot a second after.
   const steps = await page.evaluate(() => history.length);
   const from = await page.evaluate(() => location.search);
-  // Read where the walker stands just before the key: an earlier tap may have sent it walking.
-  await page.waitForTimeout(500);
   const [e0, n0] = await page.evaluate(() => window.__opentownWhere!());
   await page.keyboard.down("w");
   await page.waitForFunction(
@@ -266,7 +275,7 @@ test("closing a card with the cross after a walk leaves the address at the walke
   expect(Math.abs(written.position.e - e)).toBeLessThan(0.5);
 
   const streamed = await open(
-    `/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1&thing=${encodeURIComponent(id)}`,
+    `/testville?camera=${encodeURIComponent(CAMERA)}&exact=1&thing=${encodeURIComponent(id)}`,
   );
   // A streamed town brings its squares in after the first frame, which a box with no graphics card draws slowly.
   await streamed.waitForFunction(() => !document.getElementById("inspect")!.hidden, null, {
@@ -276,7 +285,7 @@ test("closing a card with the cross after a walk leaves the address at the walke
 }, 240_000);
 
 test("the time-lapse opens from one button clear of the stick, follows its year in the address, and closing returns to today's town", async () => {
-  const page = await open(`/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1`);
+  const page = await open(`/testville?camera=${encodeURIComponent(CAMERA)}&exact=1`);
   const opener = page.getByRole("button", { name: "Time-lapse", exact: true });
   await opener.waitFor({ timeout: 90_000 });
   // Closed, it covers neither the walking stick, the map button nor the walk hint.
@@ -306,7 +315,7 @@ test("the time-lapse opens from one button clear of the stick, follows its year 
 }, 240_000);
 
 test("on a sideways phone the speed table and its copy button stay clear of the time-lapse button, the map button and the stick", async () => {
-  const page = await open("/testville?perf=1&stream_over=1");
+  const page = await open("/testville?perf=1");
   await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
   await page.waitForFunction(() => getComputedStyle(document.getElementById("perf-box")!).display !== "none");
   for (const { width, height } of [
@@ -374,7 +383,7 @@ test("on a sideways phone the speed table and its copy button stay clear of the 
 }, 240_000);
 
 test("on a sideways phone the walk hint stays clear of the time-lapse button, the map button and the stick", async () => {
-  const page = await open("/testville?stream_over=1");
+  const page = await open("/testville");
   await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
   await page.waitForFunction(() => document.getElementById("hint")!.textContent !== "");
   for (const { width, height } of [
@@ -456,7 +465,7 @@ test("a link with only a far building's id opens on the street in front of it, i
     );
     await page.route(`**/${USUAL_FILE}`, (route) => route.fulfill({ json: data(model.layers.streets.url) }));
     page.on("request", (r) => asked.push(r.url()));
-    await page.goto(`${base}/testville/wide?stream_over=1&stream_reach=${REACH_M}${query}`);
+    await page.goto(`${base}/testville/wide?stream_reach=${REACH_M}${query}`);
     return page;
   };
   const asksForUsual = (asked: string[]) => asked.some((u) => u.endsWith(USUAL_FILE));
@@ -534,7 +543,7 @@ test("a link with only a far building's id opens on the street in front of it, i
 
   // An id no file holds (a hidden building's is the same: see the privacy test) gets the same sentence as before.
   const unknown = await open(
-    `/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
+    `/testville/wide?stream_reach=${REACH_M}&thing=${encodeURIComponent(`${far.slice(0, spots.chars)}-not-published`)}`,
   );
   await unknown.waitForFunction(
     (said) => document.getElementById("hint")!.textContent === said,
@@ -587,9 +596,7 @@ test("picking a saved place during the wait for a far house ends the wait: the v
     }
     await route.continue().catch(() => {});
   });
-  await page.goto(
-    `${base}/testville/wide?stream_over=1&stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`,
-  );
+  await page.goto(`${base}/testville/wide?stream_reach=${REACH_M}&thing=${encodeURIComponent(far)}`);
   await page.waitForFunction(() => window.__opentown?.ready, null, { timeout: 60_000 });
   // The walker has been moved towards the far house, and its card is not open.
   await page.waitForFunction(

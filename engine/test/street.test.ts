@@ -5,13 +5,17 @@ import { describe, expect, test } from "bun:test";
 import {
   type ChunkFeature,
   type ChunkIndex,
+  type HouseModel,
   packNodes,
   projector,
   type ReleaseManifest,
+  readModelClaim,
 } from "@opentown/contracts";
 import * as THREE from "three";
+import { glbOf } from "../../tests/support/glb";
 import { Ground } from "../src/ground";
 import { heightfield } from "../src/heightfield";
+import { modelPoint } from "../src/house/model";
 import { recipes } from "../src/recipes";
 import { fnv } from "../src/recipes/hash";
 import { paintMaterial } from "../src/recipes/line";
@@ -324,17 +328,24 @@ describe("a near square", () => {
 
   test("a road that a neighbouring chunk owns is read, so this square's ground is cut for it too", async () => {
     const { files, index } = world([]);
-    // The road is listed under the square to the west only; its houses and trees are not wanted here.
+    // The road is listed under the square to the west only. Its houses are read for the land a finished one shapes across the
+    // edge, and are drawn by their own square; its trees are not wanted here.
     index.set("-1_0", [
       {
         id: "-1_0",
         bounds: [0, 0, 0, 0],
-        layers: { roads: ref("rw"), buildings: ref("bw") },
+        layers: { roads: ref("rw"), buildings: ref("bw"), trees: ref("tw") },
         ground: ref("g-1_0"),
       } as ChunkIndex,
     ]);
     const keys = streetFileUrls(files, [0, 0]).layers.map((l) => `${l.key}:${l.url.split("/").at(-1)}`);
-    expect(keys.sort()).toEqual(["buildings:b.json", "roads:r.json", "roads:rw.json", "trees:t.json"]);
+    expect(keys.sort()).toEqual([
+      "buildings:b.json",
+      "buildings:bw.json",
+      "roads:r.json",
+      "roads:rw.json",
+      "trees:t.json",
+    ]);
   });
 
   test("a road just outside the square, in a neighbouring chunk, still cuts this square's ground but is drawn by its own square", async () => {
@@ -426,6 +437,114 @@ describe("a near square", () => {
       throw new Error("503");
     };
     await expect(headless(() => buildStreet(broken.files, look(), [0, 0]))).rejects.toThrow("503");
+  });
+});
+
+describe("a finished house in a near square", () => {
+  // A wall 4 m wide at the front and one behind it, with a drive that sinks 1.5 m below the street.
+  const finishes = {
+    wall: { color: "#ff0000", pattern: "clapboard", title: "Clapboard siding", method: "observed_photo" },
+    back: { color: "#00ff00", pattern: "plain", title: "Back wall", method: "observed_photo" },
+  };
+  const meshBytes = glbOf([
+    { finish: "wall", pos: [-2, 0, 0, 2, 0, 0, 2, 3, 0], nor: [0, 0, 1] },
+    { finish: "back", pos: [2, 0, -9, -2, 0, -9, -2, 3, -9], nor: [0, 0, -1] },
+  ]);
+  const { glb: _glb, ...placed } = readModelClaim({
+    v: 1,
+    at: at(46, 45),
+    front_bearing_deg: 90,
+    finishes,
+    seen_from_z: -1,
+    drive: { x: [-2, 1], z: [-0.5, 5.5], drop_m: 1.5, apron_m: 2, finish: "wall" },
+    trees: [],
+    marks: [],
+    glb: Buffer.from(meshBytes).toString("base64"),
+  });
+  const spec: HouseModel = { ...placed, mesh: { url: url("m"), sha256: "0".repeat(64), bytes: 1 } };
+  const MODEL_URL = `https://t.test/d/${url("m")}`;
+  const made = () =>
+    feature("h1", house.geometry, { ...house.properties, "house.model": structuredClone(spec) });
+  const modelFile = async () => new Uint8Array(meshBytes).buffer as ArrayBuffer;
+  const drawnNames = (g: THREE.Group) => {
+    const names: string[] = [];
+    g.traverse((o) => names.push(o.name));
+    return names;
+  };
+  // Where the sunken drive is deepest, at the house end of it.
+  const [driveE, driveN] = modelPoint(spec, frame)(-0.5, 0);
+
+  test("reads the model file its house names and draws the finished house, with its drive cut in the ground", async () => {
+    const { files, asked } = world([], [], [made()]);
+    const bare = world([], [], [house]);
+    const read: string[] = [];
+    files.model = async (u) => {
+      read.push(u);
+      return modelFile();
+    };
+    const street = await headless(() => buildStreet(files, look(), [0, 0]));
+    const plain = await headless(() => buildStreet(bare.files, look(), [0, 0]));
+    expect(read).toEqual([MODEL_URL]);
+    expect(asked).not.toContain(MODEL_URL);
+    expect(drawnNames(street.group)).toContain("house-models");
+    expect(drawnNames(plain.group)).not.toContain("house-models");
+    // The house keeps the claim a tap reads, and the ground is cut for the sunken drive where the estimated one is not.
+    expect(street.byId.get("h1")!.feature.properties["house.model"]).toBeDefined();
+    expect(plain.ground.height(driveE, driveN) - street.ground.height(driveE, driveN)).toBeGreaterThan(0.5);
+  });
+
+  test("a sunken drive that crosses a square's edge is cut on both sides of it, and the house is drawn by its own square only", async () => {
+    // The front stands 1 m inside square 0_0, facing east: nearly all of the drive lies in square 1_0.
+    const edge: HouseModel = { ...spec, at: at(199, 45) };
+    const h = feature("h1", rect(190, 43, 9, 4), { ...house.properties, "house.model": edge });
+    const both = async (cell: [number, number]) => {
+      const { files, index } = world([], [], [h]);
+      // The square east of 0_0, with the ground of every square round it; its own files name no house.
+      for (let j = -1; j <= 1; j++) {
+        const g = `https://t.test/d/${url(`g2_${j}`)}`;
+        const json = files.json;
+        files.json = async (u) => (u === g ? structuredClone(groundFile(2, j)) : json(u));
+        index.set(`2_${j}`, [
+          { id: `2_${j}`, bounds: [0, 0, 0, 0], layers: {}, ground: ref(`g2_${j}`) } as unknown as ChunkIndex,
+        ]);
+      }
+      files.model = modelFile;
+      return headless(() => buildStreet(files, look(), cell));
+    };
+    const [own, next] = [await both([0, 0]), await both([1, 0])];
+    const point = modelPoint(edge, frame);
+    for (const z of [1.01, 2, 3, 4, 5]) {
+      const [e, n] = point(-0.5, z);
+      expect(e).toBeGreaterThan(200);
+      expect(Math.abs(next.ground.height(e, n) - own.ground.height(e, n))).toBeLessThan(0.02);
+    }
+    // And it is a real cut, not two lawns that agree.
+    const [e, n] = point(-0.5, 1.01);
+    expect(slope(e, n) - next.ground.height(e, n)).toBeGreaterThan(0.5);
+    expect(drawnNames(own.group)).toContain("house-models");
+    expect(drawnNames(next.group)).not.toContain("house-models");
+    expect(next.byId.has("h1")).toBe(false);
+  });
+
+  test("a model that cannot be had leaves the estimated shape, drops the claim and still builds the square", async () => {
+    const { files } = world([], [], [made()]);
+    files.model = async () => {
+      throw new Error("503");
+    };
+    const warn = console.warn;
+    console.warn = () => {};
+    const street = await headless(() => buildStreet(files, look(), [0, 0])).finally(() => {
+      console.warn = warn;
+    });
+    expect(drawnNames(street.group)).not.toContain("house-models");
+    expect(street.byId.get("h1")!.feature.properties["house.model"]).toBeUndefined();
+  });
+
+  test("a square built with no way to read a model draws every house as estimated and drops the claim", async () => {
+    const { files } = world([], [], [made()]);
+    const street = await headless(() => buildStreet(files, look(), [0, 0]));
+    expect(drawnNames(street.group)).not.toContain("house-models");
+    expect(street.byId.get("h1")!.feature.properties["house.model"]).toBeUndefined();
   });
 });
 

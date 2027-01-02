@@ -1,4 +1,4 @@
-// Rowing in a streamed town, on the invented town: the area is opened as a streamed one (`stream_over=0`: this area has one square with anything in it), the walker
+// Rowing in a streamed town, on the invented town: the area is opened streamed, as its squares are 200 m, and the walker
 // goes to the start point the pack lists, and picks Row in the switcher. The pond's whole outline is read on that tap, the boat crosses
 // the edge between two squares of it, stops at the far shore, and Leave boat puts the walker on foot there. A pond that
 // will not load leaves the walker on foot with a message. Needs a database and a browser (the pull request's check has
@@ -156,7 +156,7 @@ async function open(requests: string[] = []): Promise<{ page: Page; errors: stri
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("request", (r) => requests.push(r.url()));
-  const q = `stream_over=0&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(CAMERA)}`;
+  const q = `time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(CAMERA)}`;
   await page.goto(`http://localhost:${server.port}/testville/pond?${q}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 120_000,

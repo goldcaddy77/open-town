@@ -8,13 +8,23 @@ import {
   ChunkGround,
   type ChunkIndex,
   type GroundNodes,
+  HouseModel,
   nodesOf,
   type Projector,
   type ReleaseManifest,
 } from "@opentown/contracts";
 import * as THREE from "three";
+import { planDriveway } from "../driveway";
 import { Ground, type Paving, type Pt } from "../ground";
 import { heightfield } from "../heightfield";
+import {
+  forgetUndrawn,
+  type LoadedModel,
+  modelDoubles,
+  modelDrive,
+  modelLot,
+  readModel,
+} from "../house/model";
 import { oneFeaturePerIdSteps } from "../loader";
 import {
   type Built,
@@ -28,8 +38,9 @@ import { fnv } from "../recipes/hash";
 import { CROWN_M, ROAD_PAIRS_STEP, roadWaysSteps, straightenFeature } from "../recipes/ribbon";
 import { LAYER_INSTANCES_STEP_MAX, LAYER_MERGE_STEP_MAX, LAYER_TRIANGLES_STEP_MAX } from "../recipes/slices";
 import { PAVING_RANK, PAVING_RANK_OTHER, pavingsOf, watersOf } from "../recipes/surface";
+import { linesOf, ringsOf } from "../recipes/types";
 import { healSeams } from "../seams";
-import type { Way } from "../way";
+import { WAY_SINK_M, type Way } from "../way";
 import type { ChunkWorker } from "../worker/chunk-client";
 import type { WaterBodies } from "./waters";
 
@@ -43,6 +54,11 @@ export interface StreetFiles {
   index: ReadonlyMap<string, readonly ChunkIndex[]>;
   /** A JSON file by resolved url. */
   json(url: string): Promise<unknown>;
+  /**
+   * A finished house model's GLB, by resolved url. Throws when it cannot be had in time: that house then keeps its
+   * estimated shape. A square built with no way to read one draws every house as estimated.
+   */
+  model?(url: string): Promise<ArrayBuffer>;
 }
 
 export interface StreetLook {
@@ -208,6 +224,17 @@ export function clipLine(
   return out;
 }
 
+/** Whether an outline's own box comes within `reach` metres of a square's. */
+const nearBox = (ring: readonly Pt[], box: readonly [number, number, number, number], reach: number) => {
+  const [e, n] = [ring.map((p) => p[0]), ring.map((p) => p[1])];
+  return (
+    Math.max(...e) >= box[0] - reach &&
+    Math.min(...e) <= box[2] + reach &&
+    Math.max(...n) >= box[1] - reach &&
+    Math.min(...n) <= box[3] + reach
+  );
+};
+
 /** A line feature cut to the box; null when nothing of it is inside. Polygons and points are returned as they are. */
 export function clipFeature(
   f: ChunkFeature,
@@ -233,12 +260,16 @@ export function clipFeature(
   } as ChunkFeature;
 }
 
+/** How far past its outline a finished house may shape the land, metres: its sunken drive, the drive's apron and the way to the curb. */
+export const HOUSE_REACH_M = 20;
+
 /**
  * The index entries of a cell and the nine cells' ground files, as urls. A road is listed under the one chunk that owns
  * it but reaches into the squares beside it, so the ribbon layers of the nine cells are read: each square then carves
  * its own ground for every road that crosses it, and draws only the part inside its edge. A paved shape is filed under
  * the square of its middle and reaches past the edge too, so the surface layers of the nine cells are read as well:
- * each square then paves its own side of a drive or walk that crosses its edge.
+ * each square then paves its own side of a drive or walk that crosses its edge. A finished house shapes the land past
+ * the edge as well, so the building layers of the nine cells are read for that alone (`HOUSE_REACH_M`).
  */
 export function streetFileUrls(
   files: Pick<StreetFiles, "base" | "index" | "manifest">,
@@ -247,7 +278,7 @@ export function streetFileUrls(
   const at = (u: string) => new URL(u, files.base).href;
   const reaching = new Set(
     files.manifest.layers
-      .filter((l) => l.render?.recipe === "ribbon" || l.render?.recipe === "surface")
+      .filter((l) => ["ribbon", "surface", "building"].includes(l.render?.recipe ?? ""))
       .map((l) => l.key),
   );
   const layers: { key: string; url: string; own: boolean }[] = [];
@@ -317,11 +348,17 @@ export async function buildStreet(
   const byLayer = new Map<string, ChunkFeature[]>();
   // Paved shapes of the squares round this one: they shape this square's ground, but the recipes never draw them.
   const reachingPaving = new Map<string, ChunkFeature[]>();
+  // Finished houses of the squares round this one that stand near enough to shape its land: never drawn here.
+  const reachingHouses: ChunkFeature[] = [];
   for (const { key, own, chunk } of layerRaw) {
-    const into =
-      own || manifest.layers.find((l) => l.key === key)?.render?.recipe === "ribbon"
-        ? byLayer
-        : reachingPaving;
+    const recipe = manifest.layers.find((l) => l.key === key)?.render?.recipe;
+    if (!own && recipe === "building") {
+      for (const f of chunk.features)
+        if (f.properties["house.model"] && ringsOf(f, frame).some((r) => nearBox(r, box, HOUSE_REACH_M)))
+          reachingHouses.push(f);
+      continue;
+    }
+    const into = own || recipe === "ribbon" ? byLayer : reachingPaving;
     into.set(key, [...(into.get(key) ?? []), ...chunk.features]);
   }
   // Every road of the nine squares whole: a road just outside the square still cuts and sinks this square's land.
@@ -348,6 +385,63 @@ export async function buildStreet(
     }
     byLayer.set(key, cut);
   }
+  // Finished houses: the model files of this square's houses, read before the ground so each lot and drive shapes it.
+  // A house whose model cannot be had keeps its estimated shape, and stops claiming a model.
+  const models = new Map<string, LoadedModel>();
+  const housed = [...byLayer.values()].flat().filter((f) => f.properties["house.model"]);
+  const ownHouses = new Set(housed.map((f) => f.properties._id));
+  // The models of the houses near this square, for the land alone; `models` keeps only what this square draws.
+  const shaping = new Map<string, LoadedModel>();
+  await Promise.all(
+    [...housed, ...reachingHouses.filter((f) => !ownHouses.has(f.properties._id))].map(async (f) => {
+      const spec = HouseModel.safeParse(f.properties["house.model"]);
+      if (!spec.success || !files.model) return;
+      try {
+        const glb = await files.model(new URL(spec.data.mesh.url, files.base).href);
+        const model = await readModel(spec.data, glb);
+        shaping.set(f.properties._id, model);
+        if (ownHouses.has(f.properties._id)) models.set(f.properties._id, model);
+      } catch (e) {
+        console.warn("a house model did not load, so its building keeps its estimated shape", e);
+      }
+    }),
+  );
+  forgetUndrawn(housed, models);
+  // A model brings its own drive and trees: the town's copy of one is not drawn a second time.
+  const modelDrives = [...shaping.values()].flatMap((m) => modelDrive(m.spec, frame) ?? []);
+  if (shaping.size) {
+    const doubled = modelDoubles(shaping.values(), frame);
+    for (const l of manifest.layers)
+      for (const held of [byLayer, reachingPaving]) {
+        const list = held.get(l.key);
+        if (list)
+          held.set(
+            l.key,
+            list.filter((f) => !doubled(l.entity_kind, f)),
+          );
+      }
+  }
+  const roadLines = manifest.layers
+    .filter((l) => l.render?.recipe === "ribbon")
+    .flatMap((l) => (wholeRoads.get(l.key) ?? []).flatMap((f) => linesOf(f, frame)));
+  const drivewayPlans = manifest.layers
+    .filter((l) => l.entity_kind === "driveway")
+    .flatMap((l) => {
+      // A drive filed in the next square cuts this one's land too, where it crosses the edge.
+      const own = byLayer.get(l.key) ?? [];
+      const ids = new Set(own.map((f) => f.properties._id));
+      return [...own, ...(reachingPaving.get(l.key) ?? []).filter((f) => !ids.has(f.properties._id))];
+    })
+    .flatMap((f) =>
+      ringsOf(f, frame).map((ring) =>
+        planDriveway(
+          ring,
+          { kind: f.properties["driveway.kind"], garage_drop_m: f.properties["driveway.garage_drop_m"] },
+          roadLines,
+        ),
+      ),
+    );
+  const driveways = [...drivewayPlans.map((p) => p.ring), ...modelDrives.map((d) => d.ring)];
   // The area's ground: the square's own and the eight round it, so edges meet. (It looks heights up as they are asked for.)
   const field = groundFiles.length ? heightfield(groundFiles, size) : null;
   // The ground is cut for every road of the nine squares; the ribbon draws only the part inside this square.
@@ -364,6 +458,7 @@ export async function buildStreet(
           roadWaysSteps(wholeRoads.get(l.key) ?? [], l.render, frame, roadBase, CROWN_M, STEP_UNITS_MAX, {
             lattice_m: size,
             straightened: true,
+            driveways,
           }),
           "road ways",
         )) {
@@ -377,6 +472,7 @@ export async function buildStreet(
             roadWaysSteps(byLayer.get(l.key) ?? [], l.render, frame, field, CROWN_M, STEP_UNITS_MAX, {
               wholeRoadCorners,
               straightened: true,
+              driveways,
             }),
             "road ways",
           ))
@@ -426,7 +522,23 @@ export async function buildStreet(
           );
         }
       }
-  const ground = new Ground({ ...(field ? { base: field } : {}), pavings });
+  // A model stands to the street as it is drawn: where its front lies on a way, the way's surface, else the scan.
+  const standAt = (e: number, n: number) => {
+    for (const w of groundWays.values()) {
+      const s = w.sample(e, n);
+      if (s && s.w >= 1) return s.target + WAY_SINK_M;
+    }
+    return field ? field(e, n) : 0;
+  };
+  const lots = field
+    ? [...shaping.entries()].map(([id, m]) => [id, modelLot(m, frame, standAt)] as const)
+    : [];
+  const ground = new Ground({
+    ...(field ? { base: field } : {}),
+    pavings,
+    lots: lots.map(([, l]) => l),
+    cuts: [...drivewayPlans.flatMap((p) => (p.cut ? [p.cut] : [])), ...modelDrives.map((d) => d.cut)],
+  });
   const every = [...groundWays.values()];
   for (let k = 0; k < every.length; k += STEP_UNITS_MAX) {
     const batch = every.slice(k, k + STEP_UNITS_MAX);
@@ -568,6 +680,9 @@ export async function buildStreet(
     ...(field ? { scanHeight: (e: number, n: number) => ground.baseHeight(e, n) } : {}),
     standHeight: (e, n) => ground.standHeight(e, n),
     ways,
+    modelStands: new Map(lots.map(([id, l]) => [id, l.h])),
+    driveways,
+    models,
     dark: look.dark,
     // The square's trees and those of the squares round it, for the shore a pond reflects.
     trees: standingTreePoints(
