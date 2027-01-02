@@ -22,6 +22,7 @@ import { forgetSavedPlacesInAddress, readAddress, savedPlacesLink, type Where, w
 import { decodeList, loadList, openingPlace, type Store } from "./saved-places";
 import { mountSavedPlaces } from "./saved-places-panel";
 import { openScene } from "./scenes";
+import { createUsage, usageMarked } from "./usage";
 
 // The town's data: beside the page, or at the address the page was built with (always read as a folder).
 const DATA = (() => {
@@ -247,6 +248,7 @@ async function openTown(slug: string) {
   if (missing) return showMissing("town");
   $("town").hidden = false;
   const det = params.get("render") === "1";
+  const usage = createUsage({ target: window, nowMs: () => performance.now(), silent: det });
   const camera = address.camera;
   // The town opens on the saved place marked "Open here", unless the link has its own camera, house, area or map view.
   const opening =
@@ -353,6 +355,7 @@ async function openTown(slug: string) {
     showInspection(i);
     shownTitle = i.title;
     const already = shownThing;
+    if (already !== i.entityId) usage.buildingOpened();
     shownThing = i.entityId;
     if (addressNow().thing === i.entityId) return;
     // A second house tapped while a card is open takes the card's step; a first one adds a step.
@@ -562,11 +565,19 @@ async function openTown(slug: string) {
     list.append(li);
   });
   const dialog = $("credits") as HTMLDialogElement;
-  $("credits-open").addEventListener("click", () => {
+  // Every way the dialog opens (the button, a link, forward) reads the mark and tells the listener once.
+  const openCredits = () => {
+    $("usage-note").hidden = !usageMarked(document.documentElement);
+    usage.creditsOpened();
     dialog.showModal();
+  };
+  $("credits-open").addEventListener("click", () => {
+    openCredits();
     writeStep("push", { panel: true }, { panel: "sources" });
   });
   dialog.addEventListener("close", () => {
+    // A close that was queued before forward opened the dialog again must not close it a second time.
+    if (dialog.open) return;
     // A panel the address still names is the address's to close; after back it is already gone from it.
     if (addressNow().panel !== "sources") return;
     if ((history.state as { panel?: boolean } | null)?.panel) history.back();
@@ -575,6 +586,44 @@ async function openTown(slug: string) {
   // A streamed town keeps its loading picture until the land and the rough houses and streets in view are drawn together.
   await viewer.firstView;
   $("cover").hidden = true;
+  // The town can be walked from here on.
+  usage.townLoaded();
+  // Only a change of place in street view is a walk: looking around, the map view and a placement by a link are not.
+  const standKey = () => {
+    const { e, n } = cameraSpecOf(viewer.ctx.camera).position;
+    return `${viewer.view}:${e}:${n}`;
+  };
+  let stood = standKey();
+  let stoodView = viewer.view;
+  const rebaseWalk = () => {
+    stood = standKey();
+    stoodView = viewer.view;
+  };
+  // Walking writes no address; a second of standing still after it replaces the current step with where the walker is.
+  if (!det) {
+    let last = JSON.stringify(cameraSpecOf(viewer.ctx.camera));
+    rebaseWalk();
+    let pending: CameraSpec | null = null;
+    let movedAt = 0;
+    setInterval(() => {
+      const spec = cameraSpecOf(viewer.ctx.camera);
+      const text = JSON.stringify(spec);
+      if (text !== last) {
+        last = text;
+        // A switch of view moves the camera too: it only takes a new baseline.
+        if (viewer.view !== stoodView) rebaseWalk();
+        else if (standKey() !== stood && viewer.view === "street") {
+          usage.firstWalk();
+          rebaseWalk();
+        }
+        pending = spec;
+        movedAt = performance.now();
+      } else if (pending && performance.now() - movedAt >= STILL_MS) {
+        writeStep("replace", null, { camera: pending });
+        pending = null;
+      }
+    }, 250);
+  }
   // A proof render and a counted run wait for the town past the area, so what they show or count is the same each time; a visitor's page does not.
   // Ready means everything is built: the far detail comes after the first frame.
   await viewer.detailReady;
@@ -600,21 +649,22 @@ async function openTown(slug: string) {
     });
     for (;;) {
       if (mine !== thingAsk) return;
-      if (viewer.openThing(id, stand)) return;
+      if (viewer.openThing(id, stand)) return rebaseWalk();
       if (settled || performance.now() >= until) break;
       await new Promise((r) => setTimeout(r, 200));
     }
     if (mine !== thingAsk) return;
-    if (viewer.openThing(id, stand)) return;
+    if (viewer.openThing(id, stand)) return rebaseWalk();
     // A building in a square far from the walker is not loaded: the release says where it stands, the walker goes
     // there, and the card opens once the square is in. Only a link with no camera moves the walker (the camera wins).
     const spot = stand ? await viewer.whereIs(id).catch(() => null) : null;
     if (mine !== thingAsk) return;
     if (spot && viewer.standAt(spot[0], spot[1])) {
+      rebaseWalk();
       const limit = performance.now() + STREAM_WAIT_MS;
       while (performance.now() < limit) {
         if (mine !== thingAsk) return;
-        if (viewer.openThing(id, true)) return;
+        if (viewer.openThing(id, true)) return rebaseWalk();
         await new Promise((r) => setTimeout(r, 200));
       }
     }
@@ -698,7 +748,7 @@ async function openTown(slug: string) {
       onCarriedOffered: forgetSavedPlacesInAddress,
     });
   }
-  if (address.panel && !det) dialog.showModal();
+  if (address.panel && !det && !dialog.open) openCredits();
   // Back and forward: the page follows the address.
   window.addEventListener("popstate", async () => {
     if (fixAddressAfterBack) {
@@ -730,7 +780,7 @@ async function openTown(slug: string) {
       if (now === viewer.view && now !== a.view) writeStep("replace", null, { view: now });
       else showView(now);
     }
-    if (a.panel && !dialog.open) dialog.showModal();
+    if (a.panel && !dialog.open) openCredits();
     if (!a.panel && dialog.open) dialog.close();
     if (a.thing) {
       if (shownThing !== a.thing) openLinkedThing(a.thing, false);
@@ -739,24 +789,6 @@ async function openTown(slug: string) {
       showInspection(null);
     }
   });
-  // Walking writes no address; a second of standing still after it replaces the current step with where the walker is.
-  if (!det) {
-    let last = JSON.stringify(cameraSpecOf(viewer.ctx.camera));
-    let pending: CameraSpec | null = null;
-    let movedAt = 0;
-    setInterval(() => {
-      const spec = cameraSpecOf(viewer.ctx.camera);
-      const text = JSON.stringify(spec);
-      if (text !== last) {
-        last = text;
-        pending = spec;
-        movedAt = performance.now();
-      } else if (pending && performance.now() - movedAt >= STILL_MS) {
-        writeStep("replace", null, { camera: pending });
-        pending = null;
-      }
-    }, 250);
-  }
   window.__opentown = {
     ...window.__opentown,
     ready: true,
