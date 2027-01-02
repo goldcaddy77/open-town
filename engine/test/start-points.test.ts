@@ -33,18 +33,27 @@ test("nothing listed, a wrong shape, or an entry with no position gives no start
   expect(startPointsOf("row", {}, toLocal)).toEqual([]);
   expect(startPointsOf("row", { "row.start_points": "dock" }, toLocal)).toEqual([]);
   expect(
-    startPointsOf("row", { "row.start_points": [null, 4, { lon: 1 }, { lon: "1", lat: 2 }, { lon: NaN, lat: 1 }] }, toLocal),
+    startPointsOf(
+      "row",
+      { "row.start_points": [null, 4, { lon: 1 }, { lon: "1", lat: 2 }, { lon: NaN, lat: 1 }] },
+      toLocal,
+    ),
   ).toEqual([]);
   expect(startPointsOf("row", { "other.start_points": [{ lon: 1, lat: 2 }] }, toLocal)).toEqual([]);
-  expect(startPointsOf("row", { "row.start_points": [{ lon: 1, lat: 2, radius_m: -3 }] }, toLocal)[0]?.radius_m).toBe(
-    START_RADIUS_M,
-  );
+  expect(
+    startPointsOf("row", { "row.start_points": [{ lon: 1, lat: 2, radius_m: -3 }] }, toLocal)[0]?.radius_m,
+  ).toBe(START_RADIUS_M);
 });
 
 test("a walker is offered the nearest start point within its radius, and none outside", () => {
   const pts = startPointsOf(
     "row",
-    { "row.start_points": [{ lon: 0, lat: 0, radius_m: 10 }, { lon: 0.3, lat: 0, radius_m: 10 }] },
+    {
+      "row.start_points": [
+        { lon: 0, lat: 0, radius_m: 10 },
+        { lon: 0.3, lat: 0, radius_m: 10 },
+      ],
+    },
     toLocal,
   );
   expect(startPointNear(pts, 0, 0)).toBe(pts[0]!);
