@@ -194,7 +194,7 @@ test("from the shore in a square that does not hold the lake's middle the water 
     vfov_deg: 60,
   });
   await page.goto(
-    `http://localhost:${server.port}/testville/lake?render=1&stream_over=1&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`,
+    `http://localhost:${server.port}/testville/lake?render=1&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`,
   );
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 120_000,
