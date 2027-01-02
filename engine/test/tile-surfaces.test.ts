@@ -201,25 +201,24 @@ for (const level of LEVELS) {
 }
 
 for (const level of LEVELS) {
-  test(`at ${level} a tree is a trunk and a crown on the ground, never a building with a facade`, () => {
-    const t = of(level).map(draw);
-    const v = t.flatMap((d) => vertices(d, "tree"));
-    expect(v.length).toBeGreaterThan(0);
-    // No roof and no wall facade: every triangle uses the plain layer.
-    expect(v.every((p) => p.layer === PLAIN_LAYER)).toBe(true);
-    const base = ground(90, 30);
-    const [lo, hi] = [Math.min(...v.map((p) => p.z)), Math.max(...v.map((p) => p.z))];
-    // The trunk starts on the ground and the crown tops out ten metres up: it is not extruded from the ground like a wall.
-    expect(Math.abs(lo - base)).toBeLessThan(0.1);
-    expect(hi - lo).toBeGreaterThan(9.5);
-    expect(hi - lo).toBeLessThan(10.5);
-    // The crown is wide where the trunk is not: most of the height is a crown 3 m round.
-    const wide = v.filter((p) => p.z > lo + 4 && Math.hypot(p.e - 90, p.n - 30) > 1.5);
-    expect(wide.length).toBeGreaterThan(20);
-    const trunk = v.filter((p) => p.z < lo + 2);
-    expect(trunk.every((p) => Math.hypot(p.e - 90, p.n - 30) < 0.4)).toBe(true);
-    // Green, never the wall's colour.
-    expect(v.some((p) => p.tint[1]! > p.tint[0]! && p.tint[1]! > p.tint[2]!)).toBe(true);
+  test(`at ${level} a tree is one picture of its crown on the ground, never a building or a lump`, () => {
+    const all = of(level).map((b) => trianglesOf(decodeBinary(b.bytes)));
+    const trees = all.flatMap((t) => t.trees);
+    expect(trees.length).toBe(1);
+    const t = trees[0]!;
+    const tile = of(level).map((b) => decodeBinary(b.bytes).header.origin_enu_f64);
+    const holder = all.findIndex((x) => x.trees.length > 0);
+    const [ox, oy, oz] = tile[holder]!;
+    // Where the trunk meets the land, ten metres of tree, and a crown as wide as its 3 m outline is.
+    expect([t.at[0] + ox, t.at[1] + oy].map((v) => Math.round(v))).toEqual([90, 30]);
+    expect(Math.abs(t.at[2] + oz - ground(90, 30))).toBeLessThan(0.1);
+    expect(t.heightM).toBeCloseTo(10, 1);
+    expect(t.spreadM).toBeGreaterThan(4.5);
+    expect(t.spreadM).toBeLessThan(6.5);
+    // No triangle of the tile is the tree's: the crown is drawn by the picture, so no wall, roof or ring holds its id.
+    const tree = all[holder]!;
+    const part = tree.parts.find((_, k) => tree.kinds[k] === "tree")!;
+    expect(part.count).toBe(0);
   });
 }
 

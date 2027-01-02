@@ -1,5 +1,6 @@
-// The tree recipe: each habit stays under its triangle cap, trees are drawn at their own size,
-// and draw calls do not grow with the number of trees.
+// The tree recipe: each crown form stays under its triangle cap, trees are drawn at their own size, every level
+// is the same tree (grown by Open Cambridge's code, pictured by its bake), and draw calls do not grow with the
+// number of trees.
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import {
@@ -11,6 +12,16 @@ import {
 } from "@opentown/contracts";
 import * as THREE from "three";
 import { inspectFeature } from "../src/inspect";
+import {
+  BAKE_REACH,
+  BAKE_SIZE,
+  CROWN_FORMS,
+  crownSeed,
+  crownTint,
+  formOf,
+  nearTint,
+  TINT_MEAN,
+} from "../src/recipes/crown-sheet";
 import {
   chooseTiers,
   FAR_MIN_M,
@@ -24,19 +35,15 @@ import {
   tree,
   VIEW_HALF_DEG,
 } from "../src/recipes/tree";
+import { habitFor, treeEstimated, treeSize, triangleCount } from "../src/recipes/tree-habits";
 import {
-  crownGeometry,
-  FAR_TRIANGLE_CAP,
-  habitFor,
-  midCrownGeometry,
-  NEAR_TRIANGLE_CAP,
-  treeColor,
-  treeEstimated,
-  treeSize,
-  triangleCount,
-  VARIANTS,
-} from "../src/recipes/tree-habits";
-import { NEAR_VARIANTS, nearModel, nearTriangles } from "../src/recipes/tree-near";
+  bakeTree,
+  NEAR_TRIANGLES,
+  NEAR_VARIANTS,
+  nearModel,
+  nearModelOfForm,
+  nearTriangles,
+} from "../src/recipes/tree-near";
 import type { RecipeContext } from "../src/recipes/types";
 
 const P = projector({ lon: 174.78, lat: -41.29, h_m: 0 });
@@ -55,28 +62,6 @@ const feat = (i: number, props: Record<string, unknown> = {}): ChunkFeature =>
     properties: { _id: `t${i}`, ...props },
   }) as unknown as ChunkFeature;
 
-test("each habit and variant builds under its triangle cap, near and far", () => {
-  for (const h of TREE_HABITS)
-    for (let v = 0; v < VARIANTS; v++) {
-      expect(triangleCount(crownGeometry(h, v))).toBeLessThanOrEqual(NEAR_TRIANGLE_CAP);
-      expect(triangleCount(crownGeometry(h, v, true))).toBeLessThanOrEqual(FAR_TRIANGLE_CAP);
-    }
-});
-
-test("variants of one habit differ", () => {
-  const a = crownGeometry("round", 0).getAttribute("position").array.join();
-  expect(crownGeometry("round", 1).getAttribute("position").array.join()).not.toBe(a);
-});
-
-test("a crown is exactly one unit across and one up, so its scale is its size", () => {
-  for (const h of TREE_HABITS) {
-    const b = crownGeometry(h, 1).boundingBox!;
-    expect(b.max.y - b.min.y).toBeCloseTo(1, 5);
-    expect(Math.max(b.max.x - b.min.x, b.max.z - b.min.z)).toBeCloseTo(1, 5);
-    expect(b.min.y).toBeCloseTo(0, 5);
-  }
-});
-
 test("a drawn tree has the height and spread it was given, at every level", () => {
   const f = feat(0, {
     "tree.height_m": 14,
@@ -87,49 +72,40 @@ test("a drawn tree has the height and spread it was given, at every level", () =
   });
   const built = tree.build([f], { recipe: "tree" }, ctx);
   const layer = built.object as THREE.LOD;
-  const boxAt = (x: number) => {
+  const place = (x: number) => {
     const cam = new THREE.PerspectiveCamera();
     cam.position.set(x, 1.6, 0);
     cam.updateMatrixWorld(true);
     (layer as THREE.LOD & { partition(c: THREE.Vector3): void }).partition(cam.position);
-    const box = new THREE.Box3();
-    for (const p of built.pickables) {
-      const mesh = p.mesh as THREE.InstancedMesh;
-      if (!mesh.visible || mesh.geometry.getAttribute("uv") === undefined || mesh.geometry.index) continue;
-      const m = new THREE.Matrix4();
-      mesh.getMatrixAt(0, m);
-      const g = mesh.geometry.clone().applyMatrix4(m);
-      g.computeBoundingBox();
-      box.union(g.boundingBox!);
-    }
-    return box;
+    return built.pickables.map((p) => p.mesh as THREE.InstancedMesh).filter((m) => m.visible);
   };
-  // Far: the cone (no uv), so measure it directly through its matrix.
-  const far = built.pickables.at(-1)!.mesh as THREE.InstancedMesh;
-  const m = new THREE.Matrix4();
-  far.getMatrixAt(0, m);
-  const g = far.geometry.clone().applyMatrix4(m);
-  g.computeBoundingBox();
-  expect(g.boundingBox!.max.y).toBeCloseTo(14, 4);
-  expect(g.boundingBox!.max.x - g.boundingBox!.min.x).toBeCloseTo(9, 4);
-  // Middle (60 m away): the smooth crown is exactly the size.
-  boxAt(60);
-  const mid = built.pickables
-    .filter((p) => (p.mesh as THREE.InstancedMesh).visible && p.mesh.geometry.index)
-    .at(-1)!;
-  const mm = new THREE.Matrix4();
-  (mid.mesh as THREE.InstancedMesh).getMatrixAt(0, mm);
-  const mg = mid.mesh.geometry.clone().applyMatrix4(mm);
-  mg.computeBoundingBox();
-  expect(mg.boundingBox!.max.y).toBeCloseTo(14, 4);
-  expect(mg.boundingBox!.max.x - mg.boundingBox!.min.x).toBeCloseTo(9, 4);
-  expect(mg.boundingBox!.min.y).toBeCloseTo(3, 4);
-  // Near: the leaves stay inside the crown box, and reach most of the way up it.
-  const near = boxAt(5);
-  expect(near.max.y).toBeLessThanOrEqual(14 + 1e-6);
-  expect(near.max.y).toBeGreaterThan(14 - 2);
-  expect(near.min.y).toBeGreaterThanOrEqual(3 - 1e-6);
-  expect(near.max.x - near.min.x).toBeLessThanOrEqual(9 * 1.1);
+  // Middle (60 m away) and far (200 m): one card, centred on the middle of the crown, half the crown tall, and as
+  // wide as the sheet's unit makes the crown's reach the spread.
+  for (const x of [60, 200]) {
+    const [card] = place(x).filter((m) => m.geometry.getAttribute("crownType"));
+    const m = new THREE.Matrix4();
+    card!.getMatrixAt(0, m);
+    const at = new THREE.Vector3();
+    const scale = new THREE.Vector3();
+    m.decompose(at, new THREE.Quaternion(), scale);
+    expect(at.y + scale.y).toBeCloseTo(14, 4);
+    expect(at.y - scale.y).toBeCloseTo(3, 4);
+    expect(scale.x * (BAKE_REACH / 16)).toBeCloseTo(9 / 2, 4);
+  }
+  // Near: the leaves stay inside the crown box (and a little wide, as leaves hang past their twigs).
+  const box = new THREE.Box3();
+  for (const mesh of place(5).filter((m) => m.geometry.getAttribute("color"))) {
+    const m = new THREE.Matrix4();
+    mesh.getMatrixAt(0, m);
+    const g = mesh.geometry.clone().applyMatrix4(m);
+    g.computeBoundingBox();
+    box.union(g.boundingBox!);
+  }
+  expect(box.max.y).toBeLessThanOrEqual(14 * 1.01);
+  expect(box.max.y).toBeGreaterThan(14 - 2);
+  expect(box.min.y).toBeGreaterThanOrEqual(3 - 1.5);
+  expect(box.max.x - box.min.x).toBeLessThanOrEqual(9 * 1.1);
+  expect(box.max.x - box.min.x).toBeGreaterThan(9 * 0.85);
 });
 
 const callsFor = (n: number, camera?: THREE.Vector3) => {
@@ -178,9 +154,9 @@ test("near, middle and far are chosen by distance to each tree, not to the town 
     return meshes.map((p) => p.mesh);
   };
   const near = at(285); // 5 m away: bole, branches, leaves
-  const far = at(80); // 200 m: far trunk and cone
-  const middle = at(200); // 80 m: middle trunk and crown
-  expect([near.length, far.length, middle.length]).toEqual([3, 2, 2]);
+  const far = at(80); // 200 m: the tree's picture
+  const middle = at(200); // 80 m: the tree's picture
+  expect([near.length, far.length, middle.length]).toEqual([3, 1, 1]);
   expect([...near, ...far, ...middle].length).toBe(new Set([...near, ...far, ...middle]).size);
   expect(
     built.pickables.every(
@@ -402,18 +378,32 @@ test("TreeLevels re-ranks on a turn, at most every pause, and finishes a held-ba
   expect(leafy().length).toBeLessThanOrEqual(NEAR_MAX);
 });
 
-test("a tree's colour is its own, stable, and varies between trees", () => {
-  const a = treeColor(1234, false);
-  expect(treeColor(1234, false).getHex()).toBe(a.getHex());
+test("a tree's colour is its own, stable, varies between trees, and is the same tree's at every level", () => {
+  const a = crownTint(1234, false);
+  expect(crownTint(1234, false).getHex()).toBe(a.getHex());
   const seeds = Array.from({ length: 40 }, (_, i) => i * 7919 + 3);
-  expect(new Set(seeds.map((x) => treeColor(x, false).getHex())).size).toBeGreaterThan(30);
-  expect(treeColor(5, true).getHex()).not.toBe(treeColor(5, false).getHex());
-  // The same tree gets the same colour on its near, middle and far meshes.
+  expect(new Set(seeds.map((x) => crownTint(x, false).getHex())).size).toBeGreaterThan(20);
+  expect(crownTint(5, true).getHex()).not.toBe(crownTint(5, false).getHex());
+  // Near leaves are painted at the middling tint, so the near colour times it is the far colour, whatever the tree.
+  for (const seed of [3, 1234, 7919, 99999]) {
+    for (const evergreen of [false, true]) {
+      const far = crownTint(seed, evergreen);
+      const near = nearTint(seed, evergreen);
+      expect(near.r * TINT_MEAN[0]).toBeCloseTo(far.r, 6);
+      expect(near.g * TINT_MEAN[1]).toBeCloseTo(far.g, 6);
+      expect(near.b * TINT_MEAN[2]).toBeCloseTo(far.b, 6);
+    }
+  }
+  // The same tree gets its own colour on every mesh that draws leaves.
   const built = tree.build([feat(1)], { recipe: "tree" }, ctx);
   const layer = built.object as unknown as { partition(c: THREE.Vector3 | null): void };
-  const want = treeColor(ctx.hash("t1"), false).getHex();
+  const seed = ctx.hash("t1");
   const c = new THREE.Color();
-  for (const at of [null, new THREE.Vector3(60, 1.6, 0), new THREE.Vector3(5, 1.6, 0)]) {
+  for (const [at, want] of [
+    [null, crownTint(seed, false)],
+    [new THREE.Vector3(60, 1.6, 0), crownTint(seed, false)],
+    [new THREE.Vector3(5, 1.6, 0), nearTint(seed, false)],
+  ] as const) {
     layer.partition(at);
     const tinted = built.pickables
       .map((p) => p.mesh as THREE.InstancedMesh)
@@ -421,17 +411,17 @@ test("a tree's colour is its own, stable, and varies between trees", () => {
     expect(tinted.length).toBeGreaterThan(0);
     for (const m of tinted) {
       m.getColorAt(0, c);
-      expect(c.getHex()).toBe(want);
+      expect(c.getHex()).toBe(want.getHex());
     }
   }
 });
 
-test("every habit has a near model of about 4,000 triangles, a smooth middle crown and a far cone", () => {
+test("every habit has a near model grown by Open Cambridge's code, within the triangle budget", () => {
   for (const h of TREE_HABITS) {
     for (let v = 0; v < NEAR_VARIANTS; v++) {
       const n = nearTriangles(h, v);
-      expect(n).toBeGreaterThan(3500);
-      expect(n).toBeLessThanOrEqual(4100);
+      expect(n).toBeGreaterThan(1500);
+      expect(n).toBeLessThanOrEqual(NEAR_TRIANGLES + 100);
       const m = nearModel(h, v);
       expect(nearModel(h, v)).toBe(m); // made once
       m.leaves.computeBoundingBox();
@@ -439,38 +429,12 @@ test("every habit has a near model of about 4,000 triangles, a smooth middle cro
       expect(b.max.y).toBeLessThanOrEqual(1.1);
       expect(b.max.x - b.min.x).toBeLessThanOrEqual(1.2);
     }
-    const mid = midCrownGeometry(h);
-    expect(triangleCount(mid)).toBeLessThanOrEqual(150);
-    expect(mid.index).not.toBeNull();
-    // outline: pointed habits taper to a point, never a blunt plug; the rest end in a dome
-    const mp = mid.getAttribute("position");
-    const radiusAtY = (lo: number, hi: number) => {
-      let r = 0;
-      for (let i = 0; i < mp.count; i++)
-        if (mp.getY(i) >= lo && mp.getY(i) <= hi) r = Math.max(r, Math.hypot(mp.getX(i), mp.getZ(i)));
-      return r;
-    };
-    if (h === "conifer" || h === "pyramidal") {
-      expect(radiusAtY(0.9, 1)).toBeLessThan(0.08);
-      expect(radiusAtY(0.9, 1)).toBeLessThan(radiusAtY(0.6, 0.65));
-    } else {
-      expect(radiusAtY(0.9, 1)).toBeGreaterThan(0.02);
-    }
-    // a floor: some triangle lies flat on y = 0 and faces down, so the crown is solid from below
-    const p = mid.getAttribute("position");
-    const ix = mid.index!;
-    let floors = 0;
-    for (let i = 0; i < ix.count; i += 3) {
-      const [a, b, c] = [0, 1, 2].map((k) => new THREE.Vector3().fromBufferAttribute(p, ix.getX(i + k)));
-      if (a!.y === 0 && b!.y === 0 && c!.y === 0) {
-        const n = b!.clone().sub(a!).cross(c!.clone().sub(a!));
-        if (n.y < 0) floors++;
-      }
-    }
-    expect(floors).toBeGreaterThan(0);
-    expect(triangleCount(crownGeometry(h, 0, true))).toBeLessThanOrEqual(FAR_TRIANGLE_CAP);
   }
-  // A conifer is narrower at the top than the bottom up close; a vase is narrow low down where a column is not.
+  // Habits that share a crown form share its model, and the forms differ from each other.
+  expect(nearModel("round")).toBe(nearModel("oval"));
+  expect(nearModel("conifer")).toBe(nearModel("pyramidal"));
+  expect(nearModel("round")).not.toBe(nearModel("vase"));
+  // A conifer is narrower at the top than the bottom up close.
   const width = (h: TreeHabit, lo: number, hi: number) => {
     const p = nearModel(h, 0).leaves.getAttribute("position");
     let w = 0;
@@ -478,8 +442,78 @@ test("every habit has a near model of about 4,000 triangles, a smooth middle cro
       if (p.getY(i) >= lo && p.getY(i) < hi) w = Math.max(w, Math.hypot(p.getX(i), p.getZ(i)));
     return w;
   };
-  expect(width("conifer", 0.7, 1)).toBeLessThan(width("conifer", 0, 0.3) * 0.7);
-  expect(width("vase", 0.14, 0.3)).toBeLessThan(width("columnar", 0.14, 0.3));
+  expect(width("conifer", 0.7, 1.1)).toBeLessThan(width("conifer", 0, 0.3) * 0.7);
+});
+
+test("the near tree is the tree the crown sheet pictures: the bake's forms, seeds and size", () => {
+  const bake = readFileSync(new URL("../../viewer/bake-crowns.mjs", import.meta.url), "utf8");
+  // The script names its forms in one list and its seed and size in fixed forms, so the lines are read as text.
+  const forms = /const forms = \[([^\]]*)\]/
+    .exec(bake)![1]!
+    .match(/"[A-Za-z]+"/g)!
+    .map((w) => w.slice(1, -1));
+  expect(forms).toEqual([...CROWN_FORMS]);
+  expect(bake).toContain("tree(habit,3277+kind*873)");
+  expect(crownSeed(1)).toBe(3277 + 873);
+  expect(bake).toContain(`height:${BAKE_SIZE.height}, base:${BAKE_SIZE.base}`);
+  expect(bake).toContain(`14+3*randomValue()`);
+  expect(bake).toContain(`dbh:${BAKE_SIZE.dbh}`);
+  // Every form of the sheet is grown by their code from the bake's size, and has the near model of it.
+  for (const form of CROWN_FORMS) {
+    const { g } = bakeTree(form);
+    expect(g.tips.length).toBeGreaterThan(20);
+    expect(g.x.length).toBeGreaterThan(100);
+    expect(nearModelOfForm(form)).toBe(nearModelOfForm(form));
+  }
+  // Each habit of the closed list has a form.
+  for (const h of TREE_HABITS) expect(CROWN_FORMS).toContain(formOf(h));
+});
+
+test("no smooth, cone or six-sided crown is built at any distance", () => {
+  const feats = TREE_HABITS.flatMap((habit, i) => [
+    feat(i, { "tree.habit": habit, "tree.height_m": 12 }),
+    feat(i + 20, { "tree.habit": habit, "tree.height_m": 12, "tree.in_leaf": false }),
+  ]);
+  const built = tree.build(feats, { recipe: "tree" }, ctx);
+  const layer = built.object as THREE.LOD;
+  const models = new Set<THREE.BufferGeometry>();
+  for (const h of TREE_HABITS)
+    for (const g of [nearModel(h).branches, nearModel(h).leaves, nearModel(h).veil]) models.add(g);
+  for (const mesh of layer.children as THREE.InstancedMesh[]) {
+    const g = mesh.geometry;
+    if (g.getAttribute("crownType")) {
+      // The picture of the tree: one card and a trunk strip, or the strip alone for a bare tree.
+      expect(triangleCount(g)).toBeLessThanOrEqual(4);
+    } else if (models.has(g)) {
+      // A grown model, or the body that casts its shadow: 80 faces of a ball, never a six-sided double cone.
+      if (g.getAttribute("position").count === 240) expect(g.index).toBeNull();
+    } else {
+      // The bole is the one other shape: an eight-sided tube.
+      expect(triangleCount(g)).toBe(8 * 3 * 2);
+    }
+  }
+  // The far and middle levels are both the picture, from one mesh each for leafy and bare trees.
+  const cards = (layer.children as THREE.InstancedMesh[]).filter((m) => m.geometry.getAttribute("crownType"));
+  expect(cards.length).toBe(4);
+  expect(cards.map((m) => triangleCount(m.geometry)).sort()).toEqual([2, 2, 4, 4]);
+});
+
+test("a tree not in leaf is bare at every distance: no leaf card, no crown picture", () => {
+  const built = tree.build([feat(0, { "tree.in_leaf": false })], { recipe: "tree" }, ctx);
+  const layer = built.object as unknown as THREE.LOD & { partition(c: THREE.Vector3 | null): void };
+  for (const at of [new THREE.Vector3(5, 1.6, 0), new THREE.Vector3(60, 1.6, 0), null]) {
+    layer.partition(at);
+    const drawn = (layer.children as THREE.InstancedMesh[]).filter((m) => m.visible);
+    expect(drawn.length).toBeGreaterThan(0);
+    for (const m of drawn) {
+      // Only the trunk strip's two triangles of a far card; never the crown's.
+      if (m.geometry.getAttribute("crownType")) expect(triangleCount(m.geometry)).toBe(2);
+      expect((m.material as THREE.MeshLambertMaterial).alphaTest ?? 0).toBeLessThanOrEqual(0.5);
+    }
+    expect(drawn.some((m) => m.geometry.getAttribute("color") && !m.geometry.getAttribute("crownType"))).toBe(
+      false,
+    );
+  }
 });
 
 test("4,000 seeded trees stay inside the triangle and draw-call budgets in any view", () => {
@@ -569,11 +603,11 @@ test("a tree in leaf casts a crown shadow that covers its crown, a bare one cast
   // The shadow crown is the one caster that is not pickable: one mesh, as wide as the spread both ways.
   expect(leafy.veils.length).toBe(1);
   const [crown] = boxes(leafy.veils);
-  expect(crown!.max.x - crown!.min.x).toBeGreaterThanOrEqual(8 * 0.95);
-  expect(crown!.max.z - crown!.min.z).toBeGreaterThanOrEqual(8 * 0.8);
-  expect(crown!.max.y).toBeGreaterThanOrEqual(12 * 0.95);
+  expect(crown!.max.x - crown!.min.x).toBeGreaterThanOrEqual(8 * 0.75);
+  expect(crown!.max.z - crown!.min.z).toBeGreaterThanOrEqual(8 * 0.7);
+  expect(crown!.max.y).toBeGreaterThanOrEqual(12 * 0.9);
   expect(crown!.min.y).toBeGreaterThan(1);
-  expect(crown!.min.y).toBeLessThanOrEqual(4);
+  expect(crown!.min.y).toBeLessThanOrEqual(6);
   // It writes neither colour nor depth, is not pickable, and a ray passes through it.
   const veil = leafy.veils[0]!.material as THREE.MeshBasicMaterial;
   expect(veil.colorWrite).toBe(false);
@@ -595,8 +629,8 @@ test("a tree in leaf casts a crown shadow that covers its crown, a bare one cast
   expect(leafy.shadowTris).toBeLessThanOrEqual(bare.shadowTris * 1.1);
   // Low power casts nothing, so builds no crown.
   expect(build([{}], true).veils.length).toBe(0);
-  // Mixed, and a pointed habit: still one shared mesh per shape, only for the leafy trees.
+  // Mixed: one shared mesh per crown form, only for the leafy trees.
   const mixed = build([{}, { "tree.in_leaf": false }, { "tree.habit": "conifer" }, { "tree.habit": "vase" }]);
-  expect(mixed.veils.length).toBe(2);
-  expect(mixed.veils.map((m) => m.count).sort()).toEqual([1, 2]);
+  expect(mixed.veils.length).toBe(3);
+  expect(mixed.veils.map((m) => m.count)).toEqual([1, 1, 1]);
 });

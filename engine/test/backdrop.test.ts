@@ -14,6 +14,7 @@ import * as THREE from "three";
 import { buildBackdrop } from "../../core/src/publish/backdrop";
 import { AREA_HALF, AREA_RING, inventedTown } from "../../tests/support/backdrop-town";
 import { confine, insideArea } from "../src/bounds";
+import { CROWN_FORMS } from "../src/recipes/crown-sheet";
 import { attachBackdrop, backdropGroup, LAND_DROP_M, landAt, sectorSoup } from "../src/render/backdrop";
 
 const { file } = buildBackdrop(inventedTown(6000, 2500));
@@ -28,13 +29,21 @@ const camera = (e: number, n: number, bearing: number, aspect = 16 / 9) => {
   return c;
 };
 
-test("each wedge draws the triangles the publisher counted", () => {
+test("each wedge draws the triangles the publisher counted, and each tree is a 4-triangle picture of its crown", () => {
   for (let s = 0; s < BACKDROP_SECTORS; s++) {
-    const drawn = sectorSoup(file, s, haze).positions.length / 9;
-    const counted = sectorTriangles(file, s);
+    const soup = sectorSoup(file, s, haze);
+    const w = file.sectors[s]!;
+    const treesCounted = Array.from({ length: w.trees.length / 5 }, (_, k) =>
+      treeTriangles(w.trees[k * 5 + 4] === 1),
+    ).reduce((a, n) => a + n, 0);
+    const counted = sectorTriangles(file, s) - treesCounted;
+    const drawn = soup.positions.length / 9;
     // A roof the page cannot cut into the full count only ever draws fewer.
     expect(drawn).toBeLessThanOrEqual(counted);
     expect(drawn).toBeGreaterThan(counted * 0.97);
+    // The trees are not in the soup: one card and a trunk strip each, 4 triangles, never more than the publisher counted.
+    expect(soup.trees.length).toBe(w.trees.length / 5);
+    expect(soup.trees.length * 4).toBeLessThanOrEqual(treesCounted);
   }
 });
 
@@ -346,30 +355,22 @@ test("a far tree's colour does not change when the area's centre is rounded a de
   expect(checked).toBeGreaterThan(3);
 });
 
-test("every far tree stands on the land: its lowest drawn point is at or below the land under it", () => {
-  const bare = { ...file, land: { ...file.land, cells: file.land.cells.map(() => [] as number[]) } };
+test("every far tree stands on the land: its trunk starts at or below the land under it and its crown is as tall as the file says", () => {
+  const CONIFER = CROWN_FORMS.indexOf("Conifer");
   let checked = 0;
   let conifers = 0;
   for (let s = 0; s < BACKDROP_SECTORS; s++) {
     const w = file.sectors[s]!;
-    for (let i = 0; i < w.trees.length; i += 5) {
-      const one = {
-        ...bare,
-        sectors: bare.sectors.map((x, k) =>
-          k === s ? { ...x, near: [], far: [], wood: [], roads: [], trees: w.trees.slice(i, i + 5) } : x,
-        ),
-      };
-      const ys: number[] = [];
-      const { positions } = sectorSoup(one, s, haze);
-      for (let p = 1; p < positions.length; p += 3) ys.push(positions[p]!);
-      expect(ys.length).toBe(treeTriangles(w.trees[i + 4] === 1) * 3);
+    const { trees } = sectorSoup(file, s, haze);
+    for (let k = 0; k < trees.length; k++) {
+      const t = trees[k]!;
+      const i = k * 5;
       const land = landAt(file, w.trees[i]!, w.trees[i + 1]!);
-      expect(Math.min(...ys)).toBeLessThanOrEqual(land - LAND_DROP_M);
-      // The crown is still as tall as the file says.
-      expect(Math.max(...ys)).toBeCloseTo(land + w.trees[i + 2]! / 10, 5);
-      // A rounded crown ends in one apex: no flat ring of vertices sits at the full height.
-      const top = Math.max(...ys);
-      expect(ys.filter((y) => Math.abs(y - top) < 1e-6).length).toBe(w.trees[i + 4] === 1 ? 4 : 6);
+      expect(t.at[1]).toBeLessThanOrEqual(land - LAND_DROP_M);
+      expect(t.at[1] + t.heightM).toBeCloseTo(land + w.trees[i + 2]! / 10, 5);
+      expect(t.spreadM).toBeCloseTo(w.trees[i + 3]! / 5, 5);
+      // The file's own flag is the only thing that makes a conifer.
+      expect(t.form === CONIFER).toBe(w.trees[i + 4] === 1);
       checked++;
       if (w.trees[i + 4] === 1) conifers++;
     }
@@ -434,18 +435,15 @@ test("on flat ground, far land is under the area's ground, which is under a far 
   expect(Math.min(...reach)).toBeLessThan(Math.max(...reach) - 150);
 });
 
-test("with the area's ground at a height, a far tree's lowest point is under the land there too", () => {
+test("with the area's ground at a height, a far tree's trunk starts under the land there too", () => {
   // A level well off the datum, so a soup that ignored the ground's height would not pass by luck.
   const level = 25;
   const raised = { ...flatLand, ref_m: level };
   let checked = 0;
   for (let s = 0; s < BACKDROP_SECTORS && checked < 150; s++) {
-    const w = raised.sectors[s]!;
-    for (let i = 0; i < w.trees.length && checked < 150; i += 5) {
-      const f = only(raised, "trees", { s, at: w.trees.slice(i, i + 5) });
-      const ys = heightsOf(f, () => level, s);
-      expect(Math.min(...ys)).toBeLessThanOrEqual(level - LAND_DROP_M);
-      expect(Math.min(...ys)).toBeGreaterThan(0);
+    for (const t of sectorSoup(raised, s, haze, () => level).trees) {
+      expect(t.at[1]).toBeLessThanOrEqual(level - LAND_DROP_M);
+      expect(t.at[1]).toBeGreaterThan(0);
       checked++;
     }
   }
@@ -460,41 +458,83 @@ const blank = (k: number, patch: Partial<Backdrop["sectors"][number]>): Backdrop
   ),
 });
 
-test("a leafy tree, a conifer and a trunk at the area's edge have the area's own far tree colours, with no haze baked in", () => {
-  const lin = (hex: string) => new THREE.Color(hex).toArray();
-  const palette = {
-    leaves: ["#5e803c", "#5d723b", "#5c8f3d", "#4c6a34", "#739744"].map(lin),
-    conifers: ["#2d583e", "#2a4b33", "#2f654b"].map(lin),
-    bark: [lin("#5b4a3a")],
-  };
-  const near = (a: number[], b: number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 0.004);
-  // One tree 0.1 m past the edge, on land with no cells so the soup holds the tree alone: [east dm, north dm, height dm, radius dm, conifer].
-  const coloursOf = (conifer: 0 | 1) => {
-    const f = blank(0, { trees: [file.radius_m * 10 + 1, 0, 100, 30, conifer] });
-    const bareLand = { ...f, land: { ...f.land, cells: f.land.cells.map(() => [] as number[]) } };
-    const { colors } = sectorSoup(bareLand, 0, haze);
-    expect(colors.length).toBeGreaterThan(0);
-    return [
-      ...new Set(
-        Array.from({ length: colors.length / 3 }, (_, i) =>
-          colors
-            .slice(3 * i, 3 * i + 3)
-            .map((v) => v.toFixed(4))
-            .join(),
-        ),
-      ),
-    ].map((c) => c.split(",").map(Number));
-  };
-  for (const [conifer, crown] of [
-    [0, palette.leaves],
-    [1, palette.conifers],
-  ] as const) {
-    const seen = coloursOf(conifer);
-    // Every colour is the tree's crown or its trunk, each in the area's palette.
-    for (const c of seen) expect([...crown, ...palette.bark].some((p) => near(p, c))).toBe(true);
-    expect(seen.some((c) => crown.some((p) => near(p, c)))).toBe(true);
-    expect(seen.some((c) => near(palette.bark[0]!, c))).toBe(true);
+test("background trees are cards of the crown sheet at every distance: no cone, no six-sided crown, 4 triangles each", () => {
+  const group = backdropGroup(file, camera(0, 0, 0), new THREE.Color(...haze));
+  let trees = 0;
+  for (const sector of group.sectors) {
+    if (!sector) continue;
+    for (const card of sector.children as THREE.InstancedMesh[]) {
+      const g = card.geometry;
+      const per = (g.index?.count ?? 0) / 3;
+      // The card and its trunk strip, or the strip alone for a bare tree.
+      expect(per === 4 || per === 2).toBe(true);
+      trees += card.count;
+      // A tap goes through them, as it does every piece of the background.
+      const hits: THREE.Intersection[] = [];
+      const m = new THREE.Matrix4();
+      card.getMatrixAt(0, m);
+      const centre = new THREE.Vector3().setFromMatrixPosition(m);
+      card.raycast(
+        new THREE.Raycaster(centre.clone().setY(centre.y + 500), new THREE.Vector3(0, -1, 0)),
+        hits,
+      );
+      expect(hits.length).toBe(0);
+    }
   }
+  expect(trees).toBe(file.sectors.reduce((n, w) => n + w.trees.length / 5, 0));
+});
+
+test("a background tree within 35 m of the walker is the grown near tree, inside the cap of 12 (6 on a phone); the rest stay cards", () => {
+  // Twenty trees in a knot, 3 m apart: more than any cap, all within 35 m of the walker.
+  const knot = blank(0, {
+    trees: Array.from({ length: 20 }, (_, i) => [1000 + i * 30, 1000, 100, 30, i % 5 === 0 ? 1 : 0]).flat(),
+  });
+  const placed = sectorSoup(knot, 0, haze).trees;
+  expect(placed.length).toBe(20);
+  const centre = placed[10]!;
+  const stand = (lowPower: boolean) => {
+    const group = backdropGroup(
+      knot,
+      camera(centre.at[0] + 5, -centre.at[2], 0),
+      new THREE.Color(...haze),
+      undefined,
+      lowPower,
+    );
+    group.updateMatrixWorld(true);
+    return group;
+  };
+  const drawn = (group: ReturnType<typeof stand>) =>
+    (group.near.children as THREE.InstancedMesh[]).filter((m) => m.visible);
+  const wide = stand(false);
+  expect(wide.near.nearCount).toBe(12);
+  // Branches and leaf sprays are drawn, with the bole: the tree is not a card.
+  const meshes = drawn(wide);
+  expect(meshes.length).toBeGreaterThanOrEqual(3);
+  for (const m of meshes) expect(m.count).toBeGreaterThan(0);
+  expect(meshes.filter((m) => m.geometry.getAttribute("position").count > 40).length).toBeGreaterThanOrEqual(
+    2,
+  );
+  // Each near tree's card is folded away: 12 of the cards are scaled to nothing, the others are not.
+  const folded = (group: ReturnType<typeof stand>) => {
+    let n = 0;
+    const m = new THREE.Matrix4();
+    for (const sector of group.sectors)
+      for (const card of (sector?.children ?? []) as THREE.InstancedMesh[])
+        for (let i = 0; i < card.count; i++) {
+          card.getMatrixAt(i, m);
+          if (m.determinant() === 0) n++;
+        }
+    return n;
+  };
+  expect(folded(wide)).toBe(12);
+  expect(stand(true).near.nearCount).toBe(6);
+  expect(folded(stand(true))).toBe(6);
+  // Walking off (far from every tree) gives the cards back.
+  const away = camera(1e6, 1e6, 0);
+  const back = backdropGroup(knot, away, new THREE.Color(...haze));
+  back.updateMatrixWorld(true);
+  expect(back.near.nearCount).toBe(0);
+  expect(folded(back)).toBe(0);
 });
 
 test("wood tops are uneven within a fifth of the height, and neighbouring blocks agree where they meet", () => {

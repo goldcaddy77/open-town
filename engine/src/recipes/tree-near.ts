@@ -1,67 +1,129 @@
-// The near level of a tree: a few seeded models per habit, each a forking branch skeleton plus alpha-tested
-// leaf cards, made once on load and instanced. Models are in crown space: one unit across and one up,
-// standing on y = 0, so an instance scaled by (spread, crown height, spread) has the tree's own size.
-import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
+// The near level of a tree: a branching skeleton and the leaf sprays on it, grown by Open Cambridge's tree code
+// (`viewer/tree-growth.mjs`, MIT; see NOTICE.md) and painted with its leaf sheet. One model for each of the six
+// crown forms, grown at the size `viewer/bake-crowns.mjs` grows the crown pictures at, so the tree just past the
+// near ones is a picture of this very tree. Models are in crown space: one unit across and one up, standing on
+// y = 0, so an instance scaled by (spread, crown height, spread) has the tree's own size.
+import type { TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
-import { radiusAt, rng } from "./tree-habits";
+import { cells, groupCells, leafHang, sheetUV, stemHeight } from "../../../viewer/leaf-shapes.mjs";
+import { coreFaces, coreSpots, crownCore, inCore } from "../../../viewer/tree-core.mjs";
+import { growTree, habits, leafLayers, random } from "../../../viewer/tree-growth.mjs";
+import {
+  BAKE_REACH,
+  BAKE_SIZE,
+  CROWN_FORMS,
+  type CrownForm,
+  crownSeed,
+  formOf,
+  LEAF_NAME,
+  leafKindOf,
+  leafSheetTexture,
+} from "./crown-sheet";
 
-/** Seeded models per habit; a tree takes one by its id. */
-export const NEAR_VARIANTS = 2;
+/** Models of a form: one, since the crown pictures are of that one tree. */
+export const NEAR_VARIANTS = 1;
 /** Triangles of one near tree, trunk, branches and leaves together. */
 export const NEAR_TRIANGLES = 3900;
+/** Triangles the wood may take, thickest limbs first. */
+const WOOD_TRIANGLES = 1000;
 const BOLE_SIDES = 8;
 const BOLE_RINGS = 3;
-/** Typical crown height over crown spread per habit: cards are squashed by it in y so the instance scale leaves them square. */
-const ASPECT: Partial<Record<TreeHabit, number>> = { conifer: 2.3, columnar: 3.4, pyramidal: 1.7, oval: 1.3 };
+const TAU = Math.PI * 2;
 
-const EXCURRENT: ReadonlySet<TreeHabit> = new Set(["conifer", "columnar", "pyramidal"]);
-const CARD: Record<TreeHabit, number> = {
-  round: 0.1,
-  oval: 0.1,
-  vase: 0.1,
-  columnar: 0.08,
-  pyramidal: 0.09,
-  weeping: 0.09,
-  spreading: 0.11,
-  conifer: 0.085,
-  multi_stem: 0.1,
-  ornamental: 0.1,
-};
-
-/** Where the bole ends, as a share of the crown height above the crown base: the skeleton's fork (a leader's bole runs up past the lowest foliage). */
+/** Where the bole ends, as a share of the crown height above the crown base: a leader's bole runs up past the lowest foliage. */
 export function boleShare(habit: TreeHabit): number {
-  return EXCURRENT.has(habit) ? 0.14 : habit === "multi_stem" ? 0.05 : 0.1;
+  return formOf(habit) === "Conifer" ? 0.14 : 0.1;
 }
-/** The skeleton trunk's radius per metre of crown spread, so the bole can end at the same width. */
-export const SKELETON_TRUNK = 0.011;
 
 /** The trunk up to the first fork: radius 1 at the base to 0.55 at the top, height 1. Scaled per tree. */
 export function boleGeometry(): THREE.BufferGeometry {
   return new THREE.CylinderGeometry(0.55, 1, 1, BOLE_SIDES, BOLE_RINGS, true).translate(0, 0.5, 0);
 }
 
+export interface NearModel {
+  branches: THREE.BufferGeometry;
+  leaves: THREE.BufferGeometry;
+  /** The dark body inside the crown, as a shape that only casts a shadow: 80 triangles. */
+  veil: THREE.BufferGeometry;
+  /** The trunk's radius where the bole ends, per unit of crown spread. */
+  trunkRadius: number;
+}
+
+interface Grown {
+  x: ArrayLike<number>;
+  y: ArrayLike<number>;
+  z: ArrayLike<number>;
+  r: ArrayLike<number>;
+  parent: ArrayLike<number>;
+  heir: ArrayLike<number>;
+  tips: number[];
+  shoots: number[];
+}
+interface Size {
+  height: number;
+  base: number;
+  spread: number[];
+  dbh: number;
+  profile: null;
+  rough: number;
+}
+
+/** The tree the crown picture of a form is of: the bake's own size and seed. */
+export function bakeTree(form: CrownForm): { g: Grown; size: Size; seed: number } {
+  const seed = crownSeed(CROWN_FORMS.indexOf(form));
+  const value = random(seed);
+  const size: Size = {
+    height: BAKE_SIZE.height,
+    base: BAKE_SIZE.base,
+    spread: Array.from({ length: 8 }, () => BAKE_SIZE.spreadLow + BAKE_SIZE.spreadRange * value()),
+    dbh: BAKE_SIZE.dbh,
+    profile: null,
+    rough: seed,
+  };
+  return { g: growTree(size, form, seed) as unknown as Grown, size, seed };
+}
+
+const cube = (s: Size) => Math.cbrt((s.height - s.base) * Math.max(...s.spread) ** 2);
+const sprayWidth = (s: Size) => Math.min((cube(s) / 23) * 3.6, 2.9 + (cube(s) / 23) * 0.45);
+
 class Soup {
   pos: number[] = [];
   nor: number[] = [];
   uv: number[] = [];
-  /** A three-sided tapered tube from a to b. */
-  tube(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number) {
-    const d = b.clone().sub(a).normalize();
+  col: number[] = [];
+  geometry(leaf: boolean): THREE.BufferGeometry {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
+    g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
+    if (leaf) {
+      g.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
+      g.setAttribute("color", new THREE.Float32BufferAttribute(this.col, 3));
+    }
+    return g;
+  }
+}
+
+/** A three-sided tube through points with a radius each, in crown space. */
+function tube(s: Soup, run: { p: THREE.Vector3; r: number }[]): void {
+  const ring = (k: number, d: THREE.Vector3): THREE.Vector3 => {
     const ref = Math.abs(d.y) > 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
     const p1 = new THREE.Vector3().crossVectors(d, ref).normalize();
     const p2 = new THREE.Vector3().crossVectors(d, p1);
-    const ring = (k: number) =>
-      p1
-        .clone()
-        .multiplyScalar(Math.cos(k * ((2 * Math.PI) / 3)))
-        .addScaledVector(p2, Math.sin(k * ((2 * Math.PI) / 3)));
+    return p1.multiplyScalar(Math.cos((k * TAU) / 3)).addScaledVector(p2, Math.sin((k * TAU) / 3));
+  };
+  for (let i = 1; i < run.length; i++) {
+    const a = run[i - 1]!;
+    const b = run[i]!;
+    const d = b.p.clone().sub(a.p);
+    if (d.lengthSq() < 1e-12) continue;
+    d.normalize();
     for (let k = 0; k < 3; k++) {
-      const n0 = ring(k);
-      const n1 = ring(k + 1);
-      const a0 = a.clone().addScaledVector(n0, r0);
-      const a1 = a.clone().addScaledVector(n1, r0);
-      const b0 = b.clone().addScaledVector(n0, r1);
-      const b1 = b.clone().addScaledVector(n1, r1);
+      const n0 = ring(k, d);
+      const n1 = ring(k + 1, d);
+      const a0 = a.p.clone().addScaledVector(n0, a.r);
+      const a1 = a.p.clone().addScaledVector(n1, a.r);
+      const b0 = b.p.clone().addScaledVector(n0, b.r);
+      const b1 = b.p.clone().addScaledVector(n1, b.r);
       for (const [v, n] of [
         [a0, n0],
         [a1, n1],
@@ -70,173 +132,274 @@ class Soup {
         [b1, n1],
         [b0, n0],
       ] as const) {
-        this.pos.push(v.x, v.y, v.z);
-        this.nor.push(n.x, n.y, n.z);
+        s.pos.push(v.x, v.y, v.z);
+        s.nor.push(n.x, n.y, n.z);
       }
     }
   }
-  geometry(withUv = false): THREE.BufferGeometry {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(this.pos, 3));
-    g.setAttribute("normal", new THREE.Float32BufferAttribute(this.nor, 3));
-    if (withUv) g.setAttribute("uv", new THREE.Float32BufferAttribute(this.uv, 2));
-    return g;
-  }
 }
 
-const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-
-/** The forking skeleton: a leader with whorls for conifer-like habits, a short trunk with limbs for the rest. */
-function skeleton(habit: TreeHabit, rand: () => number): Soup {
-  const s = new Soup();
-  if (EXCURRENT.has(habit)) {
-    const droop = habit === "conifer" ? 0.07 : 0.03;
-    const top = 0.88;
-    // The leader starts a little inside the bole's top and is as wide, so no step shows below the foliage.
-    const from = boleShare(habit) - 0.02;
-    const at = (i: number) => from + ((top - from) * i) / 3;
-    for (let i = 0; i < 3; i++)
-      s.tube(
-        V(0, at(i), 0),
-        V(0, at(i + 1), 0),
-        SKELETON_TRUNK * 1.2 * (1 - i * 0.15),
-        SKELETON_TRUNK * 1.2 * (1 - (i + 1) * 0.15),
-      );
-    const whorls = 9;
-    for (let w = 0; w < whorls; w++) {
-      const y = 0.14 + (w / whorls) * 0.7;
-      const turn = rand() * Math.PI;
-      for (let k = 0; k < 4; k++) {
-        const a = turn + (k / 4) * Math.PI * 2 + rand() * 0.4;
-        const r = radiusAt(habit, y) * 0.6;
-        const tipY = Math.max(0.1, y - droop);
-        const mid = V(Math.cos(a) * r * 0.5, y + 0.01, Math.sin(a) * r * 0.5);
-        s.tube(V(0, y, 0), mid, 0.007, 0.005);
-        s.tube(mid, V(Math.cos(a) * r, tipY, Math.sin(a) * r), 0.005, 0.0025);
+/** Every run of wood, thickest first: a leader, or a limb with the point on its parent it leaves from. */
+function runs(
+  g: Grown,
+  cutY: number,
+  toCrown: (i: number) => THREE.Vector3,
+  radiusOf: (i: number) => number,
+) {
+  const out: { lead: number; pts: { p: THREE.Vector3; r: number }[] }[] = [];
+  for (let i = 0; i < g.x.length; i++) {
+    const p = g.parent[i]!;
+    if (p >= 0 && g.heir[p] === i) continue;
+    const chain: number[] = [];
+    for (let k = i; k >= 0; k = g.heir[k]!) chain.push(k);
+    const trunk = p < 0;
+    if (trunk && chain.length < 2) continue;
+    const from = trunk ? [] : [p];
+    let pts = [...from, ...chain].map((k) => ({ p: toCrown(k), r: radiusOf(k) }));
+    if (trunk) {
+      // The bole is a mesh of its own up to the fork: the skeleton's trunk starts there.
+      const keep = chain.filter((k) => g.y[k]! >= cutY);
+      const below = chain.filter((k) => g.y[k]! < cutY).at(-1);
+      pts = keep.map((k) => ({ p: toCrown(k), r: radiusOf(k) }));
+      if (below !== undefined && keep.length) {
+        const a = below;
+        const b = keep[0]!;
+        const t = (cutY - g.y[a]!) / (g.y[b]! - g.y[a]!);
+        const q = toCrown(a).lerp(toCrown(b), t);
+        pts.unshift({ p: q, r: radiusOf(a) + (radiusOf(b) - radiusOf(a)) * t });
       }
     }
-    return s;
+    // A limb that starts far below the crown base hangs under the tree: leave it out.
+    if (!trunk && pts[0]!.p.y < -0.12) continue;
+    if (pts.length > 1) out.push({ lead: radiusOf(i), pts });
   }
-  const stems = habit === "multi_stem" ? 5 : 4;
-  // The bole already runs up to the fork, centred, so the skeleton starts there.
-  const fork = V(0, boleShare(habit), 0);
-  for (let k = 0; k < stems; k++) {
-    const a = (k / stems) * Math.PI * 2 + rand() * 0.6;
-    const tipY = 0.6 + rand() * 0.3;
-    const rt = radiusAt(habit, tipY) * (habit === "vase" ? 0.8 : 0.6);
-    const tip = V(Math.cos(a) * rt, tipY, Math.sin(a) * rt);
-    const mid = fork
-      .clone()
-      .lerp(tip, 0.5)
-      .add(V((rand() - 0.5) * 0.05, 0.03, (rand() - 0.5) * 0.05));
-    s.tube(fork, mid, SKELETON_TRUNK * 0.9, 0.007);
-    s.tube(mid, tip, 0.007, 0.0035);
-    for (let t = 0; t < 4; t++) {
-      const from = mid.clone().lerp(tip, 0.2 + rand() * 0.7);
-      const a2 = a + (rand() - 0.5) * 1.6;
-      const y2 = Math.min(0.88, from.y + rand() * 0.12);
-      const r2 = radiusAt(habit, y2) * (0.5 + rand() * 0.2);
-      s.tube(from, V(Math.cos(a2) * r2, y2, Math.sin(a2) * r2), 0.004, 0.002);
-    }
-  }
-  return s;
+  return out.sort((a, b) => b.lead - a.lead);
 }
 
-/** Leaf cards scattered through the habit's outline, their faces turned mostly outward. */
-function leafCards(habit: TreeHabit, rand: () => number, count: number): Soup {
-  const s = new Soup();
-  const size = CARD[habit];
-  const centre = V(0, 0.5, 0);
-  // Leaves start above the fork so the branching shows beneath the crown.
-  // A weeping skirt reaches nearly to the crown base; the others start just above the fork.
-  const low = EXCURRENT.has(habit) ? 0.03 : habit === "weeping" ? 0.04 : boleShare(habit) + 0.04;
-  const u = new THREE.Vector3();
-  const v = new THREE.Vector3();
-  for (let i = 0; i < count; i++) {
-    let y = low + rand() * (0.92 - low);
-    let r = radiusAt(habit, y);
-    for (let tries = 0; r < 0.04 && tries < 8; tries++) {
-      y = low + rand() * (0.92 - low);
-      r = radiusAt(habit, y);
-    }
-    const a = rand() * Math.PI * 2;
-    const rad = r * (0.45 + 0.45 * rand());
-    const p = V(Math.cos(a) * rad, y, Math.sin(a) * rad);
-    const out = p
-      .clone()
-      .sub(centre)
-      .multiply(V(1, 0.5, 1))
-      .normalize();
-    const n0 = out
-      .clone()
-      .add(V(rand() - 0.5, rand() - 0.5, rand() - 0.5).multiplyScalar(1.1))
-      .normalize();
-    u.crossVectors(n0, V(0, 1, 0));
-    if (u.lengthSq() < 1e-4) u.set(1, 0, 0);
-    u.normalize();
-    v.crossVectors(n0, u);
-    const t = rand() * Math.PI * 2;
-    const c = Math.cos(t);
-    const sn = Math.sin(t);
-    const uu = u
-      .clone()
-      .multiplyScalar(c)
-      .addScaledVector(v, sn)
-      .multiplyScalar(size / 2);
-    const vv = v
-      .clone()
-      .multiplyScalar(c)
-      .addScaledVector(u, -sn)
-      .multiplyScalar(size / 2);
-    const squash = 1 / (ASPECT[habit] ?? 1);
-    const corner = (su: number, sv: number) => {
-      const d = uu.clone().multiplyScalar(su).addScaledVector(vv, sv);
-      d.y *= squash;
-      return p.clone().add(d);
-    };
-    const nrm = out.clone().multiplyScalar(0.7).addScaledVector(n0, 0.3).normalize();
-    const cs: [THREE.Vector3, number, number][] = [
-      [corner(-1, -1), 0, 0],
-      [corner(1, -1), 1, 0],
-      [corner(1, 1), 1, 1],
-      [corner(-1, 1), 0, 1],
-    ];
-    for (const k of [0, 1, 2, 0, 2, 3]) {
-      const [q, tu, tv] = cs[k]!;
-      s.pos.push(q.x, q.y, q.z);
-      s.nor.push(nrm.x, nrm.y, nrm.z);
-      s.uv.push(tu, tv);
-    }
-  }
-  return s;
+/**
+ * The normal a leaf is lit by, whichever way its card faces: the crown picture's own (`applyCrownViews` lights a far
+ * crown with `.74` up and `.25` toward the walker), which from outside the crown is `.25` outward. So a tree lit just
+ * inside the near level and just past it is lit the same. `x` and `z` are the leaf's place across the crown.
+ */
+export function crownLitNormal(x: number, z: number): [number, number, number] {
+  const m = Math.hypot(x, z);
+  const k = m > 0 ? Math.min(1, m / 0.25) / m : 0;
+  const nx = 0.25 * x * k;
+  const nz = 0.25 * z * k;
+  const len = Math.hypot(nx, 0.74, nz);
+  return [nx / len, 0.74 / len, nz / len];
 }
 
-export interface NearModel {
-  branches: THREE.BufferGeometry;
-  leaves: THREE.BufferGeometry;
-}
+const corners: readonly [number, number][] = [
+  [0, 0],
+  [1, 0],
+  [1, 1],
+  [0, 1],
+];
 
-const made = new Map<string, NearModel>();
-
-/** The seeded near model of a habit and variant, built once. */
-export function nearModel(habit: TreeHabit, variant: number): NearModel {
-  const key = `${habit}:${variant}`;
-  const hit = made.get(key);
+const made = new Map<CrownForm, NearModel>();
+/** The near model of a form, built once. */
+export function nearModelOfForm(form: CrownForm): NearModel {
+  const hit = made.get(form);
   if (hit) return hit;
-  const rand = rng(TREE_HABITS.indexOf(habit) * 131 + variant * 17 + 3);
-  const bones = skeleton(habit, rand);
-  const boleTris = BOLE_SIDES * BOLE_RINGS * 2;
-  const cards = Math.floor((NEAR_TRIANGLES - boleTris - bones.pos.length / 9) / 2);
-  const model = { branches: bones.geometry(), leaves: leafCards(habit, rand, cards).geometry(true) };
-  // Every street draws the same two shapes, so none frees them when it leaves.
+  const { g, size, seed } = bakeTree(form);
+  const crown = size.height - size.base;
+  const across = 2 * BAKE_REACH;
+  const kind = leafKindOf(form);
+  const needles = habits[form].needles as boolean;
+  const toCrown = (i: number) =>
+    new THREE.Vector3(g.x[i]! / across, (g.y[i]! - size.base) / crown, g.z[i]! / across);
+  const radiusOf = (i: number) => Math.max(g.r[i]!, 0.02) / across;
+  const share = form === "Conifer" ? 0.14 : 0.1;
+  const cutY = size.base + crown * share;
+
+  // Wood: the thickest runs first, until the triangles are spent.
+  const wood = new Soup();
+  let spent = 0;
+  for (const run of runs(g, cutY, toCrown, radiusOf)) {
+    const cost = (run.pts.length - 1) * 6;
+    if (spent + cost > WOOD_TRIANGLES) continue;
+    tube(wood, run.pts);
+    spent += cost;
+  }
+  let trunkAt = 0;
+  for (let k = 0; k >= 0 && g.y[k]! < cutY; k = g.heir[k]!) trunkAt = g.heir[k]! >= 0 ? g.heir[k]! : k;
+  const trunkRadius = radiusOf(trunkAt);
+
+  // Sprays: one at each twig end and each shoot, as Open Cambridge lays them out.
+  const rand = random(seed + 77);
+  const dense = leafLayers(habits[form]) / 3.7;
+  const wide = sprayWidth(size);
+  const step = cube(size) / 23;
+  const more = Math.min(5.5, 1.25 * dense ** 1.3 * ((step * 3.6) / wide) ** 1.9);
+  type Spray = { at: number[]; way: number[]; held: number };
+  const list: Spray[] = [];
+  const spray = (i: number, portion: number, tip: boolean) => {
+    const p = g.parent[i]!;
+    const way = [g.x[i]! - g.x[p]!, g.y[i]! - g.y[p]!, g.z[i]! - g.z[p]!];
+    const l = Math.hypot(way[0]!, way[1]!, way[2]!) || 1;
+    for (let n = more * portion, k = 0; n > 0; n--, k++) {
+      if (n < 1 && rand() >= n) break;
+      const first = tip && !k;
+      const turn = first ? (rand() - 0.5) * 0.5 : ((k + i) % 2 ? 1 : -1) * (0.5 + 0.8 * rand());
+      const back = first ? 0 : rand();
+      const c = Math.cos(turn);
+      const s = Math.sin(turn);
+      const x = way[0]! / l;
+      const z = way[2]! / l;
+      list.push({
+        at: [g.x[i]! - way[0]! * back, g.y[i]! - way[1]! * back, g.z[i]! - way[2]! * back],
+        way: [x * c - z * s, way[1]! / l + (rand() - 0.5) * 0.3, x * s + z * c],
+        held: first ? 0.3 : 0.1,
+      });
+    }
+  };
+  for (const i of g.tips) spray(i, 0.85, true);
+  for (const i of g.shoots) spray(i, 0.8, false);
+
+  // A body inside the crown stops daylight showing through it; sprays buried in it are left out.
+  const points = list.map((s) => s.at);
+  const fitted = crownCore(points, 0.74 * Math.min(1, 0.55 + (0.45 * leafLayers(habits[form])) / 3.7));
+  const body = !needles && fitted.deep > Math.max(6, 2.2 * wide);
+  const shown = body ? list.filter((s) => !inCore(fitted, s.at)) : list;
+
+  const leaves = new Soup();
+  const toUnit = (x: number, y: number, z: number): [number, number, number] => [
+    x / across,
+    (y - size.base) / crown,
+    z / across,
+  ];
+  if (body) {
+    const cell = (groupCells(kind) as number[])[seed & 1]!;
+    const start = leaves.pos.length / 3;
+    fitted.corners.forEach(([x, y, z]: number[], i: number) => {
+      const spot = coreSpots[i] as number;
+      const [ux, uy, uz] = toUnit(x!, y!, z!);
+      leaves.pos.push(ux, uy, uz);
+      leaves.nor.push(...crownLitNormal(ux, uz));
+      leaves.uv.push(...(sheetUV(cell, spot & 1 ? 0.7 : 0.3, spot & 2 ? 0.7 : 0.3) as [number, number]));
+      const l = 0.46 + (0.3 * (y! - size.base)) / crown;
+      leaves.col.push(l, l, l * 0.9);
+    });
+    const order: number[] = [];
+    for (const f of coreFaces as number[][]) order.push(start + f[0]!, start + f[1]!, start + f[2]!);
+    // Indexed faces become a triangle soup, like everything else in the model.
+    const flat = new Soup();
+    for (const ix of order) {
+      flat.pos.push(leaves.pos[ix * 3]!, leaves.pos[ix * 3 + 1]!, leaves.pos[ix * 3 + 2]!);
+      flat.nor.push(leaves.nor[ix * 3]!, leaves.nor[ix * 3 + 1]!, leaves.nor[ix * 3 + 2]!);
+      flat.uv.push(leaves.uv[ix * 2]!, leaves.uv[ix * 2 + 1]!);
+      flat.col.push(leaves.col[ix * 3]!, leaves.col[ix * 3 + 1]!, leaves.col[ix * 3 + 2]!);
+    }
+    leaves.pos = flat.pos;
+    leaves.nor = flat.nor;
+    leaves.uv = flat.uv;
+    leaves.col = flat.col;
+  }
+  const bodyTriangles = leaves.pos.length / 9;
+  const budget = Math.floor((NEAR_TRIANGLES - BOLE_SIDES * BOLE_RINGS * 2 - spent - bodyTriangles) / 2);
+  const count = Math.min(budget, shown.length);
+  const hang = leafHang(LEAF_NAME[form], needles) as number;
+  const cellList = (
+    kind === "needles" ? [7] : ((cells as Record<string, number[]>)[kind] as number[])
+  ) as number[];
+  const climb = 0.75 - 0.6 * hang;
+  for (let n = 0; n < count; n++) {
+    const s = shown[Math.floor((n * shown.length) / count)]!;
+    const r = random(seed * 31 + 7919 * (n + 1));
+    const w = wide * (0.85 + 0.35 * r());
+    const h = w * (0.88 + 0.24 * r());
+    let dx = s.way[0]!;
+    let dz = s.way[2]!;
+    let flat = Math.hypot(dx, dz);
+    if (flat < 0.15) {
+      const a = r() * TAU;
+      dx = Math.cos(a);
+      dz = Math.sin(a);
+      flat = 1;
+    }
+    dx /= flat;
+    dz /= flat;
+    const slope = Math.max(-1, Math.min(climb, s.way[1]! / Math.max(0.3, flat)) - 0.55 * hang);
+    const m = Math.hypot(1, slope);
+    // Axes along the twig (a), up the card (b) and out of it (nn).
+    const ax = dx / m;
+    const ay = slope / m;
+    const az = dz / m;
+    const ux = -dx * ay;
+    const uy = 1 / m;
+    const uz = -dz * ay;
+    const lean = (r() < 0.5 ? -1 : 1) * (needles ? 1.1 + r() * 0.35 : 0.25 + (1.05 - 0.35 * hang) * r());
+    const c = Math.cos(lean);
+    const sn = Math.sin(lean);
+    const bx = ux * c - dz * sn;
+    const by = uy * c;
+    const bz = uz * c + dx * sn;
+    const ny = -uy * sn;
+    const cell = cellList[Math.floor(r() * cellList.length)]!;
+    const sink = w * (0.06 + 0.2 * hang);
+    const bulge = w * 0.13 * (r() < 0.5 ? -1 : 1);
+    const middle =
+      s.at[1]! + ay * w * (0.5 - s.held) + by * h * (0.5 - stemHeight) + ny * bulge - sink * 0.25;
+    const shade = 1.3 * (0.82 + 0.34 * r()) * (0.9 + (0.32 * (middle - size.base)) / Math.max(1, crown));
+    const place = corners.map(([u, v]) => {
+      const along = w * (u - s.held);
+      const over = h * (v - stemHeight);
+      return [
+        s.at[0]! + ax * along + bx * over,
+        Math.max(0.2, s.at[1]! + ay * along + by * over - sink * u * u),
+        s.at[2]! + az * along + bz * over,
+        v,
+      ] as const;
+    });
+    for (const k of [0, 1, 2, 0, 2, 3]) {
+      const [x, y, z, v] = place[k]!;
+      const [px, py, pz] = toUnit(x, y, z);
+      leaves.pos.push(px, py, pz);
+      leaves.nor.push(...crownLitNormal(px, pz));
+      leaves.uv.push(...(sheetUV(cell, corners[k]![0], corners[k]![1]) as [number, number]));
+      const l = shade * (0.68 + v * 0.54);
+      leaves.col.push(l, l, l);
+    }
+  }
+
+  // The shadow body: a core fitted out to the crown's edge, whether or not a core is drawn (a conifer's is not).
+  const veil = new Soup();
+  const shadowCore = crownCore(points, 1);
+  for (const f of coreFaces as number[][])
+    for (const k of f) {
+      const [x, y, z] = shadowCore.corners[k] as number[];
+      veil.pos.push(...toUnit(x!, y!, z!));
+    }
+  const veilGeometry = veil.geometry(false);
+  veilGeometry.deleteAttribute("normal");
+
+  const model: NearModel = {
+    branches: wood.geometry(false),
+    leaves: leaves.geometry(true),
+    veil: veilGeometry,
+    trunkRadius,
+  };
+  // Every street draws the same few shapes, so none frees them when it leaves.
   model.branches.userData.shared = true;
   model.leaves.userData.shared = true;
-  made.set(key, model);
+  model.veil.userData.shared = true;
+  made.set(form, model);
   return model;
 }
 
+/** The seeded near model of a habit and variant, built once (the model of the habit's form). */
+export function nearModel(habit: TreeHabit, _variant = 0): NearModel {
+  return nearModelOfForm(formOf(habit));
+}
+
+/** The trunk's radius at the fork, per metre of crown spread. */
+export function skeletonTrunk(habit: TreeHabit): number {
+  return nearModel(habit).trunkRadius;
+}
+
 /** Triangles of one near tree: bole, branches and leaf cards. */
-export function nearTriangles(habit: TreeHabit, variant: number): number {
+export function nearTriangles(habit: TreeHabit, variant = 0): number {
   const m = nearModel(habit, variant);
   return (
     BOLE_SIDES * BOLE_RINGS * 2 +
@@ -244,11 +407,12 @@ export function nearTriangles(habit: TreeHabit, variant: number): number {
   );
 }
 
-let leafTexture: THREE.DataTexture | null = null;
+let fallback: THREE.DataTexture | null = null;
+let painted: THREE.Texture | null | undefined;
 
-/** A small cluster of leaves as an alpha mask, made in code so nothing is downloaded. */
-export function leafMask(): THREE.DataTexture {
-  if (leafTexture) return leafTexture;
+/** A small cluster of leaves as an alpha mask, made in code: what a page with no canvas (a test) draws with. */
+function leafMaskFallback(): THREE.DataTexture {
+  if (fallback) return fallback;
   const n = 32;
   const data = new Uint8Array(n * n * 4);
   const leaflets = [0, 1, 2, 3, 4].map((k) => {
@@ -259,14 +423,13 @@ export function leafMask(): THREE.DataTexture {
     for (let x = 0; x < n; x++) {
       const px = (x + 0.5) / n;
       const py = (y + 0.5) / n;
-      let inside = false;
-      for (const l of leaflets) {
+      const inside = leaflets.some((l) => {
         const dx = px - l.cx;
         const dy = py - l.cy;
         const along = dx * Math.sin(l.a) + dy * Math.cos(l.a);
         const across = dx * Math.cos(l.a) - dy * Math.sin(l.a);
-        if ((along / 0.2) ** 2 + (across / 0.075) ** 2 <= 1) inside = true;
-      }
+        return (along / 0.2) ** 2 + (across / 0.075) ** 2 <= 1;
+      });
       const i = (y * n + x) * 4;
       const shade = 215 + ((x * 7 + y * 13) % 40);
       data[i] = data[i + 1] = data[i + 2] = shade;
@@ -278,6 +441,12 @@ export function leafMask(): THREE.DataTexture {
   t.generateMipmaps = false;
   t.colorSpace = THREE.SRGBColorSpace;
   t.needsUpdate = true;
-  leafTexture = t;
+  fallback = t;
   return t;
+}
+
+/** The leaf picture of every near tree: Open Cambridge's painted sheet, a quarter as wide on a phone. */
+export function leafMask(lowPower = false): THREE.Texture {
+  if (painted === undefined) painted = leafSheetTexture(lowPower);
+  return painted ?? leafMaskFallback();
 }

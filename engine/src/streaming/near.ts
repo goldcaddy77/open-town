@@ -122,7 +122,7 @@ export class NearStreets {
     for (const site of this.o.sites())
       if (site.street) {
         site.street.group.visible = !on;
-        site.box.geometry.setDrawRange(0, on ? Number.POSITIVE_INFINITY : 0);
+        showSimpleForm(site, on);
       }
     this.changed();
   }
@@ -149,7 +149,7 @@ export class NearStreets {
   private release(site: StreetSite): void {
     site.street?.dispose();
     site.street = null;
-    site.box.geometry.setDrawRange(0, Number.POSITIVE_INFINITY);
+    showSimpleForm(site, true);
     this.freed++;
   }
 
@@ -178,7 +178,7 @@ export class NearStreets {
       street.group.updateMatrixWorld(true);
       site.street = street;
       // The simple form leaves in the same step the street arrives: the square is never empty.
-      if (!this.hidden) site.box.geometry.setDrawRange(0, 0);
+      if (!this.hidden) showSimpleForm(site, false);
       this.built++;
       this.changed();
     } catch (err) {
@@ -192,6 +192,15 @@ export class NearStreets {
   dispose(): void {
     for (const site of this.o.sites()) if (site.street) this.release(site);
   }
+}
+
+/**
+ * Draws a square's simple form, or stops: its triangles and the tree pictures that ride on its mesh. The street has its
+ * own trees, so the tile's pictures go with the tile's triangles, and no tree is drawn twice.
+ */
+export function showSimpleForm(site: StreetSite, on: boolean): void {
+  site.box.geometry.setDrawRange(0, on ? Number.POSITIVE_INFINITY : 0);
+  for (const child of site.box.children) if (child.name === "tile-trees") child.visible = on;
 }
 
 /** A turn of the page: a frame, or a timer where there is none. */

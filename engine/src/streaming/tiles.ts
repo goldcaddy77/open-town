@@ -17,10 +17,18 @@ import {
 import { TilesRenderer } from "3d-tiles-renderer/three";
 import * as THREE from "three";
 import { chunkGeometry } from "../render/chunk-mesh";
+import { farTreeMeshes } from "../render/far-trees";
 import { eraFlags, sweepOffset, type Version } from "../render/time-texture";
 import { BufferPool, buildChunk } from "../worker/chunk-builder";
 import type { Street } from "./street";
-import { type LandAt, type TilePart, trianglesOf } from "./tile-triangles";
+import {
+  groupTrees,
+  type LandAt,
+  type TilePart,
+  type TileTree,
+  TREE_NEAR_M,
+  trianglesOf,
+} from "./tile-triangles";
 
 export { type TilePart, trianglesOf };
 
@@ -109,10 +117,50 @@ export interface TileMeshDeps {
 
 const sharedPool = new BufferPool();
 
+/**
+ * A tile's trees as pictures of their crowns, in the scene's own axes (x east, y up, z minus north) about the middle of
+ * the trees: one by one for a walker within `TREE_NEAR_M` of that middle, grouped past it. The renderer picks the set
+ * each frame from the camera, so a far tile's wood is a few cards and a near tile keeps every tree. Null with no trees.
+ */
+export function tileTreeCards(trees: readonly TileTree[]): THREE.LOD | null {
+  if (!trees.length) return null;
+  const mid = [0, 1, 2].map((k) => trees.reduce((n, t) => n + t.at[k]!, 0) / trees.length) as [
+    number,
+    number,
+    number,
+  ];
+  const cards = (list: readonly TileTree[]): THREE.Group => {
+    const group = new THREE.Group();
+    for (const card of farTreeMeshes(
+      list.map((t) => ({
+        at: [t.at[0] - mid[0], t.at[2] - mid[2], -(t.at[1] - mid[1])] as const,
+        crownBaseM: t.crownBaseM,
+        heightM: t.heightM,
+        spreadM: t.spreadM,
+        seed: t.seed,
+        form: t.form,
+        leafy: t.leafy,
+      })),
+    ))
+      group.add(card);
+    return group;
+  };
+  const lod = new THREE.LOD();
+  lod.name = "tile-trees";
+  lod.addLevel(cards(trees), 0);
+  lod.addLevel(cards(groupTrees(trees)), TREE_NEAR_M);
+  // The mesh's frame is east-north-up: this turns the cards' axes back, about the middle of the trees.
+  lod.position.set(mid[0], mid[1], mid[2]);
+  lod.rotation.x = Math.PI / 2;
+  lod.updateMatrix();
+  lod.matrixAutoUpdate = false;
+  return lod;
+}
+
 /** One tile's bytes to one mesh: positioned by its origin, every vertex carrying an index into the version table. */
 export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
   const blob = decodeBinary(bytes);
-  const { tris, parts, tints, tintOf } = trianglesOf(blob, deps.landAt);
+  const { tris, parts, tints, tintOf, trees } = trianglesOf(blob, deps.landAt);
   // Each triangle's version row is the one its feature was born with, and its colour is its own: the table holds one
   // row for each pair of those the tile uses, so a recorded colour reaches the picture and a tree is not a wall.
   const rows: Version[] = [];
@@ -150,6 +198,8 @@ export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
   mesh.matrixAutoUpdate = false;
   mesh.castShadow = false;
   mesh.receiveShadow = true;
+  const lod = tileTreeCards(trees);
+  if (lod) mesh.add(lod);
   const data: TileMeshData = {
     lod: blob.header.lod,
     chunkId: blob.header.chunk_id,
@@ -167,10 +217,12 @@ export function tileMeshOf(bytes: Uint8Array, deps: TileMeshDeps): THREE.Mesh {
 /**
  * Takes a dropped tile's mesh out of the scene. The geometry is freed by the library, which tracks it and its bytes
  * from the moment `parseToMesh` returns; freeing it here too would count the same buffer twice. The material is
- * made for the tile and freed with it.
+ * made for the tile and freed with it. The tree pictures' instanced meshes free their own buffers here.
  */
 export function detachTileMesh(mesh: THREE.Mesh): void {
   mesh.removeFromParent();
+  // An instanced mesh's matrix and colour buffers are its own (not the geometry's): they are freed here.
+  if ((mesh as THREE.InstancedMesh).isInstancedMesh) (mesh as THREE.InstancedMesh).dispose();
 }
 
 interface LibraryTile {

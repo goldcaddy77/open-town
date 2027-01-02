@@ -1,8 +1,9 @@
 // One decoded tile's triangles, in the tile's own frame (east, north, up metres from its origin). A building is its
-// outline with the roof form its look names, standing from its foundation up; a tree is a trunk and a crown, never a
-// building; a road is a strip laid on the land; water is a level sheet. Every surface carries its own colour: the
+// outline with the roof form its look names, standing from its foundation up; a tree is a picture of its crown, listed
+// apart from the triangles; a road is a strip laid on the land; water is a level sheet. Every surface carries its own colour: the
 // recorded one, else the town palette's pick the file already holds.
 import {
+  canopyHabit,
   type DecodedBlob,
   type FeatureRecord,
   FLAG_CANOPY,
@@ -15,6 +16,7 @@ import {
 import * as THREE from "three";
 import { FOOT_M } from "../adapters/frame";
 import { buildingSolid, type RoofForm } from "../recipes/building-form";
+import { CROWN_FORMS, formIndex } from "../recipes/crown-sheet";
 import { layerIndex, ROOF_LAYER } from "../render/atlas";
 import type { Triangles } from "../worker/chunk-builder";
 
@@ -34,8 +36,6 @@ export type Tint = [number, number, number, number];
 // than the grey they draw, so a road does not change colour when its full street arrives.
 const ASPHALT: Tint = [149, 164, 199, 255];
 const BRIDGE: Tint = [170, 187, 226, 255];
-const CROWN: Tint = [86, 128, 74, 255];
-const TRUNK: Tint = [92, 70, 52, 255];
 const WATER: Tint = [88, 132, 170, 255];
 
 /** One feature's triangles in a tile mesh: part ids and the triangle range they own. */
@@ -84,6 +84,8 @@ export interface TileTriangles {
   tintOf: Uint32Array;
   /** The kind of surface of each part, in the order of `parts`. */
   kinds: SurfaceKind[];
+  /** The tile's trees, each one: each is drawn as a picture, not as triangles of the tile's own. */
+  trees: TileTree[];
 }
 
 class Builder {
@@ -272,67 +274,86 @@ function building(
   }
 }
 
-function tree(
-  out: Builder,
-  f: FeatureRecord,
-  ring: [number, number][],
-  zrel: number,
-  lod: number,
-  row: number,
-): void {
+/**
+ * One tree of a tile, to be drawn as a picture of the tree (`render/far-trees.ts`), never as sides of its own: where its
+ * trunk meets the land in the tile's frame (east, north, up metres from its origin), its size and which of the
+ * sheet's crowns stands for it.
+ */
+export interface TileTree {
+  at: [number, number, number];
+  crownBaseM: number;
+  heightM: number;
+  spreadM: number;
+  /** A number taken from the tree's entity, so it keeps its turn and tint at every level. */
+  seed: number;
+  /** Index into `CROWN_FORMS`. */
+  form: number;
+  /** False for a tree the town records as not in leaf: only its trunk is drawn. */
+  leafy: boolean;
+}
+
+/** The crown of a tree whose release recorded no habit (one published before it did), picked from its own id: one in seven is a conifer. */
+export function formOfEntity(seed: number): number {
+  const deciduous = CROWN_FORMS.map((f, i) => (f === "Conifer" ? -1 : i)).filter((i) => i >= 0);
+  return seed % 7 === 0 ? CROWN_FORMS.indexOf("Conifer") : deciduous[(seed >>> 3) % deciduous.length]!;
+}
+
+/** The side of a square of ground, metres, whose trees are drawn as one crown when they are far from the walker. */
+export const TREE_GROUP_CELL_M = 48;
+
+/** Trees of a tile within this many metres of the walker are drawn one by one; past it, grouped. */
+export const TREE_NEAR_M = 400;
+
+/**
+ * A tile's trees, grouped for the walker far off: every square of `TREE_GROUP_CELL_M` with more than one tree of a
+ * kind of leaf (leafy or bare, conifer or not) draws one crown, at their middle, as tall as the tallest and wide enough
+ * to hold them (never past the square), of the first one's kind. A lone tree stays as it is, so a wood is not thousands of cards.
+ */
+export function groupTrees(trees: readonly TileTree[]): TileTree[] {
+  const cells = new Map<string, TileTree[]>();
+  for (const t of trees) {
+    const conifer = t.form === CROWN_FORMS.indexOf("Conifer");
+    const key = `${Math.floor(t.at[0] / TREE_GROUP_CELL_M)}:${Math.floor(t.at[1] / TREE_GROUP_CELL_M)}:${t.leafy}:${conifer}`;
+    const list = cells.get(key);
+    if (list) list.push(t);
+    else cells.set(key, [t]);
+  }
+  return [...cells.values()].map((list) => {
+    if (list.length === 1) return list[0]!;
+    const mean = (f: (t: TileTree) => number) => list.reduce((n, t) => n + f(t), 0) / list.length;
+    return {
+      at: [mean((t) => t.at[0]), mean((t) => t.at[1]), mean((t) => t.at[2])],
+      crownBaseM: mean((t) => t.crownBaseM),
+      heightM: Math.max(...list.map((t) => t.heightM)),
+      spreadM: Math.min(TREE_GROUP_CELL_M, mean((t) => t.spreadM) * Math.sqrt(list.length)),
+      seed: list[0]!.seed,
+      form: list[0]!.form,
+      leafy: list[0]!.leafy,
+    };
+  });
+}
+
+function tree(out: TileTree[], f: FeatureRecord, ring: [number, number][], zrel: number, lod: number): void {
   const height = Math.max(2, f.facade.floors || 8);
   // Street level stores the ground under the tree, the coarser levels the top of it.
-  const topZ = lod === 0 ? zrel + height : zrel;
-  const baseZ = topZ - height;
+  const groundZ = lod === 0 ? zrel : zrel - height;
   const [cx, cy] = [
     ring.reduce((n, p) => n + p[0], 0) / ring.length,
     ring.reduce((n, p) => n + p[1], 0) / ring.length,
   ];
-  const crownBase = baseZ + height * 0.4;
-  const shape = (scale: number, z: number) =>
-    ring.map((p) => [cx + (p[0] - cx) * scale, cy + (p[1] - cy) * scale, z]);
-  // A trunk, then a crown that swells and narrows: three rings joined by quads, and a cap.
-  const trunk = (r: number, z0: number, z1: number) => {
-    const sq = [
-      [cx - r, cy - r],
-      [cx + r, cy - r],
-      [cx + r, cy + r],
-      [cx - r, cy + r],
-    ];
-    for (let k = 0; k < 4; k++) {
-      const [p, q] = [sq[k]!, sq[(k + 1) % 4]!];
-      const o = { row, layer: PLAIN_LAYER, tint: TRUNK, shade: 0.9, textured: false };
-      out.tri([p[0]!, p[1]!, z0], [q[0]!, q[1]!, z0], [q[0]!, q[1]!, z1], o);
-      out.tri([p[0]!, p[1]!, z0], [q[0]!, q[1]!, z1], [p[0]!, p[1]!, z1], o);
-    }
-  };
-  trunk(0.2, baseZ, crownBase + 0.5);
-  const rings = [
-    shape(0.55, crownBase),
-    shape(1, crownBase + (topZ - crownBase) * 0.4),
-    shape(0.5, topZ - 0.3),
-  ];
-  for (let r = 0; r < 2; r++)
-    for (let k = 0; k < ring.length; k++) {
-      const [a0, a1, b0, b1] = [
-        rings[r]![k]!,
-        rings[r]![(k + 1) % ring.length]!,
-        rings[r + 1]![k]!,
-        rings[r + 1]![(k + 1) % ring.length]!,
-      ];
-      const o = { row, layer: PLAIN_LAYER, tint: CROWN, shade: 0.85 + 0.1 * r, textured: false };
-      out.tri(a0, a1, b1, o);
-      out.tri(a0, b1, b0, o);
-    }
-  const apex = [cx, cy, topZ];
-  for (let k = 0; k < ring.length; k++)
-    out.tri(rings[2]![k]!, rings[2]![(k + 1) % ring.length]!, apex, {
-      row,
-      layer: PLAIN_LAYER,
-      tint: CROWN,
-      shade: 1,
-      textured: false,
-    });
+  // The outline's own area gives the crown's width: the rough level's three-sided outline holds the same tree.
+  const spread = Math.max(1.5, 2 * Math.sqrt(Math.abs(areaOf(ring)) / Math.PI));
+  const seed = Math.imul(f.entity_id + 1, 2654435761) >>> 0;
+  const habit = canopyHabit(f.facade);
+  out.push({
+    at: [cx, cy, groundZ],
+    crownBaseM: height * 0.4,
+    heightM: height,
+    spreadM: spread,
+    seed,
+    form: habit ? formIndex(habit) : formOfEntity(seed),
+    leafy: f.facade.window_rows === 0,
+  });
 }
 
 /** Where the land is at a point, east and north in metres, as a height above sea level; null where there is none. */
@@ -398,6 +419,7 @@ export function trianglesOf(blob: DecodedBlob, landAt?: LandAt): TileTriangles {
   const out = new Builder();
   const parts: TilePart[] = [];
   const kinds: SurfaceKind[] = [];
+  const trees: TileTree[] = [];
   const versionOf: number[] = [];
   const rowOf = new Map<number, number>();
   blob.versions.forEach((v, i) => {
@@ -431,7 +453,7 @@ export function trianglesOf(blob: DecodedBlob, landAt?: LandAt): TileTriangles {
         const flat = triangulate(ring);
         const o = { row, layer: PLAIN_LAYER, tint: WATER, shade: 1, textured: false };
         for (const [a, b, c] of flat) out.tri([...ring[a!]!, z], [...ring[b!]!, z], [...ring[c!]!, z], o);
-      } else if (kind === "tree") tree(out, f, ring, zrel, header.lod, row);
+      } else if (kind === "tree") tree(trees, f, ring, zrel, header.lod);
       else building(out, f, ring, zrel, header.lod, row, unpackLook(f.facade));
     }
     parts.push({ entity_id: f.entity_id, part_idx: f.part_idx, first, count: out.count - first });
@@ -452,5 +474,6 @@ export function trianglesOf(blob: DecodedBlob, landAt?: LandAt): TileTriangles {
     tints: out.tints,
     tintOf: new Uint32Array(out.tint),
     kinds,
+    trees,
   };
 }

@@ -9,10 +9,12 @@ import {
   type Chunk,
   type ChunkFeature,
   type ChunkIndex,
+  canopyFacade,
   chunkIdOfCm,
   emptyBox,
   type GroundNodes,
   growBox,
+  habitFor,
   LIVE_SEQ,
   type License,
   type MadeFrom,
@@ -1975,6 +1977,19 @@ async function compileTown(a: {
                     ),
                   ),
                 },
+              }
+            : {}),
+          ...(cls === "canopy"
+            ? {
+                facade: canopyFacade(
+                  habitFor(
+                    props["tree.habit"],
+                    props["tree.species"],
+                    (a.settings["tree.habit_table"] ?? {}) as Record<string, unknown>,
+                    a.settings["tree.default_habit"],
+                  ),
+                  props["tree.in_leaf"] !== false,
+                ),
               }
             : {}),
           ...(cls === "road" ? { facade: { uv_cm: roadWidthCm(props, layerOf.get(lk)?.render) } } : {}),

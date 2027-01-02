@@ -67,6 +67,7 @@ import { addShapes, emptyShapes } from "./map-shapes";
 import { listModes, type ModeEntry } from "./modes";
 import { indexObstacles, type ObstacleIndex } from "./obstacles";
 import { type Built, recipes } from "./recipes";
+import { crownSheetSettled, onCrownSheetArrive } from "./recipes/crown-sheet";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
@@ -896,6 +897,8 @@ export async function createViewer(opts: ViewerOptions) {
   const invalidate = () => {
     dirty = true;
   };
+  // The far trees' crown picture arrives after the page is up: draw again when it does, so a walker standing still sees it.
+  onCrownSheetArrive(invalidate);
   const input = createInput(
     opts.canvas,
     opts.stick ?? null,
@@ -1817,7 +1820,10 @@ export async function createViewer(opts: ViewerOptions) {
   // Compile every material off the main thread (KHR_parallel_shader_compile) before the first frame.
   const compileFrom = performance.now();
   await precompile(renderer, scene, camera);
-  if (det) await settleWater();
+  if (det) {
+    await settleWater();
+    await crownSheetSettled();
+  }
   drawFrame(() => {
     if (perf) compileMs = performance.now() - compileFrom;
     stats.buildMs = performance.now() - t0;
@@ -2332,6 +2338,7 @@ export async function createViewer(opts: ViewerOptions) {
     },
     // Standing on the town's own ground heights when it has them.
     ...(field ? { groundHeight: (e: number, n: number) => groundModel.baseHeight(e, n) } : {}),
+    lowPower,
     // After the sky settles too: the background bakes the fog color in, and the sky sets it.
     ready: sky.then(() => new Promise((r) => setTimeout(r, 0))),
     disposed: () => disposed,

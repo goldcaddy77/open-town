@@ -1,7 +1,7 @@
 // Trees close to the walker, at phone size: next to a round tree, next to a conifer, and a wood at 60 m and at 200 m.
 // The trees are an invented layer on the invented town, written here so the test needs no committed data.
 // Needs a database and a browser (the pull request's check has both).
-import { afterAll, beforeAll, expect } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -175,11 +175,15 @@ afterAll(async () => {
   for (const d of [out, work]) if (d) rmSync(d, { recursive: true, force: true });
 }, 60_000);
 
-/** A phone-size render with the walker at (e, n), eye height, looking north. */
-async function render(e: number, n: number): Promise<PNG> {
+/** A phone-size render with the walker at (e, n), eye height, looking north (or, with `yaw_deg` 180, south). */
+async function render(
+  e: number,
+  n: number,
+  look: { yaw_deg?: number; light?: "light" | "dark"; holdSheetMs?: number } = {},
+): Promise<PNG> {
   const camera = JSON.stringify({
     position: { e, n, u: 1.6 },
-    yaw_deg: 0,
+    yaw_deg: look.yaw_deg ?? 0,
     pitch_deg: 10,
     roll_deg: 0,
     vfov_deg: 60,
@@ -187,13 +191,24 @@ async function render(e: number, n: number): Promise<PNG> {
   const page: Page = await browser.newPage({ viewport: { width: 390, height: 640 }, deviceScaleFactor: 1 });
   const errors: string[] = [];
   page.on("pageerror", (err) => errors.push(err.message));
-  const q = `render=1&time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(camera)}`;
+  // The crown sheet is a file of its own: its answer is read, so a picture of the stand-in sprays never passes for the baked crown.
+  const sheetStatus: number[] = [];
+  page.on("response", (r) => {
+    if (r.url().includes("summer-crowns")) sheetStatus.push(r.status());
+  });
+  if (look.holdSheetMs)
+    await page.route("**/summer-crowns*", async (route) => {
+      await new Promise((r) => setTimeout(r, look.holdSheetMs));
+      await route.continue();
+    });
+  const q = `render=1&time=2026-01-15T00:00:00Z&light=${look.light ?? "light"}&camera=${encodeURIComponent(camera)}`;
   await page.goto(`http://localhost:${server.port}/testville/trees?${q}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 60_000,
   });
   expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
   expect(errors).toEqual([]);
+  expect(sheetStatus).toEqual([200]);
   const buf = await page.locator("#scene").screenshot();
   await page.close();
   return PNG.sync.read(buf);
@@ -203,3 +218,81 @@ pictureTest("trees-next-to-round.png", () => render(ROUND_AT[0], ROUND_AT[1] - N
 pictureTest("trees-next-to-conifer.png", () => render(CONIFER_AT[0], CONIFER_AT[1] - NEXT_TO_M));
 pictureTest("trees-wood-60m.png", () => render(WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 60));
 pictureTest("trees-wood-200m.png", () => render(WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 200));
+// The same trees at night hold few colours: the dark pictures ask for fewer than the light ones do.
+const DARK_MIN_COLOURS = 15;
+pictureTest(
+  "trees-next-to-round-dark.png",
+  () => render(ROUND_AT[0], ROUND_AT[1] - NEXT_TO_M, { light: "dark" }),
+  120_000,
+  undefined,
+  DARK_MIN_COLOURS,
+);
+pictureTest(
+  "trees-wood-60m-dark.png",
+  () => render(WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 60, { light: "dark" }),
+  120_000,
+  undefined,
+  DARK_MIN_COLOURS,
+);
+pictureTest(
+  "trees-wood-200m-dark.png",
+  () => render(WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 200, { light: "dark" }),
+  120_000,
+  undefined,
+  DARK_MIN_COLOURS,
+);
+
+// A proof render waits for the crown sheet, as it waits for the sky and the water: a file that arrives late gives the
+// same picture as one that arrives at once (never the stand-in sprays).
+test("a proof render waits for a late crown sheet and draws the same picture", async () => {
+  const at = [WOOD_AT[0], WOOD_AT[1] - WOOD_HALF_M - 60] as const;
+  const [quick, late] = [
+    await render(...at, { light: "dark" }),
+    await render(...at, { light: "dark", holdSheetMs: 4000 }),
+  ];
+  expect(late.data.equals(quick.data)).toBe(true);
+}, 120_000);
+
+// A tree just inside the near level and the same tree just past it are as bright, by day and by night, seen from the
+// side the light falls on and from the other. Two things once made the far tree wrong here: the whole crown lit as if
+// it faced straight up, and the trunk tinted with the leaf colour.
+const INSIDE_M = 30;
+const PAST_M = 40;
+const BRIGHTNESS_TOLERANCE = 0.2;
+const EYE_M = 1.6;
+const PITCH_DEG = 10;
+const VFOV_DEG = 60;
+/** The round tree's crown middle, above the ground: its crown base (3 tenths of 11 m) and half its crown. */
+const CROWN_MIDDLE_M = 3.3 + (11 - 3.3) / 2;
+
+/** The mean brightness (0 to 255) of a square of a picture around where the crown's middle is seen from `metres` away. */
+function crownBrightness(picture: PNG, metres: number): number {
+  const focal = picture.height / 2 / Math.tan((VFOV_DEG / 2) * (Math.PI / 180));
+  const above = Math.atan((CROWN_MIDDLE_M - EYE_M) / metres) - PITCH_DEG * (Math.PI / 180);
+  const cy = Math.round(picture.height / 2 - focal * Math.tan(above));
+  const cx = Math.round(picture.width / 2);
+  let sum = 0;
+  let n = 0;
+  for (let y = cy - 12; y <= cy + 12; y++)
+    for (let x = cx - 12; x <= cx + 12; x++) {
+      const i = (y * picture.width + x) * 4;
+      sum += (picture.data[i]! + picture.data[i + 1]! + picture.data[i + 2]!) / 3;
+      n++;
+    }
+  return sum / n;
+}
+
+for (const light of ["light", "dark"] as const)
+  for (const side of [
+    { name: "south", sign: -1, yaw_deg: 0 },
+    { name: "north", sign: 1, yaw_deg: 180 },
+  ])
+    test(`a tree just past the near ones is as bright as just inside them (${light}, seen from the ${side.name})`, async () => {
+      const at = (metres: number) =>
+        render(ROUND_AT[0], ROUND_AT[1] + side.sign * metres, { yaw_deg: side.yaw_deg, light });
+      const inside = crownBrightness(await at(INSIDE_M), INSIDE_M);
+      const past = crownBrightness(await at(PAST_M), PAST_M);
+      // Not a blank frame: the square holds a crown, so it is not the sky's or the ground's brightness alone.
+      expect(inside).toBeGreaterThan(0);
+      expect(Math.abs(past - inside)).toBeLessThanOrEqual(BRIGHTNESS_TOLERANCE * Math.max(inside, past, 20));
+    }, 60_000);
