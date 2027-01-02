@@ -79,17 +79,29 @@ body {
   justify-content: space-between;
   gap: 8px;
   pointer-events: none;
+  /* The saved places list hangs from the place card, so the bar is its anchor, above the sheet and the controls. */
+  z-index: 3;
 }
 .place {
   margin: 0;
-  padding: 7px 12px;
+  padding: 7px 10px 7px 12px;
+  border: 0;
+  text-align: left;
   background: color-mix(in srgb, var(--card) 88%, transparent);
   border-radius: var(--radius);
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
   line-height: 1.2;
   max-width: calc(100% - 56px);
   pointer-events: auto;
+  cursor: pointer;
+}
+.place .names {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 .place strong {
   font-size: 15px;
@@ -98,6 +110,183 @@ body {
   font-size: 13px;
   color: var(--muted);
 }
+.place .names > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.place .arrow {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.place[aria-expanded="true"] .arrow {
+  transform: rotate(180deg);
+}
+
+.places {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  width: min(340px, calc(100vw - 20px));
+  max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 80px);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--card);
+  box-shadow: 0 2px 12px rgb(0 0 0 / 0.3);
+  pointer-events: auto;
+  font-size: 15px;
+}
+/* The notes and buttons keep their place: only the rows scroll, so Undo and a failed save are never out of sight. */
+.places > * {
+  flex: none;
+}
+.places > ul {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.places li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.places button,
+.places input {
+  font: inherit;
+  color: inherit;
+}
+/* 16 px or more, so a phone browser does not zoom the page when a field takes focus. */
+.places input {
+  font-size: 16px;
+}
+.places .go {
+  flex: 1;
+  min-width: 0;
+  min-height: 48px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  cursor: pointer;
+}
+.places .go:hover,
+.places .more:hover,
+.places .menu button:hover {
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.places .go span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.places .go .sub {
+  font-size: 13px;
+  color: var(--muted);
+}
+.places .more {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font-size: 20px;
+  cursor: pointer;
+}
+/* In the flow under its row, so the list grows to show all of it. */
+.places .menu {
+  flex: 1 1 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+.places .menu button {
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  cursor: pointer;
+}
+.places .rename {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  padding: 4px;
+}
+.places .rename input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+}
+.places .note {
+  margin: 6px 10px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.places .note.problem {
+  color: var(--est);
+}
+.places .note button,
+.places .actions button,
+.places .rename button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+}
+.places .note button {
+  margin-left: 8px;
+}
+.places .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 4px 2px;
+}
+.places .actions .primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--card);
+  font-weight: 600;
+}
+.places .link-copy {
+  width: 100%;
+  min-height: 44px;
+  margin: 6px 0;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--page);
+}
+
 button {
   font: inherit;
   color: inherit;

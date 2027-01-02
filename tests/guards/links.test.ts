@@ -4,7 +4,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linksDoc, PLACES, readAddress, writeAddress } from "../../site/src/places";
+import { linksDoc, PLACES, readAddress, savedPlacesLink, writeAddress } from "../../site/src/places";
 
 const ROOT = join(import.meta.dir, "../..");
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8");
@@ -29,6 +29,16 @@ function partsOfThePage(): string[] {
   }
   return out;
 }
+
+test("the list a copied link carries is read after the # and written by the one module", () => {
+  const link = savedPlacesLink("abc_-9", "/testville/main", "https://example.test");
+  expect(link).toBe("https://example.test/testville/main#places=abc_-9");
+  expect(readAddress("?view=map", "/testville/main", link.slice(link.indexOf("#"))).savedPlaces).toBe(
+    "abc_-9",
+  );
+  expect(readAddress("", "/testville", "").savedPlaces).toBeNull();
+  expect(readAddress("", "/testville", "#other=1").savedPlaces).toBeNull();
+});
 
 test("every panel, dialog, view and mode of the page is covered by a place with an address or a reason", () => {
   const parts = partsOfThePage();
@@ -70,7 +80,7 @@ test("a written link keeps time and light and drops the test switches", () => {
   expect(url).toBe(
     "/testville/main?time=2026-06-21T17%3A30%3A00Z&light=dark&view=map&thing=b-1&panel=sources&year=2005",
   );
-  expect(readAddress(url.slice(url.indexOf("?")), "/testville/main")).toMatchObject({
+  expect(readAddress(url.slice(url.indexOf("?")), "/testville/main", "")).toMatchObject({
     town: "testville",
     area: "main",
     view: "map",
