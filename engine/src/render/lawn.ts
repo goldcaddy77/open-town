@@ -61,7 +61,7 @@ export function lawnMaterial<M extends THREE.Material>(material: M, lowPower: bo
   float fine = 1.0 - smoothstep(0.004, 0.012, px);
   float coarse = 1.0 - smoothstep(0.010, 0.028, px);
   float blade = (lawnNoise(lp * 40.0) - 0.5) * 0.6 * coarse + (lawnNoise(lp * 90.0) - 0.5) * 0.4 * fine;
-  tint *= 1.0 + blade * 0.28 * near;`
+  tint *= 1.0 + blade * 0.26 * near;`
       : "";
     sh.fragmentShader = sh.fragmentShader.replace("#include <common>", `#include <common>\n${NOISE}`).replace(
       "#include <map_fragment>",
@@ -73,7 +73,7 @@ export function lawnMaterial<M extends THREE.Material>(material: M, lowPower: bo
     float clump = lawnNoise(lp / ${LAWN_PATCH_M.toFixed(1)});
     float field = lawnNoise(lp / ${LAWN_FIELD_M.toFixed(1)} + 17.0);
     float dry = smoothstep(0.25, 0.75, 0.4 * clump + 0.6 * field);
-    vec3 tint = mix(vec3(0.94, 1.04, 0.92), vec3(1.10, 1.02, 0.80), dry);${bladeCode}
+    vec3 tint = mix(vec3(0.82, 1.05, 0.90), vec3(0.88, 1.03, 0.86), dry);${bladeCode}
     diffuseColor.rgb *= mix(vec3(1.0), tint, up);
   }`,
     );
