@@ -55,6 +55,13 @@ constants (our camera is its own); `leap`, `fly` and `gaitOf` (no vaulting, flyi
 and `RUN` (our top walking and running speeds stay as they were); and the gait and runner tables (no drawn walker). Only
 `createMotion`, `steer` and `trail` are called.
 
+The worn look of streets (`engine/src/render/paving.ts`, put on the `ribbon` recipe's road, sidewalk and curb) ports
+the grain tile of Open Cambridge's `viewer/paving-grain.mjs`, the road's stones, age, patches and cracks from
+`viewer/avenue-asphalt.mjs`, and the sidewalk slabs and stone curb from `viewer/paving-stone.mjs`, read at commit
+`fca54b05` (MIT License, the same credit as above). The road's weathering there is adapted from Boston Drive, MIT License,
+Copyright (c) 2026 acoh64 and Boston Drive contributors; its license is `viewer/BOSTON-DRIVE-LICENSE`. Its avenue lane layout, drains, grates, street paint and leaf
+litter, and all of its data, are not included.
+
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release
 manifest, under the terms each source states.
