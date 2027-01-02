@@ -71,14 +71,22 @@ const inTriangle = (p: P, a: P, b: P, c: P) => {
 export function buildWater(
   pos: readonly number[],
   ctx: RecipeContext,
+  /** The pond's geometry when the caller has made it already (positions, normals and bounding sphere), in steps. */
+  made?: THREE.BufferGeometry,
 ): {
   mesh: THREE.Mesh;
   animate: NonNullable<Built["animate"]>;
   heightAt: NonNullable<Built["waterHeightAt"]>;
 } {
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.computeVertexNormals();
+  const g =
+    made ??
+    (() => {
+      const own = new THREE.BufferGeometry();
+      own.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+      own.computeVertexNormals();
+      own.computeBoundingSphere();
+      return own;
+    })();
   const elevation = ctx.daylight?.elevationDeg ?? 35;
   const look = skyLook(elevation, ctx.dark);
   const wind = windFor(elevation);
@@ -97,7 +105,6 @@ export function buildWater(
   const material = waterMaterial(uniforms, ctx.lowPower);
   const mesh = new THREE.Mesh(g, material);
   mesh.name = "water";
-  g.computeBoundingSphere();
 
   // The top faces, for the height at a point: each pond is level, but a layer's ponds each stand at their own height.
   const tops: { a: P; b: P; c: P; level: number }[] = [];
