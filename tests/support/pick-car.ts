@@ -5,7 +5,9 @@ import type { Page } from "playwright-core";
 /** Waits until the car can be picked. */
 export const carOffered = (page: Page) =>
   page.waitForFunction(
-    () => !!document.getElementById("mode-open") || document.getElementById("action")?.textContent === "Car",
+    () =>
+      !!document.querySelector("#mode-menu button[data-mode=car]") ||
+      document.getElementById("action")?.textContent === "Car",
     null,
     { timeout: 60_000 },
   );
