@@ -149,11 +149,11 @@ test("the eye stays put when the engine reseats the camera as streamed ground ar
   }
 });
 
-test("a camera put up high mid-settling stays there until the next step, then eases to walking height", () => {
+test("a camera put up high mid-settling stays there until a step, which brings the eye to walking height", () => {
   const r = rig(0);
   r.land.ground = 1;
   r.look[0] = 0.01;
-  r.inst.update(FRAME); // one step: the eye starts easing up to 2.6
+  r.inst.update(FRAME); // the eye starts easing up to 2.6
   r.look[0] = 0;
   expect(r.camera.position.y).toBeLessThan(2.6);
   r.camera.position.y = 40; // the page puts the camera up high
@@ -161,13 +161,9 @@ test("a camera put up high mid-settling stays there until the next step, then ea
     r.inst.update(FRAME);
     expect(r.camera.position.y).toBe(40);
   }
-  r.look[0] = 0.01;
+  r.axes[0] = 1; // a walking step
   r.inst.update(FRAME);
-  const first = r.camera.position.y;
-  expect(first).toBeLessThan(40);
-  expect(first).toBeGreaterThan(2.6);
-  for (let i = 0; i < 600; i++) r.inst.update(FRAME);
-  expect(r.camera.position.y).toBeCloseTo(2.6, 6);
+  expect(r.camera.position.y).toBeCloseTo(2.6, 6); // the gap is too wide to ease, so it lands
 });
 
 test("closing the map mid-run leaves the walker standing where they were", () => {

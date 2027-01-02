@@ -196,7 +196,9 @@ test("each address that works opens its place in a fresh page at phone size", as
 
 test("a link with exact=1 and a camera 40 m up stays 40 m up until the visitor walks", async () => {
   const high = JSON.stringify({ ...SPEC, position: { ...SPEC.position, u: 40 } });
-  const page = await open(`/testville?camera=${encodeURIComponent(high)}&exact=1`);
+  // A streamed town, as a live one is: its ground arrives after the page is ready, and must not seat the camera.
+  const page = await open(`/testville?stream_over=1&camera=${encodeURIComponent(high)}&exact=1`);
+  await page.getByRole("button", { name: "Time-lapse", exact: true }).waitFor({ timeout: 90_000 });
   const height = async () => (await report(page)).place.eye_above_ground_m;
   expect(Math.abs((await height()) - 40)).toBeLessThan(0.5);
   await page.waitForTimeout(3000); // the real time the eye would take to sink, were it to settle
