@@ -359,6 +359,7 @@ async function openTown(slug: string) {
     },
     // A browser test sets the size at which an area streams, so a small invented town can take that path.
     streamOver: params.get("stream_over") ? Number(params.get("stream_over")) : undefined,
+    streetReachM: params.get("stream_reach") ? Number(params.get("stream_reach")) : undefined,
     features,
     year: address.year,
     eraLevel: params.get("era_level") ? Number(params.get("era_level")) : undefined,
@@ -546,6 +547,16 @@ async function openTown(slug: string) {
       await new Promise((r) => setTimeout(r, 200));
     }
     if (viewer.openThing(id, stand)) return;
+    // A building in a square far from the walker is not loaded: the release says where it stands, the walker goes
+    // there, and the card opens once the square is in. Only a link with no camera moves the walker (the camera wins).
+    const spot = stand ? await viewer.whereIs(id).catch(() => null) : null;
+    if (spot && viewer.standAt(spot[0], spot[1])) {
+      const limit = performance.now() + STREAM_WAIT_MS;
+      while (performance.now() < limit) {
+        if (viewer.openThing(id, true)) return;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
     shownThing = null;
     hint.hidden = false;
     hint.textContent = MISSING_THING;

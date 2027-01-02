@@ -125,6 +125,7 @@ import {
   writeReuseIndex,
 } from "./reuse";
 import type { GroundAt } from "./roads";
+import { spotOf, spotShards } from "./spots";
 import {
   apronToPavementEdge,
   halfWidthOf,
@@ -1823,6 +1824,8 @@ async function compileTown(a: {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
   const features: PyramidFeature[] = [];
   const buildingIds: string[] = [];
+  /** Where each published building stands: only what passed the firewall above is here. */
+  const spots = new Map<string, [number, number]>();
   const seenIds = new Map<string, PyramidFeature>();
   for (const cid of [...a.chunks.keys()].sort()) {
     const byLayer = a.chunks.get(cid)!;
@@ -1935,7 +1938,11 @@ async function compileTown(a: {
         };
         features.push(entry);
         seenIds.set(id, entry);
-        if (cls === "building") buildingIds.push(id);
+        if (cls === "building") {
+          buildingIds.push(id);
+          const at = spotOf(parts);
+          if (at) spots.set(id, at);
+        }
       }
     }
   }
@@ -2087,6 +2094,13 @@ async function compileTown(a: {
     worldEvents: events,
     startAt: a.startAt,
   });
+  if (spots.size) {
+    const split = spotShards(spots);
+    const shards: Record<string, BlobRef> = {};
+    for (const [key, file] of [...split.shards].sort(([x], [y]) => x.localeCompare(y)))
+      shards[key] = await a.put(file, "inspect", Object.keys(file));
+    manifest.spots = { chars: split.chars, shards };
+  }
   const rough = roughFileSize(blobs);
   a.log?.(`rough file: ${rough.files} files, ${rough.bytes} bytes, ${rough.gzipBytes} bytes compressed`);
   a.log?.(
