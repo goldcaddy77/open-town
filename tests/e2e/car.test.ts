@@ -76,33 +76,62 @@ const button = (page: Page, label: string) =>
     timeout: 60_000,
   });
 
-type Way = "east" | "north";
-
-/** Waits until the view has gone `far` metres from where it is now, east along the street or north up the cross street. */
-async function until(page: Page, way: Way, far: number) {
+/** Waits until the view has gone `far` metres east of where it is now along the street. */
+async function eastOf(page: Page, far: number) {
   const from = await where(page);
   await page.waitForFunction(
-    ({ from, way, far }) => {
+    ({ from, far }) => {
       const [e, n] = window.__opentownWhere!();
-      const [de, dn] = [e - from[0], n - from[1]];
-      const along = way === "east" ? de > 0 && Math.abs(dn) < 3 : dn > 3 * Math.abs(de);
-      return along && Math.hypot(de, dn) > far;
+      return e - from[0] > far && Math.abs(n - from[1]) < 3;
     },
-    { from, way, far },
-    { timeout: 120_000, polling: 50 },
+    { from, far },
+    { timeout: 120_000, polling: "raf" },
   );
 }
 
-/** Waits until the view has stopped moving: two looks 300 ms apart the same place. */
-async function still(page: Page) {
-  let last = await where(page);
-  for (let i = 0; i < 100; i++) {
-    await page.waitForTimeout(300);
-    const now = await where(page);
-    if (Math.hypot(now[0] - last[0], now[1] - last[1]) < 0.01) return now;
-    last = now;
+/**
+ * Counts the page's own frames, so a wait never depends on how fast the box draws them: `still` is the frames in a
+ * row in which the view moved a tenth of its fastest step or less, `flat` the frames in a row it did not move at all.
+ */
+async function watchFrames(page: Page) {
+  await page.evaluate(() => {
+    const w = window as unknown as { __watch: { still: number; flat: number } };
+    const seen = { still: 0, flat: 0, peak: 0, prev: window.__opentownWhere!() };
+    w.__watch = seen;
+    const frame = () => {
+      const now = window.__opentownWhere!();
+      const step = Math.hypot(now[0] - seen.prev[0], now[1] - seen.prev[1]);
+      seen.prev = now;
+      seen.peak = Math.max(seen.peak, step);
+      seen.still = step < 0.1 * seen.peak ? seen.still + 1 : 0;
+      seen.flat = step < 1e-3 ? seen.flat + 1 : 0;
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  });
+}
+
+/** Runs `brake` (hold the brake down, then let it go) so that the car is held until it all but stands, then waits until it is still. */
+async function brakeToStop(page: Page, hold: () => Promise<void>, release: () => Promise<void>) {
+  await page.evaluate(() => {
+    (window as unknown as { __watch: { still: number } }).__watch.still = 0;
+  });
+  await hold();
+  try {
+    await page.waitForFunction(
+      () => (window as unknown as { __watch: { still: number } }).__watch.still >= 2,
+      null,
+      { timeout: 60_000, polling: "raf" },
+    );
+  } finally {
+    await release();
   }
-  throw new Error("the car did not stop");
+  await page.waitForFunction(
+    () => (window as unknown as { __watch: { flat: number } }).__watch.flat >= 6,
+    null,
+    { timeout: 60_000, polling: "raf" },
+  );
+  return where(page);
 }
 
 test("pick the car, drive along the street, turn at the corner, brake to a stop and get out beside it", async () => {
@@ -119,38 +148,34 @@ test("pick the car, drive along the street, turn at the corner, brake to a stop 
   await page.locator("#pads").waitFor({ state: "visible", timeout: 60_000 });
   expect(scripts.length).toBeGreaterThan(before);
   await button(page, "Get out");
-  // Gas: along the street, east, and not off it.
+  await watchFrames(page);
+  // Gas: along the street, east, and not off it, until the view is a good way short of the corner.
   await page.keyboard.down("w");
   try {
-    await until(page, "east", 30);
+    await eastOf(page, 35);
   } finally {
     await page.keyboard.up("w");
   }
-  // Left at the corner, coasting, until it goes north up the cross street.
+  const key = (name: string) => ({
+    hold: () => page.keyboard.down(name),
+    release: () => page.keyboard.up(name),
+  });
+  await brakeToStop(page, key("s").hold, key("s").release);
+  // Gas and left from a stand, until the view is well up the cross street: the turn at the corner.
+  await page.keyboard.down("w");
   await page.keyboard.down("a");
   try {
-    await until(page, "north", 6);
+    await page.waitForFunction(() => window.__opentownWhere!()[1] > 8, null, {
+      timeout: 120_000,
+      polling: "raf",
+    });
   } finally {
     await page.keyboard.up("a");
+    await page.keyboard.up("w");
   }
-  // Brake until it all but stands, then let go so it does not back up.
-  await page.keyboard.down("s");
-  try {
-    await page.waitForFunction(
-      () => {
-        const w = window as unknown as { __last?: [number, number] };
-        const now = window.__opentownWhere!();
-        const last = w.__last;
-        w.__last = now;
-        return !!last && Math.hypot(now[0] - last[0], now[1] - last[1]) < 0.05;
-      },
-      null,
-      { timeout: 60_000, polling: 100 },
-    );
-  } finally {
-    await page.keyboard.up("s");
-  }
-  const stopped = await still(page);
+  const stopped = await brakeToStop(page, key("s").hold, key("s").release);
+  expect(stopped[1]).toBeGreaterThan(6);
+  expect(Math.abs(stopped[0])).toBeLessThan(8);
   // Getting out puts the walker beside the car: the view sits a fixed way behind the car, about 19 m.
   await page.locator("#action").click();
   await page.locator("#pads").waitFor({ state: "hidden", timeout: 60_000 });
@@ -197,29 +222,18 @@ test("on a phone, 390 x 669, the four pads drive the car by touch: gas moves it,
       type === "touchEnd" ? [] : [{ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2, id: 1 }];
     await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
   };
+  await watchFrames(page);
   await touch("touchStart", "gas");
   try {
-    await until(page, "east", 20);
+    await eastOf(page, 20);
   } finally {
     await touch("touchEnd", "gas");
   }
-  await touch("touchStart", "brake");
-  try {
-    await page.waitForFunction(
-      () => {
-        const w = window as unknown as { __last?: [number, number] };
-        const now = window.__opentownWhere!();
-        const last = w.__last;
-        w.__last = now;
-        return !!last && Math.hypot(now[0] - last[0], now[1] - last[1]) < 0.05;
-      },
-      null,
-      { timeout: 60_000, polling: 100 },
-    );
-  } finally {
-    await touch("touchEnd", "brake");
-  }
-  await still(page);
+  await brakeToStop(
+    page,
+    () => touch("touchStart", "brake"),
+    () => touch("touchEnd", "brake"),
+  );
   await page.locator("#action").tap();
   await page.locator("#pads").waitFor({ state: "hidden", timeout: 60_000 });
   await page.close();
