@@ -234,6 +234,33 @@ export function clipFeature(
 }
 
 /**
+ * Whether a square's index entries hold a layer that publish gives a street tile: a building, ribbon, barrier or tree
+ * recipe, or a surface drawn as water (`level`). Other layers (props, poles, lines, plain paving) and ground get no
+ * street tile, so a square of only those is empty and nothing waits for one. Keep in step with the classes chosen in
+ * `core/src/publish/index.ts`.
+ */
+export function holdsStreet(
+  entries: readonly { layers: object }[],
+  manifestLayers: readonly { key: string; render?: { recipe?: string; level?: boolean } | null }[],
+): boolean {
+  const tiled = new Set(
+    manifestLayers
+      .filter((l) => {
+        const r = l.render?.recipe;
+        return (
+          r === "building" ||
+          r === "ribbon" ||
+          r === "barrier" ||
+          r === "tree" ||
+          (r === "surface" && l.render?.level === true)
+        );
+      })
+      .map((l) => l.key),
+  );
+  return entries.some((c) => Object.keys(c.layers).some((key) => tiled.has(key)));
+}
+
+/**
  * The index entries of a cell and the nine cells' ground files, as urls. A road is listed under the one chunk that owns
  * it but reaches into the squares beside it, so the ribbon layers of the nine cells are read: each square then carves
  * its own ground for every road that crosses it, and draws only the part inside its edge. A paved shape is filed under

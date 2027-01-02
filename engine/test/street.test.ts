@@ -22,6 +22,7 @@ import {
   buildStreet,
   clipFeature,
   clipLine,
+  holdsStreet,
   ROAD_PAIRS_STEP_MAX,
   STEP_LIMITS,
   STEP_UNITS_MAX,
@@ -1092,6 +1093,98 @@ describe("the squares drawn as a full street", () => {
     await turn();
     expect(built!.disposed).toBe(true);
     expect(late.built).toBe(0);
+  });
+
+  test("a square has its street in when its street is drawn or cannot be, and is known to be empty; a tile not in yet is not there", async () => {
+    const list = sites(2);
+    const near = new NearStreets({
+      sites: () => list,
+      build: async (c) => {
+        if (c[0] === 1) throw new Error("no files");
+        return fake(c);
+      },
+      size: 200,
+      originH: 0,
+      empty: (cell) => cell[0] === 5,
+      onError: () => {},
+    });
+    // Nothing built yet: both squares are missing their street.
+    expect(near.squareIn(100, 100)).toBe(false);
+    expect(near.squareIn(300, 100)).toBe(false);
+    near.update(190, 10);
+    await turn();
+    near.update(190, 10);
+    await turn();
+    // One built, one failed for good (the simple form is all it will have).
+    expect(near.squareIn(100, 100)).toBe(true);
+    expect(near.squareIn(300, 100)).toBe(true);
+    // A square with no tile held: missing, unless it is known to hold nothing.
+    expect(near.squareIn(-100, 100)).toBe(false);
+    expect(near.squareIn(1100, 100)).toBe(true);
+  });
+
+  test("a square is known to hold nothing when its entries have no layer, as a square of ground only; streets hidden on purpose or not shown are never waited for", async () => {
+    // Publish writes ground for every square of the box: such a square is listed with no layers, and has no tile.
+    const index = new Map<string, { layers: object }[]>([
+      ["2_0", [{ layers: {} }]],
+      ["3_0", [{ layers: {} }, { layers: { roads: {} } }]],
+    ]);
+    const holds = (cell: readonly [number, number]) =>
+      (index.get(`${cell[0]}_${cell[1]}`) ?? []).some((c) => Object.keys(c.layers).length);
+    let past = false;
+    let shown = false;
+    const list = sites(1);
+    const near = new NearStreets({
+      sites: () => list,
+      build: async (c) => fake(c),
+      size: 200,
+      originH: 0,
+      empty: (cell) => !holds(cell),
+      shown: () => shown,
+      past: () => past,
+      onError: () => {},
+    });
+    expect(near.squareIn(410, 10)).toBe(true);
+    expect(near.squareIn(610, 10)).toBe(false);
+    // Built, but in a tile the library is not showing: the walls are not there.
+    near.update(10, 10);
+    await turn();
+    near.update(10, 10);
+    expect(near.squareIn(10, 10)).toBe(false);
+    shown = true;
+    expect(near.squareIn(10, 10)).toBe(true);
+    // A past moment hides the streets on purpose: none is on its way, so nothing waits.
+    list[0]!.street = null;
+    past = true;
+    near.update(10, 10);
+    expect(near.squareIn(10, 10)).toBe(true);
+  });
+
+  test("a square holds a street only when a layer in it gets a street tile: ground, props, poles, lines and plain paving are empty", () => {
+    const layers = [
+      { key: "roads", render: { recipe: "ribbon" } },
+      { key: "notes", render: null },
+      { key: "odd", render: { recipe: "no-such-recipe" } },
+      { key: "bare" },
+      { key: "pole", render: { recipe: "pole" } },
+      { key: "prop", render: { recipe: "prop" } },
+      { key: "line", render: { recipe: "line" } },
+      { key: "paving", render: { recipe: "surface" } },
+      { key: "pond", render: { recipe: "surface", level: true } },
+    ];
+    const holds = (...keys: string[]) =>
+      holdsStreet([{ layers: Object.fromEntries(keys.map((k) => [k, {}])) }], layers);
+    expect(holdsStreet([], layers)).toBe(false);
+    expect(holds()).toBe(false);
+    expect(holds("notes", "odd", "bare")).toBe(false);
+    expect(holds("pole")).toBe(false);
+    expect(holds("prop")).toBe(false);
+    expect(holds("line")).toBe(false);
+    expect(holds("paving")).toBe(false);
+    expect(holds("pond")).toBe(true);
+    expect(holdsStreet([{ layers: { notes: {} } }, { layers: { roads: {} } }], layers)).toBe(true);
+    // A layer the manifest does not list is not drawn.
+    expect(holds("gone")).toBe(false);
   });
 
   test("the distance to a square is 0 inside it and the straight way to its nearest edge outside", () => {
