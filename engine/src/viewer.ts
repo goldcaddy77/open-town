@@ -67,7 +67,7 @@ import { addShapes, emptyShapes } from "./map-shapes";
 import { listModes, type ModeEntry } from "./modes";
 import { indexObstacles, type ObstacleIndex } from "./obstacles";
 import { type Built, recipes } from "./recipes";
-import { crownSheet } from "./recipes/crown-sheet";
+import { crownSheetSettled, onCrownSheetArrive } from "./recipes/crown-sheet";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
 import { CROWN_M, roadWays } from "./recipes/ribbon";
@@ -898,7 +898,7 @@ export async function createViewer(opts: ViewerOptions) {
     dirty = true;
   };
   // The far trees' crown picture arrives after the page is up: draw again when it does, so a walker standing still sees it.
-  crownSheet().onArrive(invalidate);
+  onCrownSheetArrive(invalidate);
   const input = createInput(
     opts.canvas,
     opts.stick ?? null,
@@ -1822,7 +1822,7 @@ export async function createViewer(opts: ViewerOptions) {
   await precompile(renderer, scene, camera);
   if (det) {
     await settleWater();
-    await crownSheet().whenSettled();
+    await crownSheetSettled();
   }
   drawFrame(() => {
     if (perf) compileMs = performance.now() - compileFrom;

@@ -102,7 +102,9 @@ function makeCanvas(width: number, height: number): HTMLCanvasElement | Offscree
 export function leafSheetTexture(lowPower: boolean): THREE.Texture | null {
   const { width, height } = leafSheetSize(lowPower);
   const canvas = makeCanvas(width, height);
-  const g = canvas?.getContext("2d") as Paint | null | undefined;
+  // Painted on the processor, never on the card: the card and the processor round a leaf edge differently, and which one
+  // the browser picked moved a few pixels of a near tree between two renders of the same view.
+  const g = canvas?.getContext("2d", { willReadFrequently: true }) as Paint | null | undefined;
   if (!canvas || !g) return null;
   paintLeafSheet(g, width / columns, usedLeafCells(), sprayCellCount());
   const t = new THREE.CanvasTexture(canvas as HTMLCanvasElement);
@@ -289,10 +291,23 @@ export class CrownSheet {
 }
 
 let sheet: CrownSheet | null = null;
+const waitingToArrive: (() => void)[] = [];
+/**
+ * Calls `f` each time the crown sheet arrives, without asking for the file: a page with no tree never downloads it.
+ */
+export function onCrownSheetArrive(f: () => void): void {
+  if (sheet) sheet.onArrive(f);
+  else waitingToArrive.push(f);
+}
+/** Settles once the crown sheet has arrived or failed; at once when nothing asked for it (no tree is drawn). */
+export function crownSheetSettled(): Promise<void> {
+  return sheet ? sheet.whenSettled() : Promise.resolve();
+}
 /** The one crown sheet of the page, its file asked for the first time it is needed in a browser. */
 export function crownSheet(): CrownSheet {
   if (sheet) return sheet;
   sheet = new CrownSheet();
+  for (const f of waitingToArrive.splice(0)) sheet.onArrive(f);
   if (typeof document !== "undefined" && typeof fetch === "function")
     void sheet.load(async () => new Uint8Array(await (await fetch(crownSheetUrl())).arrayBuffer()));
   return sheet;
