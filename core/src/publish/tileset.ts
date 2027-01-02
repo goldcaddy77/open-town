@@ -2,7 +2,7 @@
 // holding its LOD 2 overview; it refines to its LOD 1 neighbourhood files (one per 400 m square), which refine to the LOD 0 chunk
 // files. Boxes are in local ENU metres (east, north, up) with the real heights of what is inside, and each
 // tile's content is a content-hashed file in our own binary format. Pure.
-import { squareIdOfChunkId, unpackCellId } from "@opentown/contracts";
+import { CHUNK_M, squareIdOfChunkId, unpackCellId } from "@opentown/contracts";
 
 /** Geometric error, metres, per tile level. It shrinks from the root down to the street-detail leaves. */
 export const TILE_ERROR_M = { root: 4096, lod2: 256, lod1: 12, lod0: 0 } as const;
@@ -80,6 +80,27 @@ const union = (files: readonly { bounds: [number, number, number, number]; z: [n
   ],
 });
 
+/**
+ * A chunk file with the bounds of its whole square. The page hangs the square's full street on this tile, lawn and all,
+ * and shows it while the tile's box is in view: a box round only the houses would take the ground from under a walker
+ * who stands in a park or on a shore with the houses behind them. It reaches down to the lowest thing drawn nearby,
+ * as the ground lies under what stands on it.
+ */
+const wholeSquare = <T extends TileFile & { id: number }>(c: T, lowest: number): T => {
+  const [i, j] = unpackCellId(c.id);
+  const [w, s, e, n] = c.bounds;
+  return {
+    ...c,
+    bounds: [
+      Math.min(w, i * CHUNK_M),
+      Math.min(s, j * CHUNK_M),
+      Math.max(e, (i + 1) * CHUNK_M),
+      Math.max(n, (j + 1) * CHUNK_M),
+    ],
+    z: [Math.min(c.z[0], lowest), c.z[1]],
+  };
+};
+
 export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
   const chunkTile = (c: TileFile & { id: number }): Tile => ({
     boundingVolume: { box: boxOf(c.bounds, c.z) },
@@ -90,7 +111,7 @@ export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
   const tiles = [...superchunks]
     .sort((a, b) => a.id - b.id)
     .map((sc): Tile => {
-      const chunks = [...sc.chunks].sort((a, b) => a.id - b.id);
+      const chunks = [...sc.chunks].sort((a, b) => a.id - b.id).map((c) => wholeSquare(c, sc.z[0]));
       const squares = [...sc.lod1].sort((a, b) => a.id - b.id);
       const squareIds = new Set(squares.map((q) => q.id));
       const mids = squares.map((q): Tile => {
@@ -121,7 +142,7 @@ export function buildTileset(superchunks: readonly TileSuperchunk[]): Tileset {
       };
     });
   const all = superchunks.length
-    ? union(superchunks.flatMap((sc) => [sc, ...sc.lod1, ...sc.chunks]))
+    ? union(superchunks.flatMap((sc) => [sc, ...sc.lod1, ...sc.chunks.map((c) => wholeSquare(c, sc.z[0]))]))
     : { bounds: [0, 0, 0, 0] as [number, number, number, number], z: [0, 0] as [number, number] };
   return {
     asset: { version: "1.1", generator: "opentown publish" },
