@@ -1,27 +1,29 @@
 // The `tree` recipe: each tree is drawn in summer leaf from its habit (a shape from a closed set)
 // at its own height, crown spread and trunk size, at one of three levels by distance from the camera:
-// near (a forking trunk and alpha-tested leaf cards, from a few seeded models), middle (a smooth round
-// crown) and far (a trunk and a four-sided cone). Everything is instanced, so draw calls follow the
-// number of habits in use, never the number of trees. Trees are moved between levels only when the
+// near (a branching skeleton and alpha-tested sprays of leaves, grown by Open Cambridge's tree code), and middle
+// and far (a picture of that same tree, baked by its script, on one card). Everything is instanced, so draw calls
+// follow the number of crown forms in use, never the number of trees. Trees are moved between levels only when the
 // camera has moved or turned (leaves go to the trees in view first), with a wider drop distance than
 // pick-up distance so none flicker at an edge.
-import type { ChunkFeature, RenderSpec } from "@opentown/contracts";
-import { TREE_HABITS, type TreeHabit } from "@opentown/contracts";
+import type { ChunkFeature, RenderSpec, TreeHabit } from "@opentown/contracts";
 import * as THREE from "three";
-import { withSeqFilter } from "../render/shared";
-import { INSTANCE_SLICE, inSlices } from "./slices";
+import { drawAsCrownViews } from "../render/crown-views";
+import { crownRaycast, turnOfSeed } from "../render/far-trees";
+import { addShaderPatch, withSeqFilter } from "../render/shared";
 import {
-  crownGeometry,
-  habitFor,
-  midCrownGeometry,
-  midTrunkGeometry,
-  POINTED,
-  treeColor,
-  treeInputs,
-  treeSize,
-  trunkGeometry,
-} from "./tree-habits";
-import { boleGeometry, boleShare, leafMask, NEAR_VARIANTS, nearModel, SKELETON_TRUNK } from "./tree-near";
+  CROWN_FORMS,
+  type CrownForm,
+  crownSheet,
+  crownTint,
+  farTreeGeometry,
+  formIndex,
+  formOf,
+  nearTint,
+  SHEET_UNIT_PER_RADIUS,
+} from "./crown-sheet";
+import { INSTANCE_SLICE, inSlices } from "./slices";
+import { habitFor, treeInputs, treeSize } from "./tree-habits";
+import { boleGeometry, leafMask, nearModelOfForm } from "./tree-near";
 import {
   type Built,
   defineSteppedRecipe,
@@ -53,6 +55,26 @@ export const TURN_DEG = 5;
 export const TURN_EVERY_MS = 250;
 /** How far the camera moves before trees are sorted into levels again. */
 export const MOVE_M = 5;
+
+/** Every street's tree levels that have sorted trees, so the background can count the near trees the streets already draw. */
+const sorted = new Set<WeakRef<TreeLevels>>();
+
+/** How many trees the streets in the scene draw near now: the background's near trees share the cap with them. */
+export function nearTreesDrawn(): number {
+  let n = 0;
+  for (const ref of sorted) {
+    const layer = ref.deref();
+    if (!layer) {
+      sorted.delete(ref);
+      continue;
+    }
+    // A street that has left the scene draws nothing.
+    let root: THREE.Object3D = layer;
+    while (root.parent) root = root.parent;
+    if ((root as THREE.Scene).isScene) n += layer.nearCount();
+  }
+  return n;
+}
 
 /** 0 near, 1 middle, 2 far. */
 export type Tier = 0 | 1 | 2;
@@ -95,29 +117,62 @@ export function chooseTiers(
 
 const BARK = "#5b4636";
 
+/** The three materials of a near tree: bole, branches and leaf cards. */
+export function nearMaterials(lowPower: boolean): {
+  trunk: THREE.Material;
+  branches: THREE.Material;
+  leaves: THREE.Material;
+} {
+  const bark = (side?: THREE.Side) =>
+    withSeqFilter(new THREE.MeshLambertMaterial({ color: BARK, ...(side === undefined ? {} : { side }) }));
+  const leaves = withSeqFilter(
+    new THREE.MeshLambertMaterial({
+      color: "#ffffff",
+      map: leafMask(lowPower),
+      vertexColors: true,
+      alphaTest: 0.5,
+      side: THREE.DoubleSide,
+    }),
+  );
+  // A leaf card is lit by its crown normal from either face (see `crownLitNormal`): the back face does not flip it
+  // to face downward, which would leave half the cards dark beside the crown picture.
+  addShaderPatch(leaves, "leaf-card-normal", (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      "#include <normal_fragment_begin>",
+      THREE.ShaderChunk.normal_fragment_begin.replace("normal *= faceDirection;", ""),
+    );
+  });
+  return { trunk: bark(), branches: bark(THREE.DoubleSide), leaves };
+}
+
+type NearSize = { height: number; spread: number; crownBase: number; trunkRadius: number };
+const UP = new THREE.Vector3(0, 1, 0);
+
 /**
- * The shadow-only crown: a six-sided double cone, 12 triangles, one unit up like every crown and one
- * across at its widest corner (six sides, so 0.87 across the other way). `widest` is the height of the
- * widest ring: a pointed habit is widest at its base, any other near the middle. It stays this coarse so
- * the extra shadow triangles are a small share of the near skeleton's.
+ * The bole ends where the near skeleton forks (or starts, for a leader), and ends within about 10% of the skeleton
+ * trunk's width, so the trunk forks without a stub or a ledge. `at` is where the trunk meets the land.
  */
-function shadowCrown(widest: number): THREE.BufferGeometry {
-  const sides = 6;
-  const pos: number[] = [0, 0, 0, 0, 1, 0];
-  for (let k = 0; k < sides; k++) {
-    const a = (k / sides) * Math.PI * 2;
-    pos.push(Math.cos(a) * 0.5, widest, Math.sin(a) * 0.5);
-  }
-  const idx: number[] = [];
-  for (let k = 0; k < sides; k++) {
-    const a = 2 + k;
-    const b = 2 + ((k + 1) % sides);
-    idx.push(0, a, b, 1, b, a);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
-  g.setIndex(idx);
-  return g;
+export function boleMatrix(form: CrownForm, size: NearSize, at: THREE.Vector3): THREE.Matrix4 {
+  const top = nearModelOfForm(form).trunkRadius * size.spread;
+  const r = Math.min(top / 0.55 / 0.9, Math.max(top / 0.55 / 1.1, size.trunkRadius));
+  const share = form === "Conifer" ? 0.14 : 0.1;
+  const crownH = size.height - size.crownBase;
+  return new THREE.Matrix4().compose(
+    at,
+    new THREE.Quaternion(),
+    new THREE.Vector3(r, Math.max(0.3, size.crownBase + crownH * share), r),
+  );
+}
+
+/** The matrix of a near tree's branches and leaves, turned by the tree's seed. */
+export function crownMatrix(size: NearSize, at: THREE.Vector3, seed: number): THREE.Matrix4 {
+  const base = at.clone();
+  base.y += size.crownBase;
+  return new THREE.Matrix4().compose(
+    base,
+    new THREE.Quaternion().setFromAxisAngle(UP, turnOfSeed(seed)),
+    new THREE.Vector3(size.spread, size.height - size.crownBase, size.spread),
+  );
 }
 
 type Put = {
@@ -126,8 +181,8 @@ type Put = {
   size: ReturnType<typeof treeSize>["size"];
   habit: TreeHabit;
   seed: number;
-  variant: number;
-  color: THREE.Color;
+  /** The leaf tint of the tree, as the crown pictures are tinted (a deep green for a conifer). */
+  tint: THREE.Color;
   /** In leaf: a crown that casts a shadow. Only a claim of `tree.in_leaf: false` makes a tree bare. */
   leafy: boolean;
 };
@@ -140,6 +195,10 @@ type Level = {
   colors: THREE.Color[] | null;
   chosen: number[];
   owner: (n: number) => number;
+  /** Sets what else an instance carries (its place in the picture sheet, say) once it is put at slot `n`. */
+  place: ((n: number, tree: number) => void) | null;
+  /** Marks those extra values as changed. */
+  placed: (() => void) | null;
 };
 
 /**
@@ -166,6 +225,7 @@ export class TreeLevels extends THREE.LOD {
     tier: Tier,
     ownerOf: (tree: number) => number,
     colors: THREE.Color[] | null = null,
+    extra: { place: (n: number, tree: number) => void; placed: () => void } | null = null,
   ): Level {
     const level: Level = {
       mesh,
@@ -174,6 +234,8 @@ export class TreeLevels extends THREE.LOD {
       tier,
       colors,
       chosen: [],
+      place: extra?.place ?? null,
+      placed: extra?.placed ?? null,
       owner: (n) => (level.chosen[n] === undefined ? -1 : ownerOf(level.chosen[n]!)),
     };
     this.levelList.push(level);
@@ -186,6 +248,11 @@ export class TreeLevels extends THREE.LOD {
     this.tiers = null;
     this.lastHeading = null;
     this.lastAt = -Infinity;
+  }
+  private selfRef: WeakRef<TreeLevels> | null = null;
+  /** How many trees are near now. */
+  nearCount(): number {
+    return this.tiers ? this.tiers.reduce((n, t) => n + (t === 0 ? 1 : 0), 0) : 0;
   }
   /** The level of every tree now. */
   tierOf(i: number): Tier {
@@ -213,12 +280,15 @@ export class TreeLevels extends THREE.LOD {
         )
       : new Uint8Array(this.spots.length).fill(2);
     const tiers = this.tiers;
+    if (!this.selfRef) sorted.add((this.selfRef = new WeakRef(this)));
     for (const l of this.levelList) {
       l.chosen = l.members.filter((i) => tiers[i] === l.tier);
       l.chosen.forEach((i, n) => {
         l.mesh.setMatrixAt(n, l.matrices[i] as THREE.Matrix4);
         if (l.colors) l.mesh.setColorAt(n, l.colors[i] as THREE.Color);
+        l.place?.(n, i);
       });
+      l.placed?.();
       l.mesh.count = l.chosen.length;
       l.mesh.visible = l.chosen.length > 0;
       l.mesh.instanceMatrix.needsUpdate = true;
@@ -237,7 +307,9 @@ export class TreeLevels extends THREE.LOD {
       yield* inSlices("layer instances", l.chosen, batch, (i, n) => {
         l.mesh.setMatrixAt(n, l.matrices[i] as THREE.Matrix4);
         if (l.colors) l.mesh.setColorAt(n, l.colors[i] as THREE.Color);
+        l.place?.(n, i);
       });
+      l.placed?.();
       l.mesh.count = l.chosen.length;
       l.mesh.visible = l.chosen.length > 0;
       l.mesh.instanceMatrix.needsUpdate = true;
@@ -317,35 +389,18 @@ export const tree = defineSteppedRecipe({
         size,
         habit,
         seed,
-        variant: seed % NEAR_VARIANTS,
-        color: treeColor(seed, habit === "conifer"),
+        tint: crownTint(seed, formOf(habit) === "Conifer"),
         leafy: f.properties["tree.in_leaf"] !== false,
       });
       yield 1;
     }
 
     const q = new THREE.Quaternion();
-    const spin = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    const bark = (side?: THREE.Side) =>
-      withSeqFilter(new THREE.MeshLambertMaterial({ color: BARK, ...(side === undefined ? {} : { side }) }));
-    // The leaf colour of each tree comes from instance colours, so these are white.
-    const crownMat = (flat: boolean) =>
-      withSeqFilter(new THREE.MeshLambertMaterial({ color: "#ffffff", flatShading: flat }));
-    const cardMat = withSeqFilter(
-      new THREE.MeshLambertMaterial({
-        color: "#ffffff",
-        map: leafMask(),
-        alphaTest: 0.5,
-        side: THREE.DoubleSide,
-      }),
-    );
+    const { trunk, branches: branchMat, leaves: cardMat } = nearMaterials(ctx.lowPower);
 
     // Each tree's matrices are worked out once, in the layer's own frame.
     const base = (p: Put) => new THREE.Vector3(p.at[0], ctx.groundHeight(p.at[0], p.at[1]), -p.at[1]);
     const crownH = (p: Put) => p.size.height - p.size.crownBase;
-    const trunkTop = (p: Put, share: number) =>
-      Math.min(p.size.height, Math.max(0.5, p.size.crownBase + crownH(p) * share));
     /** One matrix for each tree, made a slice of trees at a time: the page may take a turn between slices. */
     function* matricesOf(make: (p: Put) => THREE.Matrix4): Generator<RecipeStep, THREE.Matrix4[]> {
       const out: THREE.Matrix4[] = new Array(all.length);
@@ -354,32 +409,23 @@ export const tree = defineSteppedRecipe({
       });
       return out;
     }
-    const trunkOf = (share: number) => (p: Put) =>
-      new THREE.Matrix4().compose(
-        base(p),
-        q,
-        new THREE.Vector3(p.size.trunkRadius, trunkTop(p, share), p.size.trunkRadius),
-      );
-    const trunkM = yield* matricesOf(trunkOf(0.4));
-    // The bole ends where the near skeleton forks (or starts, for a leader), and ends within about 10% of the
-    // skeleton trunk's width, so the trunk forks without a stub or a ledge.
-    const boleM = yield* matricesOf((p) => {
-      const top = SKELETON_TRUNK * p.size.spread;
-      const r = Math.min(top / 0.55 / 0.9, Math.max(top / 0.55 / 1.1, p.size.trunkRadius));
+    const boleM = yield* matricesOf((p) => boleMatrix(formOf(p.habit), p.size, base(p)));
+    const nearM = yield* matricesOf((p) => crownMatrix(p.size, base(p), p.seed));
+    // The picture of the tree stands at the middle of its crown, turned as the near tree is, so both are seen from
+    // the same side; the sheet's one unit is a little over the crown's radius (see `SHEET_UNIT_PER_RADIUS`).
+    const farM = yield* matricesOf((p) => {
+      const at = base(p);
+      const tall = crownH(p) / 2;
+      at.y += p.size.crownBase + tall;
+      const wide = (p.size.spread / 2) * SHEET_UNIT_PER_RADIUS;
       return new THREE.Matrix4().compose(
-        base(p),
-        q,
-        new THREE.Vector3(r, Math.max(0.3, p.size.crownBase + crownH(p) * boleShare(p.habit)), r),
+        at,
+        new THREE.Quaternion().setFromAxisAngle(UP, turnOfSeed(p.seed)),
+        new THREE.Vector3(wide, tall, wide),
       );
     });
-    const crownAt = (p: Put, rot: THREE.Quaternion) => {
-      const at = base(p);
-      at.y += p.size.crownBase;
-      return new THREE.Matrix4().compose(at, rot, new THREE.Vector3(p.size.spread, crownH(p), p.size.spread));
-    };
-    const crownM = yield* matricesOf((p) => crownAt(p, q));
-    const nearM = yield* matricesOf((p) => crownAt(p, spin.setFromAxisAngle(up, (p.seed % 6283) / 1000)));
-    const colors = all.map((p) => p.color);
+    const nearColors = all.map((p) => nearTint(p.seed, formOf(p.habit) === "Conifer"));
+    const farColors = all.map((p) => p.tint);
 
     const layer = new TreeLevels(
       all.map((p) => [p.at[0], -p.at[1]] as [number, number]),
@@ -394,80 +440,117 @@ export const tree = defineSteppedRecipe({
       matrices: THREE.Matrix4[],
       tier: Tier,
       shadow: boolean,
-      tinted = false,
+      colors: THREE.Color[] | null = null,
+      extra: Parameters<TreeLevels["addMesh"]>[6] = null,
     ): Generator<RecipeStep, void> {
       if (!members.length) return;
       const mesh = new THREE.InstancedMesh(geometry, material, members.length);
       // Only the near trunk, branches and the shadow crown cast shadows: the leaf cards would double the triangles.
       mesh.castShadow = shadow && !ctx.lowPower;
       // Allocate the colour buffer now, so the shader variant with instance colours is compiled up front.
-      if (tinted) mesh.setColorAt(0, colors[members[0]!] as THREE.Color);
-      const level = layer.addMesh(
-        mesh,
-        members,
-        matrices,
-        tier,
-        (i) => all[i]!.owner,
-        tinted ? colors : null,
-      );
+      if (colors) mesh.setColorAt(0, colors[members[0]!] as THREE.Color);
+      const level = layer.addMesh(mesh, members, matrices, tier, (i) => all[i]!.owner, colors, extra);
       pickables.push({ mesh, owner: level.owner });
       // The instanced mesh is allocated in one go: its size is the step's.
       yield { name: "layer merge", units: members.length };
     }
 
     const every = all.map((_, i) => i);
-    const trunk = bark();
-    const branchMat = bark(THREE.DoubleSide);
     yield* add(boleGeometry(), trunk, every, boleM, 0, true);
-    yield* add(midTrunkGeometry(), trunk, every, trunkM, 1, false);
-    yield* add(trunkGeometry(true), trunk, every, trunkM, 2, false);
-    const smooth = crownMat(false);
-    for (const habit of TREE_HABITS) {
-      const ofHabit = every.filter((i) => all[i]!.habit === habit);
-      if (!ofHabit.length) continue;
-      yield* add(midCrownGeometry(habit), smooth, ofHabit, crownM, 1, false, true);
-      for (let v = 0; v < NEAR_VARIANTS; v++) {
-        const members = ofHabit.filter((i) => all[i]!.variant === v);
-        if (!members.length) continue;
-        const model = nearModel(habit, v);
-        yield* add(model.branches, branchMat, members, nearM, 0, true);
-        // A tree not in leaf draws no leaf cards, so what it shows matches the shadow it casts.
-        yield* add(
-          model.leaves,
-          cardMat,
-          members.filter((i) => all[i]!.leafy),
-          nearM,
-          0,
-          false,
-          true,
-        );
-      }
+    for (const form of CROWN_FORMS) {
+      const ofForm = every.filter((i) => formOf(all[i]!.habit) === form);
+      if (!ofForm.length) continue;
+      const model = nearModelOfForm(form);
+      yield* add(model.branches, branchMat, ofForm, nearM, 0, true);
+      // A tree not in leaf draws no leaf cards, so what it shows matches the shadow it casts.
+      yield* add(
+        model.leaves,
+        cardMat,
+        ofForm.filter((i) => all[i]!.leafy),
+        nearM,
+        0,
+        false,
+        nearColors,
+      );
     }
-    // A tree in leaf casts the shadow of a simple crown beside its branches; the leaf cards cast none. The
-    // crown writes neither colour nor depth, so it only darkens the ground. Not pickable, and not built in
+    // Past the near trees each tree is one picture of the same tree, on one card and a trunk strip: 4 triangles.
+    const sheet = crownSheet();
+    const far = farTreeGeometry();
+    const leafMaterial = withSeqFilter(far.leaf);
+    drawAsCrownViews(leafMaterial as THREE.MeshLambertMaterial, sheet);
+    // A bare tree keeps only its trunk strip, the first two triangles.
+    const bareGeometry = far.crown.clone();
+    bareGeometry.setIndex(
+      (far.crown.index!.array as ArrayLike<number>).length
+        ? Array.from(far.crown.index!.array).slice(0, 6)
+        : [],
+    );
+    const rootOf = (i: number) => {
+      const p = all[i]!;
+      return -(p.size.crownBase + crownH(p) / 2) / (crownH(p) / 2);
+    };
+    function* farLevel(tier: Tier, leafy: boolean): Generator<RecipeStep, void> {
+      const members = every.filter((i) => all[i]!.leafy === leafy);
+      if (!members.length) return;
+      const geometry = (leafy ? far.crown : bareGeometry).clone();
+      const root = new THREE.InstancedBufferAttribute(new Float32Array(members.length), 1);
+      const kind = new THREE.InstancedBufferAttribute(new Float32Array(members.length), 1);
+      geometry.setAttribute("crownRoot", root);
+      geometry.setAttribute("crownType", kind);
+      let card: THREE.InstancedMesh | null = null;
+      yield* add(geometry, leafMaterial, members, farM, tier, false, farColors, {
+        place: (n, i) => {
+          root.setX(n, rootOf(i));
+          kind.setX(n, formIndex(all[i]!.habit));
+        },
+        placed: () => {
+          root.needsUpdate = true;
+          kind.needsUpdate = true;
+          if (card) card.boundingBox = null;
+        },
+      });
+      card = pickables.at(-1)!.mesh as THREE.InstancedMesh;
+      // The shader turns the card to the walker, so a tap is tested against the crown, not the card's own plane.
+      card.raycast = crownRaycast;
+      // The shader lays the card out, so its true reach is worked out here: from the ground point of each
+      // trunk to the top of its card, across the card's own width.
+      const at = new THREE.Vector3();
+      const scale = new THREE.Vector3();
+      const m = new THREE.Matrix4();
+      const whole = card;
+      whole.computeBoundingBox = () => {
+        const box = (whole.boundingBox ??= new THREE.Box3()).makeEmpty();
+        for (let n = 0; n < whole.count; n++) {
+          whole.getMatrixAt(n, m);
+          m.decompose(at, q, scale);
+          const reach = 1.29 * scale.x;
+          box.expandByPoint(new THREE.Vector3(at.x - reach, at.y + root.getX(n) * scale.y, at.z - reach));
+          box.expandByPoint(new THREE.Vector3(at.x + reach, at.y + 1.29 * scale.y, at.z + reach));
+        }
+      };
+      whole.computeBoundingSphere = () => {
+        whole.computeBoundingBox();
+        whole.boundingSphere ??= new THREE.Sphere();
+        whole.boundingBox!.getBoundingSphere(whole.boundingSphere);
+      };
+    }
+    for (const tier of [1, 2] as const) for (const leafy of [true, false]) yield* farLevel(tier, leafy);
+    // A tree in leaf casts the shadow of a body inside its crown beside its branches; the leaf cards cast none. The
+    // body writes neither colour nor depth, so it only darkens the ground. Not pickable, and not built in
     // low power, where nothing casts.
     if (!ctx.lowPower) {
       const veil = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
-      function* shadowMesh(widest: number, members: number[]): Generator<RecipeStep, void> {
-        if (!members.length) return;
-        const mesh = new THREE.InstancedMesh(shadowCrown(widest), veil, members.length);
+      for (const form of CROWN_FORMS) {
+        const members = every.filter((i) => all[i]!.leafy && formOf(all[i]!.habit) === form);
+        if (!members.length) continue;
+        const mesh = new THREE.InstancedMesh(nearModelOfForm(form).veil, veil, members.length);
         mesh.castShadow = true;
         // Invisible, so a ray passes through it.
         mesh.raycast = () => {};
-        layer.addMesh(mesh, members, crownM, 0, (i) => all[i]!.owner);
+        layer.addMesh(mesh, members, nearM, 0, (i) => all[i]!.owner);
         yield { name: "layer merge", units: members.length };
       }
-      const leafy = every.filter((i) => all[i]!.leafy);
-      yield* shadowMesh(
-        0.55,
-        leafy.filter((i) => !POINTED.has(all[i]!.habit)),
-      );
-      yield* shadowMesh(
-        0.05,
-        leafy.filter((i) => POINTED.has(all[i]!.habit)),
-      );
     }
-    yield* add(crownGeometry("round", 0, true), crownMat(true), every, crownM, 2, false, true);
     yield* layer.partitionSteps(INSTANCE_SLICE);
     // A flyer keeps out of each crown: its footprint as an eight-sided outline, up to the tree's top.
     const obstacles: Obstacle[] = all.map((p) => {

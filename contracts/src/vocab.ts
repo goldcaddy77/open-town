@@ -155,3 +155,27 @@ export const TREE_HABITS = [
   "ornamental",
 ] as const;
 export type TreeHabit = (typeof TREE_HABITS)[number];
+
+const isHabit = (v: unknown): v is TreeHabit =>
+  typeof v === "string" && (TREE_HABITS as readonly string[]).includes(v);
+
+/** A species word compared without case, spaces or hyphens. */
+const speciesKey = (s: string): string => s.toLowerCase().replace(/[\s-]+/g, "");
+
+/**
+ * A tree's habit from an explicit claim, else the pack table by species (ignoring case, spaces and hyphens), else the
+ * default. The publisher and the page both read it, so a tree keeps its kind in the tile and in the street.
+ */
+export function habitFor(
+  habit: unknown,
+  species: unknown,
+  table: Record<string, unknown> = {},
+  fallback: unknown = "round",
+): TreeHabit {
+  if (isHabit(habit)) return habit;
+  if (typeof species === "string") {
+    const key = speciesKey(species);
+    for (const [k, v] of Object.entries(table)) if (speciesKey(k) === key && isHabit(v)) return v;
+  }
+  return isHabit(fallback) ? fallback : "round";
+}

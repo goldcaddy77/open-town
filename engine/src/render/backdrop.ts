@@ -13,6 +13,9 @@ import {
 } from "@opentown/contracts";
 import * as THREE from "three";
 import { triangulate } from "../driveway";
+import { CROWN_FORMS } from "../recipes/crown-sheet";
+import { BackdropNearTrees, type BackdropTree } from "./backdrop-near";
+import { type FarTree, farTreeMaterial, farTreeMesh } from "./far-trees";
 
 type V3 = [number, number, number];
 /** East, north, up: metres. */
@@ -25,11 +28,9 @@ const HAZE_FULL_M = 1500;
 
 const WALLS = ["#d9cfc0", "#c9c2b5", "#cdb9a0", "#bfc6c9", "#d8d2c4", "#b9b1a3", "#cfc4c4", "#c4cbb8"];
 const ROOFS = ["#7b6a63", "#6d6f74", "#8a6b5a", "#5f6670", "#7d7b72", "#74605a"];
-// The same hues as the area's own far trees (`treeColor`) and a spread round them.
-const LEAVES = ["#5e803c", "#5d723b", "#5c8f3d", "#4c6a34", "#739744"];
-const CONIFERS = ["#2d583e", "#2a4b33", "#2f654b"];
+/** The crowns a background tree may be: every form of the sheet but the conifer, which the file's own flag names. */
+const DECIDUOUS_FORMS = CROWN_FORMS.map((_, i) => i).filter((i) => CROWN_FORMS[i] !== "Conifer");
 const WOOD = "#587048";
-const TRUNK = "#5b4a3a";
 const LAND = "#7c9a5a";
 const ROAD = "#85827c";
 
@@ -38,6 +39,8 @@ export interface Soup {
   positions: number[];
   /** Three numbers a vertex, linear. */
   colors: number[];
+  /** The wedge's trees, each drawn as a picture of its crown by `farTreeMeshes`. */
+  trees: FarTree[];
 }
 
 type P2 = [number, number];
@@ -240,7 +243,7 @@ export function sectorSoup(
   /** The area's own ground height at a local position (east, north metres), when the town has ground heights. */
   groundHeight?: (e: number, n: number) => number,
 ): Soup {
-  const out: Soup = { positions: [], colors: [] };
+  const out: Soup = { positions: [], colors: [], trees: [] };
   const w = file.sectors[s]!;
   const [ae, an] = file.at;
   const lin = (hex: string) => new THREE.Color(hex).toArray() as [number, number, number];
@@ -392,66 +395,25 @@ export function sectorSoup(
     );
   }
 
+  // Each tree is a picture of its crown (`far-trees.ts`), the same tree the area's own trees are at any distance: no
+  // cone, no ring of sides. A tint from the tree's place in the wedge and its size, never from its position: the area's
+  // centre is rounded from the database's geometry, so a machine that rounds it a decimetre differently must not recolour every tree.
   for (let i = 0; i < w.trees.length; i += 5) {
-    const x = w.trees[i]! / 10;
-    const y = w.trees[i + 1]! / 10;
     const h = w.trees[i + 2]! / 10;
     const r = w.trees[i + 3]! / 10;
-    const g = ground(w.trees[i]!, w.trees[i + 1]!);
     const conifer = w.trees[i + 4] === 1;
-    // A tint from the tree's place in the wedge and its size, never from its position: the area's centre is rounded
-    // from the database's geometry, so a machine that rounds it a decimetre differently must not recolour every tree.
-    const pick = ((i / 5) * 7 + (w.trees[i + 2]! + w.trees[i + 3]! * 3)) % 5;
-    const col = tone(
-      conifer ? CONIFERS[pick % CONIFERS.length]! : LEAVES[pick]!,
-      away(w.trees[i]!, w.trees[i + 1]!),
-      0,
-    );
-    const p = (dx: number, dy: number, z: number): P3 => [x + dx, y + dy, g + z];
-    const top = p(0, 0, h);
-    // A trunk from under the land up into the crown: nothing hangs in the air.
-    const trunkBaseM = -LAND_DROP_M - 0.5;
-    const crownBaseM = h * (conifer ? 0.2 : 0.3);
-    // The trunk runs on up into the crown, so its open top is hidden inside it.
-    const trunkTopM = h * (conifer ? 0.4 : 0.55);
-    const t = Math.max(0.15, Math.min(0.5, r * 0.12));
-    const bark = tone(TRUNK, away(w.trees[i]!, w.trees[i + 1]!), 0);
-    const corners = [
-      [t, t],
-      [-t, t],
-      [-t, -t],
-      [t, -t],
-    ] as const;
-    const stem = (k: number, z: number): P3 => p(corners[k % 4]![0], corners[k % 4]![1], z);
-    for (let j = 0; j < 4; j++)
-      quad(stem(j, trunkBaseM), stem(j + 1, trunkBaseM), stem(j + 1, trunkTopM), stem(j, trunkTopM), bark);
-    if (conifer) {
-      const ring = [
-        p(r * 0.8, 0, crownBaseM),
-        p(0, r * 0.8, crownBaseM),
-        p(-r * 0.8, 0, crownBaseM),
-        p(0, -r * 0.8, crownBaseM),
-      ];
-      for (let j = 0; j < 4; j++) tri(ring[j]!, ring[(j + 1) % 4]!, top, col);
-    } else {
-      // A rounded crown of six sides: a narrow flat-ish base, a full middle, and a low dome, as the area draws its own.
-      const span = h - crownBaseM;
-      const ringAt = (k: number, rad: number, z: number) =>
-        p(rad * Math.cos((k * Math.PI) / 3), rad * Math.sin((k * Math.PI) / 3), z);
-      const rings = [
-        [0.6, 0],
-        [1, 0.45],
-        [0.55, 0.85],
-      ].map(([f, u]) => [0, 1, 2, 3, 4, 5].map((k) => ringAt(k, r * f!, crownBaseM + span * u!)));
-      const base = p(0, 0, crownBaseM);
-      for (let j = 0; j < 6; j++) {
-        const n = (j + 1) % 6;
-        tri(rings[0]![n]!, rings[0]![j]!, base, col);
-        for (let b = 0; b < 2; b++)
-          quad(rings[b]![j]!, rings[b]![n]!, rings[b + 1]![n]!, rings[b + 1]![j]!, col);
-        tri(rings[2]![j]!, rings[2]![n]!, top, col);
-      }
-    }
+    const pick = Math.round(((i / 5) * 7 + (w.trees[i + 2]! + w.trees[i + 3]! * 3)) % 5);
+    // The trunk starts under the drawn land (which lies `LAND_DROP_M` under the ground): nothing hangs in the air.
+    const sunk = LAND_DROP_M + 0.3;
+    out.trees.push({
+      at: [ae + w.trees[i]! / 10, ground(w.trees[i]!, w.trees[i + 1]!) - sunk, -(an + w.trees[i + 1]! / 10)],
+      crownBaseM: sunk + h * (conifer ? 0.2 : 0.3),
+      heightM: sunk + h,
+      spreadM: 2 * r,
+      seed: Math.imul(s * 7919 + i / 5 + 1 + pick * 104729, 2654435761) >>> 0,
+      form: conifer ? CROWN_FORMS.indexOf("Conifer") : DECIDUOUS_FORMS[pick % DECIDUOUS_FORMS.length]!,
+      leafy: true,
+    });
   }
 
   const sides = woodSides(w.wood);
@@ -506,13 +468,19 @@ export function backdropGroup(
   camera: THREE.PerspectiveCamera,
   haze: THREE.Color,
   groundHeight?: (e: number, n: number) => number,
-): THREE.Group & { sectors: (THREE.Mesh | null)[] } {
-  const group = new THREE.Group() as THREE.Group & { sectors: (THREE.Mesh | null)[] };
+  lowPower = false,
+): THREE.Group & { sectors: (THREE.Mesh | null)[]; near: BackdropNearTrees } {
+  const group = new THREE.Group() as THREE.Group & {
+    sectors: (THREE.Mesh | null)[];
+    near: BackdropNearTrees;
+  };
+  const listed: BackdropTree[] = [];
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const cardMaterial = farTreeMaterial();
   group.sectors = [];
   for (let s = 0; s < BACKDROP_SECTORS; s++) {
     const soup = sectorSoup(file, s, [haze.r, haze.g, haze.b], groundHeight);
-    if (!soup.positions.length) {
+    if (!soup.positions.length && !soup.trees.length) {
       group.sectors.push(null);
       continue;
     }
@@ -528,9 +496,24 @@ export function backdropGroup(
     mesh.matrixAutoUpdate = false;
     mesh.raycast = () => {};
     mesh.visible = false;
+    // The wedge's trees ride on the wedge's mesh, so they show and hide with it, and cannot be tapped.
+    for (const leafy of [true, false]) {
+      const trees = soup.trees.filter((t) => t.leafy === leafy);
+      const card = farTreeMesh(trees, leafy, cardMaterial);
+      if (!card) continue;
+      card.raycast = () => {};
+      card.name = "backdrop-trees";
+      mesh.add(card);
+      trees.forEach((tree, n) => {
+        listed.push({ tree, card, n });
+      });
+    }
     group.add(mesh);
     group.sectors.push(mesh);
   }
+  // A tree within the walker's reach is the grown near tree, inside the cap the street's own trees share.
+  group.near = new BackdropNearTrees(listed, lowPower);
+  group.add(group.near);
   const update = group.updateMatrixWorld.bind(group);
   group.updateMatrixWorld = (force?: boolean) => {
     const hfov =
@@ -546,6 +529,7 @@ export function backdropGroup(
     group.sectors.forEach((m, s) => {
       if (m) m.visible = show.has(s);
     });
+    group.near.refresh(camera.position);
     update(force);
   };
   group.raycast = () => {};
@@ -564,6 +548,8 @@ export interface BackdropHost {
   fetcher?: typeof fetch;
   /** The area's own ground height at a local position, when the town has ground heights. */
   groundHeight?: (e: number, n: number) => number;
+  /** True on a phone: fewer near trees. */
+  lowPower?: boolean;
   /** Called with the file once it is read and before it is drawn: the area adds the far roads that lie on its ground. */
   onFile?: (file: Backdrop) => void;
   /** Called once the background is in the scene, so a frame is drawn. */
@@ -593,6 +579,7 @@ export async function attachBackdrop(host: BackdropHost): Promise<THREE.Group | 
       host.camera,
       fog ? fog.color : new THREE.Color("#cfe0ea"),
       host.groundHeight,
+      host.lowPower,
     );
     host.scene.add(group);
     host.onLoaded?.();

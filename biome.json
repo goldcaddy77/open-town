@@ -44,6 +44,12 @@
       "!viewer/walk-bikes.test.mjs",
       "!viewer/walker.mjs",
       "!viewer/walker-gait.mjs",
+      "!viewer/bake-crowns.mjs",
+      "!viewer/distant-trees.mjs",
+      "!viewer/leaf-shapes.mjs",
+      "!viewer/leaf-sheet.mjs",
+      "!viewer/tree-core.mjs",
+      "!viewer/tree-growth.mjs",
       "!dist",
       "!**/*.json"
     ]

@@ -3,6 +3,8 @@
 // global integer centimetre grid first, then stored as integer offsets from the blob origin. A value
 // that does not fit its storage class is a build failure (BinaryRangeError), never a clamp or wrap.
 
+import { TREE_HABITS, type TreeHabit } from "./vocab";
+
 export const BINARY_MAGIC = "OTBC";
 export const BUNDLE_MAGIC = "OTSB";
 export const FORMAT_VERSION = 1;
@@ -32,6 +34,19 @@ export const DEFAULT_SKIRT_CM = 300;
 /** Spare `facade.flags` bits the town pyramid sets: a road on a bridge or in a tunnel, and a tree canopy. */
 export const FLAG_GRADE_SEPARATED = 0x80;
 export const FLAG_CANOPY = 0x40;
+
+/**
+ * A canopy's kind rides in its facade, whose wall columns and rows mean nothing to a tree: `window_cols` is its place in
+ * `TREE_HABITS` plus one (0 when the release recorded none), `window_rows` is 1 for a tree not in leaf.
+ */
+export const canopyFacade = (habit: TreeHabit, inLeaf: boolean): Partial<Facade> => ({
+  window_cols: TREE_HABITS.indexOf(habit) + 1,
+  window_rows: inLeaf ? 0 : 1,
+});
+
+/** The habit a canopy's facade records, or null when it records none. */
+export const canopyHabit = (f: Pick<Facade, "window_cols">): TreeHabit | null =>
+  TREE_HABITS[f.window_cols - 1] ?? null;
 /** A road line: its surface width, centimetres, is in `facade.uv_cm`. Other lines (fences, walls) are not drawn by the town's coarser levels. */
 export const FLAG_ROAD = 0x01;
 
