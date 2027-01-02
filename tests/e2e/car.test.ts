@@ -96,13 +96,27 @@ async function eastOf(page: Page, far: number) {
  */
 async function watchFrames(page: Page) {
   await page.evaluate(() => {
-    const w = window as unknown as { __watch: { still: number; flat: number } };
-    const seen = { still: 0, flat: 0, peak: 0, prev: window.__opentownWhere!() };
+    const w = window as unknown as { __watch: { still: number; flat: number; heading: () => number } };
+    const seen = { still: 0, flat: 0, peak: 0, prev: window.__opentownWhere!(), heading: () => 0 };
+    // The direction of travel (degrees, 0 east, 90 north) over the last frames that moved the view half a metre.
+    const trail: [number, number][] = [seen.prev];
+    let heading = 0;
+    seen.heading = () => heading;
     w.__watch = seen;
     const frame = () => {
       const now = window.__opentownWhere!();
       const step = Math.hypot(now[0] - seen.prev[0], now[1] - seen.prev[1]);
       seen.prev = now;
+      trail.push(now);
+      if (trail.length > 30) trail.shift();
+      for (let i = trail.length - 2; i >= 0; i--) {
+        const dx = now[0] - trail[i]![0];
+        const dy = now[1] - trail[i]![1];
+        if (Math.hypot(dx, dy) >= 0.5) {
+          heading = (Math.atan2(dy, dx) * 180) / Math.PI;
+          break;
+        }
+      }
       seen.peak = Math.max(seen.peak, step);
       seen.still = step < 0.1 * seen.peak ? seen.still + 1 : 0;
       seen.flat = step < 1e-3 ? seen.flat + 1 : 0;
@@ -110,6 +124,62 @@ async function watchFrames(page: Page) {
     };
     requestAnimationFrame(frame);
   });
+}
+
+/** Waits for `count` drawn frames of the page. */
+const frames = (page: Page, count: number) =>
+  page.evaluate(
+    (n) =>
+      new Promise<void>((done) => {
+        let left = n;
+        const tick = () => (--left <= 0 ? done() : requestAnimationFrame(tick));
+        requestAnimationFrame(tick);
+      }),
+    count,
+  );
+
+/**
+ * From a stand, gas and left until the direction of travel is within 10 degrees of north, the cross street; then
+ * left is let go and gas kept. When the car is more than 10 degrees off, left or right is tapped (at most 8 times).
+ * Every wait is on drawn frames, so a slow box takes the same turn with fewer frames a second.
+ */
+async function turnNorth(page: Page) {
+  const off = () =>
+    page.evaluate(() => {
+      const h = (window as unknown as { __watch: { heading: () => number } }).__watch.heading();
+      return ((((90 - h) % 360) + 540) % 360) - 180;
+    });
+  const north = () => page.evaluate(() => window.__opentownWhere!()[1] > 8);
+  await page.keyboard.down("w");
+  try {
+    await page.keyboard.down("a");
+    try {
+      await page.waitForFunction(
+        () => {
+          const h = (window as unknown as { __watch: { heading: () => number } }).__watch.heading();
+          const e = ((((90 - h) % 360) + 540) % 360) - 180;
+          return Math.abs(e) <= 10 || window.__opentownWhere!()[1] > 8;
+        },
+        null,
+        { timeout: 120_000, polling: "raf" },
+      );
+    } finally {
+      await page.keyboard.up("a");
+    }
+    for (let n = 0; !(await north()); n++) {
+      expect(n).toBeLessThanOrEqual(8);
+      const e = await off();
+      if (Math.abs(e) > 10) {
+        const steer = e > 0 ? "a" : "d";
+        await page.keyboard.down(steer);
+        await frames(page, 6);
+        await page.keyboard.up(steer);
+      }
+      await frames(page, 10);
+    }
+  } finally {
+    await page.keyboard.up("w");
+  }
 }
 
 /** Runs `brake` (hold the brake down, then let it go) so that the car is held until it all but stands, then waits until it is still. */
@@ -162,18 +232,8 @@ test("pick the car, drive along the street, turn at the corner, brake to a stop 
     release: () => page.keyboard.up(name),
   });
   await brakeToStop(page, key("s").hold, key("s").release);
-  // Gas and left from a stand, until the view is well up the cross street: the turn at the corner.
-  await page.keyboard.down("w");
-  await page.keyboard.down("a");
-  try {
-    await page.waitForFunction(() => window.__opentownWhere!()[1] > 8, null, {
-      timeout: 120_000,
-      polling: "raf",
-    });
-  } finally {
-    await page.keyboard.up("a");
-    await page.keyboard.up("w");
-  }
+  // Gas and left from a stand, steered by the direction the car travels: the turn at the corner.
+  await turnNorth(page);
   const stopped = await brakeToStop(page, key("s").hold, key("s").release);
   expect(stopped[1]).toBeGreaterThan(6);
   expect(Math.abs(stopped[0])).toBeLessThan(8);
