@@ -1,6 +1,6 @@
 // The tiles adapter, driven by the real 3d-tiles-renderer library over an invented town held in memory.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { LIVE_SEQ, packNodes, superchunkIdOfChunkId } from "@opentown/contracts";
+import { CHUNK_M, LIVE_SEQ, packNodes, superchunkIdOfChunkId, unpackCellId } from "@opentown/contracts";
 import * as THREE from "three";
 import {
   compilePyramid,
@@ -490,8 +490,9 @@ describe("the order tiles load and show in", () => {
     const street = mem.asked
       .filter((u) => levelOf(u) === 0)
       .map((u) => {
-        const [w, s, e, n] = pub.byUrl.get(u)!.bounds;
-        return Math.hypot((w + e) / 2 - here[0], (s + n) / 2 + here[2]);
+        // A street file's box is its whole square, so the square's centre is what the library measures from.
+        const [i, j] = unpackCellId(pub.byUrl.get(u)!.chunk_id);
+        return Math.hypot((i + 0.5) * CHUNK_M - here[0], (j + 0.5) * CHUNK_M + here[2]);
       });
     expect(street.length).toBeGreaterThan(1);
     // Nearest first, to the metre the library measures to a box rather than a centre.
@@ -1322,8 +1323,9 @@ describe("the street ahead of a bike or a car is asked for along the roads", () 
             ).visibleTiles,
           ].filter(
             (x) =>
-              Math.abs(e - x.boundingVolume.box[0]!) <= x.boundingVolume.box[3]! + 50 &&
-              Math.abs(350 - x.boundingVolume.box[1]!) <= x.boundingVolume.box[7]! + 50,
+              // A square's box is now its whole square, so a square exactly 50 m off is not "within" 50 m.
+              Math.abs(e - x.boundingVolume.box[0]!) < x.boundingVolume.box[3]! + 50 &&
+              Math.abs(350 - x.boundingVolume.box[1]!) < x.boundingVolume.box[7]! + 50,
           );
           if (drawn.some((x) => x.extras?.lod !== 0)) rough++;
           if (!drawn.some((x) => x.extras?.lod === 0)) bare++;
