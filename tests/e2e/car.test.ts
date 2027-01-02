@@ -1,0 +1,227 @@
+// Driving the car through the invented town: the walker goes to the car's start point on a street, picks the car,
+// drives along the street, turns at the corner onto the cross street, brakes to a stop and gets out beside the
+// car. Then the same on a phone (390 x 669) by touch. The car's code is a file of its own, asked for by the
+// pick. Needs a database and a browser (the pull request's check has both); the driving itself, the solids and the
+// ground are in `features/car/test`.
+
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { projector } from "@opentown/contracts";
+import type { CDPSession, Page } from "playwright-core";
+import { HILL_ORIGIN } from "../support/hill";
+import { startTown, type TestTown, waitForReady } from "../support/site";
+
+const ROOT = join(import.meta.dir, "../..");
+/** The street runs east and west through the town's middle, the cross street north and south through it. */
+const START = { e: -60, n: 0 };
+const PHONE_SCREEN = { viewport: { width: 390, height: 669 }, deviceScaleFactor: 1, hasTouch: true };
+
+let town: TestTown;
+let work: string;
+
+/** The invented town's pack with the car listed in its features and one start point on its street, facing east. */
+function carPacks(dir: string): string[] {
+  const packs = join(dir, "packs");
+  cpSync(join(ROOT, "tests/fixtures/packs"), packs, { recursive: true });
+  const file = join(packs, "zz-testville/pack.json");
+  const pack = JSON.parse(readFileSync(file, "utf8"));
+  const [lon, lat] = projector(HILL_ORIGIN).toLonLat(START.e, START.n, 0);
+  pack.town.features = [...pack.town.features, "car"];
+  pack.settings = { ...pack.settings, "car.start_points": [{ lon, lat, yaw_deg: 90, label: "Car" }] };
+  writeFileSync(file, JSON.stringify(pack));
+  return [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), packs];
+}
+
+beforeAll(async () => {
+  work = mkdtempSync(join(tmpdir(), "opentown-car-"));
+  town = await startTown("car", carPacks(work));
+}, 300_000);
+
+afterAll(async () => {
+  await town?.close();
+  if (work) rmSync(work, { recursive: true, force: true });
+}, 60_000);
+
+/** Opens the town with the walker `away` metres west of the start point, facing east. */
+async function open(away: number, phone = false) {
+  const page = await town.browser.newPage(phone ? PHONE_SCREEN : { viewport: { width: 1000, height: 560 } });
+  const errors: string[] = [];
+  const scripts: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("request", (r) => {
+    if (new URL(r.url()).pathname.endsWith(".js")) scripts.push(r.url());
+  });
+  const camera = {
+    position: { e: START.e - away, n: START.n, u: 1.6 },
+    yaw_deg: 90,
+    pitch_deg: 0,
+    roll_deg: 0,
+    vfov_deg: 60,
+  };
+  await page.goto(
+    `${town.url}/testville?time=2026-01-15T00:00:00Z&light=light&camera=${encodeURIComponent(JSON.stringify(camera))}`,
+  );
+  await waitForReady(page, 120_000);
+  expect((await page.evaluate(() => window.__opentown))?.error).toBeUndefined();
+  return { page, errors, scripts };
+}
+
+const where = (page: Page) => page.evaluate(() => window.__opentownWhere!());
+
+/** Waits until the button says `label`. */
+const button = (page: Page, label: string) =>
+  page.waitForFunction((l) => document.getElementById("action")?.textContent === l, label, {
+    timeout: 60_000,
+  });
+
+type Way = "east" | "north";
+
+/** Waits until the view has gone `far` metres from where it is now, east along the street or north up the cross street. */
+async function until(page: Page, way: Way, far: number) {
+  const from = await where(page);
+  await page.waitForFunction(
+    ({ from, way, far }) => {
+      const [e, n] = window.__opentownWhere!();
+      const [de, dn] = [e - from[0], n - from[1]];
+      const along = way === "east" ? de > 0 && Math.abs(dn) < 3 : dn > 3 * Math.abs(de);
+      return along && Math.hypot(de, dn) > far;
+    },
+    { from, way, far },
+    { timeout: 120_000, polling: 50 },
+  );
+}
+
+/** Waits until the view has stopped moving: two looks 300 ms apart the same place. */
+async function still(page: Page) {
+  let last = await where(page);
+  for (let i = 0; i < 100; i++) {
+    await page.waitForTimeout(300);
+    const now = await where(page);
+    if (Math.hypot(now[0] - last[0], now[1] - last[1]) < 0.01) return now;
+    last = now;
+  }
+  throw new Error("the car did not stop");
+}
+
+test("pick the car, drive along the street, turn at the corner, brake to a stop and get out beside it", async () => {
+  const { page, errors, scripts } = await open(15);
+  // Nothing of the car's code is fetched before the pick.
+  await page.keyboard.down("w");
+  try {
+    await button(page, "Car");
+  } finally {
+    await page.keyboard.up("w");
+  }
+  const before = scripts.length;
+  await page.locator("#action").click();
+  await page.locator("#pads").waitFor({ state: "visible", timeout: 60_000 });
+  expect(scripts.length).toBeGreaterThan(before);
+  await button(page, "Get out");
+  // Gas: along the street, east, and not off it.
+  await page.keyboard.down("w");
+  try {
+    await until(page, "east", 30);
+  } finally {
+    await page.keyboard.up("w");
+  }
+  // Left at the corner, coasting, until it goes north up the cross street.
+  await page.keyboard.down("a");
+  try {
+    await until(page, "north", 6);
+  } finally {
+    await page.keyboard.up("a");
+  }
+  // Brake until it all but stands, then let go so it does not back up.
+  await page.keyboard.down("s");
+  try {
+    await page.waitForFunction(
+      () => {
+        const w = window as unknown as { __last?: [number, number] };
+        const now = window.__opentownWhere!();
+        const last = w.__last;
+        w.__last = now;
+        return !!last && Math.hypot(now[0] - last[0], now[1] - last[1]) < 0.05;
+      },
+      null,
+      { timeout: 60_000, polling: 100 },
+    );
+  } finally {
+    await page.keyboard.up("s");
+  }
+  const stopped = await still(page);
+  // Getting out puts the walker beside the car: the view sits a fixed way behind the car, about 19 m.
+  await page.locator("#action").click();
+  await page.locator("#pads").waitFor({ state: "hidden", timeout: 60_000 });
+  const [e, n] = await where(page);
+  const away = Math.hypot(e - stopped[0], n - stopped[1]);
+  expect(away).toBeGreaterThan(14);
+  expect(away).toBeLessThan(24);
+  // Back on foot: the Car button is not offered here, far from the start point.
+  expect(await page.evaluate(() => document.getElementById("action")?.textContent ?? "")).not.toBe("Get out");
+  await page.close();
+  expect(errors).toEqual([]);
+}, 400_000);
+
+test("on a phone, 390 x 669, the four pads drive the car by touch: gas moves it, brake stops it, Get out leaves it", async () => {
+  const { page, errors } = await open(0, true);
+  await button(page, "Car");
+  await page.locator("#action").tap();
+  await page.locator("#pads").waitFor({ state: "visible", timeout: 60_000 });
+  const boxes = await page.locator("#pads .pad").evaluateAll((els) =>
+    els.map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        id: (el as HTMLElement).dataset.pad,
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+      };
+    }),
+  );
+  expect(boxes.map((b) => b.id)).toEqual(["left", "right", "gas", "brake"]);
+  boxes.forEach((b, i) => {
+    expect(b.left).toBeGreaterThanOrEqual(0);
+    expect(b.right).toBeLessThanOrEqual(390);
+    expect(b.bottom).toBeLessThanOrEqual(669);
+    expect(b.right - b.left).toBeGreaterThanOrEqual(44);
+    expect(b.bottom - b.top).toBeGreaterThanOrEqual(44);
+    if (i) expect(b.left).toBeGreaterThanOrEqual(boxes[i - 1]!.right - 1);
+  });
+  const cdp: CDPSession = await page.context().newCDPSession(page);
+  const touch = async (type: "touchStart" | "touchEnd", id: string) => {
+    const b = boxes.find((x) => x.id === id)!;
+    const points =
+      type === "touchEnd" ? [] : [{ x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2, id: 1 }];
+    await cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+  };
+  await touch("touchStart", "gas");
+  try {
+    await until(page, "east", 20);
+  } finally {
+    await touch("touchEnd", "gas");
+  }
+  await touch("touchStart", "brake");
+  try {
+    await page.waitForFunction(
+      () => {
+        const w = window as unknown as { __last?: [number, number] };
+        const now = window.__opentownWhere!();
+        const last = w.__last;
+        w.__last = now;
+        return !!last && Math.hypot(now[0] - last[0], now[1] - last[1]) < 0.05;
+      },
+      null,
+      { timeout: 60_000, polling: 100 },
+    );
+  } finally {
+    await touch("touchEnd", "brake");
+  }
+  await still(page);
+  await page.locator("#action").tap();
+  await page.locator("#pads").waitFor({ state: "hidden", timeout: 60_000 });
+  await page.close();
+  expect(errors).toEqual([]);
+}, 300_000);

@@ -107,6 +107,15 @@ export const PLACES: Place[] = [
     ],
   },
   {
+    name: "Driving",
+    kind: "mode",
+    address: "none",
+    key: null,
+    covers: ["mode:car"],
+    reason:
+      "A car starts at a start point in the town's data, so the page has no link into it; getting out puts the walker beside the car, and a reload opens walking there. The pads are the mode's own controls.",
+  },
+  {
     name: "The round map",
     kind: "panel",
     address: "none",
