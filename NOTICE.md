@@ -48,3 +48,9 @@ The movement code of Open Cambridge (the bike, car, boat, drone, walking and rid
 `river/`, with their tests) sits in this repository at its own paths, byte for byte, as of commit
 `fca54b05363205497a44dc854a9fa12e75c84433` of [Open Cambridge](https://github.com/burhanazeem/open-cambridge)
 (MIT License, the same credit as above). None of its data, photos, film, music or models are included.
+
+The `bike` feature (`features/bike`) rides on Open Cambridge's bike (`viewer/bike.mjs` and the thumb slider's `turnFrom`
+and `Held` in `viewer/ride-controls.js`, imported from their own paths). The handlebars, front wheel and bell it draws
+(`features/bike/src/rig-svg.ts`) are the drawing inside `#bikeRig` of their `walk.html`, at the same commit, copied as
+it is but for one word in a comment; their style rules for it are copied into `features/bike/src/rig.ts`. MIT License,
+the same credit as above.

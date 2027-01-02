@@ -50,6 +50,14 @@
         "@types/three": "0.188.0",
       },
     },
+    "features/bike": {
+      "name": "@opentown/feature-bike",
+      "dependencies": {
+        "@opentown/contracts": "workspace:*",
+        "@opentown/engine": "workspace:*",
+        "zod": "^4",
+      },
+    },
     "features/minimap": {
       "name": "@opentown/feature-minimap",
       "dependencies": {
@@ -176,6 +184,8 @@
     "@opentown/core": ["@opentown/core@workspace:core"],
 
     "@opentown/engine": ["@opentown/engine@workspace:engine"],
+
+    "@opentown/feature-bike": ["@opentown/feature-bike@workspace:features/bike"],
 
     "@opentown/feature-minimap": ["@opentown/feature-minimap@workspace:features/minimap"],
 

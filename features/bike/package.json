@@ -1,0 +1,14 @@
+{
+  "name": "@opentown/feature-bike",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./*"
+  },
+  "dependencies": {
+    "@opentown/contracts": "workspace:*",
+    "@opentown/engine": "workspace:*",
+    "zod": "^4"
+  }
+}
