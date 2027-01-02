@@ -127,7 +127,8 @@ written once and reused.
   starts again where the cut ends. A release with no town-line area draws every layer as before. The count check names
   far roads as their own line, `<layer> past the town line`: how many came in, how many have a stretch published, and
   why the rest have none (`in town`: nothing of it lies past the line; `past edge`: it lies past the land). The tests
-  are `core/test/past-line.test.ts` (no database), `core/test/past-line-db.test.ts`, `engine/test/streaming.test.ts`
+  are `core/test/past-line.test.ts` and `core/test/past-line-resolve.test.ts` (no database),
+  `core/test/past-line-db.test.ts`, `engine/test/streaming.test.ts`
   (the real tile library with the line mid-square, and at a square's edge), and `engine/test/past-line-triangles.test.ts`,
   which holds the rise in the rough levels' triangles to 2%.
 - **The rough file** (LOD 2) carries each building's roof shape and ridge direction, wall and roof colour,
