@@ -60,6 +60,7 @@ const lifts: Record<string, [number, number]> = {
   walkEye: [7, -2],
   drop: [3.2, -7],
   paving: [2.5, -14],
+  pavingAbove: [45, -55],
   above: [250, -30],
 };
 
@@ -93,7 +94,7 @@ function writeBlockPack(dir: string) {
   // Two drives close together across the crowned lane's north curb: each starts flush with the road's north edge
   // (which runs down the slope), so the curb drops twice and no paving lies out on the roadway.
   const south = (e: number) => -82.74 - 0.1 * e;
-  const drive = (id: string, e0: number, e1: number) => ({
+  const drive = (id: string, e0: number, e1: number, north = -70) => ({
     type: "Feature",
     properties: { drive_no: id },
     geometry: {
@@ -102,8 +103,8 @@ function writeBlockPack(dir: string) {
         [
           lonLat(e0, south(e0)),
           lonLat(e1, south(e1)),
-          lonLat(e1, -70),
-          lonLat(e0, -70),
+          lonLat(e1, north),
+          lonLat(e0, north),
           lonLat(e0, south(e0)),
         ],
       ],
@@ -111,11 +112,14 @@ function writeBlockPack(dir: string) {
   });
   writeFileSync(
     join(dir, "data/drives.geojson"),
-    geojson([drive("D1", -41.5, -38.5), drive("D2", -36, -33)]),
+    // The second drive runs on to the south wall of the house on the lane's north side (its wall is at n = -30.3).
+    geojson([drive("D1", -41.5, -38.5), drive("D2", -36, -33, -30)]),
   );
   // A walk that bends 3 m sideways on its way up the slope from the lane's north sidewalk, 1.2 m wide, beside the drives.
   const bend: [number, number][] = [];
   for (let k = 0; k <= 6; k++) bend.push([-30 + 3 * Math.sin((k / 6) * Math.PI), -76 + (k * 16) / 6]);
+  // It then runs straight on to the same house's south wall, so it is whole from the sidewalk to the house.
+  bend.push([-30, -45], [-30, -30]);
   // Like the drives, the walk's first points lie on the road's north edge, so it runs through the sidewalk
   // and meets the roadway with no strip of grass between.
   const side = (dir: 1 | -1) =>
@@ -454,6 +458,10 @@ beforeAll(async () => {
   views.drop = cameraAt(-37, -94.5, 0, -7);
   // The two drives and the bent walk beside them, from the grass north of them looking down the slope at them.
   views.paving = cameraAt(-34, -52, 185, -10);
+  // The second drive and the walk from 45 m up, 92 m south of the house's row, looking north and down: the frame runs
+  // from the sidewalk by the lane to past the house, so the house, its drive and its walk are all in view, each whole
+  // from the house to the sidewalk, with no lawn over it and none of it on the sidewalk.
+  views.pavingAbove = cameraAt(-33, -92, 0, -10);
   // The whole pond from above: 150 m south of its near shore looking north, 250 m up (lifted after load), pitched
   // 30 degrees down. The near shore is about 42 degrees below the eye and the far one about 24, and at that range the
   // frame is wider than the pond's 560 m, so all four shores are in view with the land, lane and sky around them: a
@@ -635,6 +643,7 @@ for (const [name, view] of [
   ["road-on-bank", "bank"],
   ["curb-drop", "drop"],
   ["paving-on-slope", "paving"],
+  ["paving-from-above", "pavingAbove"],
   ["street-junction", "junction"],
   ["street-leaves-area", "exit"],
   // The hard test town: the pond, the sunken garage, the slope and the trees in one frame.
