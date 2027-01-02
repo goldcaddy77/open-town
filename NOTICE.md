@@ -10,9 +10,12 @@ copied from [Pascal](https://github.com/pascalorg/editor), MIT License, Copyrigh
 Group Inc., at the commit named in `engine/pascal/PINNED.json`. Its licences are kept beside it. None
 of Pascal's textures or models are included.
 
-The `water` look (`engine/src/recipes/water.ts`, `engine/src/render/water-material.ts`) follows the approach of
-Open Cambridge's water (ripples with the sky and shore reflected), MIT License, the same credit as above. None
-of its photos, film, soundtrack or building models are included.
+The `water` look is drawn with Open Cambridge's river water, `viewer/memorial-water.mjs` (with `viewer/river-haze.mjs` and `viewer/charles.mjs`),
+carried at their own paths from commit `fca54b05` (MIT License, the same credit as above): the waves driven by wind
+and gusts, foam, the shore and trees reflected from a mask of outlines, and the sun and moon glint. It is their code
+with six small edits marked `OPEN TOWN EDIT` in the file (no Cambridge data imported, no river current, the shore mask's
+box worked out from the water, feet scaled in the shader). The adapter is `engine/src/render/water-material.ts` and the
+recipe `engine/src/recipes/water.ts`. None of its data, photos, film, soundtrack or building models are included.
 
 The walking ground (`engine/src/terrain.ts`, stepped from `engine/src/viewer.ts`) is cut into slices with `runSlices` from `engine/oc/slices.mjs`, carried from
 Open Cambridge (MIT License, the same credit as above) and not rewritten.
@@ -39,6 +42,18 @@ rooms are made by rule here; none of its data, photos or building models are inc
 
 The daylight colours (`engine/src/viewer.ts`: sky fill, ground bounce and sun) start from the trial values of Open Cambridge's lighting, read at commit `fca54b05`
 (MIT License, the same credit as above). Colours only; none of its data is included.
+
+The walker's gentle start, stop and eye height (`features/walk/src/glide.ts`, from `features/walk/src/feature.ts`) use
+`steer` (speed builds and fades) and `trail` (the eye eases over curbs) from Open Cambridge's `viewer/walker.mjs`, carried
+unchanged with `viewer/walker-gait.mjs`, which it imports, at commit `fca54b05` (MIT License, the same credit as above).
+The adapter converts their feet to our metres. Its runner joint tables (Fukuchi, Fukuchi and Duarte, CC BY 4.0) come
+with `walker-gait.mjs` and are unused here. None of its wardrobe, photos, film or building models are used.
+
+Not used from `viewer/walker.mjs` and `viewer/walker-gait.mjs`, and why: the wardrobe, looks, dog and saved-character
+code (our town has no such character); `followCamera`, `facing`, `createTrunks` and the `RANGE`/`SHOULDER` camera
+constants (our camera is its own); `leap`, `fly` and `gaitOf` (no vaulting, flying or drawn body); `footSpeed`, `WALK`
+and `RUN` (our top walking and running speeds stay as they were); and the gait and runner tables (no drawn walker). Only
+`createMotion`, `steer` and `trail` are called.
 
 Third-party notices for bundled libraries (three.js, MIT; earcut, ISC) stay beside the code
 they cover. Data published by a town is credited on that town's credits panel and in its release

@@ -42,6 +42,8 @@
       "!viewer/vehicle-sweep.mjs",
       "!viewer/walk-bikes.js",
       "!viewer/walk-bikes.test.mjs",
+      "!viewer/walker.mjs",
+      "!viewer/walker-gait.mjs",
       "!dist",
       "!**/*.json"
     ]

@@ -1,16 +1,32 @@
-// The `water` look of the `surface` recipe: a level pond or lake with small ripples, the sky and a simple shore
-// reflected, calmer when the sun is low. It is one mesh with one material, so a pond is one draw call, and the
-// reflection is worked out in the shader from the sky colours: the town is never drawn a second time.
-// The ripples are a normal only; the surface stays level at its shore height, so the shore skirt and the edge hold.
-// Ported in idea from Open Cambridge (MIT, credited in NOTICE.md); no code, place or picture is carried over.
+// The `water` look of the `surface` recipe: a level pond or lake drawn with Open Cambridge's river water (their
+// `viewer/memorial-water.mjs`, MIT, credited in NOTICE.md): wind on the water, gusts and foam, the shore and trees
+// reflected from a mask of the water's outlines, the sun and moon glinting. One mesh for a layer, so it is one draw call
+// however many ponds it holds, and their wave picture and material are made once and shared by every layer.
+// Their module is loaded when a water first comes into view; until then the mesh shows one flat colour. The town is never
+// drawn a second time (their mirror pass is not used). The surface stays level at its shore height, so the skirt holds.
 import * as THREE from "three";
-import { RIPPLE_HEIGHT_M, RIPPLES, unitOf, waterMaterial } from "../render/water-material";
+import {
+  DEFAULT_WIND_MPS,
+  loadTheirWater,
+  placeholderMaterial,
+  RIPPLE_HEIGHT_M,
+  RIPPLES,
+  registerSurvey,
+  setConditions,
+  setWaterClock,
+  surveyOf,
+  theirWaterIfLoaded,
+  unitOf,
+} from "../render/water-material";
 import type { Built, RecipeContext } from "./types";
 
 export { RIPPLE_HEIGHT_M };
 
 /** The value of `render.look` that names this look. */
 export const WATER_LOOK_NAME = "water";
+
+/** How long after a failed load of their module the next frame asks again, seconds of the water's clock. */
+const RETRY_AFTER_S = 5;
 
 /** How much of the ripples is left when the sun is on the horizon or below. */
 export const EVENING_CALM = 0.3;
@@ -66,16 +82,19 @@ const inTriangle = (p: P, a: P, b: P, c: P) => {
 
 /**
  * The water's mesh from a `surface` layer's triangle list ([e, h, -n] per vertex, top faces and skirt), with its
- * clock and its height at a point. With no `ctx.daylight` the sun is a fixed afternoon one.
+ * clock and its height at a point. With no `ctx.daylight` the sun is a fixed afternoon one. `outlines` are the layer's
+ * waters in local metres, for the shore their shader reflects; `ctx.trees` are the trees known near them.
  */
 export function buildWater(
   pos: readonly number[],
   ctx: RecipeContext,
   /** The pond's geometry when the caller has made it already (positions, normals and bounding sphere), in steps. */
   made?: THREE.BufferGeometry,
+  outlines: Parameters<typeof surveyOf>[0] = [],
 ): {
   mesh: THREE.Mesh;
   animate: NonNullable<Built["animate"]>;
+  settle: NonNullable<Built["settle"]>;
   heightAt: NonNullable<Built["waterHeightAt"]>;
 } {
   const g =
@@ -88,23 +107,15 @@ export function buildWater(
       return own;
     })();
   const elevation = ctx.daylight?.elevationDeg ?? 35;
-  const look = skyLook(elevation, ctx.dark);
   const wind = windFor(elevation);
-  const sun: Rgb = ctx.dark ? [0, -1, 0] : (ctx.daylight?.sunDir ?? [0, 0.6, 0.8]);
-  const c = (v: Rgb) => new THREE.Vector3(v[0], v[1], v[2]);
-  const uniforms = {
-    uTime: { value: 0 },
-    uWind: { value: wind },
-    uHeightM: { value: RIPPLE_HEIGHT_M },
-    uSunDir: { value: new THREE.Vector3(...sun) },
-    uZenith: { value: c(look.zenith) },
-    uHorizon: { value: c(look.horizon) },
-    uShore: { value: c(look.shore) },
-    uDeep: { value: c(look.deep) },
-  };
-  const material = waterMaterial(uniforms, ctx.lowPower);
-  const mesh = new THREE.Mesh(g, material);
+  const windSetting = Number(ctx.settings["water.wind_mps"] ?? DEFAULT_WIND_MPS);
+  const windMps = Number.isFinite(windSetting) && windSetting >= 0 ? windSetting : DEFAULT_WIND_MPS;
+  const placeholder = placeholderMaterial(skyLook(elevation, ctx.dark).deep);
+  const mesh = new THREE.Mesh<THREE.BufferGeometry, THREE.Material>(g, placeholder);
   mesh.name = "water";
+  const survey = surveyOf(outlines, ctx.trees);
+  let asked = false;
+  let retryAtS = 0;
 
   // The top faces, for the height at a point: each pond is level, but a layer's ponds each stand at their own height.
   const tops: { a: P; b: P; c: P; level: number }[] = [];
@@ -121,15 +132,47 @@ export function buildWater(
   let seconds = 0;
   const frustum = new THREE.Frustum();
   const view = new THREE.Matrix4();
+  const animate: NonNullable<Built["animate"]> = (t, camera) => {
+    view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    frustum.setFromProjectionMatrix(view);
+    if (!g.boundingSphere || !frustum.intersectsSphere(g.boundingSphere)) return false;
+    seconds = t;
+    if (mesh.material === placeholder) {
+      const theirs = theirWaterIfLoaded();
+      if (theirs) {
+        // Their module is in: the shared material replaces the flat colour, and the shore mask learns these waters.
+        setConditions(theirs, windMps, elevation, !!ctx.dark);
+        registerSurvey(mesh, survey, theirs);
+        mesh.material = theirs.riverWater();
+        placeholder.dispose();
+      } else if (!asked && t >= retryAtS) {
+        // The water is in reach: ask for their module, once. The first frame after it arrives swaps the material.
+        asked = true;
+        loadTheirWater().catch((error: unknown) => {
+          // A failed load is asked for again on a later frame, after a pause (see `loadTheirWater`).
+          console.warn("the water's module did not load", error);
+          asked = false;
+          retryAtS = t + RETRY_AFTER_S;
+        });
+      }
+    }
+    setWaterClock(mesh.material, t);
+    return true;
+  };
   return {
     mesh,
-    animate(t, camera) {
-      view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-      frustum.setFromProjectionMatrix(view);
-      if (!g.boundingSphere || !frustum.intersectsSphere(g.boundingSphere)) return false;
-      seconds = t;
-      uniforms.uTime.value = t;
-      return true;
+    animate,
+    async settle(camera) {
+      // A proof render never runs the frame loop: bring their material in, with the clock at 0, before it draws.
+      if (!animate(0, camera)) return;
+      if (mesh.material !== placeholder) return;
+      try {
+        await loadTheirWater();
+      } catch (error) {
+        console.warn("the water's module did not load for a proof render", error);
+        return;
+      }
+      animate(0, camera);
     },
     heightAt(e, n) {
       for (const t of tops)

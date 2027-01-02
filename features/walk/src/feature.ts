@@ -4,6 +4,7 @@
 // context, so it works in any town.
 import { defineFeature } from "@opentown/engine";
 import { z } from "zod";
+import { createGlide, eyeStep, glideFromEye, glideReset, glideStep } from "./glide";
 import { speedFor, tapSpeed } from "./speed";
 
 const settings = z.object({
@@ -26,8 +27,18 @@ export default defineFeature({
     let pitch = 0;
     let target: [number, number] | null = null;
     const cam = ctx.camera;
-    const place = () => {
-      cam.position.set(e, ctx.query.groundHeight(e, n) + s.eye_height_m, -n);
+    let glide = createGlide();
+    let eyeSettling = false;
+    // The height this mode last wrote; the engine moves the camera itself as streamed ground arrives.
+    let writtenY: number | null = null;
+    // The eye eases over curbs; a frame with no time (entering, a jump to a new place) snaps to it.
+    const place = (dt = 0) => {
+      if (writtenY !== null && cam.position.y !== writtenY) glide = glideFromEye(glide, cam.position.y);
+      const eye = eyeStep(glide, { e, n, targetM: ctx.query.groundHeight(e, n) + s.eye_height_m, dt });
+      glide = eye.glide;
+      eyeSettling = eye.settling;
+      cam.position.set(e, eye.eyeM, -n);
+      writtenY = cam.position.y;
       // Three.js yaw is counter-clockwise from -z (north); ours is clockwise from north.
       cam.rotation.set(pitch, -yaw, 0);
       ctx.invalidate();
@@ -54,6 +65,8 @@ export default defineFeature({
           const r = ctx.query.nearestRoadPoint(e, n);
           if (r) [e, n] = [r.e, r.n];
         }
+        glide = createGlide();
+        writtenY = null;
         place();
         ctx.ui.setHint("Drag to look around. Use the stick to walk. Tap a house to see what we know.");
       },
@@ -90,8 +103,9 @@ export default defineFeature({
           )
             target = [hit.point[0], hit.point[1]];
         }
-        let [f, r] = ctx.input.axes();
+        const [f, r] = ctx.input.axes();
         if (f || r) target = null;
+        if (target) glide = glideReset(glide);
         if (target) {
           const dx = target[0] - e;
           const dy = target[1] - n;
@@ -105,22 +119,26 @@ export default defineFeature({
             moved = true;
           }
         }
-        if (f || r) {
-          const len = Math.hypot(f, r);
-          const v = speedFor(len, speeds()) * dt;
-          f /= len;
-          r /= len;
-          const de = (f * Math.sin(yaw) + r * Math.cos(yaw)) * v;
-          const dn = (f * Math.cos(yaw) - r * Math.sin(yaw)) * v;
-          [e, n] = ctx.query.move(e, n, de, dn);
-          moved = true;
-          ctx.ui.setHint(null);
+        // Speed builds when the stick is pushed and fades when it is let go, so walking never switches.
+        const len = Math.hypot(f, r);
+        if (len || glide.drive > 0) {
+          const direction: [number, number] | null = len
+            ? [(f * Math.sin(yaw) + r * Math.cos(yaw)) / len, (f * Math.cos(yaw) - r * Math.sin(yaw)) / len]
+            : null;
+          const step = glideStep(glide, { direction, topSpeedMps: len ? speedFor(len, speeds()) : 0, dt });
+          glide = step.glide;
+          if (step.de || step.dn) {
+            [e, n] = ctx.query.move(e, n, step.de, step.dn);
+            moved = true;
+          }
+          if (len) ctx.ui.setHint(null);
         }
-        if (moved) place();
-        return moved || target !== null;
+        if (moved || eyeSettling) place(dt);
+        return moved || target !== null || eyeSettling || glide.keyed;
       },
       exit() {
         target = null;
+        glide = glideReset(glide);
         ctx.ui.setHint(null);
       },
     };

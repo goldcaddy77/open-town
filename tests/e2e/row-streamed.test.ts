@@ -177,6 +177,19 @@ async function walkToDock(page: Page) {
   } finally {
     await page.keyboard.up("w");
   }
+  // Walking fades out after the key is let go: wait until the walker has come to rest, so a later sample of the place is the resting place.
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __restAt?: number[]; __restFrames?: number };
+      const now = window.__opentownWhere!();
+      const same = w.__restAt && w.__restAt[0] === now[0] && w.__restAt[1] === now[1];
+      w.__restFrames = same ? (w.__restFrames ?? 0) + 1 : 0;
+      w.__restAt = [now[0], now[1]];
+      return w.__restFrames >= 20;
+    },
+    null,
+    { polling: "raf", timeout: 30_000 },
+  );
 }
 
 test("Row crosses two squares of one pond and Leave boat puts the walker on foot on the far shore, with the row code fetched only on the tap", async () => {
