@@ -65,6 +65,7 @@ import {
 import { createMapMode, type MapMode } from "./map-mode";
 import { addShapes, emptyShapes } from "./map-shapes";
 import { listModes, type ModeEntry } from "./modes";
+import { indexObstacles, type ObstacleIndex } from "./obstacles";
 import { type Built, recipes } from "./recipes";
 import { fnv } from "./recipes/hash";
 import { HouseLevels } from "./recipes/house-levels";
@@ -928,6 +929,29 @@ export async function createViewer(opts: ViewerOptions) {
     return [e, n];
   };
 
+  // What a flyer keeps out of, found by place. Made on the first question, and again when the streamed squares change.
+  // A streamed town's are those of every street built, drawn or not: a past moment hides the streets, not the houses.
+  let obstacleStreets: Street[] = [];
+  let obstacleSource: unknown = null;
+  let obstacleIndex: ObstacleIndex | null = null;
+  const obstaclesNow = (): ObstacleIndex => {
+    const source = loaded.streamed ? obstacleStreets : built;
+    if (obstacleIndex && obstacleSource === source) return obstacleIndex;
+    obstacleSource = source;
+    obstacleIndex = indexObstacles(
+      loaded.streamed
+        ? obstacleStreets.flatMap((s) => s.built.flatMap((b) => b.obstacles ?? []))
+        : built.flatMap((b) => b.result.obstacles ?? []),
+    );
+    return obstacleIndex;
+  };
+  /** Whether the obstacles are known at a point: in a streamed town, where the square has its street built. */
+  const obstaclesKnownAt = (e: number, n: number): boolean => {
+    if (!loaded.streamed) return true;
+    const [i, j] = cellOf(e, n, manifest.chunk_size_m);
+    return obstacleStreets.some((s) => s.cell[0] === i && s.cell[1] === j);
+  };
+
   const ctx: FeatureContext = {
     scene,
     camera,
@@ -955,6 +979,8 @@ export async function createViewer(opts: ViewerOptions) {
         confine(areaRings, [e, n], moveFree(e, n, de, dn), (sde, sdn) => moveFree(e, n, sde, sdn)),
       inside: (e, n) => walls.inside(toEngine(e), toEngine(n)),
       inArea: (e, n) => !areaRings.length || insideArea([e, n], areaRings),
+      obstacleTop: (e, n, radiusM, kind) => obstaclesNow().topWithin(e, n, radiusM, kind),
+      obstaclesKnown: obstaclesKnownAt,
       nearestRoadPoint: (e, n) => roadNear(e, n),
       pick(x, y): Hit | null {
         const r = opts.canvas.getBoundingClientRect();
@@ -2163,6 +2189,9 @@ export async function createViewer(opts: ViewerOptions) {
       }
       // What walking uses follows the squares drawn as a full street now, and the land leaves them.
       const near = nearOf.get(s.current);
+      const held = near?.held() ?? [];
+      if (held.length !== obstacleStreets.length || held.some((h, k) => h !== obstacleStreets[k]))
+        obstacleStreets = held;
       const now = near ? `${releaseOf(s.current)}:${near.covered().sort().join(",")}` : "";
       if (now !== usedStreets) {
         usedStreets = now;

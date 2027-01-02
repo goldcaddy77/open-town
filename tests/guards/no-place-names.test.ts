@@ -7,8 +7,12 @@ import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dir, "../..");
 const CODE = ["contracts", "core", "engine", "features", "site", "scripts"];
-/** The two places allowed to name source units: the units table and the engine's one adapter. */
-const UNIT_FILES = new Set(["contracts/src/units.ts", "engine/src/adapters/frame.ts"]);
+/** The places allowed to name source units: the units table, the engine's one adapter, and the drone's (Open Cambridge's flight code runs in feet). */
+const UNIT_FILES = new Set([
+  "contracts/src/units.ts",
+  "engine/src/adapters/frame.ts",
+  "features/drone/src/flight.ts",
+]);
 /** `oc` and `pascal` are other projects' code, carried as it is. */
 const SKIP_DIRS = new Set(["node_modules", "oc", "pascal", "drizzle", "dist"]);
 

@@ -94,7 +94,17 @@ export const PLACES: Place[] = [
     kind: "mode",
     address: "?go=<mode>",
     key: "go",
-    covers: ["mode:walk", "mode:row", "mode:bike", "panel:pads", "panel:mode-switch", "panel:mode-menu"],
+    covers: [
+      "mode:walk",
+      "mode:row",
+      "mode:bike",
+      "mode:car",
+      "mode:drone",
+      "mode:paddle",
+      "panel:pads",
+      "panel:mode-switch",
+      "panel:mode-menu",
+    ],
   },
   {
     name: "The round map",

@@ -69,3 +69,9 @@ and `Held` in `viewer/ride-controls.js`, imported from their own paths). The han
 (`features/bike/src/rig-svg.ts`) are the drawing inside `#bikeRig` of their `walk.html`, at the same commit, copied as
 it is but for one word in a comment; their style rules for it are copied into `features/bike/src/rig.ts`. MIT License,
 the same credit as above.
+
+The `drone` feature (`features/drone`) flies with Open Cambridge's own flight code, `viewer/drone.mjs` and
+`viewer/drone-landing.mjs`, carried at their own paths as in the paragraph above (MIT License, the same credit as
+above). What is written here is the adapter around it: feet turned into metres, the town's ground, roofs, crowns and
+water put in front of it, the buttons and the camera. None of Open Cambridge's data, photos, film, music or models are
+included.

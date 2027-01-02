@@ -47,6 +47,7 @@ import {
   type DeferredJob,
   defineSteppedRecipe,
   num,
+  type Obstacle,
   type RecipeContext,
   type RecipeStep,
   ringsOf,
@@ -229,6 +230,8 @@ export const building = defineSteppedRecipe({
     }[] = [];
     const owners: number[] = [];
     const solids: Solid[] = [];
+    /** The roofs a flyer keeps out of: each footprint and its highest point above the datum. */
+    const obstacles: Obstacle[] = [];
     /** Described houses whose parts are built after the first frame: where each stands (x and z, metres) and how to build it. */
     const pending: { at: [number, number]; make: () => LevelledHouse | null }[] = [];
     const memo = memoOf<LevelledHouse["built"] | null>();
@@ -254,6 +257,14 @@ export const building = defineSteppedRecipe({
         for (const ring of ringsOf(f, ctx.frame))
           if (ring.length >= 4) {
             solids.push({ id: p._id, ring });
+            const modelTop = num(f, spec, "top", "height.top_elevation_m");
+            const modelBase = num(f, spec, "base", "height.base_elevation_m") ?? 0;
+            obstacles.push({
+              id: p._id,
+              kind: "building",
+              ring,
+              top: ground + (modelTop === null ? 12 : Math.max(3, modelTop - modelBase)),
+            });
             // No foundation closes the garage opening where the drive meets the house.
             const open = drive && ((e: number, n: number) => nearPolygon(drive.cut.polygon, e, n, 0.5));
             addSkirt(ring, ground, i, open || undefined);
@@ -404,6 +415,7 @@ export const building = defineSteppedRecipe({
           eave: bandEave(blocks, roofOf.form, eaveM, top - base),
         });
         solids.push({ id: p._id, ring });
+        obstacles.push({ id: p._id, kind: "building", ring, top: floorY + (top - base) });
       }
       yield 1;
     }
@@ -772,7 +784,7 @@ export const building = defineSteppedRecipe({
       root.add(drawn.object);
       pickables.push(...drawn.pickables);
     }
-    return { object: root, pickables, features, solids, deferred: deferredJobs(waiting) };
+    return { object: root, pickables, features, solids, obstacles, deferred: deferredJobs(waiting) };
   },
 });
 

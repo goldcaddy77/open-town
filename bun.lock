@@ -60,6 +60,14 @@
         "zod": "^4",
       },
     },
+    "features/drone": {
+      "name": "@opentown/feature-drone",
+      "dependencies": {
+        "@opentown/contracts": "workspace:*",
+        "@opentown/engine": "workspace:*",
+        "zod": "^4",
+      },
+    },
     "features/minimap": {
       "name": "@opentown/feature-minimap",
       "dependencies": {
@@ -188,6 +196,8 @@
     "@opentown/engine": ["@opentown/engine@workspace:engine"],
 
     "@opentown/feature-bike": ["@opentown/feature-bike@workspace:features/bike"],
+
+    "@opentown/feature-drone": ["@opentown/feature-drone@workspace:features/drone"],
 
     "@opentown/feature-minimap": ["@opentown/feature-minimap@workspace:features/minimap"],
 
