@@ -5,6 +5,7 @@ import {
   startPointNear,
   startPointsFor,
   startPointsOf,
+  startRefused,
 } from "../src/start-points";
 
 const toLocal = (lon: number, lat: number): [number, number] => [lon * 100, lat * 100];
@@ -75,4 +76,10 @@ test("the base mode never starts from a start point, and a town with none lists 
   const listed = startPointsFor(["walk", "row"], "walk", settings, toLocal);
   expect(listed.map((p) => p.featureId)).toEqual(["row"]);
   expect(startPointsFor(["walk", "row", "minimap"], "walk", {}, toLocal)).toEqual([]);
+});
+
+test("a mode that knows only today's town cannot start while a past moment is shown; any other can", () => {
+  expect(startRefused({ todayOnly: true }, true)).toBe(true);
+  expect(startRefused({ todayOnly: true }, false)).toBe(false);
+  expect(startRefused({}, true)).toBe(false);
 });

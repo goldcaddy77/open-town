@@ -60,6 +60,14 @@
         "zod": "^4",
       },
     },
+    "features/car": {
+      "name": "@opentown/feature-car",
+      "dependencies": {
+        "@opentown/contracts": "workspace:*",
+        "@opentown/engine": "workspace:*",
+        "zod": "^4",
+      },
+    },
     "features/drone": {
       "name": "@opentown/feature-drone",
       "dependencies": {
@@ -196,6 +204,7 @@
     "@opentown/engine": ["@opentown/engine@workspace:engine"],
 
     "@opentown/feature-bike": ["@opentown/feature-bike@workspace:features/bike"],
+    "@opentown/feature-car": ["@opentown/feature-car@workspace:features/car"],
 
     "@opentown/feature-drone": ["@opentown/feature-drone@workspace:features/drone"],
 

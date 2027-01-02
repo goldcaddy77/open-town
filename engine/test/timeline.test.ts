@@ -15,6 +15,7 @@ import {
   knownYears,
   LINEAGE_LABELS,
   MAX_PAST_READS,
+  mountTimelinePanel,
   pastCaption,
   pastStateIn,
   positionOfBeat,
@@ -514,5 +515,103 @@ describe("playing", () => {
     tl.scrubTo(0.5);
     tl.play();
     expect(tl.state).toMatchObject({ seq: 42, playing: false });
+  });
+});
+
+// A stand-in document with just what the panel touches, so the panel's own handlers run without a browser.
+function standInDocument() {
+  const make = (): any => {
+    const listeners: Record<string, (() => void)[]> = {};
+    const e: any = {
+      style: {
+        cssText: "",
+        display: "",
+        setProperty(k: string, v: string) {
+          (this as Record<string, unknown>)[k] = v;
+        },
+        removeProperty(k: string) {
+          delete (this as Record<string, unknown>)[k];
+        },
+      },
+      children: [] as any[],
+      textContent: "",
+      value: "",
+      disabled: false,
+      offsetHeight: 40,
+      attrs: {} as Record<string, string>,
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+      },
+      addEventListener(t: string, f: () => void) {
+        (listeners[t] ??= []).push(f);
+      },
+      fire(t: string) {
+        for (const f of listeners[t] ?? []) f();
+      },
+      append(...c: any[]) {
+        this.children.push(...c);
+      },
+      replaceChildren(...c: any[]) {
+        this.children = c;
+      },
+      remove() {},
+    };
+    return e;
+  };
+  const classes = new Set<string>();
+  const body = make();
+  body.classList = {
+    toggle: (c: string, on: boolean) => void (on ? classes.add(c) : classes.delete(c)),
+    remove: (c: string) => void classes.delete(c),
+  };
+  const doc: any = { body, createElement: make };
+  const parent = make();
+  parent.ownerDocument = doc;
+  return { parent, body, classes };
+}
+
+describe("the panel's own controls", () => {
+  test("the year slider moves the year over the dated past, and Close clears the page", async () => {
+    const realOption = (globalThis as any).Option;
+    (globalThis as any).Option = class {
+      constructor(
+        public text: string,
+        public value: string,
+      ) {}
+    };
+    try {
+      const p = pendingReads();
+      const tl = new TimeLapse({
+        beats,
+        today: () => 300,
+        setSeq: () => {},
+        readPast: p.readOne,
+        pastSuperchunks: () => [1],
+      });
+      const { parent, body, classes } = standInDocument();
+      mountTimelinePanel(parent, tl);
+      tl.open(1950);
+      p.reads[0]!.done(blobOf([row(7, 1900, 1900, 1950, 1950)]));
+      await Promise.resolve();
+      const panel = parent.children[0].children[0];
+      const slider = panel.children[1].children[0];
+      const closeButton = panel.children[0].children.at(-1);
+      expect(slider.disabled).toBe(false);
+      expect(classes.has("timelapse-open")).toBe(true);
+      const years: (number | null)[] = [];
+      for (const at of ["0", "500", "1000"]) {
+        slider.value = at;
+        slider.fire("input");
+        years.push(tl.state.year);
+      }
+      expect(years).toEqual([1899, 1925, 1950]);
+      expect(closeButton.textContent).toBe("Close");
+      closeButton.fire("click");
+      expect(tl.state.open).toBe(false);
+      expect(classes.has("timelapse-open")).toBe(false);
+      expect(body.style["--timelapse-height"]).toBe("0px");
+    } finally {
+      (globalThis as any).Option = realOption;
+    }
   });
 });

@@ -89,3 +89,7 @@ export function startPointsFor(
 ): StartPoint[] {
   return enabled.filter((id) => id !== baseId).flatMap((id) => startPointsOf(id, settings, toLocal));
 }
+
+/** Whether a mode cannot start now: it knows only today's town (`todayOnly`) and a past moment is shown. */
+export const startRefused = (mode: { todayOnly?: boolean }, pastShown: boolean): boolean =>
+  mode.todayOnly === true && pastShown;

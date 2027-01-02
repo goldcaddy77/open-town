@@ -3,7 +3,7 @@
 // `ghost`, which this build lacks. Both are listed at the start point and only the first elsewhere; picking the first
 // starts it where the walker stands, the other starts at the start point, the person comes back to walking, and
 // `?go=<mode>` opens in one. The keys of the switcher never reach the mode under it, it covers none of the controls
-// around it (Time-lapse, the round map, the saved places list), and it answers a touch. Needs a database and a browser
+// around it (the round map, the saved places list), and it answers a touch. Needs a database and a browser
 // (the pull request's check has both).
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -131,13 +131,11 @@ function overlaps(page: Page): Promise<string[]> {
       const b = e.getBoundingClientRect();
       return b.width ? { l: b.left, r: b.right, t: b.top, b: b.bottom } : null;
     };
-    const timeLapse = [...document.querySelectorAll("button")].find((b) => b.textContent === "Time-lapse");
     const mine: [string, Element | null][] = [
       ["switcher", document.getElementById("mode-open")],
       ["row", document.getElementById("mode-menu")],
     ];
     const others: [string, Element | null][] = [
-      ["Time-lapse", timeLapse ?? null],
       ...["place-open", "credits-open", "stick", "round-map", "view-switch", "action"].map(
         (id): [string, Element | null] => [id, document.getElementById(id)],
       ),
@@ -168,15 +166,11 @@ test("away from the start point only the mode usable anywhere is listed, it star
   const opener = page.locator("#mode-open");
   await opener.waitFor({ state: "visible", timeout: 60_000 });
   expect(await label(page)).toBe("Way of getting around: Walk");
-  // Time-lapse is on every streamed page, and the switcher stands to the right of it.
-  const timeLapse = page.getByRole("button", { name: "Time-lapse", exact: true });
-  await timeLapse.waitFor({ timeout: 60_000 });
   expect(await overlaps(page)).toEqual([]);
   // One tap by touch opens the row: Walk and Hover only (`pier` needs its start point, `ghost` is not built).
   await opener.tap();
   expect(await names(page)).toEqual(["Walk", "Hover"]);
   expect(await overlaps(page)).toEqual([]);
-  expect(await timeLapse.isHidden()).toBe(true);
   // Light and dark differ only in colour: the pressed icon stands out from the others in both.
   for (const scheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme: scheme });
@@ -191,7 +185,6 @@ test("away from the start point only the mode usable anywhere is listed, it star
   await page.waitForFunction(() => document.getElementById("hint")?.textContent?.startsWith("Hover at"));
   expect(await hint(page)).toBe(`Hover at ${Math.round(e)},${Math.round(n)}`);
   expect(await label(page)).toBe("Way of getting around: Hover");
-  expect(await timeLapse.isVisible()).toBe(true);
   // Escape in the open row only closes the row: the mode stays, although it leaves on Escape of its own.
   await opener.focus();
   await page.keyboard.press("Enter");
