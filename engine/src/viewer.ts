@@ -2199,15 +2199,10 @@ export async function createViewer(opts: ViewerOptions) {
             size: chunkM,
             empty: (cell) => {
               const index = indexOfRelease.get(q.release);
-              // A square of only ground, or only of layers that are never drawn as a street, has no street tile:
+              // A square of only ground, or only of layers that get no street tile, has no street tile:
               // it is empty, as the outlines count it.
               return (
-                !!index &&
-                !holdsStreet(
-                  index.get(`${cell[0]}_${cell[1]}`) ?? [],
-                  q.release_manifest.layers,
-                  (r) => r in recipes,
-                )
+                !!index && !holdsStreet(index.get(`${cell[0]}_${cell[1]}`) ?? [], q.release_manifest.layers)
               );
             },
             reach: opts.streetReachM,

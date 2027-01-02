@@ -234,18 +234,30 @@ export function clipFeature(
 }
 
 /**
- * Whether a square's index entries hold anything a street is built from: a layer with a recipe the town draws. A square of
- * ground only, or of layers that are never drawn as a street, gets no street tile, so nothing waits for one.
+ * Whether a square's index entries hold a layer that publish gives a street tile: a building, ribbon, barrier or tree
+ * recipe, or a surface drawn as water (`level`). Other layers (props, poles, lines, plain paving) and ground get no
+ * street tile, so a square of only those is empty and nothing waits for one. Keep in step with the classes chosen in
+ * `core/src/publish/index.ts`.
  */
 export function holdsStreet(
   entries: readonly { layers: object }[],
-  manifestLayers: readonly { key: string; render?: { recipe?: string } | null }[],
-  known: (recipe: string) => boolean,
+  manifestLayers: readonly { key: string; render?: { recipe?: string; level?: boolean } | null }[],
 ): boolean {
-  const drawn = new Set(
-    manifestLayers.filter((l) => l.render?.recipe && known(l.render.recipe)).map((l) => l.key),
+  const tiled = new Set(
+    manifestLayers
+      .filter((l) => {
+        const r = l.render?.recipe;
+        return (
+          r === "building" ||
+          r === "ribbon" ||
+          r === "barrier" ||
+          r === "tree" ||
+          (r === "surface" && l.render?.level === true)
+        );
+      })
+      .map((l) => l.key),
   );
-  return entries.some((c) => Object.keys(c.layers).some((key) => drawn.has(key)));
+  return entries.some((c) => Object.keys(c.layers).some((key) => tiled.has(key)));
 }
 
 /**
