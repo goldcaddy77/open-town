@@ -356,9 +356,10 @@ Tapping a house that holds several homes lists them, the home on the tapped side
 
 ### Streaming the whole town
 
-An area of more than 64 chunks in a release with a tile pyramid is the whole town: `loadTown` returns it
+Every area of a release with a tile pyramid opens the same way, whatever its size: `loadTown` returns it
 as `streamed` and fetches none of its chunks, and the viewer draws it from the pyramid alone (nothing is
-drawn twice). A smaller area opens as before. Tiles hold heights above sea level, and the tile group is
+drawn twice), at the area's own start camera and inside its own edge. The first blocks therefore appear as
+fast as the whole town. Two cases build an area from its chunks, all at once: a release with no pyramid, and a small area of a release not cut in 200 m squares (full streets stream in those squares only). The full streets of the near squares are built from the index of every area, so a square at a small area's edge keeps the houses only a wider area publishes, and each reads the finished-house files its houses name. Tiles hold heights above sea level, and the tile group is
 lowered by the town's datum so they stand on the scene's ground. A wide area's chunk index is a file of
 its own (`area.index`), so a small area's first download does not grow when a wider area is published. A
 building in the rough files stands on the release ground when there is one, with its recorded eave and top

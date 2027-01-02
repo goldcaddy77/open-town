@@ -2,6 +2,7 @@
 // whole-town tile index of the same release, for streaming.
 import {
   bytesOfBase64,
+  CHUNK_M,
   type Chunk,
   ChunkGround,
   ChunkIndex,
@@ -33,8 +34,9 @@ export interface LoadedArea {
   ground: GroundNodes[];
   bytes: number;
   /**
-   * The area is the whole town: none of its chunks were fetched, and it is drawn from the tile pyramid instead
-   * (`loadPyramid`). Its layers, models and ground are empty.
+   * The release has a tile pyramid: none of the area's chunks were fetched, and it is drawn from the pyramid
+   * instead (`loadPyramid`), at the area's own start camera and inside its own edge. Its layers, models and ground
+   * are empty.
    */
   streamed: boolean;
 }
@@ -104,22 +106,11 @@ export async function loadTown(
   waits: number[] = RETRY_WAITS_MS,
   sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   modelLimitMs = MODEL_LIMIT_MS,
-  streamOver = WIDE_AREA_CHUNKS,
 ): Promise<LoadedArea> {
   for (let attempt = 0; ; attempt++) {
     try {
       // Each retry starts again from live.json, so a pointer that moved in between is followed.
-      return await loadOnce(
-        dataBase,
-        townSlug,
-        areaSlug,
-        fetcher,
-        attempt > 0,
-        waits,
-        sleep,
-        modelLimitMs,
-        streamOver,
-      );
+      return await loadOnce(dataBase, townSlug, areaSlug, fetcher, attempt > 0, waits, sleep, modelLimitMs);
     } catch (e) {
       if (e instanceof Withdrawn || e instanceof PageOutOfDate || attempt >= waits.length) throw e;
       await sleep(waits[attempt]!);
@@ -136,7 +127,6 @@ async function loadOnce(
   waits: number[],
   sleep: (ms: number) => Promise<void>,
   modelLimitMs: number,
-  streamOver: number,
 ): Promise<LoadedArea> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<unknown>(new URL(`${townSlug}/live.json`, base).href, fetcher, reload);
@@ -147,8 +137,12 @@ async function loadOnce(
   const area = pickArea(manifest, areaSlug);
   if (!area) throw new Error(`town ${townSlug} has no published area`);
   let bytes = live.bytes + m.bytes;
-  // The whole town never takes this path: fetching every one of its chunks at once crashes the tab.
-  if (manifest.pyramid && area.chunks.length > streamOver)
+  // Every area of a release with a tile pyramid opens from it, whatever its size: one way to load, so the first
+  // blocks appear as fast as the whole town. Two cases fetch an area's chunks: a release with no pyramid, and a small
+  // area of a release not cut in `CHUNK_M` squares, as full streets stream in squares of that size only and the area
+  // would stay plain blocks no tap can open. A dock needs no case of its own: rowing reads its whole pond on the tap.
+  const fullStreets = manifest.chunk_size_m === CHUNK_M || area.chunks.length > WIDE_AREA_CHUNKS;
+  if (manifest.pyramid && fullStreets)
     return { manifest, area, layers: new Map(), models: new Map(), ground: [], bytes, streamed: true };
   // A wide area's chunks are listed in its own file; a small area's first download never includes it.
   let chunkIndex = manifest.chunks;
@@ -198,29 +192,13 @@ async function loadOnce(
       const parsed = HouseModel.safeParse(raw);
       if (!parsed.success) return console.warn("a house model is not one this page can draw", parsed.error);
       const spec = parsed.data;
-      const load = async () => {
-        for (let attempt = 0; ; attempt++) {
-          try {
-            const url = new URL(spec.mesh.url, base).href;
-            return await getJson<{ glb: string }>(url, fetcher, reload || attempt > 0);
-          } catch (e) {
-            if (attempt >= Math.min(MODEL_RETRIES, waits.length)) throw e;
-            await sleep(waits[attempt]!);
-          }
-        }
-      };
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const late = new Promise<never>((_, no) => {
-        timer = setTimeout(() => no(new Error("it took too long")), modelLimitMs);
-      });
       try {
-        const file = await Promise.race([load(), late]);
+        const url = new URL(spec.mesh.url, base).href;
+        const file = await loadModelFile(url, fetcher, reload, waits, sleep, modelLimitMs);
         models.set(f.properties._id, { spec, glb: bytesOfBase64(file.data.glb).buffer });
         bytes += file.bytes;
       } catch (e) {
         console.warn("a house model did not load", e);
-      } finally {
-        clearTimeout(timer);
       }
     }),
   );
@@ -228,6 +206,39 @@ async function loadOnce(
   for (const [key, list] of layers) layers.set(key, oneFeaturePerId(list));
   for (const list of layers.values()) list.sort((a, b) => (a.properties._id < b.properties._id ? -1 : 1));
   return { manifest, area, layers, models, ground, bytes, streamed: false };
+}
+
+/**
+ * A house model's file, with its few retries and a limit on the wait in all: a model that cannot be had never fails
+ * the town or holds it back for long, its building keeps its estimated shape.
+ */
+export async function loadModelFile(
+  url: string,
+  fetcher: typeof fetch = fetch,
+  reload = false,
+  waits: readonly number[] = RETRY_WAITS_MS,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  limitMs = MODEL_LIMIT_MS,
+): Promise<{ data: { glb: string }; bytes: number }> {
+  const load = async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await getJson<{ glb: string }>(url, fetcher, reload || attempt > 0);
+      } catch (e) {
+        if (attempt >= Math.min(MODEL_RETRIES, waits.length)) throw e;
+        await sleep(waits[attempt]!);
+      }
+    }
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, no) => {
+    timer = setTimeout(() => no(new Error("it took too long")), limitMs);
+  });
+  try {
+    return await Promise.race([load(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -249,6 +260,34 @@ export async function loadAreaIndex(
       )
     : [];
   return areaIndexOf(manifest, area, own);
+}
+
+/**
+ * The index the full streets are built from: every area's chunks, as the pyramid draws the whole town. An area's own
+ * index (`loadAreaIndex`) blanks the layers of the others, so a square at the edge of a small area would lose the houses
+ * only a wider area publishes, and the square's rough form is hidden when its street arrives.
+ */
+export async function loadTownIndex(
+  base: string,
+  manifest: ReleaseManifest,
+  fetcher: typeof fetch = fetch,
+): Promise<Map<string, ChunkIndex[]>> {
+  const root = base.endsWith("/") ? base : `${base}/`;
+  const urls = [
+    ...new Set(manifest.areas.flatMap((a) => (a.index ? [new URL(a.index.url, root).href] : []))),
+  ];
+  const files = await Promise.all(
+    urls.map(async (u) => readAs(ChunkIndex.array(), (await getJson<unknown>(u, fetcher, false)).data)),
+  );
+  return areaIndexOf(manifest, wholeTownOf(manifest), files.flat());
+}
+
+/** Every area of a release as one: the chunks of all of them. */
+export function wholeTownOf(manifest: ReleaseManifest): ReleaseArea {
+  return {
+    ...(manifest.areas[0] as ReleaseArea),
+    chunks: [...new Set(manifest.areas.flatMap((a) => a.chunks))],
+  };
 }
 
 /**
@@ -382,6 +421,24 @@ export async function loadPyramid(
   dataBase: string,
   townSlug: string,
   fetcher: typeof fetch = fetch,
+  waits: readonly number[] = [],
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<LoadedPyramid | null> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await loadPyramidOnce(dataBase, townSlug, fetcher);
+    } catch (e) {
+      // A withdrawn town and a page that cannot read the town are answers, and never get better by asking again.
+      if (e instanceof Withdrawn || e instanceof PageOutOfDate || attempt >= waits.length) throw e;
+      await sleep(waits[attempt]!);
+    }
+  }
+}
+
+async function loadPyramidOnce(
+  dataBase: string,
+  townSlug: string,
+  fetcher: typeof fetch,
 ): Promise<LoadedPyramid | null> {
   const base = dataBase.endsWith("/") ? dataBase : `${dataBase}/`;
   const live = await getJson<unknown>(new URL(`${townSlug}/live.json`, base).href, fetcher, false);

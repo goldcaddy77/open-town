@@ -45,6 +45,7 @@ import {
   tileMeshOf,
   VersionTable,
   watchContext,
+  withRetries,
 } from "../src/streaming/tiles";
 
 const BASE = "https://town.test/data/";
@@ -573,8 +574,8 @@ describe("the order tiles load and show in", () => {
     tiles.renderer.dispose();
   });
 
-  test("the page keeps its loading picture until the land is in and the rough town is drawn, and never past the time limit", async () => {
-    // Each way the gate opens, on a clock of its own: nothing waits in real time.
+  test("the page keeps its loading picture until the land is in and the rough town is drawn, however long it takes, and only a failure ends the wait", async () => {
+    // Each way the gate ends, on a clock of its own: nothing waits in real time.
     const clock = () => {
       let fire: (() => void) | null = null;
       let cleared = 0;
@@ -588,45 +589,136 @@ describe("the order tiles load and show in", () => {
             cleared++;
           },
         },
-        late: () => fire?.(),
+        slow: () => fire?.(),
         cleared: () => cleared,
       };
     };
-    const settled = (g: { opened: Promise<void> }) => {
-      let done = false;
-      void g.opened.then(() => (done = true));
+    const outcome = (g: { opened: Promise<void> }) => {
+      let result = "waiting";
+      g.opened.then(
+        () => (result = "open"),
+        (e: Error) => (result = e.name),
+      );
       return async () => {
         await Promise.resolve();
-        return done;
+        await Promise.resolve();
+        return result;
       };
     };
     // The town drawn before the land is in: still waiting. The land in before the town is drawn: still waiting.
     const a = clock();
-    const gateA = firstViewGate(1000, a.timers);
-    const isOpenA = settled(gateA);
+    const gateA = firstViewGate(1000, () => {}, a.timers);
+    const stateA = outcome(gateA);
     gateA.offer(true);
-    expect(await isOpenA()).toBe(false);
+    expect(await stateA()).toBe("waiting");
     gateA.landIn();
     gateA.offer(false);
-    expect(await isOpenA()).toBe(false);
+    expect(await stateA()).toBe("waiting");
     gateA.offer(true);
-    expect(await isOpenA()).toBe(true);
+    expect(await stateA()).toBe("open");
     expect(a.cleared()).toBe(1);
-    // Neither arrives: the time limit opens it, so a stalled file never keeps the picture.
+    // Neither arrives: the slow line is said once, and the gate keeps waiting. It never opens on bare grass.
     const b = clock();
-    const gateB = firstViewGate(1000, b.timers);
-    const isOpenB = settled(gateB);
-    expect(await isOpenB()).toBe(false);
-    b.late();
-    expect(await isOpenB()).toBe(true);
-    // A town that cannot be read, or has no tile in view once everything is in, is opened by hand, and only once.
+    let said = 0;
+    const gateB = firstViewGate(1000, () => said++, b.timers);
+    const stateB = outcome(gateB);
+    b.slow();
+    expect(said).toBe(1);
+    expect(await stateB()).toBe("waiting");
+    // Files that cannot be read end the wait with a failure, once; a later open or failure changes nothing.
+    gateB.fail("no");
+    gateB.open();
+    expect(await stateB()).toBe("FirstViewFailed");
+    expect(b.cleared()).toBe(1);
+    // Once the gate is open a failure changes nothing, and the slow line is never said.
+    const d = clock();
+    let saidD = 0;
+    const gateD = firstViewGate(1000, () => saidD++, d.timers);
+    const stateD = outcome(gateD);
+    gateD.open();
+    gateD.fail("late");
+    d.slow();
+    expect(await stateD()).toBe("open");
+    expect(saidD).toBe(0);
+    // A town with no tile in view once everything is in is opened by hand, and only once.
     const c = clock();
-    const gateC = firstViewGate(1000, c.timers);
-    const isOpenC = settled(gateC);
+    const gateC = firstViewGate(1000, () => {}, c.timers);
+    const stateC = outcome(gateC);
     gateC.open();
     gateC.open();
-    expect(await isOpenC()).toBe(true);
+    expect(await stateC()).toBe("open");
     expect(c.cleared()).toBe(1);
+  });
+
+  test("a tile file is tried again after each wait, and given up on only when the tries are spent", async () => {
+    const slept: number[] = [];
+    const sleep = async (ms: number) => void slept.push(ms);
+    const answer = (ok: boolean) => ({ ok, status: ok ? 200 : 503 }) as Response;
+    // A file that comes on the third try is had, and nothing is given up on.
+    let calls = 0;
+    const gaveUp: string[] = [];
+    const flaky = withRetries(
+      async () => answer(++calls >= 3),
+      [10, 20, 40],
+      (u) => gaveUp.push(u),
+      sleep,
+    );
+    expect((await flaky("u")).ok).toBe(true);
+    expect([calls, slept, gaveUp]).toEqual([3, [10, 20], []]);
+    // A file refused every time: tried once and once after each wait, then given up on once, with the last answer.
+    slept.length = 0;
+    calls = 0;
+    const refused = withRetries(
+      async () => {
+        calls++;
+        return answer(false);
+      },
+      [10, 20, 40],
+      (u) => gaveUp.push(u),
+      sleep,
+    );
+    expect((await refused("v")).status).toBe(503);
+    expect([calls, slept, gaveUp]).toEqual([4, [10, 20, 40], ["v"]]);
+    // A network error is tried again the same way, then thrown.
+    calls = 0;
+    const down = withRetries(
+      async () => {
+        calls++;
+        throw new Error("offline");
+      },
+      [10],
+      (u) => gaveUp.push(u),
+      sleep,
+    );
+    await expect(down("w")).rejects.toThrow("offline");
+    expect([calls, gaveUp]).toEqual([2, ["v", "w"]]);
+    // A cancelled fetch is never tried again and never counts as a failure.
+    const stop = new AbortController();
+    stop.abort();
+    calls = 0;
+    const cancelled = withRetries(
+      async () => {
+        calls++;
+        throw new Error("aborted");
+      },
+      [10],
+      (u) => gaveUp.push(u),
+      sleep,
+    );
+    await expect(cancelled("x", { signal: stop.signal })).rejects.toThrow("aborted");
+    expect([calls, gaveUp]).toEqual([1, ["v", "w"]]);
+    // No waits: asked once.
+    calls = 0;
+    await withRetries(
+      async () => {
+        calls++;
+        return answer(false);
+      },
+      [],
+      () => {},
+      sleep,
+    )("y");
+    expect(calls).toBe(1);
   });
 
   test("a dive from above sharpens in steps without a hole, down to the street", async () => {
@@ -648,6 +740,37 @@ describe("the order tiles load and show in", () => {
     expect(holes).toBe(0);
     expect(finest).toBeGreaterThan(0);
     tiles.renderer.dispose();
+  });
+});
+
+describe("reading the town's pyramid", () => {
+  const waits = [1, 1];
+  const nap = async () => {};
+  /** The invented town's files, with the first `refused` asks for its pyramid manifest answered 503. */
+  const flaky = (refused: number) => {
+    const mem = memoryFetch(publish("a"));
+    let pyramidAsks = 0;
+    const fetcher = (async (url: string | URL | Request) => {
+      if (String(url).includes("pyramid") && pyramidAsks++ < refused)
+        return new Response("", { status: 503 });
+      return mem.fetcher(url);
+    }) as typeof fetch;
+    return { fetcher, asks: () => pyramidAsks };
+  };
+
+  test("a pyramid manifest refused once is asked for again and the town opens", async () => {
+    const t = flaky(1);
+    expect(await loadPyramid(BASE, "town", t.fetcher, waits, nap)).not.toBeNull();
+    expect(t.asks()).toBe(2);
+  });
+
+  test("a pyramid manifest refused on every try fails after the last wait, and with no waits fails at once", async () => {
+    const t = flaky(99);
+    await expect(loadPyramid(BASE, "town", t.fetcher, waits, nap)).rejects.toThrow("503");
+    expect(t.asks()).toBe(3);
+    const once = flaky(99);
+    await expect(loadPyramid(BASE, "town", once.fetcher)).rejects.toThrow("503");
+    expect(once.asks()).toBe(1);
   });
 });
 

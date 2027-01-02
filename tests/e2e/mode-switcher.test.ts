@@ -97,7 +97,7 @@ async function open(n: number, more = "", saved = false): Promise<{ page: Page; 
     );
   const requests: string[] = [];
   page.on("request", (r) => requests.push(r.url()));
-  await page.goto(`${base}/testville?stream_over=1&camera=${camera(n)}&exact=1&light=light${more}`);
+  await page.goto(`${base}/testville?camera=${camera(n)}&exact=1&light=light${more}`);
   await page.waitForFunction(() => window.__opentown?.ready || window.__opentown?.error, null, {
     timeout: 120_000,
   });

@@ -30,9 +30,10 @@ An address holds an id and never a house number, a street or a person. Opening o
 | Test switch perfstable | test switch | `?perfstable=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch firstframems | test switch | `?firstframems=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch noworker | test switch | `?noworker=…` | A switch for tests and proofs; a link the page writes never carries it. |
-| Test switch stream_over | test switch | `?stream_over=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch stream_reach | test switch | `?stream_reach=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch sky_color | test switch | `?sky_color=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch retry_waits_ms | test switch | `?retry_waits_ms=…` | A switch for tests and proofs; a link the page writes never carries it. |
+| Test switch slow_ms | test switch | `?slow_ms=…` | A switch for tests and proofs; a link the page writes never carries it. |
 | Test switch chrome | test switch | `?chrome=…` | A switch for tests and proofs; a link the page writes never carries it. |
 
 ## How the address follows the page

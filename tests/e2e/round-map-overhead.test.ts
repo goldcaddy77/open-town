@@ -1,4 +1,4 @@
-// The round map from overhead on the invented town, opened as a streamed town (`stream_over=0`): a picture of the
+// The round map from overhead on the invented town, opened as a streamed town (squares of 200 m): a picture of the
 // map's own canvas, light and dark. The whole town is drawn from the rough files, so the picture does not wait for
 // the squares near the walker. Needs a database and a browser (the pull request's check has both); the streets in
 // every superchunk and the same picture before and after near squares load are in `features/minimap/test/feature.test.ts`.
@@ -12,6 +12,7 @@ import { serve } from "../../scripts/serve";
 import { buildSite } from "../../site/build";
 import { freshDatabase, type TestDb } from "../support/db";
 import { pictureTest, steadyIds } from "../support/picture";
+import { writeSquaresPack } from "../support/site";
 
 const ROOT = join(import.meta.dir, "../..");
 const PACKS = [join(ROOT, "packs/core"), join(ROOT, "packs/house-keys"), join(ROOT, "tests/fixtures/packs")];
@@ -23,13 +24,15 @@ let db: TestDb;
 let out: string;
 let server: ReturnType<typeof serve>;
 let browser: Browser;
+let squares = "";
 
 beforeAll(async () => {
   db = await freshDatabase("roundoverhead");
   await steadyIds(db.sql);
   out = mkdtempSync(join(tmpdir(), "opentown-roundoverhead-"));
+  squares = mkdtempSync(join(tmpdir(), "opentown-roundoverhead-squares-"));
   process.env.DATABASE_URL = db.url;
-  await buildSite({ out, packs: PACKS });
+  await buildSite({ out, packs: [...PACKS, writeSquaresPack(squares)] });
   server = serve(out, 0);
   browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
 }, 180_000);
@@ -38,7 +41,7 @@ afterAll(async () => {
   await browser?.close();
   server?.stop(true);
   await db?.drop();
-  if (out) rmSync(out, { recursive: true, force: true });
+  for (const d of [out, squares]) if (d) rmSync(d, { recursive: true, force: true });
 }, 60_000);
 
 /** The map's canvas as the page holds it now. */
@@ -48,7 +51,7 @@ const canvasNow = (page: Page) =>
 async function render(light: "light" | "dark"): Promise<PNG> {
   const page = await browser.newPage({ viewport: SIZE, deviceScaleFactor: 1 });
   try {
-    const q = `stream_over=0&exact=1&time=2026-01-15T12:00:00Z&light=${light}&camera=${encodeURIComponent(CAMERA)}`;
+    const q = `exact=1&time=2026-01-15T12:00:00Z&light=${light}&camera=${encodeURIComponent(CAMERA)}`;
     await page.goto(`http://localhost:${server.port}/testville?${q}`, {
       waitUntil: "commit",
       timeout: 60_000,

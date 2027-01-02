@@ -21,6 +21,7 @@ export {
   startPointsOf,
 } from "./start-points";
 export { type Pond, readPond } from "./streaming/pond";
+export { FirstViewFailed } from "./streaming/tiles";
 export {
   patternOf,
   shellColours,

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { PAGE_VERSION, packNodes } from "@opentown/contracts";
-import { indexLinks, loadAreaIndex, loadTown } from "../src/loader";
+import { indexLinks, loadAreaIndex, loadTown, loadTownIndex } from "../src/loader";
 
 const BASE = "https://x.test/data/";
 const manifest = {
@@ -8,7 +8,7 @@ const manifest = {
   town: { id: "t", slug: "t", name: "T" },
   release: { id: "r", seq: 1, created_at: "2026-01-01" },
   frame: { origin: { lon: 0, lat: 0, h_m: 0 }, working_srid: 3857, vertical_datum: "x" },
-  chunk_size_m: 100,
+  chunk_size_m: 200,
   layers: [],
   attributes: {},
   areas: [
@@ -283,19 +283,39 @@ describe("a wider area", () => {
     expect(asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
   });
 
-  test("a small area's first download is the same with and without a wider area, but for the wider area's own entry", async () => {
-    const alone = serve({ ...manifest, pyramid });
-    const before = await loadTown(BASE, "t", "a", alone.f, [1], nap);
-    const wide = serve(withWide, { "wide.json": wideIndex });
-    const after = await loadTown(BASE, "t", "a", wide.f, [1], nap);
-    expect(after.streamed).toBe(false);
-    // The same files, in the same count, and the wide area's chunk index is never asked for.
-    expect(wide.asked).toEqual(alone.asked);
-    // The only growth is the wider area's entry in the area list (plus its comma), none of its 70 chunk entries.
-    const entry = JSON.stringify(withWide.areas[1]).length;
-    expect(after.bytes - before.bytes).toBe(entry + 1);
-    expect(entry).toBeLessThan(2000);
-    expect(JSON.stringify(wideIndex).length).toBeGreaterThan(entry);
+  test("a small area and the whole town open through the same path, and the small one asks for no more files", async () => {
+    const whole = serve(withWide);
+    const wholeTown = await loadTown(BASE, "t", "whole", whole.f, [1], nap);
+    const small = serve(withWide);
+    const smallArea = await loadTown(BASE, "t", "a", small.f, [1], nap);
+    expect(wholeTown.streamed).toBe(true);
+    expect(smallArea.streamed).toBe(true);
+    // Each keeps its own area, so the page opens at that area's start camera and inside its edge.
+    expect(smallArea.area.slug).toBe("a");
+    expect(wholeTown.area.slug).toBe("whole");
+    expect(smallArea.layers.size + smallArea.models.size + smallArea.ground.length).toBe(0);
+    expect(small.asked.length).toBeLessThanOrEqual(whole.asked.length);
+    expect(small.asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
+    // A small area's first download does not grow with a wider area: only the area list does, by its entry.
+    const alone = await loadTown(BASE, "t", "a", serve({ ...manifest, pyramid }).f, [1], nap);
+    expect(smallArea.bytes - alone.bytes).toBe(JSON.stringify(withWide.areas[1]).length + 1);
+  });
+
+  test("a small area of a town cut in other squares opens whole, as no full street would stream there; its whole town still streams", async () => {
+    const other = serve({ ...withWide, chunk_size_m: 120 }, { "wide.json": wideIndex });
+    const small = await loadTown(BASE, "t", "a", other.f, [1], nap);
+    expect(small.streamed).toBe(false);
+    expect(small.layers.has("buildings")).toBe(true);
+    expect((await loadTown(BASE, "t", "whole", other.f, [1], nap)).streamed).toBe(true);
+  });
+
+  test("a small area with a dock in it streams like any other: rowing reads its pond on the tap", async () => {
+    const docked = serve({
+      ...withWide,
+      features: [{ id: "row", settings: {} }],
+      settings: { "row.start_points": [{ lon: 0.5, lat: 0.5 }] },
+    });
+    expect((await loadTown(BASE, "t", "a", docked.f, [1], nap)).streamed).toBe(true);
   });
 
   test("a wide area with no tile pyramid reads its own chunk index and loads its chunks", async () => {
@@ -309,13 +329,6 @@ describe("a wider area", () => {
       asked.filter((u) => u.includes("blobs/") && u.endsWith(".json") && /\/(c1|\d+_0)\.json$/.test(u))
         .length,
     ).toBe(71);
-  });
-
-  test("a test can set the size an area streams at, so a small area takes the same path", async () => {
-    const { f, asked } = serve({ ...manifest, pyramid });
-    const r = await loadTown(BASE, "t", "a", f, [1], nap, 1000, 0);
-    expect(r.streamed).toBe(true);
-    expect(asked.map((u) => u.split("/").pop())).toEqual(["live.json", "m.json"]);
   });
 
   test("an area index of a shape the page does not know asks for a reload, without retrying", async () => {
@@ -354,6 +367,54 @@ describe("a wider area", () => {
     // An area with no index of its own reads the release's alone.
     const small = await loadAreaIndex(BASE, withWide as never, withWide.areas[0] as never, f);
     expect([...small.keys()]).toEqual(["c1"]);
+  });
+});
+
+describe("the index the full streets are built from", () => {
+  const entry = (id: string) => ({
+    id,
+    bounds: [0, 0, 1, 1],
+    layers: { buildings: { url: `blobs/${id}.json`, sha256: "0".repeat(64), bytes: 1, count: 0 } },
+  });
+  const wideIndex = [entry("c1@w"), entry("10_0")];
+  const release = {
+    ...manifest,
+    areas: [
+      ...manifest.areas,
+      {
+        ...manifest.areas[0]!,
+        slug: "whole",
+        default: false,
+        chunks: ["c1", "c1@w", "10_0"],
+        index: { url: "blobs/wide.json", sha256: "0".repeat(64), bytes: 1 },
+      },
+    ],
+  };
+  const serve = (async (url: string) => json(url.endsWith("wide.json") ? wideIndex : manifest)) as never;
+
+  test("holds what a wider area publishes in a square it shares with a small one, and the squares only it holds", async () => {
+    const town = await loadTownIndex(BASE, release as never, serve);
+    // The square of the small area's own chunk also holds the wide area's; the wide area's own square is there too.
+    expect(town.get("c1")?.map((c) => [c.id, Object.keys(c.layers)])).toEqual([
+      ["c1", ["buildings"]],
+      ["c1@w", ["buildings"]],
+    ]);
+    expect(town.get("10_0")?.map((c) => Object.keys(c.layers))).toEqual([["buildings"]]);
+    // The small area's own index, which the streets used to be built from, lacks both.
+    const small = await loadAreaIndex(BASE, release as never, release.areas[0] as never, serve);
+    expect(small.get("c1")?.map((c) => c.id)).toEqual(["c1"]);
+    expect(small.has("10_0")).toBe(false);
+  });
+
+  test("a release with no wide area reads no index file and is the release's own list", async () => {
+    const asked: string[] = [];
+    const f = (async (u: string) => {
+      asked.push(u);
+      return json([]);
+    }) as never;
+    const town = await loadTownIndex(BASE, manifest as never, f);
+    expect([...town.keys()]).toEqual(["c1"]);
+    expect(asked).toEqual([]);
   });
 });
 
