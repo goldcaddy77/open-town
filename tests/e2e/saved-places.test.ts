@@ -325,3 +325,54 @@ test("Settings opens from the places list, changes the round map at once, is kep
   );
   await page.close();
 }, 240_000);
+
+test("the open places list and its settings keep the Time-lapse button and the hint off their words, at phone size, light and dark", async () => {
+  for (const colorScheme of ["light", "dark"] as const) {
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 664 },
+      deviceScaleFactor: 1,
+      colorScheme,
+    });
+    // The Time-lapse button is on streamed pages only.
+    await ready(page, `/testville?stream_over=1&camera=${encodeURIComponent(CAMERA)}&exact=1`);
+    // The button the panel must cover has to be there, or the check below proves nothing.
+    const lapse = page.getByRole("button", { name: "Time-lapse", exact: true });
+    await lapse.waitFor({ timeout: 90_000 });
+    await page.locator("#place-open").click();
+    // The top element at each corner (a few pixels in, clear of the rounding) and in the middle belongs to the panel.
+    const foreign = () =>
+      page.evaluate(() => {
+        const panel = document.getElementById("places-list")!;
+        const b = panel.getBoundingClientRect();
+        const inset = 8;
+        // Corners, middle and a grid between them, since the button stands over the panel's top edge, not its corner.
+        const spots: [string, number, number][] = [];
+        for (const fy of [0, 0.25, 0.5, 0.75, 1])
+          for (const fx of [0, 0.25, 0.5, 0.75, 1])
+            spots.push([
+              `${fx},${fy}`,
+              b.left + inset + fx * (b.width - 2 * inset),
+              b.top + inset + fy * (b.height - 2 * inset),
+            ]);
+        return spots
+          .filter(([, x, y]) => !panel.contains(document.elementFromPoint(x, y)))
+          .map(([name, x, y]) => `${name}: ${document.elementFromPoint(x, y)?.outerHTML.slice(0, 80)}`);
+      });
+    expect(await foreign()).toEqual([]);
+    // The "i" button is not under the panel: it is still the top element at its own middle.
+    const infoFree = () =>
+      page.evaluate(() => {
+        const i = document.getElementById("credits-open")!.getBoundingClientRect();
+        return (
+          document.elementFromPoint(i.left + i.width / 2, i.top + i.height / 2)?.closest("#credits-open") !==
+          null
+        );
+      });
+    expect(await infoFree()).toBe(true);
+    await page.getByRole("button", { name: "Settings" }).click();
+    await page.getByLabel("Map shows").waitFor();
+    expect(await foreign()).toEqual([]);
+    expect(await infoFree()).toBe(true);
+    await page.close();
+  }
+}, 240_000);

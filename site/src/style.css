@@ -854,6 +854,9 @@ dialog form button {
 body:has(#mode-switch:not([hidden])) [data-time-lapse-open] {
   right: 62px !important;
 }
+/* The Time-lapse opener belongs to the page above the town's own layer, so the open places list and its settings cannot lie over it:
+   it steps aside while the list is open, as it does for the switcher's row. */
+body:has(#places-list:not([hidden])) [data-time-lapse-open],
 body:has(#mode-menu:not([hidden])) [data-time-lapse-open] {
   display: none !important;
 }
