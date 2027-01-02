@@ -433,13 +433,16 @@ round the boat as round the walker. Tests: `features/row/test/streamed-pond.test
 its `surface` layer drawn with `render.look` water (only that look answers how high the water is), in a town
 whose pack lists `row` in `town.features` (the Arlington pack does; with no start point set the town looks as before).
 
-Round map (`features/minimap`, a panel, not a mode): a 120 px disc in the bottom right corner, the mirror of the
-walking stick (the stylesheet's `--round-size`, `--round-in` and `--round-up` are the stick's and its own). Walking, it shows
+Round map (`features/minimap`, a panel, not a mode): normally a 120 px disc (held smaller where the screen has no room for it beside the stick, `fitMapSize`) in the bottom right corner, the mirror of the
+walking stick (the stylesheet's `--round-size`, `--round-in` and `--round-up` are the stick's and its own). Walking, it normally shows
 the 200 m round the walker with the heading up, north marked on the ring, and a mark at the middle; a tap opens the
 overhead view afresh above where the walker stands (never where the last visit left it), and a drag that starts on it turns the view (`createInput`'s `round`
 element: a tap on it is `roundTaps()`, never a scene tap). Overhead it shows the whole town, north up, with the mark
-at the ground in the middle of the screen, and it lets touches through to the scene. The radius (`minimap.radius_m`,
-50 to 500 m, default 200) and the size are named in `features/minimap/src/config.ts`. It draws on a 2D canvas from
+at the ground in the middle of the screen, and it lets touches through to the scene. The radius (50 to 500 m, normally 200),
+the size (80 to 160 px, normally 120), whether it shows and whether it turns are the person's settings
+(`engine/src/ui/map-settings.ts`), made in the Settings menu (`site/src/settings-panel.ts`, the last row of the saved
+places list), kept on the device (`site/src/map-settings.ts`) and read by the map every frame through `ctx.map.settings()`,
+so a change shows at once; hidden, the map draws nothing and the view switch stands in its place. It draws on a 2D canvas from
 `ctx.map.shapes()`, the outlines of the roads, buildings and water (`engine/src/map-shapes.ts`). A streamed town has
 its own reader for them (`engine/src/streaming/outlines.ts`): the map says what it shows with `ctx.map.need()` (the
 disc round the walker, or the whole town), the squares' layer files are read nearest first, four at a time, each once,

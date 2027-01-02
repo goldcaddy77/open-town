@@ -7,10 +7,7 @@ import feature from "../src/feature";
 
 type Calls = { fills: number; strokes: number; clears: number };
 
-function rig(
-  shapes: MapShapes = { roads: [], buildings: [], water: [] },
-  settings: Record<string, unknown> = {},
-) {
+function rig(shapes: MapShapes = { roads: [], buildings: [], water: [] }) {
   const calls: Calls = { fills: 0, strokes: 0, clears: 0 };
   const g = new Proxy(
     {},
@@ -41,6 +38,7 @@ function rig(
     opened: 0,
     revision: 1,
     dark: false,
+    settings: { radiusM: 200, sizePx: 120, shown: true, turns: true },
   };
   const untouchable = new Proxy({}, { get: () => assertNever() });
   const ctx = {
@@ -48,12 +46,13 @@ function rig(
     scene: untouchable,
     camera: untouchable,
     renderer: untouchable,
-    town: { manifest: {}, settings },
+    town: { manifest: {} },
     map: {
       surface,
       get dark() {
         return state.dark;
       },
+      settings: () => state.settings,
       shapes: () => shapes,
       revision: () => state.revision,
       extent: () => ({ minE: -500, maxE: 500, minN: -500, maxN: 500 }),
@@ -186,20 +185,6 @@ test("it asks for the squares the disc shows: 200 m round you while walking, the
   expect(needs.at(-1)).toBe("whole");
 });
 
-test("the radius a town sets is the radius it asks for and the label names, held to 50 to 500 m", () => {
-  const set = (v: unknown) => rig({ roads: [], buildings: [], water: [] }, { "minimap.radius_m": v });
-  const a = set(350);
-  a.instance.update(0.016);
-  expect(a.needs.at(-1)).toMatchObject({ radiusM: 350 });
-  expect(a.attrs["aria-label"]).toContain("350 metres");
-  const b = set(5000);
-  b.instance.update(0.016);
-  expect(b.needs.at(-1)).toMatchObject({ radiusM: 500 });
-  const c = set("far");
-  c.instance.update(0.016);
-  expect(c.needs.at(-1)).toMatchObject({ radiusM: 200 });
-});
-
 test("the label says a tap opens the overhead view only while walking", () => {
   const { state, instance, attrs } = rig();
   instance.update(0.016);
@@ -217,4 +202,39 @@ test("its size is the size the stylesheet gives the canvas and the stick", async
   const css = await Bun.file(new URL("../../../site/src/style.css", import.meta.url)).text();
   const size = /--round-size:\s*(\d+)px/.exec(css)?.[1];
   expect(Number(size)).toBe(ROUND_SIZE_PX);
+});
+
+test("a new radius, size or turning is drawn at once, and a hidden map draws and reads nothing", () => {
+  const { calls, state, instance, surface, needs, attrs } = rig(town(50));
+  instance.update(0.016);
+  const first = calls.fills;
+  state.settings = { ...state.settings, radiusM: 300 };
+  instance.update(0.001); // well inside the redraw gap
+  expect(calls.fills).toBeGreaterThan(first);
+  expect(needs.at(-1)).toMatchObject({ radiusM: 300 });
+  expect(attrs["aria-label"]).toContain("300 metres");
+  const second = calls.fills;
+  state.settings = { ...state.settings, sizePx: 80 };
+  instance.update(0.001);
+  expect(surface.width).toBe(80);
+  expect(calls.fills).toBeGreaterThan(second);
+  const hiddenAt = needs.length;
+  state.settings = { ...state.settings, shown: false };
+  const third = calls.fills;
+  instance.update(0.1);
+  expect(calls.fills).toBe(third);
+  expect(needs.length).toBe(hiddenAt);
+  state.settings = { ...state.settings, shown: true };
+  instance.update(0.001);
+  expect(calls.fills).toBeGreaterThan(third);
+});
+
+test("with the map kept north up, turning in place still draws the turning mark", () => {
+  const { calls, state, instance } = rig(town(50));
+  state.settings = { ...state.settings, turns: false };
+  instance.update(0.016);
+  const drawn = calls.fills;
+  state.focus = { e: 0, n: 0, headingRad: 1 };
+  instance.update(0.1);
+  expect(calls.fills).toBeGreaterThan(drawn);
 });

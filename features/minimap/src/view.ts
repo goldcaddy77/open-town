@@ -84,6 +84,8 @@ export interface Shown {
   mark: { e: number; n: number; headingRad: number };
   revision: number;
   dark: boolean;
+  /** Walking with north kept up: the disc does not turn, so the mark turns instead and a turn must be drawn. */
+  fixedNorth?: boolean;
 }
 
 const turnBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
@@ -92,12 +94,13 @@ const turnBetween = (a: number, b: number) => Math.abs(Math.atan2(Math.sin(a - b
 export function needsDraw(prev: Shown | null, next: Shown, sizePx: number): boolean {
   if (!prev) return true;
   if (prev.whole !== next.whole || prev.revision !== next.revision || prev.dark !== next.dark) return true;
-  if (prev.look.radiusM !== next.look.radiusM) return true;
+  if (prev.look.radiusM !== next.look.radiusM || !!prev.fixedNorth !== !!next.fixedNorth) return true;
   const metresPerPx = next.look.radiusM / (sizePx / 2);
   const far = (a: { e: number; n: number }, b: { e: number; n: number }) =>
     Math.hypot(a.e - b.e, a.n - b.n) > DRIFT_PX * metresPerPx;
   // A turn moves the rim by its radius times the angle.
   const turned = (a: number, b: number) => turnBetween(a, b) * (sizePx / 2) > DRIFT_PX;
   if (next.whole) return far(prev.mark, next.mark) || turned(prev.mark.headingRad, next.mark.headingRad);
+  if (next.fixedNorth && turned(prev.mark.headingRad, next.mark.headingRad)) return true;
   return far(prev.look, next.look) || turned(prev.look.headingRad, next.look.headingRad);
 }

@@ -5,6 +5,7 @@ import type { CameraSpec, ReleaseManifest } from "@opentown/contracts";
 import type * as THREE from "three";
 import type { z } from "zod";
 import type { Pad } from "./input";
+import type { MapSettings } from "./ui/map-settings";
 
 export type { Pad };
 
@@ -132,6 +133,8 @@ export interface FeatureContext {
     surface: HTMLCanvasElement | null;
     /** Whether the scene is lit as night. */
     dark: boolean;
+    /** What the person asked of the map now (radius, size, shown, turns); read every frame, so a change shows at once. */
+    settings(): MapSettings;
     /** The outlines loaded now. Cheap to call; it returns the same object until `revision` changes. */
     shapes(): MapShapes;
     /** A number that changes when `shapes` does (a square of a streamed town came in). */
